@@ -59,7 +59,7 @@
       "name": "independent high-level models",
       "components": ["polynomial", "ast-model", "schedule-model"],
       "internal_order": ["ast-model", "schedule-model"],
-      "completion_gate": "The optional polynomial feature and the AST/schedule data models are complete. Polynomial and AST work may proceed independently; schedule follows the small AST-loop vocabulary seam."
+      "completion_gate": "The optional polynomial feature, default low-level vertices family, and AST/schedule data models are complete. Polynomial/vertices and AST work may proceed independently; schedule follows the small AST-loop vocabulary seam."
     },
     {
       "id": 7,
@@ -111,15 +111,15 @@
       "depends_on": ["runtime-scalars", "syntax-format-core"],
       "rust_areas": ["tuple", "space", "low_level::IntVec", "low_level::IntMat", "aff::MultiVal", "aff::MultiId"],
       "c_anchors": ["isl_space.c", "isl_reordering.c", "isl_local_space.c", "isl_vec.c", "isl_mat.c", "isl_seq.c"],
-      "responsibility": "Final tuple-specification vocabulary and transitions, dynamic and checked spaces, parameter-alignment plans, coefficient/matrix order, LocalSpace/div storage, MultiVal/MultiId, and their complete parse/format support."
+      "responsibility": "Final tuple-specification vocabulary and transitions, dynamic and checked spaces, parameter-alignment plans, coefficient/matrix order, LocalSpace/div storage, MultiVal/MultiId, and their complete parse/format support; methods returning Aff or BasicMap are intentionally absent until Phase 2."
     },
     {
       "id": "core-representations",
       "phase": 2,
       "depends_on": ["space-coefficients", "syntax-format-core"],
-      "rust_areas": ["aff", "set", "map", "low_level::Constraint"],
-      "c_anchors": ["isl_aff.c", "isl_map.c", "isl_constraint.c", "isl_point.c", "isl_dim_map.c"],
-      "responsibility": "Final Aff/MultiAff, BasicSet/BasicMap, Set/Map, Constraint and Point payloads; distinct public set/map wrappers over private shared relation storage; all flags and memo caches; structural constructors, transformations, views, iterators, parse lowering, and ISL Display. Solver-backed methods are not exposed yet."
+      "rust_areas": ["aff", "set", "map", "space::local_relation", "low_level::Constraint"],
+      "c_anchors": ["isl_aff.c", "isl_map.c", "isl_constraint.c", "isl_point.c", "isl_dim_map.c", "isl_local_space.c"],
+      "responsibility": "Final Aff/MultiAff, BasicSet/BasicMap, Set/Map, Constraint and Point payloads; distinct public set/map wrappers over private shared relation storage; all flags and memo caches; structural constructors, transformations, views, iterators, parse lowering, and ISL Display; final space::local_relation extensions LocalSpace::div and LocalSpace::lifting. Solver-backed methods are not exposed yet."
     },
     {
       "id": "composite-lattice",
@@ -149,9 +149,9 @@
       "id": "polynomial",
       "phase": 6,
       "depends_on": ["presburger-completion"],
-      "rust_areas": ["polynomial", "low_level::Vertices"],
+      "rust_areas": ["polynomial", "low_level::vertices"],
       "c_anchors": ["isl_polynomial.c", "isl_fold.c", "isl_vertices.c", "isl_bernstein.c", "isl_bound.c", "isl_range.c"],
-      "responsibility": "Complete optional QPolynomial/fold/term/vertices/Bernstein/bound feature with its own concrete type lattice and no public generic Pw/Multi/Union abstraction."
+      "responsibility": "Complete the optional QPolynomial/fold/term/Bernstein/bound feature and the default low-level vertices family; keep both on final concrete representations with no public generic Pw/Multi/Union abstraction."
     },
     {
       "id": "ast-model",

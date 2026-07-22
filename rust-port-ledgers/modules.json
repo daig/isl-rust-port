@@ -1,5 +1,3223 @@
 {
   "ledger": "modules",
   "schema_version": 1,
-  "modules": []
+  "modules": [
+    {
+      "module": "crate",
+      "path": "src/lib.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "crate-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final documented crate facade and non-conflicting core-handle root re-exports; colliding AST/schedule refinements remain module-qualified and the facade contains no semantic implementation."
+    },
+    {
+      "module": "private",
+      "path": "src/private.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "private-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final private namespace assembler; child declarations are added only when their owning component is real."
+    },
+    {
+      "module": "error",
+      "path": "src/error.rs",
+      "component": "syntax-format-core",
+      "phase": 0,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars"
+      ],
+      "public_exports": [
+        {
+          "name": "SourceSpan",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ParseError",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UnsupportedError",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Parse",
+          "kind": "trait",
+          "feature": "default"
+        },
+        {
+          "name": "ParseErrorKind",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Shared structured source-span, parse, and unsupported-operation errors used by family lowering."
+    },
+    {
+      "module": "ctx",
+      "path": "src/ctx.rs",
+      "component": "runtime-scalars",
+      "phase": 0,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate"
+      ],
+      "public_exports": [
+        {
+          "name": "Context",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Context identity, operation nesting, checkpoints, and final context-owned state."
+    },
+    {
+      "module": "ctx::cancel",
+      "path": "src/ctx/cancel.rs",
+      "component": "runtime-scalars",
+      "phase": 0,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate"
+      ],
+      "public_exports": [
+        {
+          "name": "CancelToken",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "CancelScope",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Cancelled",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "CancelKind",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ScopeError",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Atomic cancellation token and invariant lexical cancellation/quota scopes."
+    },
+    {
+      "module": "ctx::options",
+      "path": "src/ctx/options.rs",
+      "component": "runtime-scalars",
+      "phase": 0,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate"
+      ],
+      "public_exports": [
+        {
+          "name": "ScheduleAlgorithm",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BoundAlgorithm",
+          "kind": "type",
+          "feature": "polynomial"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final typed option slots; later components add accessors without moving storage."
+    },
+    {
+      "module": "id",
+      "path": "src/id.rs",
+      "component": "runtime-scalars",
+      "phase": 0,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate"
+      ],
+      "public_exports": [
+        {
+          "name": "Id",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IdArg",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IntoIdArg",
+          "kind": "trait",
+          "feature": "default"
+        },
+        {
+          "name": "IntoName",
+          "kind": "trait",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Interned identifiers, typed payload ownership, and context-aware identifier/name conversion."
+    },
+    {
+      "module": "val",
+      "path": "src/val.rs",
+      "component": "runtime-scalars",
+      "phase": 0,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate"
+      ],
+      "public_exports": [
+        {
+          "name": "Val",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IntoVal",
+          "kind": "trait",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Exact rational, infinity, and NaN value handle plus sealed scalar conversion."
+    },
+    {
+      "module": "tuple",
+      "path": "src/tuple.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [
+        {
+          "name": "Dyn",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Role",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Fixed",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Exact",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Pair",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Anonymous",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "TupleSpec",
+          "kind": "trait",
+          "feature": "default"
+        },
+        {
+          "name": "TupleSchema",
+          "kind": "trait",
+          "feature": "default"
+        },
+        {
+          "name": "TupleMismatch",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final sealed tuple proof vocabulary and checked schema matching."
+    },
+    {
+      "module": "space",
+      "path": "src/space.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [
+        {
+          "name": "Space",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SetSpace",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MapSpace",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SetDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MapDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SpaceDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SpaceTuple",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AffCoeffDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BasicSetDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BasicMapDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ConstraintDim",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "LocalSpaceDim",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Dynamic and checked spaces, tuple metadata, and object-specific dimension selectors."
+    },
+    {
+      "module": "space::reorder",
+      "path": "src/space/reorder.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Validated parameter alignment and coefficient reordering plans shared by later storage."
+    },
+    {
+      "module": "space::local",
+      "path": "src/space/local.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [
+        {
+          "name": "LocalSpace",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final LocalSpace and ordered local-division environment."
+    },
+    {
+      "module": "low_level",
+      "path": "src/low_level.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Cross-phase low-level namespace facade; completed in phase 6 after the default vertices child."
+    },
+    {
+      "module": "low_level::vec",
+      "path": "src/low_level/vec.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [
+        {
+          "name": "IntVec",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Initialized exact integer vector storage and intrinsic operations."
+    },
+    {
+      "module": "low_level::mat",
+      "path": "src/low_level/mat.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [
+        {
+          "name": "IntMat",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MatrixError",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SetMatrixOrder",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MapMatrixOrder",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Initialized exact integer matrices, validated external block orders, and focused matrix errors."
+    },
+    {
+      "module": "low_level::constraint",
+      "path": "src/low_level/constraint.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [
+        {
+          "name": "Constraint",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Dynamic LocalSpace-backed equality and inequality constraints."
+    },
+    {
+      "module": "low_level::vertices",
+      "path": "src/low_level/vertices.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "Vertices",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Vertex",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Cell",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Parametric vertex/chamber handles and parent-backed iteration."
+    },
+    {
+      "module": "aff",
+      "path": "src/aff.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final affine namespace facade over permanent structural, composite, normalization, and algorithm children."
+    },
+    {
+      "module": "aff::value_tuple",
+      "path": "src/aff/value_tuple.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [
+        {
+          "name": "MultiVal",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MultiId",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Tuple-valued constants and identifiers anchored by checked result spaces."
+    },
+    {
+      "module": "aff::model",
+      "path": "src/aff/model.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [
+        {
+          "name": "Aff",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MultiAff",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final scalar and tuple affine payloads, construction, inspection, parse, and default format."
+    },
+    {
+      "module": "aff::structural",
+      "path": "src/aff/structural.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Solver-free affine transformations and exact tuple equations on the final payload."
+    },
+    {
+      "module": "aff::composite",
+      "path": "src/aff/composite.rs",
+      "component": "composite-lattice",
+      "phase": 3,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations"
+      ],
+      "public_exports": [
+        {
+          "name": "PwAff",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "PwMultiAff",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MultiPwAff",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UnionPwAff",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UnionPwMultiAff",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MultiUnionPwAff",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Concrete multi/piecewise/union affine families with no public generic expression lattice."
+    },
+    {
+      "module": "aff::normalize",
+      "path": "src/aff/normalize.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Affine-facing methods backed by the atomic feasibility and normalization kernel."
+    },
+    {
+      "module": "aff::algorithms",
+      "path": "src/aff/algorithms.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Completed solver-backed affine, piecewise, union, and cross-type operations."
+    },
+    {
+      "module": "set",
+      "path": "src/set.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final set namespace facade with structural and algorithm impls permanently separated."
+    },
+    {
+      "module": "set::model",
+      "path": "src/set/model.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [
+        {
+          "name": "BasicSet",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Set",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "FixedBox",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "StrideInfo",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final basic/general set payload wrappers, flags, caches, parse, and default format."
+    },
+    {
+      "module": "set::point",
+      "path": "src/set/point.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [
+        {
+          "name": "Point",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Exact shared-denominator points over checked set spaces."
+    },
+    {
+      "module": "set::structural",
+      "path": "src/set/structural.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Solver-free set construction, dimensions, constraints, views, and tuple transforms."
+    },
+    {
+      "module": "set::normalize",
+      "path": "src/set/normalize.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Set feasibility, sampling, hull, coalescing, and normalization kernel entry points."
+    },
+    {
+      "module": "set::algorithms",
+      "path": "src/set/algorithms.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [
+        {
+          "name": "PointIter",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "PIP/ILP, extrema, scans, closure support, fixed-box/stride, and remaining exact set methods."
+    },
+    {
+      "module": "map",
+      "path": "src/map.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final map namespace facade with structural and solver-backed impls in stable children."
+    },
+    {
+      "module": "map::model",
+      "path": "src/map/model.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [
+        {
+          "name": "BasicMap",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Map",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final basic/general relation wrappers, state flags, hull caches, parse, and default format."
+    },
+    {
+      "module": "map::structural",
+      "path": "src/map/structural.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Solver-free relation construction, constraints, wrapping, views, and tuple transforms."
+    },
+    {
+      "module": "map::normalize",
+      "path": "src/map/normalize.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Map feasibility, exact simplification, hull, coalescing, and subtraction entry points."
+    },
+    {
+      "module": "map::algorithms",
+      "path": "src/map/algorithms.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "PIP, lexicographic optimization, closure/power, predicates, and remaining exact relation methods."
+    },
+    {
+      "module": "union_map",
+      "path": "src/union_map.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final heterogeneous union namespace facade over structural and algorithm children."
+    },
+    {
+      "module": "union_map::model",
+      "path": "src/union_map/model.rs",
+      "component": "composite-lattice",
+      "phase": 3,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations"
+      ],
+      "public_exports": [
+        {
+          "name": "UnionSet",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UnionMap",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final semantic COW UnionSet and UnionMap tables with parameter witnesses."
+    },
+    {
+      "module": "union_map::structural",
+      "path": "src/union_map/structural.rs",
+      "component": "composite-lattice",
+      "phase": 3,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Structural union insertion, extraction, iteration, conversion, parse, and default format."
+    },
+    {
+      "module": "union_map::normalize",
+      "path": "src/union_map/normalize.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Union operations whose members require the atomic normalization kernel."
+    },
+    {
+      "module": "union_map::algorithms",
+      "path": "src/union_map/algorithms.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Completed solver-backed heterogeneous union operations and analyses."
+    },
+    {
+      "module": "polynomial",
+      "path": "src/polynomial.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Optional polynomial namespace facade; all children use the final concrete type lattice."
+    },
+    {
+      "module": "polynomial::poly",
+      "path": "src/polynomial/poly.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Recursive coefficient-vector PolyNode storage and intrinsic arithmetic."
+    },
+    {
+      "module": "polynomial::qpolynomial",
+      "path": "src/polynomial/qpolynomial.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "QPolynomial",
+          "kind": "type",
+          "feature": "polynomial"
+        },
+        {
+          "name": "Term",
+          "kind": "type",
+          "feature": "polynomial"
+        },
+        {
+          "name": "QPolynomialDim",
+          "kind": "type",
+          "feature": "polynomial"
+        },
+        {
+          "name": "PolynomialApproximation",
+          "kind": "type",
+          "feature": "polynomial"
+        }
+      ],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "QPolynomial and Term storage, local divisions, exact transformations, and typed selectors."
+    },
+    {
+      "module": "polynomial::piecewise",
+      "path": "src/polynomial/piecewise.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "PwQPolynomial",
+          "kind": "type",
+          "feature": "polynomial"
+        }
+      ],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Concrete pairwise-disjoint PwQPolynomial storage and operations."
+    },
+    {
+      "module": "polynomial::fold",
+      "path": "src/polynomial/fold.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "FoldKind",
+          "kind": "type",
+          "feature": "polynomial"
+        },
+        {
+          "name": "QPolynomialFold",
+          "kind": "type",
+          "feature": "polynomial"
+        },
+        {
+          "name": "PwQPolynomialFold",
+          "kind": "type",
+          "feature": "polynomial"
+        }
+      ],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Min/Max QPolynomialFold and PwQPolynomialFold families."
+    },
+    {
+      "module": "polynomial::union",
+      "path": "src/polynomial/union.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "UnionPwQPolynomial",
+          "kind": "type",
+          "feature": "polynomial"
+        },
+        {
+          "name": "UnionPwQPolynomialFold",
+          "kind": "type",
+          "feature": "polynomial"
+        }
+      ],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Parameter-witnessed heterogeneous polynomial and fold unions."
+    },
+    {
+      "module": "polynomial::algorithms",
+      "path": "src/polynomial/algorithms.rs",
+      "component": "polynomial",
+      "phase": 6,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Bernstein, bound, range, and vertex algorithms over final polynomial/core storage."
+    },
+    {
+      "module": "ast",
+      "path": "src/ast.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final AST namespace facade spanning model, codegen, and print-sidecar children without owning behavior."
+    },
+    {
+      "module": "ast::kind",
+      "path": "src/ast/kind.rs",
+      "component": "ast-model",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "AstOp",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstLoopType",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Descend",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "KindDowncastError",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Shared AST operation/loop tags, traversal control, and non-lossy kind-downcast error."
+    },
+    {
+      "module": "ast::expr",
+      "path": "src/ast/expr.rs",
+      "component": "ast-model",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "AstExpr",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstExprKind",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstExprView",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstExprOwned",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "OpExprRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IdExprRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IntExprRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "OpExpr",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IdExpr",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IntExpr",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "AstExpr payload and exhaustive borrowed/owned Op/Id/Int refinements."
+    },
+    {
+      "module": "ast::node",
+      "path": "src/ast/node.rs",
+      "component": "ast-model",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion"
+      ],
+      "public_exports": [
+        {
+          "name": "AstNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstNodeKind",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstNodeView",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstNodeOwned",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ForNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IfNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BlockNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MarkNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UserNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ForNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "IfNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BlockNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MarkNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UserNode",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "AstNode payload and exhaustive borrowed/owned For/If/Block/Mark/User refinements."
+    },
+    {
+      "module": "ast::build",
+      "path": "src/ast/build.rs",
+      "component": "ast-codegen",
+      "phase": 7,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [
+        {
+          "name": "AstBuild",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "CallbackError",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SeparationBounds",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Callback-free AstBuild semantic state and schedule-to-AST generation terminals."
+    },
+    {
+      "module": "ast::build_callbacks",
+      "path": "src/ast/build_callbacks.rs",
+      "component": "ast-codegen",
+      "phase": 7,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [
+        {
+          "name": "AstBuildCallbacks",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Six explicit lifetime-bearing typed AST generation callback hooks."
+    },
+    {
+      "module": "ast::print",
+      "path": "src/ast/print.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [
+        {
+          "name": "AstPrintOptions",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "AstPrintCallbacks",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Callback-free AstPrintOptions and lifetime-bearing For/User print override sidecar."
+    },
+    {
+      "module": "schedule",
+      "path": "src/schedule.rs",
+      "component": "scheduler",
+      "phase": 7,
+      "kind": "public-facade",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final schedule namespace facade over model/tree/cursor and compute children."
+    },
+    {
+      "module": "schedule::model",
+      "path": "src/schedule/model.rs",
+      "component": "schedule-model",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model"
+      ],
+      "public_exports": [
+        {
+          "name": "Schedule",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Complete Schedule root/synthetic-leaf handle and structural traversal."
+    },
+    {
+      "module": "schedule::tree",
+      "path": "src/schedule/tree.rs",
+      "component": "schedule-model",
+      "phase": 6,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Persistent 11-kind tree, implicit leaves, child shapes, and anchoredness propagation."
+    },
+    {
+      "module": "schedule::band",
+      "path": "src/schedule/band.rs",
+      "component": "schedule-model",
+      "phase": 6,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Band partial schedule, member metadata, loop types, options, and tiling transforms."
+    },
+    {
+      "module": "schedule::node",
+      "path": "src/schedule/node.rs",
+      "component": "schedule-model",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model"
+      ],
+      "public_exports": [
+        {
+          "name": "ScheduleNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ScheduleNodeKind",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ScheduleNodeView",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ScheduleNodeOwned",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BandNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ContextNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "DomainNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ExpansionNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ExtensionNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "FilterNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "LeafNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "GuardNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MarkNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SequenceNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SetNodeRef",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "BandNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ContextNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "DomainNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ExpansionNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "ExtensionNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "FilterNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "LeafNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "GuardNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "MarkNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SequenceNode",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "SetNode",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Occurrence-preserving cursor and exhaustive borrowed/owned 11-kind refinements."
+    },
+    {
+      "module": "schedule::constraints",
+      "path": "src/schedule/constraints.rs",
+      "component": "schedule-model",
+      "phase": 6,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model"
+      ],
+      "public_exports": [
+        {
+          "name": "ScheduleConstraints",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Typed schedule domain/context and all five scheduler edge classes."
+    },
+    {
+      "module": "schedule::compute",
+      "path": "src/schedule/compute.rs",
+      "component": "scheduler",
+      "phase": 7,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [
+        {
+          "name": "ScheduleError",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Affine scheduling terminal and focused unable-to-carry-dependences error."
+    },
+    {
+      "module": "flow",
+      "path": "src/flow.rs",
+      "component": "flow",
+      "phase": 7,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [
+        {
+          "name": "UnionAccessInfo",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "UnionFlow",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Modern typed UnionAccessInfo/UnionFlow builder and immutable result handles."
+    },
+    {
+      "module": "flow::analysis",
+      "path": "src/flow/analysis.rs",
+      "component": "flow",
+      "phase": 7,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Dependence computation and full/projected result construction without legacy callbacks."
+    },
+    {
+      "module": "printer",
+      "path": "src/printer.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [
+        {
+          "name": "Printer",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "StringTarget",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "Format",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "YamlStyle",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
+          "name": "PrintError",
+          "kind": "type",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Generic io::Write printer, owned string target, formats, YAML style, and composed errors."
+    },
+    {
+      "module": "printer::state",
+      "path": "src/printer/state.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Formatter indentation, YAML stack, AST operation names, and target state transitions."
+    },
+    {
+      "module": "printer::core",
+      "path": "src/printer/core.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [
+        {
+          "name": "Printable",
+          "kind": "trait",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Generic Printer format adapters for completed space, affine, set, map, and union families."
+    },
+    {
+      "module": "printer::polynomial",
+      "path": "src/printer/polynomial.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Feature-gated generic Printer adapters for the concrete polynomial and fold families."
+    },
+    {
+      "module": "printer::ast",
+      "path": "src/printer/ast.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "AST multi-format/C emission and explicit print-sidecar dispatch."
+    },
+    {
+      "module": "printer::schedule",
+      "path": "src/printer/schedule.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Schedule tree/YAML printing and parsing composition over the final schedule model."
+    },
+    {
+      "module": "stream",
+      "path": "src/stream.rs",
+      "component": "printer-stream",
+      "phase": 8,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "ast-codegen"
+      ],
+      "public_exports": [
+        {
+          "name": "Value",
+          "kind": "type",
+          "feature": "stream"
+        }
+      ],
+      "feature": "stream",
+      "status": "FROZEN",
+      "rationale": "Feature-aware successful-only dynamic Value parser over family parse owners."
+    },
+    {
+      "module": "private::int",
+      "path": "src/private/int.rs",
+      "component": "substrate",
+      "phase": 0,
+      "kind": "private-structural",
+      "allowed_dependencies": [],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Sole Rug-backed exact Integer adapter and low-level arithmetic vocabulary."
+    },
+    {
+      "module": "private::shared",
+      "path": "src/private/shared.rs",
+      "component": "substrate",
+      "phase": 0,
+      "kind": "private-structural",
+      "allowed_dependencies": [],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Sole Rc-based CowHandle and explicit clone_for_write policy seam."
+    },
+    {
+      "module": "private::graph",
+      "path": "src/private/graph.rs",
+      "component": "substrate",
+      "phase": 0,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [],
+      "public_exports": [
+        {
+          "name": "sccs_by",
+          "kind": "function",
+          "feature": "default"
+        },
+        {
+          "name": "try_sccs_by",
+          "kind": "function",
+          "feature": "default"
+        }
+      ],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Generic statically dispatched SCC and deterministic graph helpers."
+    },
+    {
+      "module": "private::sort",
+      "path": "src/private/sort.rs",
+      "component": "substrate",
+      "phase": 0,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Generic deterministic sorting helpers with immediate typed callbacks."
+    },
+    {
+      "module": "private::syntax",
+      "path": "src/private/syntax.rs",
+      "component": "syntax-format-core",
+      "phase": 0,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Reusable token/parser state and family-lowering contract; no global future-family semantic enum."
+    },
+    {
+      "module": "private::syntax::lexer",
+      "path": "src/private/syntax/lexer.rs",
+      "component": "syntax-format-core",
+      "phase": 0,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Context-free lexical mechanics, numeric lexemes, comments, and source spans."
+    },
+    {
+      "module": "private::syntax::parser",
+      "path": "src/private/syntax/parser.rs",
+      "component": "syntax-format-core",
+      "phase": 0,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Reusable delimiter/lookahead/error machinery consumed by family-specific lowering."
+    },
+    {
+      "module": "private::format",
+      "path": "src/private/format.rs",
+      "component": "syntax-format-core",
+      "phase": 0,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Default ISL fmt::Write sink contract kept separate from the late Printer."
+    },
+    {
+      "module": "private::typed_handle",
+      "path": "src/private/typed_handle.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Checked-space plus descriptor-erased payload transaction used by concrete typed handles."
+    },
+    {
+      "module": "private::coeff",
+      "path": "src/private/coeff.rs",
+      "component": "space-coefficients",
+      "phase": 1,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Single row-major DenseMatrix and canonical CoefficientLayout representation."
+    },
+    {
+      "module": "private::relation",
+      "path": "src/private/relation.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Shared basic/general relation payloads, flags, samples, hull caches, and write transitions."
+    },
+    {
+      "module": "private::composite",
+      "path": "src/private/composite.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Private namespace for phase-2 multi storage and phase-3 piecewise and union extensions."
+    },
+    {
+      "module": "private::composite::multi",
+      "path": "src/private/composite/multi.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Phase-2 component vectors and explicit zero-result domain variants shared with later composite families."
+    },
+    {
+      "module": "private::composite::piecewise",
+      "path": "src/private/composite/piecewise.rs",
+      "component": "composite-lattice",
+      "phase": 3,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Pairwise-disjoint piece storage and family-specific default elision."
+    },
+    {
+      "module": "private::composite::union",
+      "path": "src/private/composite/union.rs",
+      "component": "composite-lattice",
+      "phase": 3,
+      "kind": "private-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Parameter-ignoring TupleKey and one/two-level semantic union tables."
+    },
+    {
+      "module": "private::tableau",
+      "path": "src/private/tableau.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Production tableau state, pivots, feasibility, and final relation-storage seam."
+    },
+    {
+      "module": "private::tableau::lp",
+      "path": "src/private/tableau/lp.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Exact rational LP and basis reduction over the production tableau."
+    },
+    {
+      "module": "private::normalize",
+      "path": "src/private/normalize.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Atomic normalization-kernel namespace with no alternate relation representation."
+    },
+    {
+      "module": "private::normalize::equalities",
+      "path": "src/private/normalize/equalities.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Equality detection, simplification, and finalization state transitions."
+    },
+    {
+      "module": "private::normalize::hull",
+      "path": "src/private/normalize/hull.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Affine/convex/simple hull, coalescing, and subtraction kernel work."
+    },
+    {
+      "module": "private::normalize::sample",
+      "path": "src/private/normalize/sample.rs",
+      "component": "feasibility-normalization",
+      "phase": 4,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Exact sampling, lattice transforms, factorization, and morphisms."
+    },
+    {
+      "module": "private::presburger",
+      "path": "src/private/presburger.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Private namespace for phase-5 exact completion algorithms over final core storage."
+    },
+    {
+      "module": "private::presburger::pip",
+      "path": "src/private/presburger/pip.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Atomic map/PIP SCC and lexicographic optimization."
+    },
+    {
+      "module": "private::presburger::ilp",
+      "path": "src/private/presburger/ilp.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Exact integer optimization and value extrema."
+    },
+    {
+      "module": "private::presburger::scan",
+      "path": "src/private/presburger/scan.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "CancelScope-bound lazy point and solution enumeration."
+    },
+    {
+      "module": "private::presburger::closure",
+      "path": "src/private/presburger/closure.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Atomic transitive-closure/power SCC with exactness reporting."
+    },
+    {
+      "module": "private::presburger::farkas",
+      "path": "src/private/presburger/farkas.rs",
+      "component": "presburger-completion",
+      "phase": 5,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Farkas, fixed-box, stride, and related exact analysis primitives."
+    },
+    {
+      "module": "private::scheduler",
+      "path": "src/private/scheduler.rs",
+      "component": "scheduler",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Affine scheduler engine and scheduling-state namespace."
+    },
+    {
+      "module": "private::scheduler::scc",
+      "path": "src/private/scheduler/scc.rs",
+      "component": "scheduler",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Scheduler-specific SCC ordering over the generic substrate graph helper."
+    },
+    {
+      "module": "private::scheduler::clustering",
+      "path": "src/private/scheduler/clustering.rs",
+      "component": "scheduler",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Scheduling-band clustering and proximity scoring."
+    },
+    {
+      "module": "private::ast_codegen",
+      "path": "src/private/ast_codegen.rs",
+      "component": "ast-codegen",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "AST generation working state and schedule traversal driver."
+    },
+    {
+      "module": "private::ast_codegen::expr",
+      "path": "src/private/ast_codegen/expr.rs",
+      "component": "ast-codegen",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Affine/set/access expression lowering into final AstExpr nodes."
+    },
+    {
+      "module": "private::ast_codegen::graft",
+      "path": "src/private/ast_codegen/graft.rs",
+      "component": "ast-codegen",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Production AST graft representation and combination algorithms."
+    },
+    {
+      "module": "private::ast_codegen::generate",
+      "path": "src/private/ast_codegen/generate.rs",
+      "component": "ast-codegen",
+      "phase": 7,
+      "kind": "private-algorithm",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "ast-model",
+        "schedule-model"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Loop/guard/isolation generation with explicit callback sidecar invocation."
+    },
+    {
+      "module": "bin::pip",
+      "path": "src/bin/pip.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Rust pip tool using only the completed public API."
+    },
+    {
+      "module": "bin::closure",
+      "path": "src/bin/closure.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Rust closure tool using only the completed public API."
+    },
+    {
+      "module": "bin::bound",
+      "path": "src/bin/bound.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "polynomial",
+      "status": "FROZEN",
+      "rationale": "Rust polynomial bound tool using only the completed public API."
+    },
+    {
+      "module": "bin::flow",
+      "path": "src/bin/flow.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Rust dependence-flow tool using only the completed public API."
+    },
+    {
+      "module": "bin::schedule",
+      "path": "src/bin/schedule.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Rust affine scheduler tool using only the completed public API."
+    },
+    {
+      "module": "bin::codegen",
+      "path": "src/bin/codegen.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Rust schedule-to-AST code generation tool using only the completed public API."
+    },
+    {
+      "module": "bin::cat",
+      "path": "src/bin/cat.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "binary",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "stream",
+      "status": "FROZEN",
+      "rationale": "Rust dynamic parser/printer tool using feature-gated stream::Value."
+    },
+    {
+      "module": "tests::support",
+      "path": "tests/support.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "test",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "test-only",
+      "status": "FROZEN",
+      "rationale": "Test-only support namespace; never linked into the production library."
+    },
+    {
+      "module": "tests::support::c_oracle",
+      "path": "tests/support/c_oracle.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "test",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "test-only",
+      "status": "FROZEN",
+      "rationale": "External-process C executable adapter with textual context transfer and no FFI linkage."
+    },
+    {
+      "module": "tests::support::semantic",
+      "path": "tests/support/semantic.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "test",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "test-only",
+      "status": "FROZEN",
+      "rationale": "Semantic comparators for relations, unordered unions, errors, and feature-aware values."
+    },
+    {
+      "module": "tests::differential",
+      "path": "tests/differential.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "test",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "test-only",
+      "status": "FROZEN",
+      "rationale": "C-differential corpus and property tests organized by oracle family."
+    },
+    {
+      "module": "tests::compile",
+      "path": "tests/compile.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "test",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "test-only",
+      "status": "FROZEN",
+      "rationale": "Positive/negative tuple equations, auto-traits, callback lifetimes, and feature compilation checks."
+    },
+    {
+      "module": "tests::full",
+      "path": "tests/full.rs",
+      "component": "cli-validation",
+      "phase": 9,
+      "kind": "test",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients",
+        "core-representations",
+        "composite-lattice",
+        "feasibility-normalization",
+        "presburger-completion",
+        "polynomial",
+        "ast-model",
+        "schedule-model",
+        "flow",
+        "scheduler",
+        "ast-codegen",
+        "printer-stream"
+      ],
+      "public_exports": [],
+      "feature": "test-only",
+      "status": "FROZEN",
+      "rationale": "End-to-end CLI, reference corpus, link-closure, prohibited-stub, and feature-matrix validation."
+    },
+    {
+      "module": "space::local_relation",
+      "path": "src/space/local_relation.rs",
+      "component": "core-representations",
+      "phase": 2,
+      "kind": "public-structural",
+      "allowed_dependencies": [
+        "substrate",
+        "runtime-scalars",
+        "syntax-format-core",
+        "space-coefficients"
+      ],
+      "public_exports": [],
+      "feature": "default",
+      "status": "FROZEN",
+      "rationale": "Final cross-representation LocalSpace methods returning Aff and BasicMap; the phase-1 LocalSpace storage remains unchanged and no later relocation is required."
+    }
+  ]
 }

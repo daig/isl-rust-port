@@ -1,7 +1,7 @@
 # isl → Rust: API design study for an idiomatic port
 
-**Status:** design exploration — no implementation decisions on the Rust side are made here except
-where the API would otherwise *forbid* an efficient implementation.
+**Status:** Gate A architecture frozen. Prose and code fragments explain design intent; the
+machine-reviewed ledgers named in §2.0 are the exhaustive signature and ownership specification.
 **Evidence base:** isl 0.27 source tree (this repository): `include/isl/*.h` (public API +
 `__isl_export` curation), `doc/user.pod` (normative prose), the generated C++/Python bindings and
 their generator (`interface/`, `include/isl/cpp.h`, `include/isl/typed_cpp.h`), the template
@@ -392,6 +392,33 @@ genericity **without promising uniformity the C library doesn't have**.
 
 <a name="part-ii"></a>
 # Part II — Proposed Rust API architecture
+
+## Gate A executable surface freeze
+
+The v1 public surface is closed and has three jointly exhaustive sources:
+
+1. `rust-port-ledgers/api.tsv` classifies all 3,433 reproducibly extracted C candidates. Its 2,324
+   `SUPPORTED` rows freeze the public Rust target signature; its 1,109 `EXCLUDED` rows freeze a
+   standard-library, crate-owned, or other supported-row replacement.
+2. `rust-port-ledgers/rust_api.tsv` freezes the 33 public definitions needed by those signatures but
+   not owned by one supported C candidate: 20 crate-owned definitions and 13 external
+   standard-library contracts. Every crate-owned row has exactly one namespace-qualified definition
+   owner in `modules.json`; external rows document dependencies and create no crate definition.
+3. The namespace-qualified `public_exports` in `modules.json` own all 154 crate definitions named by
+   the two API ledgers. No other public type, trait, function, or compatibility alias is part of v1.
+
+Every excluded C row with a Rust replacement names one or more canonical IDs from these ledgers.
+Conversely, every `rust_api.tsv` row is reached by at least one supported target signature or
+excluded replacement. This bidirectional closure—not an illustrative snippet or an old binding—is
+the final completeness boundary.
+
+When an illustrative signature or module sketch elsewhere in this document is less precise than a
+frozen ledger row, the ledger row supplies the exact receiver, generic equation, fallibility,
+feature, module, and owner intended by this design. This delegation does not make generated
+reviewer tables architectural authorities: changing a ledger decision still requires changing this
+design or the applicable settled-decision text first. All frozen signatures target stable Rust 1.88,
+contain no public `unsafe` plumbing, and expose neither temporary representations nor compatibility
+APIs.
 
 ## 2.0 Design principles
 
@@ -842,14 +869,22 @@ Immediate `foreach`/`every` callbacks become iterators, closures, or one-shot he
 Rust state replaces `void *user`, and `Result`/`ControlFlow` replaces `isl_stat_error`:
 
 ```rust
-impl Set {
-    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet> + '_;
+impl<S: TupleSpec> Set<S> {
+    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet<S>> + '_;
     pub fn points<'a, 's>(
         &'a self,
         scope: &'s CancelScope<'s>,
-    ) -> PointIter<'a, 's>;                       // bounded sets only
+    ) -> PointIter<'a, 's, S>;                   // bounded sets only
 }
-impl UnionMap { pub fn maps(&self) -> impl ExactSizeIterator<Item = Map> + '_; }
+impl<S: TupleSpec> UnionSet<S> {
+    pub fn points<'a, 's>(
+        &'a self,
+        scope: &'s CancelScope<'s>,
+    ) -> PointIter<'a, 's, S>;                   // each member must be bounded
+}
+impl<S: TupleSpec, T: TupleSpec> UnionMap<S, T> {
+    pub fn maps(&self) -> impl ExactSizeIterator<Item = Map<S, T>> + '_;
+}
 impl PwAff    { pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, Aff)> + '_; }
 impl MultiAff { pub fn iter(&self) -> impl ExactSizeIterator<Item = Aff> + '_;
                 pub fn at(&self, pos: usize) -> &Aff; }
@@ -906,34 +941,66 @@ impl<'cb> AstBuildCallbacks<'cb, Infallible> {
 }
 impl<'cb, E> AstBuildCallbacks<'cb, E> {
     pub fn fallible() -> Self;
-    pub fn at_each_domain(
-        self,
-        f: impl FnMut(AstNode, &AstBuild) -> AstNode + 'cb,
-    ) -> Self;
+    pub fn at_each_domain(self, f: impl FnMut(AstNode, &AstBuild) -> AstNode + 'cb) -> Self;
     pub fn try_at_each_domain(
         self,
         f: impl FnMut(AstNode, &AstBuild) -> Result<AstNode, E> + 'cb,
     ) -> Self;
+    pub fn before_each_for(self, f: impl FnMut(&AstBuild) -> Option<Id> + 'cb) -> Self;
     pub fn try_before_each_for(
         self,
         f: impl FnMut(&AstBuild) -> Result<Option<Id>, E> + 'cb,
+    ) -> Self;
+    pub fn after_each_for(self, f: impl FnMut(AstNode, &AstBuild) -> AstNode + 'cb) -> Self;
+    pub fn try_after_each_for(
+        self,
+        f: impl FnMut(AstNode, &AstBuild) -> Result<AstNode, E> + 'cb,
+    ) -> Self;
+    pub fn before_each_mark(self, f: impl FnMut(&Id, &AstBuild) + 'cb) -> Self;
+    pub fn try_before_each_mark(
+        self,
+        f: impl FnMut(&Id, &AstBuild) -> Result<(), E> + 'cb,
+    ) -> Self;
+    pub fn after_each_mark(self, f: impl FnMut(AstNode, &AstBuild) -> AstNode + 'cb) -> Self;
+    pub fn try_after_each_mark(
+        self,
+        f: impl FnMut(AstNode, &AstBuild) -> Result<AstNode, E> + 'cb,
+    ) -> Self;
+    pub fn create_leaf(self, f: impl FnMut(AstBuild) -> AstNode + 'cb) -> Self;
+    pub fn try_create_leaf(
+        self,
+        f: impl FnMut(AstBuild) -> Result<AstNode, E> + 'cb,
     ) -> Self;
 }
 
 impl AstBuild {
     pub fn new(ctx: &Context) -> AstBuild;
-    pub fn from_context(context: Set) -> AstBuild;
-    pub fn set_options(self, options: UnionMap) -> AstBuild;
+    pub fn from_context(context: Set<Dyn>) -> AstBuild;
+    pub fn set_options(self, options: UnionMap<Dyn, Dyn>) -> AstBuild;
     pub fn set_iterators(self, ids: impl IntoIterator<Item = Id>) -> AstBuild;
-    pub fn node_from_schedule(&self, schedule: Schedule) -> AstNode;
-    pub fn node_from_schedule_with(
+    pub fn node_from_schedule<S: TupleSpec>(&self, schedule: Schedule<S>) -> AstNode;
+    pub fn node_from_schedule_with<S: TupleSpec>(
         &self,
-        schedule: Schedule,
+        schedule: Schedule<S>,
         callbacks: &mut AstBuildCallbacks<'_, Infallible>,
     ) -> AstNode;
-    pub fn try_node_from_schedule_with<E>(
+    pub fn try_node_from_schedule_with<S: TupleSpec, E>(
         &self,
-        schedule: Schedule,
+        schedule: Schedule<S>,
+        callbacks: &mut AstBuildCallbacks<'_, E>,
+    ) -> Result<AstNode, CallbackError<E>>;
+    pub fn node_from_schedule_map<S: TupleSpec, T: TupleSpec>(
+        &self,
+        schedule: UnionMap<S, T>,
+    ) -> AstNode;
+    pub fn node_from_schedule_map_with<S: TupleSpec, T: TupleSpec>(
+        &self,
+        schedule: UnionMap<S, T>,
+        callbacks: &mut AstBuildCallbacks<'_, Infallible>,
+    ) -> AstNode;
+    pub fn try_node_from_schedule_map_with<S: TupleSpec, T: TupleSpec, E>(
+        &self,
+        schedule: UnionMap<S, T>,
         callbacks: &mut AstBuildCallbacks<'_, E>,
     ) -> Result<AstNode, CallbackError<E>>;
 }
@@ -953,7 +1020,36 @@ Ordinary callback failure is `Result`, never panic. Arbitrary user panics retain
 unwind directly through the native core; quota's private unwind payload passes through and is caught
 only by its outer `Context` scope (§2.4). The `&mut` sidecar statically prevents recursive invocation
 of the same `FnMut`; recursive AST construction with an independent sidecar remains supported.
-`AstPrintCallbacks<'cb, E>` follows the same design and composes callback errors with `PrintError`.
+`AstPrintCallbacks<'cb, E>` follows the same design and composes callback errors with `PrintError`:
+
+```rust
+pub struct AstPrintCallbacks<'cb, E = Infallible> { /* two boxed HRTB FnMut hooks */ }
+
+impl<'cb> AstPrintCallbacks<'cb, Infallible> {
+    pub fn new() -> Self;
+}
+impl<'cb, E> AstPrintCallbacks<'cb, E> {
+    pub fn fallible() -> Self;
+    pub fn print_for(
+        self,
+        f: impl for<'a> FnMut(ForNodeRef<'a>, &AstPrintOptions) -> Option<String> + 'cb,
+    ) -> Self;
+    pub fn try_print_for(
+        self,
+        f: impl for<'a> FnMut(ForNodeRef<'a>, &AstPrintOptions)
+            -> Result<Option<String>, E> + 'cb,
+    ) -> Self;
+    pub fn print_user(
+        self,
+        f: impl for<'a> FnMut(UserNodeRef<'a>, &AstPrintOptions) -> Option<String> + 'cb,
+    ) -> Self;
+    pub fn try_print_user(
+        self,
+        f: impl for<'a> FnMut(UserNodeRef<'a>, &AstPrintOptions)
+            -> Result<Option<String>, E> + 'cb,
+    ) -> Self;
+}
+```
 
 Schedule/AST tree rewrites are immediate callbacks, not stored hooks:
 
@@ -1041,6 +1137,61 @@ println!("{m}");                                               // Display = isl 
   `Printer::to_string(&ctx).format(Format::Latex).print(&set)?.finish()?` and
   `tree.write_to(&mut stdout.lock(), Format::C)?`. `Display` remains the infallible-format
   convenience; it is not the tool-grade I/O API.
+
+  The v1 boundary is:
+
+  ```rust
+  pub enum PrintError<E = Infallible> {
+      Io(io::Error),
+      Unsupported(UnsupportedError),
+      Callback(E),
+  }
+
+  pub struct Printer<W: io::Write> { /* Context, W, and formatter state */ }
+  pub struct StringTarget { /* private UTF-8 accumulator */ }
+
+  pub trait Printable: private::Sealed {
+      #[doc(hidden)]
+      fn print_to<W: io::Write>(
+          &self,
+          printer: &mut Printer<W>,
+      ) -> Result<(), PrintError<Infallible>>;
+
+      fn write_to<W: io::Write>(
+          &self,
+          writer: W,
+          format: Format,
+      ) -> Result<(), PrintError<Infallible>>;
+  }
+
+  impl<W: io::Write> Printer<W> {
+      pub fn to_writer(ctx: &Context, writer: W) -> Printer<W>;
+      pub fn format(self, format: Format) -> Self;
+      pub fn yaml_style(self, style: YamlStyle) -> Self;
+      pub fn print<T: Printable + ?Sized>(
+          &mut self,
+          value: &T,
+      ) -> Result<&mut Self, PrintError<Infallible>>;
+      pub fn print_ast_with<E>(
+          &mut self,
+          node: &AstNode,
+          options: &AstPrintOptions,
+          callbacks: &mut AstPrintCallbacks<'_, E>,
+      ) -> Result<&mut Self, PrintError<E>>;
+      pub fn flush(&mut self) -> Result<(), PrintError<Infallible>>;
+  }
+
+  impl Printer<StringTarget> {
+      pub fn to_string(ctx: &Context) -> Printer<StringTarget>;
+      pub fn finish(self) -> Result<String, PrintError<Infallible>>;
+  }
+
+  impl<T: Printable> Printable for [T] { /* prints in slice order */ }
+  ```
+
+  `Printable` is sealed so no external implementation can forge formatter state. Passing `&mut W`
+  as the `W` argument retains an external writer after the call; an owned `W` passed to
+  `Printer::to_writer` is deliberately consumed and dropped with the printer.
 - `stream`/`isl_obj` dynamic reading (used by `cat`/`codegen` tools) becomes
   `enum Value { Set(Set), Map(Map), UnionMap(UnionMap), Schedule(Schedule), … }` +
   `Value::parse`, giving the tools a typed `match` instead of a vtable.

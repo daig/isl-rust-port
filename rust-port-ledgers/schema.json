@@ -7,6 +7,29 @@
     "expected_physical_export_markers": 717,
     "expected_candidates": 3433,
     "expected_binding_exports": 1112,
+    "gate_a_counts": {
+      "supported_api": 2324,
+      "excluded_api": 1109,
+      "representations": 97,
+      "modules": 118,
+      "oracles": 82,
+      "oracle_templates": 82,
+      "oracle_generators": 17,
+      "oracle_comparators": 17,
+      "oracle_strategy_operations": 4,
+      "migration_components": 16,
+      "public_export_owners": 154,
+      "public_export_names": 152,
+      "api_target_handle_names": 72,
+      "rust_api_items": 33,
+      "excluded_api_with_replacements": 982
+    },
+    "immutable_reference": {
+      "path": "rust",
+      "excluded_top_level_entries": ["target"],
+      "expected_files": 65,
+      "sha256": "accbdeed0f8cd280fc819a13be248d04596115a6e97372779087810aea922d9e"
+    },
     "api_headers": [
       "aff.h",
       "arg.h",
@@ -140,6 +163,7 @@
       "component",
       "phase",
       "oracle_id",
+      "replacement_ids",
       "status",
       "rationale"
     ],
@@ -148,6 +172,10 @@
       "SUPPORTED",
       "EXCLUDED"
     ],
+    "replacement_reference_formats": {
+      "rust.": "rust_api.rust_item_id",
+      "api:": "api.candidate_id with status SUPPORTED"
+    },
     "required_extracted": [
       "candidate_id",
       "c_symbol",
@@ -179,6 +207,56 @@
       "oracle_id"
     ],
     "required_excluded": [
+      "rationale"
+    ]
+  },
+  "rust_api": {
+    "file": "rust_api.tsv",
+    "columns": [
+      "rust_item_id",
+      "namespace",
+      "item_kind",
+      "item_name",
+      "signature",
+      "receiver",
+      "ownership",
+      "fallibility",
+      "error_type",
+      "feature",
+      "module",
+      "component",
+      "phase",
+      "oracle_id",
+      "canonical_c_ids",
+      "surface_owner",
+      "status",
+      "rationale"
+    ],
+    "statuses": [
+      "UNCLASSIFIED",
+      "FROZEN"
+    ],
+    "surface_owners": [
+      "crate",
+      "standard-library"
+    ],
+    "required": [
+      "rust_item_id",
+      "namespace",
+      "item_kind",
+      "item_name",
+      "signature",
+      "receiver",
+      "ownership",
+      "fallibility",
+      "error_type",
+      "feature",
+      "module",
+      "component",
+      "phase",
+      "oracle_id",
+      "surface_owner",
+      "status",
       "rationale"
     ]
   },
@@ -234,6 +312,11 @@
       "feature",
       "status",
       "rationale"
+    ],
+    "public_export_fields": [
+      "name",
+      "kind",
+      "feature"
     ]
   },
   "oracles": {
@@ -242,6 +325,7 @@
       "oracle_id",
       "api_family",
       "api_rows",
+      "rust_api_rows",
       "observable_contract",
       "strategy",
       "fixture_source",
@@ -250,6 +334,7 @@
       "error_comparison",
       "allocation_cow_check",
       "tuple_compile_check",
+      "callback_panic_check",
       "cancellation_check",
       "feature",
       "status",
@@ -258,6 +343,38 @@
     "statuses": [
       "UNCLASSIFIED",
       "FROZEN"
+    ]
+  },
+  "oracle_cases": {
+    "file": "oracle_cases.json",
+    "schema_version": 1,
+    "top_fields": [
+      "schema_version",
+      "generator_executable",
+      "templates"
+    ],
+    "template_fields": [
+      "case_id",
+      "oracle_id",
+      "covered_api_ids",
+      "covered_rust_ids",
+      "driver_kind",
+      "driver_operation",
+      "transport_strategy",
+      "fixture_paths",
+      "generator_id",
+      "result_kind",
+      "semantic_comparator",
+      "expected_contract",
+      "feature_set",
+      "profiles"
+    ],
+    "profile_fields": [
+      "allocation_cow",
+      "tuple_compile",
+      "callback_panic",
+      "cancellation",
+      "error"
     ]
   }
 }

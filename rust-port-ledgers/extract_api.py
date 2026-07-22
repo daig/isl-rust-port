@@ -72,6 +72,20 @@ EXTRACTION_FIELDS = (
     "review_lane",
 )
 
+CXX_INSTALLED_HEADERS = {
+    "cpp.h",
+    "cpp-checked.h",
+    "cpp-checked-conversion.h",
+    "typed_cpp.h",
+}
+DECLARATION_TEMPLATE_HEADERS = {
+    "hmap.h",
+    "hmap_templ.c",
+    "list.h",
+    "maybe_templ.h",
+    "multi.h",
+}
+
 
 def load_schema() -> dict[str, Any]:
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -83,6 +97,80 @@ def configured_cppflags(build_root: Path) -> list[str]:
         if line.startswith("CPPFLAGS ="):
             return shlex.split(line.partition("=")[2].strip())
     raise RuntimeError(f"CPPFLAGS is missing from {makefile}")
+
+def make_words(makefile: Path, variable: str) -> list[str]:
+    lines = makefile.read_text(encoding="utf-8").splitlines()
+    prefix = f"{variable} ="
+    for index, line in enumerate(lines):
+        if not line.startswith(prefix):
+            continue
+        fragments = [line.partition("=")[2].strip()]
+        while fragments[-1].endswith("\\"):
+            fragments[-1] = fragments[-1][:-1].rstrip()
+            index += 1
+            if index >= len(lines):
+                raise RuntimeError(f"unterminated {variable} assignment in {makefile}")
+            fragments.append(lines[index].strip())
+        return shlex.split(" ".join(fragments))
+    raise RuntimeError(f"{variable} is missing from {makefile}")
+
+
+def configured_installed_headers(build_root: Path) -> list[str]:
+    makefile = build_root / "Makefile"
+
+    def expand(variable: str, active: set[str]) -> list[str]:
+        if variable in active:
+            raise RuntimeError(f"recursive make variable {variable} in {makefile}")
+        result: list[str] = []
+        for word in make_words(makefile, variable):
+            match = re.fullmatch(r"\$\(([^)]+)\)", word)
+            if match:
+                result.extend(expand(match.group(1), active | {variable}))
+            else:
+                result.append(Path(word).name)
+        return result
+
+    headers = expand("nodist_pkginclude_HEADERS", set())
+    headers.extend(expand("pkginclude_HEADERS", set()))
+    if len(headers) != len(set(headers)):
+        raise RuntimeError(f"configured installed headers contain duplicates: {headers!r}")
+    return headers
+
+
+def configured_candidate_symbols(
+    schema: dict[str, Any], *, installed_headers: list[str] | None = None
+) -> set[str]:
+    inventory = schema["inventory"]
+    build_root = REPO_ROOT / inventory["configured_build"]
+    headers = (
+        configured_installed_headers(build_root)
+        if installed_headers is None
+        else installed_headers
+    )
+    direct = list(inventory["api_headers"])
+    installed = set(headers)
+    missing_direct = sorted(set(direct) - installed)
+    if missing_direct:
+        raise RuntimeError(
+            "configured installed headers omit API inputs: " + ", ".join(missing_direct)
+        )
+    unknown_templates = sorted(DECLARATION_TEMPLATE_HEADERS - installed)
+    if unknown_templates:
+        raise RuntimeError(
+            "configured declaration-template header set drifted: "
+            + ", ".join(unknown_templates)
+        )
+    ignored = CXX_INSTALLED_HEADERS | DECLARATION_TEMPLATE_HEADERS
+    supplementary = sorted(
+        header
+        for header in installed - set(direct) - ignored
+        if header.endswith(".h")
+    )
+    aggregate = "".join(
+        f"#include <isl/{header}>\n" for header in direct + supplementary
+    )
+    ast = parse_ast(clang_command(build_root), aggregate, stdin=True)
+    return set(grouped_functions(function_nodes(ast)))
 
 
 def clang_command(build_root: Path) -> list[str]:
@@ -288,6 +376,13 @@ def extract_rows(schema: dict[str, Any]) -> list[dict[str, str]]:
     curated_ast = parse_ast(command, str(REPO_ROOT / inventory["curated_umbrella"]), stdin=False)
 
     grouped = grouped_functions(function_nodes(aggregate_ast))
+    installed_symbols = configured_candidate_symbols(schema)
+    if set(grouped) != installed_symbols:
+        raise RuntimeError(
+            "schema API headers differ from configured installed headers: "
+            f"missing={sorted(installed_symbols - set(grouped))}, "
+            f"extra={sorted(set(grouped) - installed_symbols)}"
+        )
     curated_exports = {
         node["name"]
         for node in function_nodes(curated_ast)

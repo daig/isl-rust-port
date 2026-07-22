@@ -325,8 +325,10 @@ parameter alignment/reordering.
 
 Declare the final tuple marker vocabulary and sealed `TupleSpec`, `TupleSchema`, refinement/erasure
 rules, dynamic `Space`, checked `SetSpace<S>`/`MapSpace<I, O>`, tuple IDs/names, parameter alignment,
-reordering plans, local divisions, vector/matrix operations, and complete MultiVal/MultiId behavior.
-Freeze the matrix/constraint column order used by every later affine and tableau algorithm.
+reordering plans, `LocalSpace` storage and ordered local-division tables, vector/matrix operations,
+and complete MultiVal/MultiId behavior. Freeze the matrix/constraint column order used by every later
+affine and tableau algorithm. Phase 1 implements only `LocalSpace` behavior whose public signatures
+use Phase-0/1 types; it does not expose `LocalSpace::div` or `LocalSpace::lifting`.
 
 Do not introduce an untyped temporary affine or relation object. Any public type referenced by a
 signature has its final generic shape.
@@ -347,6 +349,11 @@ construction and inspection that requires no solver: dimensions, tuple metadata,
 constraint insertion/removal, domain/range structural transforms, wrapping/unwrapping, universe/
 empty constructors, basic-piece ownership and borrowing, structural equality/hash where semantically
 valid, parser lowering, and canonical ISL `Display`.
+
+The final `space::local_relation` extension module is owned here. It adds
+`LocalSpace::div -> Aff<Dyn>` and `LocalSpace::lifting -> BasicMap<Dyn, Dyn>` only after those final
+Phase-2 types exist; `LocalSpace` storage remains in `space::local`, with no reverse dependency or
+relocation.
 
 Predeclare all semantic flags and caches required by phases 4-5, with explicit validity rules. Define
 algorithm-facing private read/write traits now, but give them only real payload implementations. Do
@@ -429,11 +436,13 @@ subset/equality laws; scanning and cancellation tests; fixed-box/stride/Farkas c
 
 This phase has three real components. They share a gate but may be implemented on separate branches.
 
-#### 6A. Polynomial feature
+#### 6A. Polynomial feature and default low-level vertices
 
-Implement the complete optional `QPolynomial`, piecewise/union polynomial, fold, term, vertices,
-Bernstein, bound, and range surface. Use the same concrete-type-generation rules as phase 3 and keep
-feature-gated dependencies out of a minimal build.
+Implement the complete optional `QPolynomial`, piecewise/union polynomial, fold, term, Bernstein,
+bound, and range surface. Complete the default `low_level::Vertices`/`Vertex`/`Cell` family in the
+same phase because it uses the mature tableau core, but do not make it a polynomial feature API.
+Use the same concrete-type-generation rules as phase 3 and keep feature-gated dependencies out of
+a minimal build.
 
 #### 6B. AST model
 
@@ -558,7 +567,7 @@ Rust modules span phases, but ownership is fixed up front:
 | `aff` | 1-5 | `isl_aff`, `isl_aff_map`, generated affine templates |
 | `set`, `map` | 2-5 | `isl_map`, simplify/equalities/hulls/tableau/PIP/ILP |
 | `union_map` | 3-5 | `isl_union_map`, union templates |
-| `polynomial` | 6 | polynomial/fold/vertices/Bernstein/bound |
+| `polynomial` | 6 | polynomial/fold/Bernstein/bound |
 | `ast` | 6-8 | AST model/build/graft/codegen/printing |
 | `schedule` | 6-8 | schedule tree/node/band/constraints/scheduler/read |
 | `flow` | 7 | `isl_flow` |
@@ -626,7 +635,7 @@ end and no caller needs a temporary behavior.
 | 3 | concrete-lattice conversions, empty witness semantics, implicit parameter alignment |
 | 4 | real feasibility/sample/LP/normalize/hull/coalesce/subtract differential cases |
 | 5 | PIP/ILP/lexopt/scan/closure/stride/box/Farkas and complete core ledger |
-| 6 | polynomial/bound feature matrix; AST/schedule model traversal and surgery |
+| 6 | polynomial/bound feature matrix and default vertices; AST/schedule model traversal and surgery |
 | 7 | flow, scheduler, and codegen reference corpora; callback errors and cancellation |
 | 8 | all textual inputs, YAML, dynamic values, generic-writer failures, print callbacks |
 | 9 | all Rust CLIs and complete reference-diff suite; production link-closure inspection |

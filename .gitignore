@@ -58,3 +58,6 @@ test-driver
 isl_srcdir.c
 bound_test.sh
 pip_test.sh
+
+# Rust port completion harness cache
+.rust-port-completion/

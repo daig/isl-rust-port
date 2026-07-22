@@ -7,6 +7,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include <isl/arg.h>
 #include <isl/options.h>
@@ -49,6 +50,24 @@ static FILE *open_or_die(const char *filename)
 #define BASE union_map
 #include "read_in_string_templ.c"
 
+static char *read_key(isl_stream *s)
+{
+	isl_ctx *ctx;
+	struct isl_token *tok;
+	char *key;
+
+	ctx = isl_stream_get_ctx(s);
+	tok = isl_stream_next_token(s);
+	if (isl_token_get_type(tok) != ISL_TOKEN_IDENT) {
+		isl_token_free(tok);
+		return NULL;
+	}
+	key = isl_token_get_str(ctx, tok);
+	isl_token_free(tok);
+
+	return key;
+}
+
 /* Given two YAML descriptions of isl_union_flow objects, check whether
  * they are equivalent.
  * Return EXIT_SUCCESS if they are and EXIT_FAILURE if they are not
@@ -88,6 +107,7 @@ int main(int argc, char **argv)
 		isl_bool more2;
 		isl_bool equal;
 		isl_union_map *umap1, *umap2;
+		char *key1, *key2;
 
 		more2 = isl_stream_yaml_next(s2);
 		if (more2 < 0)
@@ -95,10 +115,18 @@ int main(int argc, char **argv)
 		if (!more2)
 			isl_die(ctx, isl_error_unknown, "arg2 shorter",
 				return EXIT_FAILURE);
-		if (isl_stream_eat(s1, ISL_TOKEN_IDENT) < 0)
+		key1 = read_key(s1);
+		key2 = read_key(s2);
+		if (!key1 || !key2) {
+			free(key1);
+			free(key2);
 			return EXIT_FAILURE;
-		if (isl_stream_eat(s2, ISL_TOKEN_IDENT) < 0)
-			return EXIT_FAILURE;
+		}
+		equal = !strcmp(key1, key2);
+		free(key1);
+		free(key2);
+		if (!equal)
+			die("field name not equal");
 		more = isl_stream_yaml_next(s1);
 		more2 = isl_stream_yaml_next(s2);
 		if (more < 0 || more2 < 0)

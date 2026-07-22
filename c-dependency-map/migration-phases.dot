@@ -1,0 +1,129 @@
+digraph migration_phases {
+  // Logical edges point from consumer to prerequisite.
+  graph [rankdir=RL, label="Proposed logical migration DAG", labelloc=t, nodesep=0.3, ranksep=0.8];
+  node [shape=box, style=filled, fillcolor=lightcyan];
+  "analyses" [label="analyses\\nphase 9"];
+  "ast-codegen" [label="ast-codegen\\nphase 10"];
+  "compatibility" [label="compatibility\\nphase 12"];
+  "containers" [label="containers\\nphase 7"];
+  "identity-space" [label="identity-space\\nphase 1"];
+  "integer-backend" [label="integer-backend\\nphase 0"];
+  "io" [label="io\\nphase 11"];
+  "linear-algebra" [label="linear-algebra\\nphase 3"];
+  "local-affine" [label="local-affine\\nphase 4"];
+  "polyhedron-algorithms" [label="polyhedron-algorithms\\nphase 6"];
+  "polyhedron-core" [label="polyhedron-core\\nphase 5"];
+  "polynomial" [label="polynomial\\nphase 8"];
+  "runtime" [label="runtime\\nphase 0"];
+  "schedule-model" [label="schedule-model\\nphase 8"];
+  "scheduler" [label="scheduler\\nphase 9"];
+  "tableau-optimization" [label="tableau-optimization\\nphase 6"];
+  "value" [label="value\\nphase 2"];
+  "analyses" -> "containers";
+  "analyses" -> "identity-space";
+  "analyses" -> "linear-algebra";
+  "analyses" -> "local-affine";
+  "analyses" -> "polyhedron-algorithms";
+  "analyses" -> "polyhedron-core";
+  "analyses" -> "runtime";
+  "analyses" -> "schedule-model";
+  "analyses" -> "tableau-optimization";
+  "analyses" -> "value";
+  "ast-codegen" -> "analyses";
+  "ast-codegen" -> "containers";
+  "ast-codegen" -> "identity-space";
+  "ast-codegen" -> "linear-algebra";
+  "ast-codegen" -> "local-affine";
+  "ast-codegen" -> "polyhedron-algorithms";
+  "ast-codegen" -> "polyhedron-core";
+  "ast-codegen" -> "runtime";
+  "ast-codegen" -> "schedule-model";
+  "ast-codegen" -> "tableau-optimization";
+  "ast-codegen" -> "value";
+  "compatibility" -> "io";
+  "compatibility" -> "polyhedron-core";
+  "compatibility" -> "runtime";
+  "containers" -> "identity-space";
+  "containers" -> "local-affine";
+  "containers" -> "polyhedron-algorithms";
+  "containers" -> "polyhedron-core";
+  "containers" -> "runtime";
+  "containers" -> "tableau-optimization";
+  "identity-space" -> "runtime";
+  "io" -> "ast-codegen";
+  "io" -> "containers";
+  "io" -> "identity-space";
+  "io" -> "linear-algebra";
+  "io" -> "local-affine";
+  "io" -> "polyhedron-algorithms";
+  "io" -> "polyhedron-core";
+  "io" -> "polynomial";
+  "io" -> "runtime";
+  "io" -> "schedule-model";
+  "io" -> "value";
+  "linear-algebra" -> "integer-backend";
+  "linear-algebra" -> "runtime";
+  "linear-algebra" -> "value";
+  "local-affine" -> "identity-space";
+  "local-affine" -> "linear-algebra";
+  "local-affine" -> "runtime";
+  "local-affine" -> "value";
+  "polyhedron-algorithms" -> "identity-space";
+  "polyhedron-algorithms" -> "linear-algebra";
+  "polyhedron-algorithms" -> "local-affine";
+  "polyhedron-algorithms" -> "polyhedron-core";
+  "polyhedron-algorithms" -> "runtime";
+  "polyhedron-algorithms" -> "value";
+  "polyhedron-core" -> "identity-space";
+  "polyhedron-core" -> "linear-algebra";
+  "polyhedron-core" -> "local-affine";
+  "polyhedron-core" -> "runtime";
+  "polyhedron-core" -> "value";
+  "polynomial" -> "containers";
+  "polynomial" -> "identity-space";
+  "polynomial" -> "linear-algebra";
+  "polynomial" -> "local-affine";
+  "polynomial" -> "polyhedron-algorithms";
+  "polynomial" -> "polyhedron-core";
+  "polynomial" -> "runtime";
+  "polynomial" -> "tableau-optimization";
+  "polynomial" -> "value";
+  "schedule-model" -> "containers";
+  "schedule-model" -> "identity-space";
+  "schedule-model" -> "local-affine";
+  "schedule-model" -> "polyhedron-core";
+  "schedule-model" -> "runtime";
+  "schedule-model" -> "value";
+  "scheduler" -> "containers";
+  "scheduler" -> "identity-space";
+  "scheduler" -> "linear-algebra";
+  "scheduler" -> "local-affine";
+  "scheduler" -> "polyhedron-algorithms";
+  "scheduler" -> "polyhedron-core";
+  "scheduler" -> "runtime";
+  "scheduler" -> "schedule-model";
+  "scheduler" -> "tableau-optimization";
+  "scheduler" -> "value";
+  "tableau-optimization" -> "integer-backend";
+  "tableau-optimization" -> "linear-algebra";
+  "tableau-optimization" -> "local-affine";
+  "tableau-optimization" -> "polyhedron-core";
+  "tableau-optimization" -> "runtime";
+  "tableau-optimization" -> "value";
+  "value" -> "identity-space";
+  "value" -> "integer-backend";
+  "value" -> "runtime";
+  { rank=same; "integer-backend"; "runtime"; }
+  { rank=same; "identity-space"; }
+  { rank=same; "value"; }
+  { rank=same; "linear-algebra"; }
+  { rank=same; "local-affine"; }
+  { rank=same; "polyhedron-core"; }
+  { rank=same; "polyhedron-algorithms"; "tableau-optimization"; }
+  { rank=same; "containers"; }
+  { rank=same; "polynomial"; "schedule-model"; }
+  { rank=same; "analyses"; "scheduler"; }
+  { rank=same; "ast-codegen"; }
+  { rank=same; "io"; }
+  { rank=same; "compatibility"; }
+}
