@@ -12,8 +12,8 @@ proof; it does not redefine architecture. Update it in the same work packet that
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
 | Current gate | Phase 0 — semantic substrate |
 | In progress | `P0-06` |
-| Next ready packet | `P0-07` (`P0-08` is also dependency-ready) |
-| Last completed packet | `P0-05` |
+| Next ready packet | `P0-08` |
+| Last completed packet | `P0-07` |
 | Blockers | `P0-09` waits for `P0-06`–`P0-08`; no leaf-packet blocker |
 | Closed implementation phases | 0 of 10 |
 
@@ -202,8 +202,7 @@ closure claim rather than erasing that evidence. The following packets own the c
 No phase-0 semantic implementation may be used to settle an unresolved Gate A decision.
 
 ## Phase 0 — semantic substrate
-
-**Status:** `IN_PROGRESS`; `P0-00` through `P0-05` are complete.
+**Status:** `IN_PROGRESS`; `P0-00` through `P0-05` and `P0-07` are complete.
 
 **Gate:** the phase-0 requirements in `rust-port-migration-plan.md` §6: real integer/COW/runtime/
 parser/format behavior, numeric and C-differential Val proof, context/interner proof, COW allocation
@@ -211,8 +210,7 @@ proof, cancellation proof, and parser span/error proof.
 
 ### Phase 0 queue
 
-`P0-00` through `P0-05` are complete. `P0-06` is claimed on the serial runtime spine;
-`P0-07` and `P0-08` are dependency-ready and remain unclaimed.
+`P0-06` remains active on the runtime lane. `P0-08` is dependency-ready and unclaimed.
 
 | ID | Status | Depends on | Lane | Deliverable and acceptance |
 |---|---|---|---|---|
@@ -223,7 +221,7 @@ proof, cancellation proof, and parser span/error proof.
 | `P0-04` | `DONE` | `P0-01`, `P0-02` | runtime | Implement final Context identity/lifetime, typed option storage, focused foundational errors, operation nesting, quotas, cancellation token/scope, and checkpoint semantics. Exercise context identity and nested cancellation/quota behavior. |
 | `P0-05` | `DONE` | `P0-04` | runtime-id | Implement final Id interning, name/equality/hash, O(1) handle behavior, typed `Any` payload ownership/downcast, `IdArg`, and `IntoIdArg`. Test interning, context locality, payload lifetime, and failed downcasts. |
 | `P0-06` | `IN_PROGRESS` | `P0-01`, `P0-04` | runtime-val | Implement final Val and `IntoVal`, including finite normalized rationals, infinities, NaN propagation/comparison, exact arithmetic, conversion boundaries, parsing, and ISL Display. Differential tests cover C Val semantics and edge cases. |
-| `P0-07` | `READY` | `P0-01`, `P0-04` | syntax | Implement reusable tokenizer/parser state, source spans, family-lowering seam, `Parse`, and exact `ParseError` ownership. Test tokenization, nesting, numeric lexemes, positions, malformed input, and context-bound lowering without a monolithic future-family enum. |
+| `P0-07` | `DONE` | `P0-01`, `P0-04` | syntax | Implement reusable tokenizer/parser state, source spans, family-lowering seam, `Parse`, and exact `ParseError` ownership. Test tokenization, nesting, numeric lexemes, positions, malformed input, and context-bound lowering without a monolithic future-family enum. |
 | `P0-08` | `READY` | `P0-04` | format | Implement the private default ISL-format sink/trait contract used by family `Display` implementations. Test write/error propagation and prove it does not pre-commit the late multi-format Printer representation. |
 | `P0-09` | `BLOCKED` | `P0-03`, `P0-05`, `P0-06`, `P0-07`, `P0-08` | integration | Wire only completed root exports, run the phase-0 smoke scenario, full phase-0 Rust/differential suite, ledger/dependency validator, prohibited-stub scan, and production-link check. Record evidence and close phase 0. |
 
@@ -368,6 +366,8 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-22 | `P0-05` | `cargo +1.88.0 test id::tests --all-features -- --test-threads=1`; generalized `private::shared` tests | Passed 9 Id tests and 5 COW tests covering per-Context weak interning, pointer Eq/Hash, zero-allocation clone and intern hits, fresh typed/anonymous payload identity, successful and failed downcasts, exactly-once payload Drop, Context retention, every frozen argument conversion, mismatch panic, optional-name formatting, opportunistic dead-entry cleanup, and immutable non-Clone payload handles. |
 | 2026-07-22 | `P0-05` | Separate installed-C and Rust Id executables; external public-API smoke; sealed-trait compile-fail probe | C isl 0.27 and Rust emitted identical same-Context identity, cross-Context inequality, and `S` spelling results. The external API exercised all constructor/payload/hash/conversion paths, while a downstream `IntoName` implementation failed because the private sealing trait is inaccessible. |
 | 2026-07-22 | `P0-05` | Rust 1.88 default/polynomial-only/stream-only/all-feature checks; `cargo +1.88.0 test --all-features -- --test-threads=1`; strict ledger validation; production-isolation/prohibited-stub scan | All feature builds passed; the full current suite passed 41 tests. Validation retained the frozen 3,433-row API universe, 97 representations, 118 modules, and 82 oracle templates. No unsafe/public backend plumbing, C/FFI/reference/old-tree production path, or reachable stub was found. |
+| 2026-07-22 | `P0-07` | `cargo +1.88.0 test private::syntax:: --all-features -- --test-threads=1`; focused context-bound Id parse test | Passed 7 lexer/parser tests and the Id lowering test: numbers, names, strings, comments, multi-character operators, UTF-8 byte spans, one-based coordinates, malformed tokens, nested/mismatched delimiters, explicit checkpoint restoration, context/label ownership, EOF, and trailing input are covered. |
+| 2026-07-22 | `P0-07` | External Rust 1.88 `Parse`/`Context::parse`/span/category probe; default and all-feature checks; production-isolation scan | The downstream probe compiled and ran, exact trailing-input bytes were observable, both feature checks passed, and parser production files contain no unsafe, C/FFI/link/reference executable, or old-tree path. |
 
 ## Decision log
 
@@ -429,6 +429,7 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D054` | 2026-07-22 | Use cumulative wrapping checkpoint counts plus lexical baseline frames; target cancellation unwind payloads to the Context-state identity and owning frame depth, check sticky atomic tokens before quota, and initiate private cancellation with `resume_unwind`. | Modular subtraction preserves every `u64` quota across counter wrap. Frame targeting lets inner scopes restore while outer cancellation reaches its owner; child checkpoints charge every parent, and `resume_unwind` avoids invoking the process panic hook. RAII restores frames on success, user error, cancellation, and unrelated panic. |
 | `D055` | 2026-07-22 | Remove `CloneForWrite` from the `CowHandle`/`WeakHandle` type boundary and require it only on `make_mut`; immutable payloads still use the same invariant O(1)-clone handle and cannot request mutation. | Final `IdData` owns `Box<dyn Any>`, which cannot be semantically cloned. Moving the bound to the only operation that needs it preserves the P0-02 COW/cache contract and supports immutable IDs without an unreachable panic implementation or payload sharing outside the frozen representation. |
 | `D056` | 2026-07-22 | Intern only null-payload names in a Context-owned `HashMap<Box<str>, WeakHandle<IdData>>`; replace exact dead entries in place and amortize opportunistic weak-entry sweeps. Payload-bearing IDs always allocate fresh `IdData`; Eq and Hash use that allocation identity. | This matches the frozen Rust identity rule and C's same-context null-user interning while making typed `with_user` ownership safe: clones share one payload, Drop runs once, cross-context spellings remain unequal, intern hits allocate nothing, and weak entries create no Context cycle. |
+| `D057` | 2026-07-22 | Tokenize context-free integers, names, quoted strings, comments, punctuation, and ISL multi-character operators into borrowed lexemes with exact UTF-8 spans; keep semantic keywords and lowering in family modules. Use one-token parser lookahead, validated delimiter/context stacks, explicit bounded checkpoints, and a closure-based complete-input lowering seam. | This reproduces C stream lexical mechanics without retaining a Context or introducing a monolithic future-family AST. Owned `ParseError` values capture stable categories, exact half-open bytes, one-based coordinates, labels, and active grammar contexts; `Parse` remains the sole context-bound public construction trait. |
 
 ## Blocker log
 

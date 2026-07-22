@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use crate::Context;
 use crate::private;
 use crate::private::shared::{CowHandle, WeakHandle};
+use crate::{Context, Parse, ParseError};
 
 /// An identifier or a name to resolve in an operation's Context.
 pub enum IdArg<'a> {
@@ -144,6 +144,15 @@ impl Id {
     #[inline]
     pub fn user<T: Any>(&self) -> Option<&T> {
         self.handle.get().user.as_deref()?.downcast_ref()
+    }
+}
+
+impl Parse for Id {
+    fn parse(ctx: &Context, text: &str) -> Result<Self, ParseError> {
+        private::syntax::parse_complete(text, "identifier", |parser| {
+            let (name, _) = parser.expect_name()?;
+            Ok(Self::new(ctx, name))
+        })
     }
 }
 
@@ -420,6 +429,21 @@ mod tests {
         assert_eq!(format!("{named:?}"), "Id(statement)");
         assert_eq!(anonymous.to_string(), "");
         assert_eq!(format!("{anonymous:?}"), "Id()");
+    }
+
+    #[test]
+    fn context_bound_parse_interns_names_and_rejects_trailing_input() {
+        let context = Context::new();
+        let parsed: Id = context.parse("  statement # comment\n").unwrap();
+        assert_eq!(parsed, Id::new(&context, "statement"));
+
+        let quoted: Id = context.parse("\"name with spaces\"").unwrap();
+        assert_eq!(quoted.name(), Some("name with spaces"));
+
+        let error = context.parse::<Id>("first second").unwrap_err();
+        assert_eq!(error.kind(), &crate::ParseErrorKind::TrailingInput);
+        assert_eq!(error.span().byte_range(), 6..12);
+        assert_eq!(error.contexts(), ["identifier"]);
     }
 
     #[test]
