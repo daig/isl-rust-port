@@ -1,5 +1,7 @@
 //! Context identity, options, and scoped operation state.
 
+use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 pub mod cancel;
@@ -11,6 +13,7 @@ pub use options::BoundAlgorithm;
 pub use options::ScheduleAlgorithm;
 
 use crate::id::IdInterner;
+use crate::private::int::Integer;
 
 use cancel::OperationState;
 use options::ContextOptions;
@@ -25,8 +28,14 @@ pub(super) struct ContextInner {
     options: ContextOptions,
     ids: IdInterner,
     operations: OperationState,
+    exact: ExactState,
 }
 
+struct ExactState {
+    zero: Integer,
+    one: Integer,
+    normalize_gcd: RefCell<Integer>,
+}
 impl Context {
     /// Creates an independent context with the documented default options.
     pub fn new() -> Self {
@@ -35,6 +44,11 @@ impl Context {
                 options: ContextOptions::new(),
                 ids: IdInterner::new(),
                 operations: OperationState::new(),
+                exact: ExactState {
+                    zero: Integer::zero(),
+                    one: Integer::one(),
+                    normalize_gcd: RefCell::new(Integer::zero()),
+                },
             }),
         }
     }
@@ -47,6 +61,35 @@ impl Context {
     #[inline]
     pub(crate) fn id_interner(&self) -> &IdInterner {
         &self.inner.ids
+    }
+
+    #[inline]
+    pub(crate) fn exact_zero(&self) -> &Integer {
+        &self.inner.exact.zero
+    }
+
+    #[inline]
+    pub(crate) fn exact_one(&self) -> &Integer {
+        &self.inner.exact.one
+    }
+
+    pub(crate) fn normalize_rational(&self, numerator: &mut Integer, denominator: &mut Integer) {
+        assert!(
+            !denominator.is_zero(),
+            "cannot normalize a zero denominator"
+        );
+        if denominator.sign() == Ordering::Less {
+            denominator.neg_assign();
+            numerator.neg_assign();
+        }
+
+        let mut gcd = self.inner.exact.normalize_gcd.borrow_mut();
+        gcd.set_gcd(numerator, denominator);
+        if gcd.is_one() {
+            return;
+        }
+        numerator.div_exact_assign(&gcd);
+        denominator.div_exact_assign(&gcd);
     }
 }
 

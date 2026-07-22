@@ -6,6 +6,7 @@
 pub mod ctx;
 pub mod error;
 pub mod id;
+pub mod val;
 
 #[cfg(feature = "polynomial")]
 pub use ctx::BoundAlgorithm;
@@ -14,5 +15,6 @@ pub use ctx::{
 };
 pub use error::{Parse, ParseError, ParseErrorKind, SourceSpan, UnsupportedError};
 pub use id::{Id, IdArg, IntoIdArg, IntoName};
+pub use val::{IntoVal, Val};
 
 mod private;

@@ -85,10 +85,7 @@ impl Integer {
 
     /// Writes the canonical decimal representation.
     #[inline]
-    pub(crate) fn write_decimal<W: fmt::Write + ?Sized>(
-        &self,
-        output: &mut W,
-    ) -> fmt::Result {
+    pub(crate) fn write_decimal<W: fmt::Write + ?Sized>(&self, output: &mut W) -> fmt::Result {
         write!(output, "{}", self.0)
     }
 
@@ -212,16 +209,42 @@ impl Integer {
         self.0.assign(lhs.0.lcm_ref(&rhs.0));
     }
 
-    /// Returns the gcd and Bézout coefficients `(g, s, t)`.
-    #[inline]
+    /// Returns the gcd and the same canonical Bézout coefficients as C isl.
     pub(crate) fn extended_gcd(lhs: &Self, rhs: &Self) -> (Self, Self, Self) {
-        let (gcd, lhs_cofactor, rhs_cofactor) =
-            lhs.0.extended_gcd_ref(&rhs.0).complete();
-        (
-            Self(gcd),
-            Self(lhs_cofactor),
-            Self(rhs_cofactor),
-        )
+        let lhs_copy = lhs.clone();
+        let rhs_copy = rhs.clone();
+        let mut gcd = Self::zero();
+        let mut divisor = Self::zero();
+        let mut lhs_cofactor = Self::one();
+        let mut rhs_cofactor = Self::zero();
+        gcd.set_abs(&lhs_copy);
+        divisor.set_abs(&rhs_copy);
+
+        while divisor.sign() == Ordering::Greater {
+            let (quotient, _) = Self::div_rem_floor(&gcd, &divisor);
+            lhs_cofactor.sub_mul(&quotient, &rhs_cofactor);
+            gcd.sub_mul(&quotient, &divisor);
+            gcd.swap(&mut divisor);
+            lhs_cofactor.swap(&mut rhs_cofactor);
+        }
+
+        if lhs_copy.is_zero() {
+            lhs_cofactor.assign_i64(0);
+        } else if lhs_copy.sign() == Ordering::Less {
+            lhs_cofactor.neg_assign();
+        }
+        if rhs_copy.is_zero() {
+            rhs_cofactor.assign_i64(0);
+        } else {
+            let mut residual = Self::zero();
+            residual.set_mul(&lhs_copy, &lhs_cofactor);
+            residual.neg_assign();
+            residual.add_assign(&gcd);
+            residual.div_exact_assign(&rhs_copy);
+            rhs_cofactor = residual;
+        }
+
+        (gcd, lhs_cofactor, rhs_cofactor)
     }
 
     /// Assigns an exact quotient.
@@ -237,15 +260,22 @@ impl Integer {
         self.0.assign(dividend.0.div_exact_ref(&divisor.0));
     }
 
+    /// Divides this destination exactly in place.
+    #[inline]
+    pub(crate) fn div_exact_assign(&mut self, divisor: &Self) {
+        assert!(!divisor.is_zero(), "exact division by zero");
+        assert!(
+            self.is_divisible_by(divisor),
+            "inexact exact-integer division"
+        );
+        self.0.div_exact_mut(&divisor.0);
+    }
+
     /// Returns a quotient rounded toward zero and its remainder.
     #[inline]
-    pub(crate) fn div_rem_trunc(
-        dividend: &Self,
-        divisor: &Self,
-    ) -> (Self, Self) {
+    pub(crate) fn div_rem_trunc(dividend: &Self, divisor: &Self) -> (Self, Self) {
         assert!(!divisor.is_zero(), "division by zero");
-        let (quotient, remainder) =
-            dividend.0.div_rem_ref(&divisor.0).complete();
+        let (quotient, remainder) = dividend.0.div_rem_ref(&divisor.0).complete();
         (Self(quotient), Self(remainder))
     }
 
@@ -258,19 +288,22 @@ impl Integer {
         divisor: &Self,
     ) {
         assert!(!divisor.is_zero(), "division by zero");
-        (&mut quotient.0, &mut remainder.0)
-            .assign(dividend.0.div_rem_ref(&divisor.0));
+        (&mut quotient.0, &mut remainder.0).assign(dividend.0.div_rem_ref(&divisor.0));
+    }
+
+    /// Replaces this value with its truncating quotient and the divisor with
+    /// the corresponding remainder.
+    #[inline]
+    pub(crate) fn div_rem_trunc_assign(&mut self, divisor_remainder: &mut Self) {
+        assert!(!divisor_remainder.is_zero(), "division by zero");
+        self.0.div_rem_mut(&mut divisor_remainder.0);
     }
 
     /// Returns a quotient rounded down and its remainder.
     #[inline]
-    pub(crate) fn div_rem_floor(
-        dividend: &Self,
-        divisor: &Self,
-    ) -> (Self, Self) {
+    pub(crate) fn div_rem_floor(dividend: &Self, divisor: &Self) -> (Self, Self) {
         assert!(!divisor.is_zero(), "division by zero");
-        let (quotient, remainder) =
-            dividend.0.div_rem_floor_ref(&divisor.0).complete();
+        let (quotient, remainder) = dividend.0.div_rem_floor_ref(&divisor.0).complete();
         (Self(quotient), Self(remainder))
     }
 
@@ -283,19 +316,22 @@ impl Integer {
         divisor: &Self,
     ) {
         assert!(!divisor.is_zero(), "division by zero");
-        (&mut quotient.0, &mut remainder.0)
-            .assign(dividend.0.div_rem_floor_ref(&divisor.0));
+        (&mut quotient.0, &mut remainder.0).assign(dividend.0.div_rem_floor_ref(&divisor.0));
+    }
+
+    /// Replaces this value with its floor quotient and the divisor with the
+    /// corresponding remainder.
+    #[inline]
+    pub(crate) fn div_rem_floor_assign(&mut self, divisor_remainder: &mut Self) {
+        assert!(!divisor_remainder.is_zero(), "division by zero");
+        self.0.div_rem_floor_mut(&mut divisor_remainder.0);
     }
 
     /// Returns a quotient rounded up and its remainder.
     #[inline]
-    pub(crate) fn div_rem_ceil(
-        dividend: &Self,
-        divisor: &Self,
-    ) -> (Self, Self) {
+    pub(crate) fn div_rem_ceil(dividend: &Self, divisor: &Self) -> (Self, Self) {
         assert!(!divisor.is_zero(), "division by zero");
-        let (quotient, remainder) =
-            dividend.0.div_rem_ceil_ref(&divisor.0).complete();
+        let (quotient, remainder) = dividend.0.div_rem_ceil_ref(&divisor.0).complete();
         (Self(quotient), Self(remainder))
     }
 
@@ -308,8 +344,15 @@ impl Integer {
         divisor: &Self,
     ) {
         assert!(!divisor.is_zero(), "division by zero");
-        (&mut quotient.0, &mut remainder.0)
-            .assign(dividend.0.div_rem_ceil_ref(&divisor.0));
+        (&mut quotient.0, &mut remainder.0).assign(dividend.0.div_rem_ceil_ref(&divisor.0));
+    }
+
+    /// Replaces this value with its ceiling quotient and the divisor with the
+    /// corresponding remainder.
+    #[inline]
+    pub(crate) fn div_rem_ceil_assign(&mut self, divisor_remainder: &mut Self) {
+        assert!(!divisor_remainder.is_zero(), "division by zero");
+        self.0.div_rem_ceil_mut(&mut divisor_remainder.0);
     }
 
     /// Returns whether this value is exactly divisible by `divisor`.
@@ -321,6 +364,25 @@ impl Integer {
             return self.is_zero();
         }
         self.0.is_divisible(&divisor.0)
+    }
+
+    /// Replaces this value with its non-negative gcd with `other`.
+    #[inline]
+    pub(crate) fn gcd_assign(&mut self, other: &Self) {
+        self.0.gcd_mut(&other.0);
+    }
+
+    /// Returns the sign of `lhs_a * lhs_b - rhs_a * rhs_b`.
+    pub(crate) fn product_difference_sign(
+        lhs_a: &Self,
+        lhs_b: &Self,
+        rhs_a: &Self,
+        rhs_b: &Self,
+    ) -> Ordering {
+        let mut difference = Self::zero();
+        difference.set_mul(lhs_a, lhs_b);
+        difference.sub_mul(rhs_a, rhs_b);
+        difference.sign()
     }
 
     /// Returns the sign as an ordering relative to zero.
@@ -402,9 +464,7 @@ impl fmt::Display for ParseIntegerError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Empty => formatter.write_str("empty integer"),
-            Self::MissingDigits => {
-                formatter.write_str("integer sign is not followed by digits")
-            }
+            Self::MissingDigits => formatter.write_str("integer sign is not followed by digits"),
             Self::InvalidDigit { offset } => {
                 write!(formatter, "invalid decimal digit at byte {offset}")
             }
@@ -540,19 +600,13 @@ mod tests {
         for (input, canonical) in cases {
             let value = Integer::parse_decimal(input).unwrap();
             assert_eq!(value.to_string(), canonical);
-            assert_eq!(
-                Integer::parse_decimal(&value.to_string()).unwrap(),
-                value
-            );
+            assert_eq!(Integer::parse_decimal(&value.to_string()).unwrap(), value);
             let mut output = String::new();
             value.write_decimal(&mut output).unwrap();
             assert_eq!(output, canonical);
         }
 
-        assert_eq!(
-            Integer::parse_decimal(""),
-            Err(ParseIntegerError::Empty)
-        );
+        assert_eq!(Integer::parse_decimal(""), Err(ParseIntegerError::Empty));
         assert_eq!(
             Integer::parse_decimal("+"),
             Err(ParseIntegerError::MissingDigits)
@@ -585,15 +639,10 @@ mod tests {
 
     #[test]
     fn destination_operations_cover_large_values_and_cancellation() {
-        let large = Integer::parse_decimal(
-            "10000000000000000000000000000000000000000",
-        )
-        .unwrap();
+        let large = Integer::parse_decimal("10000000000000000000000000000000000000000").unwrap();
         let seven = Integer::from(7);
-        let mut accumulator = Integer::parse_decimal(
-            "-70000000000000000000000000000000000000000",
-        )
-        .unwrap();
+        let mut accumulator =
+            Integer::parse_decimal("-70000000000000000000000000000000000000000").unwrap();
         accumulator.add_mul(&large, &seven);
         assert!(accumulator.is_zero());
         accumulator.sub_mul(&large, &seven);
@@ -666,8 +715,7 @@ mod tests {
 
         let lhs = Integer::from(240);
         let rhs = Integer::from(46);
-        let (gcd, lhs_cofactor, rhs_cofactor) =
-            Integer::extended_gcd(&lhs, &rhs);
+        let (gcd, lhs_cofactor, rhs_cofactor) = Integer::extended_gcd(&lhs, &rhs);
         assert_eq!(gcd, Integer::from(2));
         let mut identity = Integer::zero();
         identity.add_mul(&lhs, &lhs_cofactor);
@@ -696,12 +744,9 @@ mod tests {
                 let expected_floor = expected_floor(numerator, divisor);
                 let expected_ceil = expected_ceil(numerator, divisor);
 
-                let trunc =
-                    Integer::div_rem_trunc(&numerator_value, &divisor_value);
-                let floor =
-                    Integer::div_rem_floor(&numerator_value, &divisor_value);
-                let ceil =
-                    Integer::div_rem_ceil(&numerator_value, &divisor_value);
+                let trunc = Integer::div_rem_trunc(&numerator_value, &divisor_value);
+                let floor = Integer::div_rem_floor(&numerator_value, &divisor_value);
+                let ceil = Integer::div_rem_ceil(&numerator_value, &divisor_value);
                 assert_eq!(
                     (trunc.0.to_i128().unwrap(), trunc.1.to_i128().unwrap()),
                     expected_trunc
@@ -721,9 +766,7 @@ mod tests {
                     recomposed.add_assign(remainder);
                     assert_eq!(recomposed, numerator_value);
                     assert!(
-                        remainder.is_zero()
-                            || remainder.cmp_abs(&divisor_value)
-                                == Ordering::Less
+                        remainder.is_zero() || remainder.cmp_abs(&divisor_value) == Ordering::Less
                     );
                 }
 
