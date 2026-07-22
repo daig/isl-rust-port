@@ -11,9 +11,9 @@ proof; it does not redefine architecture. Update it in the same work packet that
 | Implementation root | `rust-v2/` |
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
 | Current gate | Phase 0 — semantic substrate |
-| In progress | `P0-03` |
-| Next ready packet | `P0-04` |
-| Last completed packet | `P0-02` |
+| In progress | `P0-04` |
+| Next ready packet | none until `P0-04` completes |
+| Last completed packet | `P0-03` |
 | Blockers | `P0-05`–`P0-08` wait for `P0-04`; `P0-09` waits on leaf packets |
 | Closed implementation phases | 0 of 10 |
 
@@ -187,7 +187,7 @@ closure claim rather than erasing that evidence. The following packets own the c
 
 | Packet | Owner | Worktree mode | Exact durable ownership |
 |---|---|---|---|
-| `P0-03` | `Main` | main integration worktree | `rust-v2/src/private/graph.rs`, root export deferred to `P0-09`, and focused deterministic/property tests |
+| `P0-04` | `Main` | main integration worktree | `rust-v2/src/ctx.rs`, `rust-v2/src/ctx/options.rs`, `rust-v2/src/ctx/cancel.rs`, private crate declaration, and focused runtime tests |
 
 ### Gate A parallel schedule
 
@@ -211,16 +211,16 @@ proof, cancellation proof, and parser span/error proof.
 
 ### Phase 0 queue
 
-`P0-00` through `P0-02` are complete. `P0-03` is active on the serial spine; completion of the
-integer and COW prerequisites also makes `P0-04` ready.
+`P0-00` through `P0-03` are complete. `P0-04` is the only dependency-ready packet on the serial
+runtime spine.
 
 | ID | Status | Depends on | Lane | Deliverable and acceptance |
 |---|---|---|---|---|
 | `P0-00` | `DONE` | corrected `G12` + `GA-R05` audit `PASS` | integration | Reconcile the scaffold with the corrected frozen module/dependency ledger. Add only final private module destinations and crate attributes; no empty public API shells. Baseline check/test passes. |
 | `P0-01` | `DONE` | `P0-00` | substrate-int | Implement the private Rug/GMP integer adapter and complete phase-0 exact arithmetic vocabulary: assignment/reuse, add/sub/mul, addmul/submul, gcd/lcm, exact/floor/ceiling/truncating division/remainder, comparison/sign/divisibility/hash, parse, and format. Differential/property tests pass. |
 | `P0-02` | `DONE` | `P0-00` | substrate-cow | Implement the final private O(1)-clone COW handle and `clone_for_write`/cache policy. Prove refcount-only clone, unique in-place mutation, shared copy-on-write, context retention, and intended `!Send + !Sync` behavior without exposing representation internals. |
-| `P0-03` | `IN_PROGRESS` | `P0-00` | substrate-graph | Implement `sccs_by` and `try_sccs_by` with deterministic contract tests, callback error propagation, and no stored/dynamic callback dispatch. |
-| `P0-04` | `READY` | `P0-01`, `P0-02` | runtime | Implement final Context identity/lifetime, typed option storage, focused foundational errors, operation nesting, quotas, cancellation token/scope, and checkpoint semantics. Exercise context identity and nested cancellation/quota behavior. |
+| `P0-03` | `DONE` | `P0-00` | substrate-graph | Implement `sccs_by` and `try_sccs_by` with deterministic contract tests, callback error propagation, and no stored/dynamic callback dispatch. |
+| `P0-04` | `IN_PROGRESS` | `P0-01`, `P0-02` | runtime | Implement final Context identity/lifetime, typed option storage, focused foundational errors, operation nesting, quotas, cancellation token/scope, and checkpoint semantics. Exercise context identity and nested cancellation/quota behavior. |
 | `P0-05` | `BLOCKED` | `P0-04` | runtime-id | Implement final Id interning, name/equality/hash, O(1) handle behavior, typed `Any` payload ownership/downcast, `IdArg`, and `IntoIdArg`. Test interning, context locality, payload lifetime, and failed downcasts. |
 | `P0-06` | `BLOCKED` | `P0-01`, `P0-04` | runtime-val | Implement final Val and `IntoVal`, including finite normalized rationals, infinities, NaN propagation/comparison, exact arithmetic, conversion boundaries, parsing, and ISL Display. Differential tests cover C Val semantics and edge cases. |
 | `P0-07` | `BLOCKED` | `P0-01`, `P0-04` | syntax | Implement reusable tokenizer/parser state, source spans, family-lowering seam, `Parse`, and exact `ParseError` ownership. Test tokenization, nesting, numeric lexemes, positions, malformed input, and context-bound lowering without a monolithic future-family enum. |
@@ -360,6 +360,8 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-22 | `P0-01` | `cargo +1.88.0 check --lib --all-features`; backend-isolation/prohibited-stub scan | Passed on stable Rust 1.88; Rug names occur only in `private::int`, no backend or incomplete-computation type escapes, and no C-isl/FFI path or reachable stub was introduced. |
 | 2026-07-22 | `P0-02` | `cargo +1.88.0 test private::shared::tests -- --test-threads=1` | Passed 4 focused tests; allocation instrumentation measured zero allocations for refcount clone and unique mutation, one allocation and exactly one `clone_for_write` on first shared mutation, then zero allocations on detached reuse. Weak lifetime, pointer identity, cache policy, payload-owned context retention, and compile-time `!Send + !Sync` checks passed. |
 | 2026-07-22 | `P0-02` | `cargo +1.88.0 check --lib --all-features`; encapsulation/prohibited-stub scan | Passed on Rust 1.88 with independent features; `Rc`, `Weak`, and payload representation remain private, no unsafe/public plumbing or stub exists, and weak interner support upgrades only live allocations. |
+| 2026-07-22 | `P0-03` | `cargo +1.88.0 test private::graph::tests` | Passed 6 focused tests covering empty/singleton/disconnected/DAG order, deterministic SCC member order, first callback-error identity and cleanup, infallible/fallible equivalence, and all 4,096 directed four-vertex graphs against independent reachability/condensation invariants. |
+| 2026-07-22 | `P0-03` | `cargo +1.88.0 check --lib --all-features`; dispatch/prohibited-stub scan | Passed on stable Rust 1.88; the generic callbacks are monomorphized immediate `FnMut` values with no stored/boxed/dynamic dispatch, no C runtime path, and no stub. |
 
 ## Decision log
 
@@ -416,6 +418,7 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D049` | 2026-07-22 | Continue all remaining Phase-0 packets serially in the main worktree without subagents. | Current user instruction after the attempted isolated lanes produced no patch or surviving agent; both owned source files remain at the verified P0-00 baseline. |
 | `D050` | 2026-07-22 | Make one private `Integer` the exact coefficient boundary, with destination-assignment/fused operations, GMP-compatible quotient/remainder modes, strict decimal and magnitude-byte conversion, and a canonical sign/length/little-endian-magnitude `Hash` feed. | Rug's assignment and incomplete-computation inputs reuse destinations without exposing backend types; C `isl_int_gmp.h` fixes division semantics, while the representation ledger requires backend-independent hashing rather than GMP limb layout. |
 | `D051` | 2026-07-22 | Implement `CowHandle<P>` as an invariant `Rc` of a private wrapper whose sole `Clone` delegates to `P::clone_for_write`; use `Rc::make_mut` for unique reuse/shared detachment and pair it with a private invariant `WeakHandle<P>`. | This makes refcount clone O(1), invokes the payload cache policy exactly once only when shared, lets `Rc` dissociate weak-only ownership without a semantic clone, and preserves `!Send + !Sync` without unsafe code or representation exposure. |
+| `D052` | 2026-07-22 | Port the normative Tarjan traversal exactly: reverse root/candidate visits, skip self callbacks and C's already-settled edges, emit pop-order members, preserve original input order for a sole SCC, and stop immediately with the first fallible predicate error. | `isl_tarjan.c` and `isl_list_templ.c` define deterministic dependency-before-follower order; the frozen Rust contract consumes items into owned component vectors and returns `E` unchanged without C's sentinel layer. |
 
 ## Blocker log
 
