@@ -10,6 +10,8 @@ pub use cancel::{CancelKind, CancelScope, CancelToken, Cancelled, ScopeError};
 pub use options::BoundAlgorithm;
 pub use options::ScheduleAlgorithm;
 
+use crate::id::IdInterner;
+
 use cancel::OperationState;
 use options::ContextOptions;
 
@@ -21,6 +23,7 @@ pub struct Context {
 
 pub(super) struct ContextInner {
     options: ContextOptions,
+    ids: IdInterner,
     operations: OperationState,
 }
 
@@ -30,6 +33,7 @@ impl Context {
         Self {
             inner: Rc::new(ContextInner {
                 options: ContextOptions::new(),
+                ids: IdInterner::new(),
                 operations: OperationState::new(),
             }),
         }
@@ -38,6 +42,11 @@ impl Context {
     #[inline]
     pub(crate) fn same_context(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    #[inline]
+    pub(crate) fn id_interner(&self) -> &IdInterner {
+        &self.inner.ids
     }
 }
 

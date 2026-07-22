@@ -12,7 +12,7 @@ pub(crate) trait CloneForWrite: Sized {
     fn clone_for_write(&self) -> Self;
 }
 
-struct Payload<P: CloneForWrite>(P);
+struct Payload<P>(P);
 
 impl<P: CloneForWrite> Clone for Payload<P> {
     #[inline]
@@ -23,19 +23,19 @@ impl<P: CloneForWrite> Clone for Payload<P> {
 
 /// The sole private handle mechanism for opaque isl values.
 #[must_use]
-pub(crate) struct CowHandle<P: CloneForWrite> {
+pub(crate) struct CowHandle<P> {
     payload: Rc<Payload<P>>,
     invariant: PhantomData<fn(P) -> P>,
 }
 
 /// A non-owning handle used by context-local interners.
 #[must_use]
-pub(crate) struct WeakHandle<P: CloneForWrite> {
+pub(crate) struct WeakHandle<P> {
     payload: Weak<Payload<P>>,
     invariant: PhantomData<fn(P) -> P>,
 }
 
-impl<P: CloneForWrite> CowHandle<P> {
+impl<P> CowHandle<P> {
     /// Allocates a handle containing `payload`.
     #[inline]
     pub(crate) fn new(payload: P) -> Self {
@@ -51,20 +51,15 @@ impl<P: CloneForWrite> CowHandle<P> {
         &self.payload.0
     }
 
-    /// Returns a mutable payload, cloning it exactly once when shared.
-    ///
-    /// `Rc::make_mut` also dissociates weak handles when this is the only
-    /// strong handle. That path moves rather than clones `P`, so weak interning
-    /// never invokes the cache-clone policy spuriously.
-    #[inline]
-    pub(crate) fn make_mut(&mut self) -> &mut P {
-        &mut Rc::make_mut(&mut self.payload).0
-    }
-
     /// Returns whether two handles name the same payload allocation.
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.payload, &other.payload)
+    }
+    /// Returns the stable address used for identity hashing.
+    #[inline]
+    pub(crate) fn identity(&self) -> *const () {
+        Rc::as_ptr(&self.payload).cast()
     }
 
     /// Creates a non-owning handle for an interner.
@@ -76,8 +71,19 @@ impl<P: CloneForWrite> CowHandle<P> {
         }
     }
 }
+impl<P: CloneForWrite> CowHandle<P> {
+    /// Returns a mutable payload, cloning it exactly once when shared.
+    ///
+    /// `Rc::make_mut` also dissociates weak handles when this is the only
+    /// strong handle. That path moves rather than clones `P`, so weak interning
+    /// never invokes the cache-clone policy spuriously.
+    #[inline]
+    pub(crate) fn make_mut(&mut self) -> &mut P {
+        &mut Rc::make_mut(&mut self.payload).0
+    }
+}
 
-impl<P: CloneForWrite> Clone for CowHandle<P> {
+impl<P> Clone for CowHandle<P> {
     /// Increments one non-atomic reference count without cloning `P`.
     #[inline]
     fn clone(&self) -> Self {
@@ -88,7 +94,7 @@ impl<P: CloneForWrite> Clone for CowHandle<P> {
     }
 }
 
-impl<P: CloneForWrite> WeakHandle<P> {
+impl<P> WeakHandle<P> {
     /// Upgrades a live allocation or returns `None` after its last owner drops.
     #[inline]
     pub(crate) fn upgrade(&self) -> Option<CowHandle<P>> {
@@ -96,6 +102,11 @@ impl<P: CloneForWrite> WeakHandle<P> {
             payload,
             invariant: PhantomData,
         })
+    }
+    /// Returns whether the allocation has no remaining strong owner.
+    #[inline]
+    pub(crate) fn is_expired(&self) -> bool {
+        self.payload.strong_count() == 0
     }
 
     /// Returns whether two weak handles refer to the same allocation.
@@ -105,7 +116,7 @@ impl<P: CloneForWrite> WeakHandle<P> {
     }
 }
 
-impl<P: CloneForWrite> Clone for WeakHandle<P> {
+impl<P> Clone for WeakHandle<P> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
@@ -248,5 +259,22 @@ mod tests {
         assert_eq!(drops.get(), 0);
         drop(clone);
         assert_eq!(drops.get(), 1);
+    }
+    #[test]
+    fn immutable_non_clone_payloads_use_the_same_handle() {
+        struct ImmutablePayload {
+            value: i32,
+        }
+
+        let handle = CowHandle::new(ImmutablePayload { value: 23 });
+        let weak = handle.downgrade();
+        let clone = handle.clone();
+        assert_eq!(handle.get().value, 23);
+        assert!(handle.ptr_eq(&clone));
+        assert_eq!(handle.identity(), clone.identity());
+        assert!(!weak.is_expired());
+        drop(handle);
+        drop(clone);
+        assert!(weak.is_expired());
     }
 }
