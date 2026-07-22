@@ -11,10 +11,10 @@ proof; it does not redefine architecture. Update it in the same work packet that
 | Implementation root | `rust-v2/` |
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
 | Current gate | Phase 0 — semantic substrate |
-| In progress | `P0-01`, `P0-02` |
+| In progress | `P0-02` |
 | Next ready packet | `P0-03` |
-| Last completed packet | `P0-00` |
-| Blockers | `P0-04` waits for `P0-01` and `P0-02`; later packets wait on recorded dependencies |
+| Last completed packet | `P0-01` |
+| Blockers | `P0-04` waits for `P0-02`; later packets wait on recorded dependencies |
 | Closed implementation phases | 0 of 10 |
 
 Gate A is closed on the repaired artifacts. The repeat independent audit returned `PASS`: all 3,433
@@ -187,8 +187,7 @@ closure claim rather than erasing that evidence. The following packets own the c
 
 | Packet | Owner | Worktree mode | Exact durable ownership |
 |---|---|---|---|
-| `P0-01` | `IntegerAdapter` | isolated packet worktree | `rust-v2/src/private/int.rs` and its focused unit/property tests |
-| `P0-02` | `CowHandle` | isolated packet worktree | `rust-v2/src/private/shared.rs` and its focused allocation/compile-time tests |
+| `P0-02` | `Main` | main integration worktree | `rust-v2/src/private/shared.rs` and its focused allocation/compile-time tests |
 
 ### Gate A parallel schedule
 
@@ -212,13 +211,13 @@ proof, cancellation proof, and parser span/error proof.
 
 ### Phase 0 queue
 
-`P0-00` is complete. `P0-01`, `P0-02`, and `P0-03` are dependency-ready; the first two disjoint
-substrate lanes are active under the recorded two-lane cap and `P0-03` remains ready.
+`P0-00` and `P0-01` are complete. `P0-02` is active in the main worktree and `P0-03` remains
+dependency-ready.
 
 | ID | Status | Depends on | Lane | Deliverable and acceptance |
 |---|---|---|---|---|
 | `P0-00` | `DONE` | corrected `G12` + `GA-R05` audit `PASS` | integration | Reconcile the scaffold with the corrected frozen module/dependency ledger. Add only final private module destinations and crate attributes; no empty public API shells. Baseline check/test passes. |
-| `P0-01` | `IN_PROGRESS` | `P0-00` | substrate-int | Implement the private Rug/GMP integer adapter and complete phase-0 exact arithmetic vocabulary: assignment/reuse, add/sub/mul, addmul/submul, gcd/lcm, exact/floor/ceiling/truncating division/remainder, comparison/sign/divisibility/hash, parse, and format. Differential/property tests pass. |
+| `P0-01` | `DONE` | `P0-00` | substrate-int | Implement the private Rug/GMP integer adapter and complete phase-0 exact arithmetic vocabulary: assignment/reuse, add/sub/mul, addmul/submul, gcd/lcm, exact/floor/ceiling/truncating division/remainder, comparison/sign/divisibility/hash, parse, and format. Differential/property tests pass. |
 | `P0-02` | `IN_PROGRESS` | `P0-00` | substrate-cow | Implement the final private O(1)-clone COW handle and `clone_for_write`/cache policy. Prove refcount-only clone, unique in-place mutation, shared copy-on-write, context retention, and intended `!Send + !Sync` behavior without exposing representation internals. |
 | `P0-03` | `READY` | `P0-00` | substrate-graph | Implement `sccs_by` and `try_sccs_by` with deterministic contract tests, callback error propagation, and no stored/dynamic callback dispatch. |
 | `P0-04` | `BLOCKED` | `P0-01`, `P0-02` | runtime | Implement final Context identity/lifetime, typed option storage, focused foundational errors, operation nesting, quotas, cancellation token/scope, and checkpoint semantics. Exercise context identity and nested cancellation/quota behavior. |
@@ -357,6 +356,8 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-22 | `GA-R05` | Repeat rigorous independent audit against the authority stack, installed headers, migration DAG, C source/dependency anchors, and real external oracles | `PASS`; no blocking finding remains. Candidate/exclusion membership, stable signatures, representation/cache/COW/tuple contracts, final ownership, semantic comparator schemas, executable coverage recipes, validator independence, and production isolation are sufficient to unblock `P0-00`. |
 | 2026-07-22 | `P0-00` | `cargo +1.88.0 check --all-features`; `cargo +1.88.0 test --all-features`; default, polynomial-only, and stream-only stable checks | Passed on Rust 1.88 after adding the final integer dependency and Phase-0 private destinations; unit/doc suites passed and all three feature configurations remained independent. |
 | 2026-07-22 | `P0-00` | `python3 rust-port-ledgers/validate.py`; public-surface and prohibited-scaffold scans over `rust-v2/src` and the manifest | Passed with 3,433 C rows, 33 Rust rows, 97 representations, 118 modules, 82 oracle templates, and one direct Rug dependency; the only module visibility is `pub(crate)` on frozen private destinations, with no external API shell, stub, C-isl/FFI invocation, reference executable, or old-tree import. |
+| 2026-07-22 | `P0-01` | `cargo +1.88.0 test private::int::tests` | Passed 8 focused tests covering strict decimal/chunk round trips, destination reuse, large fused cancellation, gcd/lcm/Bézout, exact division, all rounding/sign quadrants, stable value hashing, conversions, and deterministic i128 arithmetic properties. |
+| 2026-07-22 | `P0-01` | `cargo +1.88.0 check --lib --all-features`; backend-isolation/prohibited-stub scan | Passed on stable Rust 1.88; Rug names occur only in `private::int`, no backend or incomplete-computation type escapes, and no C-isl/FFI path or reachable stub was introduced. |
 
 ## Decision log
 
@@ -410,6 +411,8 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D046` | 2026-07-22 | Derive the corrected Gate A closure totals only after independent membership and cross-ledger checks: 2,324 supported C rows, 1,109 excluded rows, 33 Rust-only/external definitions, 97 representations, 118 modules, 82 oracle templates, 154 qualified public owners, 152 public names, and 982 linked exclusions. | Configured-header extraction, stable public-signature compilation, exact replacement reverse links, representation/module/feature joins, DAG closure derivation, executable registry checks, and count-preserving semantic mutations all passed before totals were printed. |
 | `D047` | 2026-07-22 | Close corrected `G12` and `GA-R05`, restore the normal implementation goal, and make only `P0-00` ready. | The complete repaired command/feature matrix and repeat independent audit returned `PASS`; no Phase-0 code was used to obtain closure. |
 | `D048` | 2026-07-22 | Reconcile the crate with the final Phase-0 destinations by declaring only the private namespace and its frozen integer/shared/graph/sort/syntax/format children; add Rug 1.30 with only its integer and std features. | The module ledger assigns these permanent paths to Phase 0, the settled integer decision requires a private Rug/GMP adapter, stable Rust 1.88 accepts the dependency, and keeping ctx/id/val/error absent until implemented avoids empty public shells. |
+| `D049` | 2026-07-22 | Continue all remaining Phase-0 packets serially in the main worktree without subagents. | Current user instruction after the attempted isolated lanes produced no patch or surviving agent; both owned source files remain at the verified P0-00 baseline. |
+| `D050` | 2026-07-22 | Make one private `Integer` the exact coefficient boundary, with destination-assignment/fused operations, GMP-compatible quotient/remainder modes, strict decimal and magnitude-byte conversion, and a canonical sign/length/little-endian-magnitude `Hash` feed. | Rug's assignment and incomplete-computation inputs reuse destinations without exposing backend types; C `isl_int_gmp.h` fixes division semantics, while the representation ledger requires backend-independent hashing rather than GMP limb layout. |
 
 ## Blocker log
 
