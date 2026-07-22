@@ -1,0 +1,10 @@
+[package]
+name = "isl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Native Rust implementation of isl integer set and relation algebra"
+
+[lib]
+path = "src/lib.rs"

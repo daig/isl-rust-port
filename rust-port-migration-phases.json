@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "governing_design": "rust-port-api-design.md",
+  "physical_graph": "c-dependency-map/graph.json",
+  "edge_direction": "component -> prerequisites",
+  "phase_definition": "A phase is a completion gate for production capabilities, not a C-file batch or a public type. A type may receive additional inherent impl blocks in later phases, but an earlier representation, contract, or working method is never replaced.",
+  "global_invariants": [
+    "All public tuple-typed objects carry their final TupleSpec parameters from first declaration.",
+    "All opaque isl handles use O(1) Rc cloning, copy-on-write mutation, final context identity semantics, and predeclared cache slots.",
+    "Every public method has its final ownership, tuple equation, fallibility class, and phase owner before implementation begins.",
+    "No production path calls C isl, a mock, a fake fallback, todo!, or unimplemented!.",
+    "C isl is an external differential-test oracle only.",
+    "Every algorithm observes the Context checkpoint contract from its first implementation; cancellation is not retrofitted.",
+    "Default parsing and ISL Display implementations land with each type family; the late Printer and stream layers compose them rather than replace them.",
+    "Hot-path abstraction is statically dispatched; boxed dynamic dispatch is limited to the explicit AST callback sidecars selected by the API design.",
+    "No operation performs implicit normalization, coalescing, or sorting; those costs remain explicit.",
+    "Later phases may add impl blocks and new modules, but may not change earlier public signatures, payload layouts, coefficient ordering, COW policy, cache semantics, or error classifications."
+  ],
+  "phases": [
+    {
+      "id": 0,
+      "name": "semantic substrate",
+      "components": ["substrate", "runtime-scalars", "syntax-format-core"],
+      "internal_order": ["substrate", "runtime-scalars", "syntax-format-core"],
+      "completion_gate": "Context, Id, Val, exact integer arithmetic, COW infrastructure, cancellation, options storage, parser infrastructure, and default-format infrastructure are real and fully tested."
+    },
+    {
+      "id": 1,
+      "name": "spaces and coefficient model",
+      "components": ["space-coefficients"],
+      "completion_gate": "Tuple specifications, Space/typed spaces, LocalSpace, vectors/matrices, MultiVal, and MultiId have final representations and complete intrinsic behavior."
+    },
+    {
+      "id": 2,
+      "name": "core representation universe",
+      "components": ["core-representations"],
+      "completion_gate": "Affine and relation payloads, BasicSet/BasicMap, Set/Map, Constraint, and Point have final layouts, invariants, caches, structural operations, parsing, and ISL formatting."
+    },
+    {
+      "id": 3,
+      "name": "composite type lattice",
+      "components": ["composite-lattice"],
+      "completion_gate": "All concrete multi/piecewise/union expression types and UnionSet/UnionMap exist with the exact target generic parameters, storage variants, conversions, iterators, and parameter-alignment behavior."
+    },
+    {
+      "id": 4,
+      "name": "feasibility and normalization kernel",
+      "components": ["feasibility-normalization"],
+      "completion_gate": "The real mutually recursive tableau/normalization/sampling/hull kernel is complete; no solver stub remains, and all cyclic function SCCs assigned to this phase land atomically."
+    },
+    {
+      "id": 5,
+      "name": "Presburger core completion",
+      "components": ["presburger-completion"],
+      "completion_gate": "The curated Set/Map/Aff/Union core surface is semantically complete, including ILP/PIP, lexicographic optimization, scanning, closure, and analysis primitives."
+    },
+    {
+      "id": 6,
+      "name": "independent high-level models",
+      "components": ["polynomial", "ast-model", "schedule-model"],
+      "internal_order": ["ast-model", "schedule-model"],
+      "completion_gate": "The optional polynomial feature and the AST/schedule data models are complete. Polynomial and AST work may proceed independently; schedule follows the small AST-loop vocabulary seam."
+    },
+    {
+      "id": 7,
+      "name": "high-level engines",
+      "components": ["flow", "scheduler", "ast-codegen"],
+      "completion_gate": "Modern flow analysis, scheduling, and AST generation are independently complete over the same finished core and schedule model."
+    },
+    {
+      "id": 8,
+      "name": "tool-grade I/O",
+      "components": ["printer-stream"],
+      "completion_gate": "Multi-format Printer, generic io::Write output, schedule YAML, dynamic stream::Value, and AST print callbacks are complete without replacing per-type Parse/Display code."
+    },
+    {
+      "id": 9,
+      "name": "CLI and compatibility validation",
+      "components": ["cli-validation"],
+      "completion_gate": "The Rust CLI tools exercise every subsystem and the full differential/reference suite passes without runtime C dependencies."
+    }
+  ],
+  "components": [
+    {
+      "id": "substrate",
+      "phase": 0,
+      "depends_on": [],
+      "rust_areas": ["private::int", "private::shared", "private::graph"],
+      "c_anchors": ["isl_gmp.c", "isl_int_gmp.h", "isl_seq.c", "isl_blk.c", "isl_hash.c", "isl_sort.c", "isl_tarjan.c"],
+      "responsibility": "Private Rug/GMP integer adapter, exact low-level arithmetic, O(1)-clone COW handle machinery, cache-clone policy, and generic SCC/sort utilities."
+    },
+    {
+      "id": "runtime-scalars",
+      "phase": 0,
+      "depends_on": ["substrate"],
+      "rust_areas": ["ctx", "id", "val"],
+      "c_anchors": ["isl_ctx.c", "isl_options.c", "isl_id.c", "isl_val.c", "isl_val_gmp.c"],
+      "responsibility": "Context identity/lifetime, final option storage, operation checkpoints, unwind-only quota/cancellation, Id interning and Any payloads, Val and IntoVal, focused foundational errors, and !Send/!Sync semantics."
+    },
+    {
+      "id": "syntax-format-core",
+      "phase": 0,
+      "depends_on": ["substrate", "runtime-scalars"],
+      "rust_areas": ["ctx::Parse", "private::syntax", "private::format"],
+      "c_anchors": ["isl_stream.c", "isl_input.c", "isl_output.c", "isl_printer.c"],
+      "responsibility": "Reusable tokenizer/parser state, spans and ParseError, family-specific lowering contract, and a default ISL-format sink. It does not contain semantic-object stubs or a global syntax enum that later families must rewrite."
+    },
+    {
+      "id": "space-coefficients",
+      "phase": 1,
+      "depends_on": ["runtime-scalars", "syntax-format-core"],
+      "rust_areas": ["tuple", "space", "low_level::IntVec", "low_level::IntMat", "aff::MultiVal", "aff::MultiId"],
+      "c_anchors": ["isl_space.c", "isl_reordering.c", "isl_local_space.c", "isl_vec.c", "isl_mat.c", "isl_seq.c"],
+      "responsibility": "Final tuple-specification vocabulary and transitions, dynamic and checked spaces, parameter-alignment plans, coefficient/matrix order, LocalSpace/div storage, MultiVal/MultiId, and their complete parse/format support."
+    },
+    {
+      "id": "core-representations",
+      "phase": 2,
+      "depends_on": ["space-coefficients", "syntax-format-core"],
+      "rust_areas": ["aff", "set", "map", "low_level::Constraint"],
+      "c_anchors": ["isl_aff.c", "isl_map.c", "isl_constraint.c", "isl_point.c", "isl_dim_map.c"],
+      "responsibility": "Final Aff/MultiAff, BasicSet/BasicMap, Set/Map, Constraint and Point payloads; distinct public set/map wrappers over private shared relation storage; all flags and memo caches; structural constructors, transformations, views, iterators, parse lowering, and ISL Display. Solver-backed methods are not exposed yet."
+    },
+    {
+      "id": "composite-lattice",
+      "phase": 3,
+      "depends_on": ["core-representations"],
+      "rust_areas": ["aff", "union_map", "set", "map"],
+      "c_anchors": ["isl_aff.c", "isl_aff_map.c", "isl_union_map.c", "isl_fold.c", "isl_multi_templ.c", "isl_pw_templ.c", "isl_union_templ.c"],
+      "responsibility": "All concrete piecewise/multi/union affine families, explicit-domain variants, UnionSet/UnionMap semantic COW handles, exact macro-generated operation inventory for representation-level capabilities, structural From conversions, standard-container boundaries, and complete parse/format support."
+    },
+    {
+      "id": "feasibility-normalization",
+      "phase": 4,
+      "depends_on": ["composite-lattice"],
+      "rust_areas": ["private::tableau", "private::normalize", "set", "map", "aff"],
+      "c_anchors": ["isl_tab.c", "isl_lp.c", "basis_reduction_tab.c", "isl_map_simplify.c", "isl_equalities.c", "isl_affine_hull.c", "isl_sample.c", "isl_factorization.c", "isl_morph.c", "isl_convex_hull.c", "isl_coalesce.c", "isl_map_subtract.c"],
+      "responsibility": "One atomic production kernel covering tableau feasibility/LP, exact normalization and equalities, sampling/lattice transforms, hulls, coalescing and subtraction. Private ConstraintStore/TableauInput-style traits expose real storage; they are statically dispatched and have no mock implementations."
+    },
+    {
+      "id": "presburger-completion",
+      "phase": 5,
+      "depends_on": ["feasibility-normalization"],
+      "rust_areas": ["set", "map", "aff", "union_map", "low_level"],
+      "c_anchors": ["isl_ilp.c", "isl_tab_pip.c", "isl_scan.c", "isl_farkas.c", "isl_stride.c", "isl_box.c", "isl_transitive_closure.c"],
+      "responsibility": "ILP/PIP and lexicographic optimization, point scanning, Farkas, stride/fixed-box, closure/power, solver-backed predicates and extrema, cross-type affine/set/map operations, implicit parameter alignment, CancelScope-bound lazy iteration, and completion of the curated core API."
+    },
+    {
+      "id": "polynomial",
+      "phase": 6,
+      "depends_on": ["presburger-completion"],
+      "rust_areas": ["polynomial", "low_level::Vertices"],
+      "c_anchors": ["isl_polynomial.c", "isl_fold.c", "isl_vertices.c", "isl_bernstein.c", "isl_bound.c", "isl_range.c"],
+      "responsibility": "Complete optional QPolynomial/fold/term/vertices/Bernstein/bound feature with its own concrete type lattice and no public generic Pw/Multi/Union abstraction."
+    },
+    {
+      "id": "ast-model",
+      "phase": 6,
+      "depends_on": ["presburger-completion"],
+      "rust_areas": ["ast"],
+      "c_anchors": ["isl_ast.c"],
+      "responsibility": "AstExpr/AstNode final payloads, exhaustive kinds, borrowed views, owned non-lossy refinements, immediate tree traversal, and C-expression/default formatting; no stored callback hooks."
+    },
+    {
+      "id": "schedule-model",
+      "phase": 6,
+      "depends_on": ["presburger-completion", "ast-model"],
+      "rust_areas": ["schedule"],
+      "c_anchors": ["isl_schedule.c", "isl_schedule_tree.c", "isl_schedule_band.c", "isl_schedule_node.c", "isl_schedule_constraints.c"],
+      "responsibility": "Schedule/tree/band/node/constraints final payloads, consuming cursor navigation, borrowed/owned kind refinements, structural rewrites and traversal. compute_schedule is owned by the later scheduler component."
+    },
+    {
+      "id": "flow",
+      "phase": 7,
+      "depends_on": ["presburger-completion", "schedule-model"],
+      "rust_areas": ["flow"],
+      "c_anchors": ["isl_flow.c"],
+      "responsibility": "Complete modern UnionAccessInfo/UnionFlow builder pipeline and dependence extraction. Superseded callback flow APIs are absent."
+    },
+    {
+      "id": "scheduler",
+      "phase": 7,
+      "depends_on": ["presburger-completion", "schedule-model"],
+      "rust_areas": ["schedule", "private::scheduler"],
+      "c_anchors": ["isl_scheduler.c", "isl_scheduler_scc.c", "isl_scheduler_clustering.c"],
+      "responsibility": "Complete affine scheduling engine, clustering/SCC work, typed ScheduleError, and ScheduleConstraints::compute_schedule."
+    },
+    {
+      "id": "ast-codegen",
+      "phase": 7,
+      "depends_on": ["presburger-completion", "ast-model", "schedule-model"],
+      "rust_areas": ["ast", "private::ast_codegen"],
+      "c_anchors": ["isl_ast_build.c", "isl_ast_build_expr.c", "isl_ast_graft.c", "isl_ast_codegen.c"],
+      "responsibility": "AstBuild, graft/build expression engine, schedule-to-AST generation, and explicit lifetime-bearing AstBuildCallbacks sidecars with typed user errors."
+    },
+    {
+      "id": "printer-stream",
+      "phase": 8,
+      "depends_on": ["presburger-completion", "polynomial", "ast-model", "schedule-model", "ast-codegen"],
+      "rust_areas": ["printer", "stream", "ast::AstPrintCallbacks"],
+      "c_anchors": ["isl_printer.c", "isl_output.c", "isl_input.c", "isl_stream.c", "isl_obj.c", "isl_schedule_read.c", "print.c"],
+      "responsibility": "Tool-grade multi-format and generic-writer output, PrintError, AST print callback sidecars, schedule YAML, and feature-aware dynamic Value parsing. It composes the earlier Parse/default-format implementations."
+    },
+    {
+      "id": "cli-validation",
+      "phase": 9,
+      "depends_on": ["polynomial", "flow", "scheduler", "ast-codegen", "printer-stream"],
+      "rust_areas": ["bin", "tests", "differential oracle harness"],
+      "c_anchors": ["pip.c", "closure.c", "bound.c", "flow.c", "schedule.c", "codegen.c", "cat.c", "isl_test.c"],
+      "responsibility": "Real Rust CLI replacements and end-to-end differential/reference validation. The C implementation is spawned only as a test oracle and is never linked as a production fallback."
+    }
+  ],
+  "allowed_scaffolding": [
+    "Final-shape opaque handle declarations needed by an earlier signature, with no callable placeholder methods.",
+    "Sealed public marker/conversion traits whose semantics are already final, such as TupleSpec, TupleSchema, IntoVal, IntoIdArg and Parse.",
+    "Private statically-dispatched capability traits at real representation/algorithm seams, with only production implementations.",
+    "Production intermediate representations that remain part of the final algorithm, not test recorders intended for replacement.",
+    "Feature-gated modules that are not publicly exported until their real implementation is complete."
+  ],
+  "forbidden_scaffolding": [
+    "Mocks, fake solvers, fake parsers, golden-value lookup tables, or simplified behavior presented as an implementation.",
+    "todo!, unimplemented!, or panic placeholders reachable through a public or internal production path.",
+    "A runtime C-isl fallback or FFI-backed temporary implementation.",
+    "Temporary public types, untyped handles, Option-as-NULL emulation, or temporary ownership/error signatures to be replaced later.",
+    "Public generic Pw<T>/Multi<T>/Union<T> abstractions or dyn dispatch introduced only to break implementation order.",
+    "Cache fields, cancellation checks, tuple parameters, or COW semantics retrofitted after algorithms are written."
+  ]
+}
