@@ -11,15 +11,16 @@ proof; it does not redefine architecture. Update it in the same work packet that
 | Implementation root | `rust-v2/` |
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
 | Current gate | Gate A — mandatory design freeze |
-| In progress | none — no Gate A review packet has durable edits |
-| Next ready packet | `G02`; `G03`, `G04`, `G05`, and `G11` are also dependency-ready disjoint lanes |
+| In progress | `G02` (`RuntimeApiG02`), `G03` (`CoreApiG03`), `G04` (`HighApiG04`), `G05` (`LowApiG05`), and `G11` (`OracleG11`) in isolated worktrees |
+| Next ready packet | none — every packet made ready by `G01` is in progress |
 | Last completed packet | `G01` |
-| Blockers | Git-worktree fan-out requires the verified, currently untracked port baseline to be checkpointed first |
+| Blockers | none |
 | Closed implementation phases | 0 of 10 |
 
-The durable implementation boundary is `G01`. The next implementation session first checkpoints the
-verified Gate-A baseline into Git, then starts `G02` and may fan out `G03`, `G04`, `G05`, and `G11`
-in isolated worktrees. Gate A must close before implementing phase-0 runtime behavior.
+The durable implementation boundary is `G01`. Commit `86f64535` checkpoints the verified Gate-A
+baseline. The five disjoint lanes made ready by `G01` are active in isolated worktrees; integration
+will merge and re-verify one completed packet at a time. Gate A must close before implementing
+phase-0 runtime behavior.
 
 ## Authority and conflict order
 
@@ -148,17 +149,27 @@ template/macro instantiations and deliberately low-level surfaces are included i
 |---|---|---|---|---|
 | `G00` | `DONE` | — | integration | Create `rust-v2/` and `rust-port-ledgers/`. Scaffold one safe Rust 2024 crate named `isl`, Rust 1.88 baseline, with no public placeholder modules or methods. Add ledger file headers/schemas. `cargo check --manifest-path rust-v2/Cargo.toml` passes; `rust/` is untouched. |
 | `G01` | `DONE` | `G00` | integration | Freeze ledger schemas and the extracted API candidate universe. `api.tsv` fields cover C symbols/source, target item/signature, ownership, tuple equation/weakening, fallibility/error, alignment, callbacks, feature, component/phase, oracle, status, and rationale. Validator rejects duplicate or unclassified candidates. |
-| `G02` | `READY` | `G01` | API-runtime | Populate and review API rows for `ctx`, `id`, `val`, `tuple`, and `space`, including all final option accessors, refinements, equality exceptions, and runtime-only literal policy. |
-| `G03` | `READY` | `G01` | API-core | Populate and review API rows for `aff`, `set`, `map`, `union_map`, and their concrete multi/piecewise/union template instantiations. Record every tuple equation, consuming/borrowing receiver, parameter-alignment rule, and low-level split. |
-| `G04` | `READY` | `G01` | API-high | Populate and review API rows for `polynomial`, `schedule`, `ast`, `flow`, `printer`, and `stream`, including callback sidecars, user errors, feature gates, and superseded flow exclusions. |
-| `G05` | `READY` | `G01` | API-low | Populate `low_level` rows and reconcile deprecated, redundant C file/stream, `_si`/`_ui`/`_val`, copy/free, sentinel, and other deliberate exclusions. Every exclusion cites the governing design rule. |
+| `G02` | `IN_PROGRESS` | `G01` | API-runtime | Populate and review API rows for `ctx`, `id`, `val`, `tuple`, and `space`, including all final option accessors, refinements, equality exceptions, and runtime-only literal policy. |
+| `G03` | `IN_PROGRESS` | `G01` | API-core | Populate and review API rows for `aff`, `set`, `map`, `union_map`, and their concrete multi/piecewise/union template instantiations. Record every tuple equation, consuming/borrowing receiver, parameter-alignment rule, and low-level split. |
+| `G04` | `IN_PROGRESS` | `G01` | API-high | Populate and review API rows for `polynomial`, `schedule`, `ast`, `flow`, `printer`, and `stream`, including callback sidecars, user errors, feature gates, and superseded flow exclusions. |
+| `G05` | `IN_PROGRESS` | `G01` | API-low | Populate `low_level` rows and reconcile deprecated, redundant C file/stream, `_si`/`_ui`/`_val`, copy/free, sentinel, and other deliberate exclusions. Every exclusion cites the governing design rule. |
 | `G06` | `BLOCKED` | `G02`, `G03`, `G04`, `G05` | integration | Reconcile the complete API universe. No duplicate target ownership, unsupported row without rationale, unassigned template instance, premature `try_`, public generic object lattice, or accidental old-Rust compatibility item remains. |
 | `G07` | `BLOCKED` | `G02` | repr-runtime | Freeze final `Context`, options, cancellation, error, Id/interner/payload, Val, private integer adapter, COW handle, parser-core, and format-core representations and invariants. |
 | `G08` | `BLOCKED` | `G03`, `G07` | repr-core | Freeze tuple/space/coefficient/div ordering and final Aff/basic-relation/relation/composite payloads. Enumerate all semantic flags, sample/hull/normalized/disjoint caches, clone-for-write behavior, and mutation validity transitions. |
 | `G09` | `BLOCKED` | `G04`, `G05`, `G07` | repr-high | Freeze polynomial, schedule/tree/node, AST/view/sidecar, flow, printer/stream, and low-level final shapes, feature ownership, iterator lifetimes, and cache/callback rules. |
 | `G10` | `BLOCKED` | `G06`, `G07`, `G08`, `G09` | integration | Populate `modules.json`: every final file/module has one component owner and only declared prerequisites from `rust-port-migration-phases.json`. Record final structural versus algorithm submodules so later impl blocks need no relocation. |
-| `G11` | `READY` | `G01` | oracle | Define and smoke-test the external C-oracle protocol. Reuse C corpus/evidence where valid, but create no production dependency. Specify semantic comparison for unordered unions, textual context transfer, focused Rust errors, allocation/COW checks, tuple compile tests, and cancellation. Populate `oracles.tsv`. |
+| `G11` | `IN_PROGRESS` | `G01` | oracle | Define and smoke-test the external C-oracle protocol. Reuse C corpus/evidence where valid, but create no production dependency. Specify semantic comparison for unordered unions, textual context transfer, focused Rust errors, allocation/COW checks, tuple compile tests, and cancellation. Populate `oracles.tsv`. |
 | `G12` | `BLOCKED` | `G06`, `G08`, `G09`, `G10`, `G11` | integration | Implement and run `validate.py`. It proves complete candidate classification, unique target ownership, representation coverage for every public handle, valid phase/module dependencies, an oracle for every supported row/family, and no forbidden old-tree/production-C dependency. Record exact counts and close Gate A. |
+
+### Active packet ownership
+
+| Packet | Owner | Worktree mode | Exact durable ownership |
+|---|---|---|---|
+| `G02` | `RuntimeApiG02` | isolated | `api.tsv` rows with `review_lane=API-runtime` |
+| `G03` | `CoreApiG03` | isolated | `api.tsv` rows with `review_lane=API-core` |
+| `G04` | `HighApiG04` | isolated | `api.tsv` rows with `review_lane=API-high` |
+| `G05` | `LowApiG05` | isolated | `api.tsv` rows with `review_lane=API-low` |
+| `G11` | `OracleG11` | isolated | `oracles.tsv` and dev/test-only oracle protocol artifacts |
 
 ### Gate A parallel schedule
 
@@ -247,6 +258,7 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-21 | `G01` | Alternate `api.tsv` containing a duplicate `isl_access_info_add_source`, validated with `--allow-unclassified --api` | Rejected with status 1; reported duplicate `candidate_id`, duplicate `c_symbol`, and count 3,434 instead of 3,433. |
 | 2026-07-21 | Gate A state audit | Re-ran `cargo check --manifest-path rust-v2/Cargo.toml`, `python3 rust-port-ledgers/extract_api.py`, and `python3 rust-port-ledgers/validate.py --allow-unclassified`; inspected every lane's decision fields and all downstream ledgers. | `G00` and `G01` still pass. All 3,433 candidates remain `UNCLASSIFIED`; runtime 431, core 1,932, high 879, and low 191 each have zero populated decision fields. Representations, modules, and oracles are empty, so no partial `G02`–`G05` or `G11` deliverable survives. |
 | 2026-07-21 | Gate A worktree baseline | Ran `git worktree list --porcelain` and focused `git status --short` over the port authorities and artifacts. | Only the main worktree exists. The authority documents, `rust-v2/`, `rust-port-ledgers/`, and this tracker are untracked, so a new Git worktree cannot inherit the verified `G00`/`G01` baseline until it is checkpointed. |
+| 2026-07-21 | Gate A worktree baseline | `cargo check --manifest-path rust-v2/Cargo.toml`; `python3 rust-port-ledgers/extract_api.py`; `python3 rust-port-ledgers/validate.py --allow-unclassified`; checkpoint commit `86f64535` | All checks passed with 3,433 reproducible unclassified candidates; the authority stack, ledgers, and empty safe crate were committed, resolving the fan-out blocker. |
 
 ## Decision log
 
@@ -259,12 +271,13 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D005` | 2026-07-21 | Keep the Gate-A crate root API-empty and forbid unsafe code; make the initial ledger validator enforce the real container/header contracts immediately. | Satisfies `G00` without exposing placeholders; later Gate-A packets extend the validator rather than replacing a no-op. |
 | `D006` | 2026-07-21 | Define the candidate universe as every unique `isl_*` function declaration produced by the installed C API headers, with binding curation recorded separately. | Clang expansion yields 3,433 unique C symbols. The authority's 717 count is the reproducible count of physical `__isl_export` markers; macro expansion yields 1,126 annotated functions, of which `all.h` curates 1,112. This retains every template instance and low-level candidate rather than treating 717 textual markers as functions. |
 | `D007` | 2026-07-21 | Freeze API review ownership by concrete declaration/instantiation header: runtime, core, high-level, or low-level. Extraction facts remain immutable while target type/signature fields may assign a different Rust owner. | Produces disjoint Gate-A row sets of 431, 1,932, 879, and 191 candidates for `G02`–`G05`; `extract_api.py` verifies the facts after later decisions are populated. |
+| `D008` | 2026-07-21 | Start the five `G01`-ready lanes in isolated worktrees with one exact review-lane owner each; keep tracker and final ledger reconciliation under the integration owner. | The Gate-A schedule explicitly declares these row sets disjoint, and commit `86f64535` gives every worktree the same verified prerequisite. |
 
 ## Blocker log
 
 | Date | Packet | Missing prerequisite | Attempts/evidence | Resolution |
 |---|---|---|---|---|
-| 2026-07-21 | Gate A worktree fan-out | The verified `G00`/`G01` baseline and authority documents are not yet tracked by Git. | Focused `git status --short` reports the port authorities, `rust-v2/`, `rust-port-ledgers/`, and this tracker as untracked; `git worktree list --porcelain` shows only the main worktree. | Checkpoint the verified baseline before launching isolated `G02`–`G05` or `G11` lanes. |
+| 2026-07-21 | Gate A worktree fan-out | The verified `G00`/`G01` baseline and authority documents were initially untracked by Git. | Focused `git status --short` reported the port authorities, `rust-v2/`, `rust-port-ledgers/`, and this tracker as untracked; `git worktree list --porcelain` showed only the main worktree. | Resolved: checkpoint commit `86f64535` records the verified baseline; the five declared disjoint lanes can inherit it. |
 
 ## Handoff checklist
 
