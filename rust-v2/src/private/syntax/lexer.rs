@@ -1,0 +1,1 @@
+//! Context-free lexical mechanics.

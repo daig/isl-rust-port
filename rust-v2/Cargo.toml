@@ -9,6 +9,9 @@ description = "Native Rust implementation of isl integer set and relation algebr
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+rug = { version = "1.30.0", default-features = false, features = ["integer", "std"] }
+
 [features]
 default = []
 polynomial = []
