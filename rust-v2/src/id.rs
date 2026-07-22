@@ -8,6 +8,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use crate::private;
+use crate::private::format::{DefaultFormat, FormatSink, write_default};
 use crate::private::shared::{CowHandle, WeakHandle};
 use crate::{Context, Parse, ParseError};
 
@@ -182,12 +183,18 @@ impl Hash for Id {
     }
 }
 
-impl fmt::Display for Id {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl DefaultFormat for Id {
+    fn write_isl<W: fmt::Write + ?Sized>(&self, sink: &mut FormatSink<'_, W>) -> fmt::Result {
         if let Some(name) = self.name() {
-            formatter.write_str(name)?;
+            sink.write_display(name)?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for Id {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_default(self, formatter)
     }
 }
 

@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use crate::private;
+use crate::private::format::{DefaultFormat, FormatSink, write_default};
 use crate::private::int::Integer;
 use crate::private::shared::{CloneForWrite, CowHandle};
 use crate::private::syntax::lexer::{Symbol, TokenKind};
@@ -932,24 +933,30 @@ impl PartialOrd for Val {
     }
 }
 
-impl fmt::Display for Val {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl DefaultFormat for Val {
+    fn write_isl<W: fmt::Write + ?Sized>(&self, sink: &mut FormatSink<'_, W>) -> fmt::Result {
         match self.value() {
             ExactValue::Rational {
                 numerator,
                 denominator,
             } => {
-                fmt::Display::fmt(numerator, formatter)?;
+                sink.write_display(numerator)?;
                 if !denominator.is_one() {
-                    formatter.write_str("/")?;
-                    fmt::Display::fmt(denominator, formatter)?;
+                    sink.write_display("/")?;
+                    sink.write_display(denominator)?;
                 }
                 Ok(())
             }
-            ExactValue::PositiveInfinity => formatter.write_str("infty"),
-            ExactValue::NegativeInfinity => formatter.write_str("-infty"),
-            ExactValue::NaN => formatter.write_str("NaN"),
+            ExactValue::PositiveInfinity => sink.write_display("infty"),
+            ExactValue::NegativeInfinity => sink.write_display("-infty"),
+            ExactValue::NaN => sink.write_display("NaN"),
         }
+    }
+}
+
+impl fmt::Display for Val {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_default(self, formatter)
     }
 }
 
