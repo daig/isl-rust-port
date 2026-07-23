@@ -16,8 +16,10 @@ use crate::tuple::{
 };
 use crate::{Context, Id, IntoIdArg, IntoName, Parse, ParseError};
 
+mod local;
 pub(crate) mod reorder;
 
+pub use local::LocalSpace;
 use reorder::ReorderingPlan;
 
 /// Dimensions of a set object.
@@ -918,6 +920,28 @@ impl Space {
 
     pub(crate) fn tuple_is_nested(&self, tuple: SpaceTuple) -> bool {
         self.tuple(tuple).nested.is_some()
+    }
+
+    pub(crate) fn dim_is_named_or_nested(&self, dim: SpaceDim) -> bool {
+        match dim {
+            SpaceDim::Param => false,
+            SpaceDim::Set if self.is_set() => {
+                let tuple = self.tuple(SpaceTuple::Set);
+                tuple.id.is_some() || tuple.nested.is_some()
+            }
+            SpaceDim::In if self.is_map() => {
+                let tuple = self.tuple(SpaceTuple::In);
+                tuple.id.is_some() || tuple.nested.is_some()
+            }
+            SpaceDim::Out if self.is_map() => {
+                let tuple = self.tuple(SpaceTuple::Out);
+                tuple.id.is_some() || tuple.nested.is_some()
+            }
+            _ => {
+                let _ = self.dim(dim);
+                unreachable!()
+            }
+        }
     }
 
     pub(crate) fn tuple_pair_matches<A: TupleSpec, B: TupleSpec>(&self, tuple: SpaceTuple) -> bool {
@@ -2192,7 +2216,7 @@ fn tuple_starts_here(parser: &mut Parser<'_>) -> Result<bool, ParseError> {
 
 fn write_space<W: fmt::Write + ?Sized>(space: &Space, sink: &mut FormatSink<'_, W>) -> fmt::Result {
     let data = space.handle.get();
-    let names = PrintedDimNames::new(data);
+    let names = PrintedDimNames::new(data, 0);
     if !data.params.is_empty() {
         write_flat_dims(sink, &names.params)?;
         sink.write_str(" -> ")?;
@@ -2216,7 +2240,7 @@ pub(crate) fn write_multi_space<W: fmt::Write + ?Sized>(
     mut write_output: impl FnMut(&mut FormatSink<'_, W>, usize) -> fmt::Result,
 ) -> fmt::Result {
     let data = space.handle.get();
-    let names = PrintedDimNames::new(data);
+    let names = PrintedDimNames::new(data, 0);
     if !data.params.is_empty() {
         write_flat_dims(sink, &names.params)?;
         sink.write_str(" -> ")?;
@@ -2232,6 +2256,38 @@ pub(crate) fn write_multi_space<W: fmt::Write + ?Sized>(
             sink.write_str(" -> ")?;
             write_output_tuple(sink, range, 0, &mut write_output)?;
         }
+    }
+    sink.write_str(" }")
+}
+
+pub(crate) fn write_local_space<W: fmt::Write + ?Sized>(
+    space: &Space,
+    n_div: usize,
+    sink: &mut FormatSink<'_, W>,
+    write_divisions: impl FnOnce(&mut FormatSink<'_, W>, &PrintedDimNames) -> fmt::Result,
+) -> fmt::Result {
+    let data = space.handle.get();
+    let names = PrintedDimNames::new(data, n_div);
+    if !data.params.is_empty() {
+        write_flat_dims(sink, &names.params)?;
+        sink.write_str(" -> ")?;
+    }
+    sink.write_str("{ ")?;
+    match &data.kind {
+        SpaceKind::Params => {}
+        SpaceKind::Set(tuple) => write_tuple(sink, tuple, &names.input, 0)?,
+        SpaceKind::Map { domain, range } => {
+            write_tuple(sink, domain, &names.input, 0)?;
+            sink.write_str(" -> ")?;
+            write_tuple(sink, range, &names.output, 0)?;
+        }
+    }
+    if n_div != 0 {
+        sink.write_str(" : exists (")?;
+        write_divisions(sink, &names)?;
+        sink.write_str(")")?;
+    } else if matches!(data.kind, SpaceKind::Params) {
+        sink.write_str(" : ")?;
     }
     sink.write_str(" }")
 }
@@ -2315,14 +2371,15 @@ fn write_flat_dims_with_offset<W: fmt::Write + ?Sized>(
     Ok(())
 }
 
-struct PrintedDimNames {
-    params: Vec<String>,
-    input: Vec<String>,
-    output: Vec<String>,
+pub(crate) struct PrintedDimNames {
+    pub(crate) params: Vec<String>,
+    pub(crate) input: Vec<String>,
+    pub(crate) output: Vec<String>,
+    pub(crate) divisions: Vec<String>,
 }
 
 impl PrintedDimNames {
-    fn new(data: &SpaceData) -> Self {
+    fn new(data: &SpaceData, n_div: usize) -> Self {
         let mut all_explicit = Vec::new();
         all_explicit.extend(
             data.params
@@ -2368,10 +2425,21 @@ impl PrintedDimNames {
                 printed_names(&range.dims, "o", &all_explicit, &mut prior_explicit),
             ),
         };
+        let divisions = (0..n_div)
+            .map(|position| {
+                let name = format!("e{position}");
+                let primes = all_explicit
+                    .iter()
+                    .filter(|explicit| **explicit == name)
+                    .count();
+                format!("{name}{}", "'".repeat(primes))
+            })
+            .collect();
         Self {
             params,
             input,
             output,
+            divisions,
         }
     }
 }
