@@ -6,6 +6,8 @@
 pub mod ctx;
 pub mod error;
 pub mod id;
+pub mod space;
+pub mod tuple;
 pub mod val;
 
 #[cfg(feature = "polynomial")]
@@ -16,6 +18,11 @@ pub use ctx::{
 pub use error::{Parse, ParseError, ParseErrorKind, SourceSpan, UnsupportedError};
 pub use id::{Id, IdArg, IntoIdArg, IntoName};
 pub use private::graph::{sccs_by, try_sccs_by};
+pub use space::{
+    AffCoeffDim, BasicMapDim, BasicSetDim, ConstraintDim, LocalSpaceDim, MapDim, MapSpace, SetDim,
+    SetSpace, Space, SpaceDim, SpaceTuple,
+};
+pub use tuple::{Anonymous, Dyn, Exact, Fixed, Pair, Role, TupleMismatch, TupleSchema, TupleSpec};
 pub use val::{IntoVal, Val};
 
 mod private;

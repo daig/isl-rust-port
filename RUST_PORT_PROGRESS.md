@@ -7,13 +7,13 @@ proof; it does not redefine architecture. Update it in the same work packet that
 
 | Field | Value |
 |---|---|
-| Last updated | 2026-07-22 |
+| Last updated | 2026-07-23 |
 | Implementation root | `rust-v2/` |
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
 | Current gate | Phase 1 — spaces and coefficient model |
-| In progress | none |
-| Next ready packet | `P1-00`, `P1-01` |
-| Last completed packet | `P0-09`; Phase 0 closed |
+| In progress | `P1-01` |
+| Next ready packet | `P1-02` (dependency-ready; follows `P1-01` in the requested packet order) |
+| Last completed packet | `P1-00` |
 | Blockers | none |
 | Closed implementation phases | 1 of 10 |
 
@@ -187,7 +187,7 @@ closure claim rather than erasing that evidence. The following packets own the c
 
 | Packet | Owner | Worktree mode | Exact durable ownership |
 |---|---|---|---|
-| none | — | — | `P1-00` and `P1-01` are `READY` with disjoint exact ownership recorded in the Phase 1 queue |
+| `P1-01` | `Main` | main integration worktree | `src/private/coeff.rs`, `src/low_level/vec.rs`, `src/low_level/mat.rs`, their declarations/exports, and all 62 supported `IntVec`/`IntMat` rows |
 
 ### Gate A parallel schedule
 
@@ -236,8 +236,7 @@ proof, cancellation proof, and parser span/error proof.
   no incomplete capability is declared done, not one giant commit.
 
 ## Phase 1 — spaces and coefficient model
-**Status:** `READY`; the packet partition is validated and both prerequisite-free implementation
-lanes are ready to claim.
+**Status:** `IN_PROGRESS`; `P1-00` is complete and the coefficient/vector/matrix packet is active.
 
 **Gate:** the Phase 1 requirements in `rust-port-migration-plan.md` §6: final tuple descriptors,
 dynamic and typed spaces, reordering, dense exact coefficient storage, initialized vectors/matrices,
@@ -265,9 +264,9 @@ prerequisites are `DONE`.
 
 | ID | Status | Depends on | Lane | Exact ownership, deliverable, and acceptance |
 |---|---|---|---|---|
-| `P1-00` | `READY` | `P0-09` | tuple-space | Own `src/tuple.rs`, `src/space.rs`, `src/space/reorder.rs`, `src/private/typed_handle.rs`, their real parent declarations/exports, the one Phase-1 Rust-only row, all 93 supported `space` rows, and full `scc-5011`. Implement the sealed invariant tuple vocabulary, checked schemas/mismatches, all dimension/tuple selectors, final recursive COW `Space` payload, typed set/map witnesses, validated reordering, private transactional typed handles, parsing, and canonical formatting. Prove tuple refinement/weakening at compile time, exact C space equality including anonymous cross-Context equality and ordinary-dimension-ID exclusion, parameter alignment, O(1) clone/unique reuse, and the `space.dynamic` differential/property contract. |
-| `P1-01` | `READY` | `P0-09` | coefficients | Own `src/private/coeff.rs`, `src/low_level/vec.rs`, `src/low_level/mat.rs`, their real parent declarations/exports, and all 62 supported rows targeting `IntVec` or `IntMat`. Implement the sole row-major `DenseMatrix`/`CoefficientLayout`, initialized exact `IntVec`/`IntMat`, validated set/map matrix orders, exact normalization/elimination/kernel/inverse/Hermite algorithms, focused `MatrixError`, COW reuse, and canonical/debug formatting. Prove shape/order validation, exact algebra, destination reuse/allocation behavior, rollback on failure/cancellation where applicable, and the `low-level.structural` differential/property contract. |
-| `P1-02` | `BLOCKED` | `P1-00` | value-tuples | Own `src/aff/value_tuple.rs`, its real parent declarations/exports, all 62 supported `MultiVal` rows, all 23 supported `MultiId` rows, and full `scc-1708`/`scc-2883` closures. Implement final invariant `MultiVal<S>`/`MultiId<S>` COW payloads, exact tuple-space/length/context transactions, typed weakening, iterators, parse/format, and every intrinsic operation. Prove O(1) clone, unique/shared mutation behavior, failed-update rollback, identity/value equality semantics, and the `space.multi_val`/`space.multi_id` differential contracts. |
+| `P1-00` | `DONE` | `P0-09` | tuple-space | Own `src/tuple.rs`, `src/space.rs`, `src/space/reorder.rs`, `src/private/typed_handle.rs`, their real parent declarations/exports, the one Phase-1 Rust-only row, all 93 supported `space` rows, and full `scc-5011`. Implement the sealed invariant tuple vocabulary, checked schemas/mismatches, all dimension/tuple selectors, final recursive COW `Space` payload, typed set/map witnesses, validated reordering, private transactional typed handles, parsing, and canonical formatting. Prove tuple refinement/weakening at compile time, exact C space equality including anonymous cross-Context equality and ordinary-dimension-ID exclusion, parameter alignment, O(1) clone/unique reuse, and the `space.dynamic` differential/property contract. |
+| `P1-01` | `IN_PROGRESS` | `P0-09` | coefficients | Own `src/private/coeff.rs`, `src/low_level/vec.rs`, `src/low_level/mat.rs`, their real parent declarations/exports, and all 62 supported rows targeting `IntVec` or `IntMat`. Implement the sole row-major `DenseMatrix`/`CoefficientLayout`, initialized exact `IntVec`/`IntMat`, validated set/map matrix orders, exact normalization/elimination/kernel/inverse/Hermite algorithms, focused `MatrixError`, COW reuse, and canonical/debug formatting. Prove shape/order validation, exact algebra, destination reuse/allocation behavior, rollback on failure/cancellation where applicable, and the `low-level.structural` differential/property contract. |
+| `P1-02` | `READY` | `P1-00` | value-tuples | Own `src/aff/value_tuple.rs`, its real parent declarations/exports, all 62 supported `MultiVal` rows, all 23 supported `MultiId` rows, and full `scc-1708`/`scc-2883` closures. Implement final invariant `MultiVal<S>`/`MultiId<S>` COW payloads, exact tuple-space/length/context transactions, typed weakening, iterators, parse/format, and every intrinsic operation. Prove O(1) clone, unique/shared mutation behavior, failed-update rollback, identity/value equality semantics, and the `space.multi_val`/`space.multi_id` differential contracts. |
 | `P1-03` | `BLOCKED` | `P1-00`, `P1-01` | local-space | Own `src/space/local.rs`, its real parent declaration/export, and all 28 supported `LocalSpace` rows. Implement the final COW `Space` plus canonical dense local-division table, known/unknown division invariants, transactional dimension/reordering operations, intrinsic parsing, and canonical formatting; do not expose Phase-2-returning methods. Prove exact division-row layout/order, normalization boundaries, O(1) clone/unique reuse, cancellation/failure rollback, and the `space.local` differential/property contract. |
 | `P1-04` | `BLOCKED` | `P1-02`, `P1-03` | integration | Wire only completed Phase-1 root exports and run the Phase-1 external smoke scenario, full Rust/property/C-differential suite, compile-time tuple/privacy/auto-trait probes, Rust 1.88 feature matrix, ledger/module/dependency validation, prohibited-stub/backend scan, and production-link check. Record evidence, derive and validate Phase 2 packets, then close Phase 1. |
 
@@ -422,6 +421,9 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-22 | `P0-09` | `cargo +1.88.0 test --locked --offline --all-features --all-targets -- --test-threads=1`; doc tests; final installed-C/Rust context, Id, and Val executables | The Rust suite passed 69 tests and doc tests passed. Separate-process C and Rust output matched exactly for all 2 context lines, 3 Id lines, and 152 Val lines. |
 | 2026-07-22 | `P0-09` | Rust 1.88 default/polynomial-only/stream-only/all-feature and panic-abort builds; five positive API probes and four privacy/lifetime compile-fail probes; all strict ledger reviewers/validators; module/metadata/prohibited-stub/backend/link scans | All checks passed. Validation retained 3,433 API candidates, 2,324 supported and 1,109 excluded rows, 33 Rust rows, 97 representations, 118 modules, and 82 oracle templates. Every one of the 14 Phase-0 module destinations exists; Rug remains private; no unsafe public plumbing, C/FFI/reference/old-tree production path, reachable stub, or `libisl` production link was found. |
 | 2026-07-22 | `P1-queue` | Joined Phase-1 `api.tsv`, `rust_api.tsv`, `representations.json`, `modules.json`, component prerequisites, and `c-dependency-map/symbol-nodes.tsv`; validated row/module/SCC partition | Assigned all 268 supported C rows exactly once as 93/62/85/28, covered the sole Rust-only row, all 16 representations, all nine module destinations, and all 29 public definitions. All 268 symbols resolve to 267 SCCs; cyclic `scc-5011`, `scc-1708`, and `scc-2883` remain atomic, and the two initial lanes are dependency-ready and disjoint. |
+| 2026-07-23 | `P1-00` | `cargo +1.88.0 test --manifest-path rust-v2/Cargo.toml --locked --offline --all-features --all-targets -- --test-threads=1`; all-feature doc tests; Rust 1.88 default/polynomial-only/stream-only/all-feature and panic-abort checks | The complete suite passed 88 tests and doc tests passed. Tuple sealing/refinement, dynamic and typed space algebra, exact structural equality, model-first parameter alignment, parser/formatter round trips, transactional handles, cancellation rollback, and allocation/COW behavior are covered; every feature and abort build compiled. |
+| 2026-07-23 | `P1-00` | Separate installed-C isl 0.27 and downstream Rust space executables; external positive surface client; negative join, tuple-seal, and unchecked-witness compile probes | The C and Rust executables matched byte-for-byte on all 10 canonical space/equality/alignment/product/curry outputs. The downstream client compiled every tuple descriptor and typed/dynamic algebra family; mismatched typed composition, external `TupleSpec` implementation, and unchecked `SetSpace` construction each failed at compile time for the intended reason. |
+| 2026-07-23 | `P1-00` | `python3 rust-port-ledgers/validate.py`; module/core-representation reviewers; prohibited-stub/C/FFI/backend/old-tree scans; dependency and Mach-O link inspection; `git diff --check` | Strict validation retained 3,433 API rows, 33 Rust rows, 97 representations, 118 modules, and 82 oracle templates. No reachable stub, production C/FFI/old-tree path, or `libisl` link was found; the immutable untracked `rust/` tree remained untouched. |
 
 ## Decision log
 
@@ -489,6 +491,9 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D060` | 2026-07-22 | Close Phase 0 only after the integrated smoke, 69-test/doc suite, 157-line separate-process C differential set, feature/abort matrix, external API/privacy/lifetime probes, strict ledgers, module coverage, backend/stub scans, and Mach-O production-link inspection all pass. | Every required Phase-0 closure path was rerun against the completed crate; no missing export, semantic mismatch, blocked module, unsafe/backend escape, C runtime dependency, or reachable placeholder remained. |
 | `D061` | 2026-07-22 | Partition Phase 1 by final capability and file ownership: tuple/space/reordering/typed handles; dense coefficients plus vectors/matrices; concrete value/ID tuples; LocalSpace; serial closure. | This assigns all 268 supported Phase-1 rows, one Rust-only row, 16 representations, nine modules, and 29 exports exactly once without splitting the three cyclic function SCCs or introducing a second representation. |
 | `D062` | 2026-07-22 | Run at most two Phase-1 implementation lanes: `P1-00` and `P1-01` begin independently; value tuples follow space; LocalSpace follows both space and dense coefficients; integration remains serial. | `TupleSchema` and typed witnesses require the real Space vocabulary, IntVec/IntMat share the sole DenseMatrix substrate, MultiVal/MultiId depend only on completed tuple/space plus Phase-0 scalars, and LocalSpace requires both Space and coefficient layout. The schedule follows final representation dependencies rather than C translation units. |
+| `D063` | 2026-07-23 | Represent tuple facts with sealed invariant `Dyn`, `Role`, `Fixed`, `Exact`, `Pair`, and `Anonymous` descriptors over one recursive COW `Space` payload; checked wrappers alone construct typed witnesses, and explicit erasure/refinement controls every fact transition. | The frozen tuple equations require compile-time preservation without unchecked public construction. Positive equations compile, while mismatched joins, external descriptor implementations, and private witness construction fail downstream. |
+| `D064` | 2026-07-23 | Match `isl_space_is_equal` through positional parameter IDs plus recursive tuple arity/ID/nesting, deliberately excluding ordinary tuple-dimension IDs and treating absent input/output tuples as sentinels; expose runtime-checked dynamic operations alongside the strongest typed equations. | Separate contexts prove anonymous spaces compare equal while same-spelling tuple IDs do not; installed C and Rust agree exactly. This preserves C reflection without weakening typed algebra or making equality perform alignment. |
+| `D065` | 2026-07-23 | Make parameter alignment a validated immutable model-first source-to-destination plan and make future typed payload mutation transactional over a candidate COW value. | Injectivity/length checks freeze coefficient movement for later families, cancellation leaves both source and model unchanged, unique mutation reuses storage, and a candidate commits space plus payload only after descriptor validation. |
 
 ## Blocker log
 
