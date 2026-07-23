@@ -10,12 +10,12 @@ proof; it does not redefine architecture. Update it in the same work packet that
 | Last updated | 2026-07-23 |
 | Implementation root | `rust-v2/` |
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
-| Current gate | Phase 1 — spaces and coefficient model |
-| In progress | `P1-04` |
-| Next ready packet | none; Phase 1 integration is serial |
-| Last completed packet | `P1-03` |
+| Current gate | Phase 2 — core representation universe |
+| In progress | none |
+| Next ready packet | `P2-00` |
+| Last completed packet | `P1-04` |
 | Blockers | none |
-| Closed implementation phases | 1 of 10 |
+| Closed implementation phases | 2 of 10 |
 
 Gate A is closed on the repaired artifacts. The repeat independent audit returned `PASS`: all 3,433
 C candidates remain reconciled into 2,324 supported and 1,109 excluded rows; 33 Rust-only/external
@@ -187,7 +187,7 @@ closure claim rather than erasing that evidence. The following packets own the c
 
 | Packet | Owner | Worktree mode | Exact durable ownership |
 |---|---|---|---|
-| `P1-04` | `Main` | main integration worktree | Phase-1 root-export reconciliation, external smoke and closure evidence, and the derived Phase-2 queue |
+| none | — | — | `P2-00` is ready; no Phase-2 implementation started during Phase-1 closure |
 
 ### Gate A parallel schedule
 
@@ -236,7 +236,7 @@ proof, cancellation proof, and parser span/error proof.
   no incomplete capability is declared done, not one giant commit.
 
 ## Phase 1 — spaces and coefficient model
-**Status:** `IN_PROGRESS`; `P1-00` through `P1-03` are complete and serial integration is active.
+**Status:** `CLOSED`; `P1-00` through `P1-04` are complete and every closure gate passed.
 
 **Gate:** the Phase 1 requirements in `rust-port-migration-plan.md` §6: final tuple descriptors,
 dynamic and typed spaces, reordering, dense exact coefficient storage, initialized vectors/matrices,
@@ -267,8 +267,8 @@ prerequisites are `DONE`.
 | `P1-00` | `DONE` | `P0-09` | tuple-space | Own `src/tuple.rs`, `src/space.rs`, `src/space/reorder.rs`, `src/private/typed_handle.rs`, their real parent declarations/exports, the one Phase-1 Rust-only row, all 93 supported `space` rows, and full `scc-5011`. Implement the sealed invariant tuple vocabulary, checked schemas/mismatches, all dimension/tuple selectors, final recursive COW `Space` payload, typed set/map witnesses, validated reordering, private transactional typed handles, parsing, and canonical formatting. Prove tuple refinement/weakening at compile time, exact C space equality including anonymous cross-Context equality and ordinary-dimension-ID exclusion, parameter alignment, O(1) clone/unique reuse, and the `space.dynamic` differential/property contract. |
 | `P1-01` | `DONE` | `P0-09` | coefficients | Own `src/private/coeff.rs`, `src/low_level/vec.rs`, `src/low_level/mat.rs`, their real parent declarations/exports, and all 62 supported rows targeting `IntVec` or `IntMat`. Implement the sole row-major `DenseMatrix`/`CoefficientLayout`, initialized exact `IntVec`/`IntMat`, validated set/map matrix orders, exact normalization/elimination/kernel/inverse/Hermite algorithms, focused `MatrixError`, COW reuse, and canonical/debug formatting. Prove shape/order validation, exact algebra, destination reuse/allocation behavior, rollback on failure/cancellation where applicable, and the `low-level.structural` differential/property contract. |
 | `P1-02` | `DONE` | `P1-00` | value-tuples | Own `src/aff/value_tuple.rs`, its real parent declarations/exports, all 62 supported `MultiVal` rows, all 23 supported `MultiId` rows, and full `scc-1708`/`scc-2883` closures. Implement final invariant `MultiVal<S>`/`MultiId<S>` COW payloads, exact tuple-space/length/context transactions, typed weakening, iterators, parse/format, and every intrinsic operation. Prove O(1) clone, unique/shared mutation behavior, failed-update rollback, identity/value equality semantics, and the `space.multi_val`/`space.multi_id` differential contracts. |
-| `P1-03` | `DONE` | `P1-00`, `P1-01` | local-space | Own `src/space/local.rs`, its real parent declaration/export, and all 28 supported `LocalSpace` rows. Implement the final COW `Space` plus canonical dense local-division table, known/unknown division invariants, transactional dimension/reordering operations, intrinsic parsing, and canonical formatting; do not expose Phase-2-returning methods. Prove exact division-row layout/order, normalization boundaries, O(1) clone/unique reuse, cancellation/failure rollback, and the `space.local` differential/property contract. |
-| `P1-04` | `IN_PROGRESS` | `P1-02`, `P1-03` | integration | Wire only completed Phase-1 root exports and run the Phase-1 external smoke scenario, full Rust/property/C-differential suite, compile-time tuple/privacy/auto-trait probes, Rust 1.88 feature matrix, ledger/module/dependency validation, prohibited-stub/backend scan, and production-link check. Record evidence, derive and validate Phase 2 packets, then close Phase 1. |
+| `P1-03` | `DONE` | `P1-00`, `P1-01` | local-space | Own `src/space/local.rs`, its real parent declaration/export, and all 28 supported `LocalSpace` rows. Implement the final COW `Space` plus canonical dense local-division table, known/unknown division invariants, transactional dimension/reordering operations, and canonical formatting; do not invent a parse row or expose Phase-2-returning methods. Prove exact division-row layout/order, normalization boundaries, O(1) clone/unique reuse, cancellation/failure rollback, and the `space.local` differential/property contract. |
+| `P1-04` | `DONE` | `P1-02`, `P1-03` | integration | Wire only completed Phase-1 root exports and run the Phase-1 external smoke scenario, full Rust/property/C-differential suite, compile-time tuple/privacy/auto-trait probes, Rust 1.88 feature matrix, ledger/module/dependency validation, prohibited-stub/backend scan, and production-link check. Record evidence, derive and validate Phase 2 packets, then close Phase 1. |
 
 ### Phase 1 parallel schedule
 
@@ -278,6 +278,47 @@ prerequisites are `DONE`.
 - Never exceed two code worktrees; isolated worktrees are used only when separate implementers are
   actually active.
 - `P1-04` is serial integration and phase closure.
+
+## Phase 2 — core representation universe
+**Status:** `READY`; `P2-00` is the sole dependency-ready semantic packet.
+
+**Gate:** the Phase-2 requirements in `rust-port-migration-plan.md` §6: final distinct affine,
+basic-relation, relation, constraint, and point payloads with all structural behavior, frozen flags
+and caches, family parser lowering, canonical formatting, tuple refinement, and no solver-backed
+placeholder methods.
+
+### Phase 2 packet derivation
+
+The frozen Phase-2 surface contains 436 supported C rows, no Rust-only row, 13 representations,
+12 permanent module destinations, and 10 public definitions. All rows belong to the single
+`core-representations` component; the C-family partition is 103 `aff`, 36 `constraint`, two
+`local_space`, 180 `map`, eight `point`, and 107 `set` rows.
+
+All 436 symbols resolve in `c-dependency-map/symbol-nodes.tsv` to 435 referenced function SCCs.
+`scc-0040` is the real six-function `MultiAff` align/set/restore cycle and stays wholly inside
+`P2-00`. `scc-1843` is the deliberate frozen parser graph cut: Phase 2 owns only the intrinsic
+`Set` family lowerer, Phase 3 owns union-family lowerers, and Phase 8 owns the complete recursive
+dynamic input/schedule dispatcher. This follows the permanent family-lowering seam created in Phase
+0 and does not introduce a later-type stub or a production back-edge.
+
+The module and representation joins require affine loci, constraints, basic relations, relations,
+points, `MultiAff`, and the two LocalSpace extensions to share final storage and tuple/caching
+contracts. Splitting them into public partial types would violate the no-placeholder and final-layout
+rules, so Phase 2 uses one atomic semantic packet followed by serial closure.
+
+### Phase 2 queue
+
+| ID | Status | Depends on | Lane | Exact ownership, deliverable, and acceptance |
+|---|---|---|---|---|
+| `P2-00` | `READY` | `P1-04` | core-representations | Own `src/private/relation.rs`, `src/private/composite.rs`, `src/private/composite/multi.rs`, `src/aff/model.rs`, `src/aff/structural.rs`, `src/set/model.rs`, `src/set/point.rs`, `src/set/structural.rs`, `src/map/model.rs`, `src/map/structural.rs`, `src/low_level/constraint.rs`, `src/space/local_relation.rs`, their real parent declarations/exports, all 436 supported Phase-2 rows, all 13 representations, all 10 public definitions, full `scc-0040`, and the Phase-2 family-lowering side of `scc-1843`. Implement final `Aff`, `MultiAff`, `Constraint`, `BasicSet`, `BasicMap`, `Set`, `Map`, `Point`, `FixedBox`, and `StrideInfo` payloads; exact structural operations and typed equations; every frozen flag/cache validity transition; parser lowering and canonical formatting; and real `LocalSpace::div`/`lifting`. Do not expose solver-backed Phase-4/5 behavior. Prove representation invariants, COW/cache invalidation, coefficient/division ordering, tuple refinement, family parse corpora, and all assigned C-differential/property contracts. |
+| `P2-01` | `BLOCKED` | `P2-00` | integration | Wire only completed Phase-2 root exports; run the external core-representation smoke, full Rust/property/C-differential and parse-round-trip suites, tuple/set-map-separation/privacy/auto-trait probes, Rust 1.88 feature matrix, all ledger/module/dependency/isolation/link gates, and cache-validity audit. Record evidence, derive and validate Phase 3 packets, then close Phase 2. |
+
+### Phase 2 schedule
+
+- Use one semantic code lane because every row, representation, and destination belongs to the same
+  component and shares the relation/coefficient/cache contracts.
+- Oracle-corpus preparation may proceed independently but owns no production path or public API.
+- `P2-01` is serial integration and phase closure.
 
 ## Long-range gate roadmap
 
@@ -289,9 +330,9 @@ maintaining a speculative duplicate of the migration plan.
 | Gate | Status | Direct prerequisite | Planned practical lanes | Completion source |
 |---|---|---|---:|---|
 | Gate A — design freeze | `DONE` | none | 5 inventory lanes after schema | Migration plan §3 |
-| Phase 0 — semantic substrate | `READY` | Gate A `DONE`; repeat audit `PASS` | 1–2 | Migration plan phase 0 |
-| Phase 1 — spaces/coefficient model | `BLOCKED` | Phase 0 | 2: tuple/space and vector/matrix, then LocalSpace integration | Migration plan phase 1 |
-| Phase 2 — core representations | `BLOCKED` | Phase 1 | 1 code lane, optional oracle lane | Migration plan phase 2 |
+| Phase 0 — semantic substrate | `DONE` | Gate A `DONE`; repeat audit `PASS` | 1–2 | Migration plan phase 0 |
+| Phase 1 — spaces/coefficient model | `DONE` | Phase 0 | 2: tuple/space and vector/matrix, then LocalSpace integration | Migration plan phase 1 |
+| Phase 2 — core representations | `READY` | Phase 1 | 1 code lane, optional oracle lane | Migration plan phase 2 |
 | Phase 3 — composite lattice | `BLOCKED` | Phase 2 | 2 after shared macro/storage foundation | Migration plan phase 3 |
 | Phase 4 — feasibility/normalization | `BLOCKED` | Phase 3 | 1 atomic kernel lane | Migration plan phase 4 |
 | Phase 5 — Presburger completion | `BLOCKED` | Phase 4 | 3: PIP/ILP, closure, independent analyses | Migration plan phase 5 |
@@ -434,6 +475,11 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-23 | `P1-03` | `cargo +1.88.0 test --manifest-path rust-v2/Cargo.toml --locked --offline --all-features --all-targets -- --test-threads=1`; all-feature doc tests; default/no-default/polynomial-only/stream-only/all-feature checks | The complete suite passed 119 tests and doc tests passed. Seven focused LocalSpace tests cover exact dense division layout and dimension surgery, known/unknown equality, C-order intersection merging, recursive formatting, structural projections, COW allocation behavior, focused failures, and cancellation rollback; every feature configuration compiled. |
 | 2026-07-23 | `P1-03` | Separate installed/static C isl 0.27 and Rust executables; Rust 1.88 full-surface client; `PartialEq`, private-table, Phase-2-method, and `Send` negative probes | The public C/Rust drivers matched all 16 emitted structural/metadata/surgery/format cases byte-for-byte with SHA-256 `a0ad37c830a9c4ab07f3cfc10255fc03c447bc0f41ddf45a9f6aa3a212f95a71`. A private static-C table probe independently matched recursive known/unknown formatting, explicit-known equality, and ordered merge results. The downstream client compiled and ran all 28 Phase-1 rows; all four negative probes failed for the intended semantic, privacy, phase-cut, or auto-trait reason. |
 | 2026-07-23 | `P1-03` | Strict ledger, core-API, core-representation, and module reviewers; owned-file Rust 1.88 formatting; prohibited-stub/C/FFI/backend/old-tree scan; `git diff --check` | Validation retained 3,433 API rows, 33 Rust rows, 97 representations, 118 modules, and 82 oracle templates; all 1,932 core decisions, 40 core representations, and 118 modules verified. No reachable stub or production C/FFI/reference/old-tree path was found, and the immutable untracked `rust/` tree remained untouched. |
+| 2026-07-23 | `P1-04` | Rust 1.88 downstream Phase-1 smoke and 29-export compile client; ten Phase-2-export negative imports; tuple-seal/join/witness, coefficient privacy, value-tuple equation/privacy, and LocalSpace equality/privacy/phase-cut/`Send` probes | The combined Space/vector/matrix/MultiVal/MultiId/LocalSpace/SCC smoke emitted the expected exact result. All 29 Phase-1 definitions resolved, all ten Phase-2 definitions remained absent, and each of the 13 negative boundary probes failed for its intended static, privacy, phase, or auto-trait reason. |
+| 2026-07-23 | `P1-04` | `cargo +1.88.0 test --manifest-path rust-v2/Cargo.toml --locked --offline --all-features --all-targets -- --test-threads=1`; all-feature doc tests; isolated default/no-default/polynomial-only/stream-only/all-feature and panic-abort builds | The complete suite passed 119 tests and doc tests passed. Every independent feature configuration and the abort build compiled from an isolated target directory. |
+| 2026-07-23 | `P1-04` | Rebuilt separate C/Rust space, coefficient, value-tuple, and LocalSpace executables against the integrated crate | All 10 space lines matched with SHA-256 `d5733adbd4c955c11bea2e6cae1fbe0c82fc675b6a61f9d077e6179dde61eadf`; all 11,247 coefficient lines retained SHA-256 `4fdcfcc3ba2f80c5e31901b958a19cb3e538ba7c5c245ded564bbf9e720e5f60`; 706 regenerated value/ID-tuple cases matched with SHA-256 `e7e45359ae5df24055e834896cce7ffdecff7736a80ea99294f726eb2b329555`; and all 16 LocalSpace lines retained SHA-256 `a0ad37c830a9c4ab07f3cfc10255fc03c447bc0f41ddf45a9f6aa3a212f95a71`. The earlier exhaustive P1-01/P1-02 grids remain unchanged and the full Rust suite guards their production paths. |
+| 2026-07-23 | `P1-04` | Extractor; all API, Rust-API, representation, module, oracle, generator, and strict validators; phase-module join; dependency tree; prohibited-stub/unsafe/C/FFI/reference scans; downstream Mach-O link inspection; `git diff --check` | Every reviewer passed: 3,433 C rows, 33 Rust definitions, 97 representations, 118 modules, 82 executable oracle templates, and all semantic registry tests remain valid. All 23 Phase-0/1 module destinations exist; normal dependencies are Rug plus its numeric support; the smoke links only system libraries; no reachable stub, unsafe code, production C/FFI/reference path, `libisl` link, or immutable-`rust/` edit was found. |
+| 2026-07-23 | `P2-queue` | Joined Phase-2 API/Rust-API rows, component prerequisites, representations, modules/exports, and `symbol-nodes.tsv`; asserted exact membership and SCC resolution | Validated 436 supported C rows, no Rust-only row, 13 representations, 12 modules, ten public definitions, one component, and 435 referenced SCCs with candidate-ID SHA-256 `3e021388b8417cd7e4026679cfc044bb5536443ccbdf4f2893d5b453f64aa9a3`. The only cyclic references are wholly owned `scc-0040` and the explicitly frozen phase-spanning parser cut `scc-1843`; every row and destination is assigned exactly once. |
 
 ## Decision log
 
@@ -509,6 +555,8 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D068` | 2026-07-23 | Store `MultiVal<S>` and `MultiId<S>` as invariant COW handles over one complete dynamic `Space` plus result-ordered `Vec<Val>` or `Vec<Id>`; validate descriptor, arity, and Context before construction or publication, and share the recursive Space grammar through leaf parser/formatter callbacks. | This gives one final payload per frozen representation, O(1) clone, exact unique/shared mutation, and transactional weakening. C accepts only set-shaped multi literals even though `from_range` can display a map-shaped value, so parsing deliberately follows that boundary while constructors retain the complete map space. |
 | `D069` | 2026-07-23 | Preserve ordinary dimension IDs and payload identity through products and splices; disambiguate duplicate printed names lexically with one apostrophe per prior equal explicit name, matching C without mutating stored metadata. Keep factor methods statically restricted to `Pair` and dynamically restricted to the C-applicable set/map wrapping shape. | A direct C probe returned stored names `d0,d0,d1` but text `d0,d0',d1`. Moving priming into the shared formatter preserves user payloads and makes Space, MultiVal, and MultiId text byte-identical; differential factor probes fixed the distinct `factor_range` versus `range_factor_*` applicability boundaries. |
 | `D070` | 2026-07-23 | Represent `LocalSpace` as one invariant COW payload containing the final `Space` and sole row-major `DenseMatrix<Integer>` division table ordered `[denominator, constant, parameters, input/set, output, divisions]`; denominator zero marks unknown. Equality requires an equal Space and two fully explicit byte-for-byte tables, while intersection ports C's stable `isl_merge_divs` ordering and expansion. Keep `div`, `lifting`, and a standalone LocalSpace parser absent in Phase 1. | Direct public and private C probes fixed exact surgery, recursive display, known/unknown equality, and merge behavior. The frozen public API has no LocalSpace parse row, and `D044` assigns the two Aff/BasicMap-returning methods to Phase 2; retaining only the private table constructor gives those real future owners a no-rewrite seam without exposing a placeholder. |
+| `D071` | 2026-07-23 | Derive Phase 2 as one atomic `core-representations` semantic packet plus serial closure. Keep all 436 rows, 13 final representations, 12 modules, ten public definitions, and the real `MultiAff` cycle together; preserve the frozen parser-family graph cut instead of pulling Phase-3 unions or Phase-8 dynamic schedule input into Phase 2. | Independent joins place every Phase-2 artifact in one component and resolve all symbols to 435 C SCC references. The final basic/relation payload, coefficient/division layout, tuple equations, flags, and caches are shared across affine/set/map/point/constraint owners, so a public sub-packet split would create incomplete types or temporary storage. The existing syntax lowerer seam breaks the C dynamic-dispatch cycle without a stub or back-edge. |
+| `D072` | 2026-07-23 | Close Phase 1 only after integrated Rust/C, feature/abort, public-surface, compile-fail, ledger/module, isolation, dependency, and production-link gates all pass; leave `P2-00` ready without starting Phase-2 production work. | The requested Phase-1 scope is complete, every packet has signed-off evidence, no future public type leaked, and the validated Phase-2 queue has one unambiguous ready packet. |
 
 ## Blocker log
 
