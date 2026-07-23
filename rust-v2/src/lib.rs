@@ -15,6 +15,7 @@ pub use ctx::{
 };
 pub use error::{Parse, ParseError, ParseErrorKind, SourceSpan, UnsupportedError};
 pub use id::{Id, IdArg, IntoIdArg, IntoName};
+pub use private::graph::{sccs_by, try_sccs_by};
 pub use val::{IntoVal, Val};
 
 mod private;
