@@ -14,6 +14,7 @@ pub trait TupleSpecSealed {
     fn description() -> String;
 }
 
+pub(crate) mod coeff;
 pub(crate) mod format;
 pub(crate) mod graph;
 pub(crate) mod int;
