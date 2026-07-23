@@ -146,13 +146,20 @@ impl Id {
     pub fn user<T: Any>(&self) -> Option<&T> {
         self.handle.get().user.as_deref()?.downcast_ref()
     }
+
+    pub(crate) fn parse_from_parser(
+        ctx: &Context,
+        parser: &mut crate::private::syntax::parser::Parser<'_>,
+    ) -> Result<Id, ParseError> {
+        let (name, _) = parser.expect_name()?;
+        Ok(Self::new(ctx, name))
+    }
 }
 
 impl Parse for Id {
     fn parse(ctx: &Context, text: &str) -> Result<Self, ParseError> {
         private::syntax::parse_complete(text, "identifier", |parser| {
-            let (name, _) = parser.expect_name()?;
-            Ok(Self::new(ctx, name))
+            Self::parse_from_parser(ctx, parser)
         })
     }
 }

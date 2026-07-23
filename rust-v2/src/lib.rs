@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod aff;
 pub mod ctx;
 pub mod error;
 pub mod id;
@@ -11,6 +12,7 @@ pub mod space;
 pub mod tuple;
 pub mod val;
 
+pub use aff::{MultiId, MultiVal};
 #[cfg(feature = "polynomial")]
 pub use ctx::BoundAlgorithm;
 pub use ctx::{

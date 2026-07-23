@@ -324,6 +324,89 @@ impl Space {
         }
     }
 
+    pub(crate) fn output_tuple(&self) -> SpaceTuple {
+        if self.is_set() {
+            SpaceTuple::Set
+        } else {
+            assert!(self.is_map(), "multi result requires a set or map space");
+            SpaceTuple::Out
+        }
+    }
+
+    pub(crate) fn output_dim(&self) -> SpaceDim {
+        if self.is_set() {
+            SpaceDim::Set
+        } else {
+            assert!(self.is_map(), "multi result requires a set or map space");
+            SpaceDim::Out
+        }
+    }
+
+    pub(crate) fn domain_dim(&self) -> usize {
+        if self.is_set() {
+            0
+        } else {
+            assert!(self.is_map(), "multi domain requires a set or map space");
+            self.dim(SpaceDim::In)
+        }
+    }
+
+    pub(crate) fn insert_domain_dims(mut self, pos: usize, n: usize) -> Self {
+        let domain_len = self.domain_dim();
+        assert!(
+            pos <= domain_len,
+            "domain dimension position {pos} is out of bounds"
+        );
+        if self.is_map() {
+            return self.insert_dims(SpaceDim::In, pos, n);
+        }
+        if n == 0 {
+            return self;
+        }
+        let data = self.handle.make_mut();
+        let SpaceKind::Set(range) = &mut data.kind else {
+            unreachable!()
+        };
+        let range = range.clone();
+        data.kind = SpaceKind::Map {
+            domain: TupleData::anonymous(n),
+            range,
+        };
+        self
+    }
+
+    pub(crate) fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
+        let normalized = normalize_range(range, self.domain_dim());
+        if self.is_set() {
+            return self;
+        }
+        self.drop_dims(SpaceDim::In, normalized)
+    }
+
+    pub(crate) fn project_domain_on_params(self) -> Self {
+        if self.is_set() {
+            return self;
+        }
+        let data = self.handle.get();
+        let SpaceKind::Map { range, .. } = &data.kind else {
+            unreachable!()
+        };
+        Self::new(
+            &data.context,
+            data.params.clone(),
+            SpaceKind::Set(range.clone()),
+        )
+    }
+
+    pub(crate) fn flatten_output(mut self) -> Self {
+        let tuple = self.output_tuple();
+        let output = self.tuple_mut(tuple);
+        if output.nested.is_some() {
+            output.reset_shape();
+        }
+        self
+    }
+
     /// Returns a selected dimension count.
     pub fn dim(&self, dim: SpaceDim) -> usize {
         self.dim_slice(dim).len()
@@ -1929,6 +2012,98 @@ fn parse_space(ctx: &Context, parser: &mut Parser<'_>) -> Result<Space, ParseErr
     Ok(Space::new(ctx, params, kind))
 }
 
+pub(crate) fn parse_multi_space<T>(
+    ctx: &Context,
+    parser: &mut Parser<'_>,
+    mut parse_output: impl FnMut(&Context, &mut Parser<'_>) -> Result<T, ParseError>,
+) -> Result<(Space, Vec<T>), ParseError> {
+    let mut names = HashSet::new();
+    let params = if parser.peek()?.kind == TokenKind::Symbol(Symbol::LeftBrace) {
+        Vec::new()
+    } else {
+        let tuple = parse_tuple(ctx, parser, &mut names)?;
+        parser.expect_symbol(Symbol::Arrow)?;
+        if tuple.id.is_some() || tuple.nested.is_some() {
+            let token = parser.peek()?;
+            return Err(parser.error(
+                crate::ParseErrorKind::UnexpectedToken {
+                    expected: String::from("a flat unnamed parameter tuple"),
+                    found: String::from("a named or wrapped tuple"),
+                },
+                token.span,
+            ));
+        }
+        tuple.dims
+    };
+    parser.expect_symbol(Symbol::LeftBrace)?;
+    let mut values = Vec::new();
+    let tuple = parse_output_tuple(ctx, parser, &mut values, &mut parse_output)?;
+    parser.expect_symbol(Symbol::RightBrace)?;
+    Ok((Space::new(ctx, params, SpaceKind::Set(tuple)), values))
+}
+
+fn parse_output_tuple<T>(
+    ctx: &Context,
+    parser: &mut Parser<'_>,
+    values: &mut Vec<T>,
+    parse_output: &mut impl FnMut(&Context, &mut Parser<'_>) -> Result<T, ParseError>,
+) -> Result<TupleData, ParseError> {
+    let checkpoint = parser.checkpoint();
+    let tuple_name = match parser.peek()?.kind {
+        TokenKind::Identifier(_) | TokenKind::String(_) => {
+            let (name, _) = parser.expect_name()?;
+            if parser.peek()?.kind == TokenKind::Symbol(Symbol::LeftBracket) {
+                Some(name)
+            } else {
+                parser.restore(checkpoint);
+                None
+            }
+        }
+        _ => None,
+    };
+    parser.expect_symbol(Symbol::LeftBracket)?;
+    let nested_checkpoint = parser.checkpoint();
+    let nested_value_len = values.len();
+    let nested = if tuple_starts_here(parser)? {
+        let domain = parse_output_tuple(ctx, parser, values, parse_output)?;
+        if parser.eat(Symbol::Arrow)? {
+            let range = parse_output_tuple(ctx, parser, values, parse_output)?;
+            Some((domain, range))
+        } else {
+            parser.restore(nested_checkpoint);
+            values.truncate(nested_value_len);
+            None
+        }
+    } else {
+        None
+    };
+    let mut tuple = if let Some((domain, range)) = nested {
+        TupleData::pair(domain, range)
+    } else {
+        let mut dims = Vec::new();
+        if !parser.eat(Symbol::RightBracket)? {
+            loop {
+                values.push(parse_output(ctx, parser)?);
+                dims.push(None);
+                if parser.eat(Symbol::RightBracket)? {
+                    break;
+                }
+                parser.expect_symbol(Symbol::Comma)?;
+            }
+        }
+        TupleData {
+            id: None,
+            dims,
+            nested: None,
+        }
+    };
+    if tuple.nested.is_some() {
+        parser.expect_symbol(Symbol::RightBracket)?;
+    }
+    tuple.id = tuple_name.map(|name| Id::new(ctx, name));
+    Ok(tuple)
+}
+
 fn parse_tuple(
     ctx: &Context,
     parser: &mut Parser<'_>,
@@ -2017,27 +2192,84 @@ fn tuple_starts_here(parser: &mut Parser<'_>) -> Result<bool, ParseError> {
 
 fn write_space<W: fmt::Write + ?Sized>(space: &Space, sink: &mut FormatSink<'_, W>) -> fmt::Result {
     let data = space.handle.get();
+    let names = PrintedDimNames::new(data);
     if !data.params.is_empty() {
-        write_flat_dims(sink, &data.params, "p")?;
+        write_flat_dims(sink, &names.params)?;
         sink.write_str(" -> ")?;
     }
     sink.write_str("{ ")?;
     match &data.kind {
         SpaceKind::Params => sink.write_str(" : ")?,
-        SpaceKind::Set(tuple) => write_tuple(sink, tuple, "i", 0)?,
+        SpaceKind::Set(tuple) => write_tuple(sink, tuple, &names.input, 0)?,
         SpaceKind::Map { domain, range } => {
-            write_tuple(sink, domain, "i", 0)?;
+            write_tuple(sink, domain, &names.input, 0)?;
             sink.write_str(" -> ")?;
-            write_tuple(sink, range, "o", 0)?;
+            write_tuple(sink, range, &names.output, 0)?;
         }
     }
     sink.write_str(" }")
 }
 
+pub(crate) fn write_multi_space<W: fmt::Write + ?Sized>(
+    space: &Space,
+    sink: &mut FormatSink<'_, W>,
+    mut write_output: impl FnMut(&mut FormatSink<'_, W>, usize) -> fmt::Result,
+) -> fmt::Result {
+    let data = space.handle.get();
+    let names = PrintedDimNames::new(data);
+    if !data.params.is_empty() {
+        write_flat_dims(sink, &names.params)?;
+        sink.write_str(" -> ")?;
+    }
+    sink.write_str("{ ")?;
+    match &data.kind {
+        SpaceKind::Params => panic!("multi result requires a set or map space"),
+        SpaceKind::Set(tuple) => {
+            write_output_tuple(sink, tuple, 0, &mut write_output)?;
+        }
+        SpaceKind::Map { domain, range } => {
+            write_tuple(sink, domain, &names.input, 0)?;
+            sink.write_str(" -> ")?;
+            write_output_tuple(sink, range, 0, &mut write_output)?;
+        }
+    }
+    sink.write_str(" }")
+}
+
+fn write_output_tuple<W: fmt::Write + ?Sized>(
+    sink: &mut FormatSink<'_, W>,
+    tuple: &TupleData,
+    offset: usize,
+    write_output: &mut impl FnMut(&mut FormatSink<'_, W>, usize) -> fmt::Result,
+) -> fmt::Result {
+    if let Some(name) = tuple.id.as_ref().and_then(Id::name) {
+        sink.write_str(name)?;
+    }
+    sink.write_str("[")?;
+    if let Some(nested) = tuple.nested.as_deref() {
+        let domain_len = nested.domain.arity();
+        let mut domain = nested.domain.clone();
+        let mut range = nested.range.clone();
+        domain.dims = tuple.dims[..domain_len].to_vec();
+        range.dims = tuple.dims[domain_len..].to_vec();
+        write_output_tuple(sink, &domain, offset, write_output)?;
+        sink.write_str(" -> ")?;
+        write_output_tuple(sink, &range, offset + domain_len, write_output)?;
+    } else {
+        for index in 0..tuple.dims.len() {
+            if index != 0 {
+                sink.write_str(", ")?;
+            }
+            write_output(sink, offset + index)?;
+        }
+    }
+    sink.write_str("]")
+}
+
 fn write_tuple<W: fmt::Write + ?Sized>(
     sink: &mut FormatSink<'_, W>,
     tuple: &TupleData,
-    prefix: &str,
+    names: &[String],
     offset: usize,
 ) -> fmt::Result {
     if let Some(name) = tuple.id.as_ref().and_then(Id::name) {
@@ -2050,42 +2282,126 @@ fn write_tuple<W: fmt::Write + ?Sized>(
         let mut range = nested.range.clone();
         domain.dims = tuple.dims[..domain_len].to_vec();
         range.dims = tuple.dims[domain_len..].to_vec();
-        write_tuple(sink, &domain, prefix, offset)?;
+        write_tuple(sink, &domain, names, offset)?;
         sink.write_str(" -> ")?;
-        write_tuple(sink, &range, prefix, offset + domain_len)?;
+        write_tuple(sink, &range, names, offset + domain_len)?;
     } else {
-        write_flat_dims_with_offset(sink, &tuple.dims, prefix, offset)?;
+        write_flat_dims_with_offset(sink, names, offset, tuple.dims.len())?;
     }
     sink.write_str("]")
 }
 
 fn write_flat_dims<W: fmt::Write + ?Sized>(
     sink: &mut FormatSink<'_, W>,
-    dims: &[Option<Id>],
-    prefix: &str,
+    names: &[String],
 ) -> fmt::Result {
     sink.write_str("[")?;
-    write_flat_dims_with_offset(sink, dims, prefix, 0)?;
+    write_flat_dims_with_offset(sink, names, 0, names.len())?;
     sink.write_str("]")
 }
 
 fn write_flat_dims_with_offset<W: fmt::Write + ?Sized>(
     sink: &mut FormatSink<'_, W>,
-    dims: &[Option<Id>],
-    prefix: &str,
+    names: &[String],
     offset: usize,
+    len: usize,
 ) -> fmt::Result {
-    for (index, id) in dims.iter().enumerate() {
+    for index in 0..len {
         if index != 0 {
             sink.write_str(", ")?;
         }
-        if let Some(name) = id.as_ref().and_then(Id::name) {
-            sink.write_str(name)?;
-        } else {
-            sink.write_fmt(format_args!("{prefix}{}", offset + index))?;
-        }
+        sink.write_str(&names[offset + index])?;
     }
     Ok(())
+}
+
+struct PrintedDimNames {
+    params: Vec<String>,
+    input: Vec<String>,
+    output: Vec<String>,
+}
+
+impl PrintedDimNames {
+    fn new(data: &SpaceData) -> Self {
+        let mut all_explicit = Vec::new();
+        all_explicit.extend(
+            data.params
+                .iter()
+                .filter_map(|id| id.as_ref().and_then(Id::name)),
+        );
+        match &data.kind {
+            SpaceKind::Params => {}
+            SpaceKind::Set(tuple) => {
+                all_explicit.extend(
+                    tuple
+                        .dims
+                        .iter()
+                        .filter_map(|id| id.as_ref().and_then(Id::name)),
+                );
+            }
+            SpaceKind::Map { domain, range } => {
+                all_explicit.extend(
+                    domain
+                        .dims
+                        .iter()
+                        .filter_map(|id| id.as_ref().and_then(Id::name)),
+                );
+                all_explicit.extend(
+                    range
+                        .dims
+                        .iter()
+                        .filter_map(|id| id.as_ref().and_then(Id::name)),
+                );
+            }
+        }
+
+        let mut prior_explicit = Vec::new();
+        let params = printed_names(&data.params, "p", &all_explicit, &mut prior_explicit);
+        let (input, output) = match &data.kind {
+            SpaceKind::Params => (Vec::new(), Vec::new()),
+            SpaceKind::Set(tuple) => (
+                printed_names(&tuple.dims, "i", &all_explicit, &mut prior_explicit),
+                Vec::new(),
+            ),
+            SpaceKind::Map { domain, range } => (
+                printed_names(&domain.dims, "i", &all_explicit, &mut prior_explicit),
+                printed_names(&range.dims, "o", &all_explicit, &mut prior_explicit),
+            ),
+        };
+        Self {
+            params,
+            input,
+            output,
+        }
+    }
+}
+
+fn printed_names(
+    dims: &[Option<Id>],
+    prefix: &str,
+    all_explicit: &[&str],
+    prior_explicit: &mut Vec<String>,
+) -> Vec<String> {
+    dims.iter()
+        .enumerate()
+        .map(|(position, id)| {
+            if let Some(name) = id.as_ref().and_then(Id::name) {
+                let primes = prior_explicit
+                    .iter()
+                    .filter(|prior| prior.as_str() == name)
+                    .count();
+                prior_explicit.push(name.to_owned());
+                format!("{name}{}", "'".repeat(primes))
+            } else {
+                let name = format!("{prefix}{position}");
+                let primes = all_explicit
+                    .iter()
+                    .filter(|explicit| **explicit == name)
+                    .count();
+                format!("{name}{}", "'".repeat(primes))
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

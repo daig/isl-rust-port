@@ -104,6 +104,50 @@ impl Val {
         <Self as Parse>::parse(ctx, text)
     }
 
+    pub(crate) fn parse_from_parser(
+        ctx: &Context,
+        parser: &mut crate::private::syntax::parser::Parser<'_>,
+    ) -> Result<Val, ParseError> {
+        let negative = parser.eat(Symbol::Minus)?;
+        let token = parser.peek()?;
+        match token.kind {
+            TokenKind::Identifier("infty") => {
+                parser.next()?;
+                Ok(if negative {
+                    Self::neg_infty(ctx)
+                } else {
+                    Self::infty(ctx)
+                })
+            }
+            TokenKind::Identifier("NaN") if !negative => {
+                parser.next()?;
+                Ok(Self::nan(ctx))
+            }
+            TokenKind::Integer(text) => {
+                parser.next()?;
+                let mut numerator = Integer::parse_decimal(text)
+                    .map_err(|_| parser.error(ParseErrorKind::InvalidInteger, token.span))?;
+                if negative {
+                    numerator.neg_assign();
+                }
+                if !parser.eat(Symbol::Slash)? {
+                    return Ok(Self::integer(ctx, numerator));
+                }
+                let (denominator_text, denominator_span) = parser.expect_integer()?;
+                let denominator = Integer::parse_decimal(denominator_text)
+                    .map_err(|_| parser.error(ParseErrorKind::InvalidInteger, denominator_span))?;
+                Ok(Self::rational(ctx, numerator, denominator))
+            }
+            _ => Err(parser.error(
+                ParseErrorKind::UnexpectedToken {
+                    expected: String::from("an integer, infty, or NaN"),
+                    found: token.description(),
+                },
+                token.span,
+            )),
+        }
+    }
+
     /// Returns the Context that owns this value.
     #[inline]
     pub fn ctx(&self) -> &Context {
@@ -832,45 +876,7 @@ impl Clone for Val {
 impl Parse for Val {
     fn parse(ctx: &Context, text: &str) -> Result<Self, ParseError> {
         private::syntax::parse_complete(text, "value", |parser| {
-            let negative = parser.eat(Symbol::Minus)?;
-            let token = parser.peek()?;
-            match token.kind {
-                TokenKind::Identifier("infty") => {
-                    parser.next()?;
-                    Ok(if negative {
-                        Self::neg_infty(ctx)
-                    } else {
-                        Self::infty(ctx)
-                    })
-                }
-                TokenKind::Identifier("NaN") if !negative => {
-                    parser.next()?;
-                    Ok(Self::nan(ctx))
-                }
-                TokenKind::Integer(text) => {
-                    parser.next()?;
-                    let mut numerator = Integer::parse_decimal(text)
-                        .map_err(|_| parser.error(ParseErrorKind::InvalidInteger, token.span))?;
-                    if negative {
-                        numerator.neg_assign();
-                    }
-                    if !parser.eat(Symbol::Slash)? {
-                        return Ok(Self::integer(ctx, numerator));
-                    }
-                    let (denominator_text, denominator_span) = parser.expect_integer()?;
-                    let denominator = Integer::parse_decimal(denominator_text).map_err(|_| {
-                        parser.error(ParseErrorKind::InvalidInteger, denominator_span)
-                    })?;
-                    Ok(Self::rational(ctx, numerator, denominator))
-                }
-                _ => Err(parser.error(
-                    ParseErrorKind::UnexpectedToken {
-                        expected: String::from("an integer, infty, or NaN"),
-                        found: token.description(),
-                    },
-                    token.span,
-                )),
-            }
+            Self::parse_from_parser(ctx, parser)
         })
     }
 }
