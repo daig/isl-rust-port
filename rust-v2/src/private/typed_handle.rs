@@ -43,6 +43,27 @@ impl<S: TupleSpec, P> TypedSetHandle<S, P> {
         self.payload.get()
     }
 
+    pub(crate) fn same_payload_allocation(&self, other: &Self) -> bool {
+        self.payload.ptr_eq(&other.payload)
+    }
+
+    pub(crate) fn from_parts(
+        space: SetSpace<S>,
+        payload: CowHandle<P>,
+        validate: impl FnOnce(&SetSpace<S>, &P),
+    ) -> Self {
+        validate(&space, payload.get());
+        Self {
+            space,
+            payload,
+            invariant: PhantomData,
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (SetSpace<S>, CowHandle<P>) {
+        (self.space, self.payload)
+    }
+
     pub(crate) fn transaction<T: TupleSpec>(
         mut self,
         update: impl FnOnce(&SetSpace<S>, &mut P) -> SetSpace<T>,
@@ -104,6 +125,27 @@ impl<D: TupleSpec, R: TupleSpec, P> TypedMapHandle<D, R, P> {
 
     pub(crate) fn payload(&self) -> &P {
         self.payload.get()
+    }
+
+    pub(crate) fn same_payload_allocation(&self, other: &Self) -> bool {
+        self.payload.ptr_eq(&other.payload)
+    }
+
+    pub(crate) fn from_parts(
+        space: MapSpace<D, R>,
+        payload: CowHandle<P>,
+        validate: impl FnOnce(&MapSpace<D, R>, &P),
+    ) -> Self {
+        validate(&space, payload.get());
+        Self {
+            space,
+            payload,
+            invariant: PhantomData,
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (MapSpace<D, R>, CowHandle<P>) {
+        (self.space, self.payload)
     }
 
     pub(crate) fn transaction<A: TupleSpec, B: TupleSpec>(

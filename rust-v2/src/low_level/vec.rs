@@ -253,6 +253,10 @@ impl IntVec {
         &self.handle.get().matrix
     }
 
+    pub(crate) fn matrix_mut(&mut self) -> &mut DenseMatrix {
+        &mut self.handle.make_mut().matrix
+    }
+
     pub(crate) fn same_allocation(&self, other: &Self) -> bool {
         self.handle.ptr_eq(&other.handle)
     }

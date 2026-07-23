@@ -64,6 +64,10 @@ impl<S: TupleSpec> MultiVal<S> {
         }
     }
 
+    pub(crate) fn from_map_values<D: TupleSpec>(space: MapSpace<D, S>, values: Vec<Val>) -> Self {
+        Self::new(space.into_space(), values)
+    }
+
     fn from_handle<T: TupleSpec>(handle: CowHandle<MultiValData>) -> MultiVal<T> {
         validate_values::<T>(&handle.get().space, &handle.get().values);
         MultiVal {
@@ -74,6 +78,19 @@ impl<S: TupleSpec> MultiVal<S> {
 
     fn data(&self) -> &MultiValData {
         self.handle.get()
+    }
+
+    pub(crate) fn values(&self) -> &[Val] {
+        &self.data().values
+    }
+
+    pub(crate) fn checked_set_space(&self) -> SetSpace<S> {
+        let space = if self.data().space.is_set() {
+            self.data().space.clone()
+        } else {
+            self.data().space.clone().range()
+        };
+        SetSpace::from_valid_space(space)
     }
 
     fn aligned<X: TupleSpec>(mut self, mut other: MultiVal<X>) -> (Self, MultiVal<X>) {

@@ -292,6 +292,9 @@ impl LocalSpace {
             self.data().space == other.data().space,
             "local-space ambient spaces do not match"
         );
+        if self.has_same_structure(&other) {
+            return self;
+        }
         if other.data().divisions.rows() == 0 {
             return self;
         }
@@ -308,6 +311,23 @@ impl LocalSpace {
         self.handle.make_mut().divisions = merged;
         validate_data(self.handle.get());
         self
+    }
+
+    pub(crate) fn merge_with_expansions(
+        self,
+        other: LocalSpace,
+    ) -> (LocalSpace, Vec<usize>, Vec<usize>) {
+        assert!(
+            self.ctx().same_context(other.ctx()) && self.data().space == other.data().space,
+            "local-space ambient spaces do not match"
+        );
+        let (divisions, left, right) =
+            merge_divisions_with_expansions(&self.data().divisions, &other.data().divisions);
+        (
+            LocalSpace::from_divisions(self.data().space.clone(), divisions),
+            left,
+            right,
+        )
     }
 
     /// Compares the complete space and all explicit ordered division definitions.
@@ -344,6 +364,10 @@ impl LocalSpace {
 
     pub(crate) fn same_allocation(&self, other: &LocalSpace) -> bool {
         self.handle.ptr_eq(&other.handle)
+    }
+
+    pub(crate) fn has_same_structure(&self, other: &LocalSpace) -> bool {
+        self.data().space == other.data().space && self.data().divisions == other.data().divisions
     }
 
     fn data(&self) -> &LocalSpaceData {
@@ -486,6 +510,13 @@ fn divisions_are_explicit(table: &DenseMatrix) -> bool {
 }
 
 fn merge_divisions(left: &DenseMatrix, right: &DenseMatrix) -> DenseMatrix {
+    merge_divisions_with_expansions(left, right).0
+}
+
+fn merge_divisions_with_expansions(
+    left: &DenseMatrix,
+    right: &DenseMatrix,
+) -> (DenseMatrix, Vec<usize>, Vec<usize>) {
     let left_rows = left.rows();
     let right_rows = right.rows();
     let base = left
@@ -548,7 +579,7 @@ fn merge_divisions(left: &DenseMatrix, right: &DenseMatrix) -> DenseMatrix {
 
     result.drop_rows(k..capacity_rows);
     result.drop_cols(base + k..capacity_cols);
-    result
+    (result, left_expansion, right_expansion)
 }
 
 fn expand_division(

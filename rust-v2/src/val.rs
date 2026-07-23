@@ -1335,7 +1335,7 @@ mod tests {
         let first = Context::new();
         let second = Context::new();
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            black_box(Val::one(&first) + Val::one(&second));
+            let _ = black_box(Val::one(&first) + Val::one(&second));
         }))
         .unwrap_err();
         assert_eq!(
@@ -1349,13 +1349,13 @@ mod tests {
         let context = Context::new();
         let original = val(&context, "1000000000000000000000000000001/7");
         let allocations = measure(|| {
-            black_box(original.clone());
+            let _ = black_box(original.clone());
         });
         assert_eq!(allocations.count_total, 0);
 
         let unique = val(&context, "1000000000000000000000000000001/7");
         let allocations = measure(|| {
-            black_box(-unique);
+            let _ = black_box(-unique);
         });
         assert_eq!(allocations.count_total, 0);
 

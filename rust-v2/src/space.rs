@@ -17,6 +17,7 @@ use crate::tuple::{
 use crate::{Context, Id, IntoIdArg, IntoName, Parse, ParseError};
 
 mod local;
+mod local_relation;
 pub(crate) mod reorder;
 
 pub use local::LocalSpace;
@@ -1138,7 +1139,7 @@ impl Parse for Space {
 }
 
 impl<S: TupleSpec> SetSpace<S> {
-    fn from_valid_space(space: Space) -> Self {
+    pub(crate) fn from_valid_space(space: Space) -> Self {
         assert!(space.is_set(), "checked SetSpace must contain a set space");
         assert!(
             S::matches(&space, SpaceTuple::Set),
@@ -1214,6 +1215,11 @@ impl SetSpace<Dyn> {
 }
 
 impl<A: TupleSpec> SetSpace<A> {
+    pub(crate) fn flatten_tuple(mut self) -> SetSpace<Anonymous> {
+        self.space.tuple_mut(SpaceTuple::Set).reset_shape();
+        SetSpace::from_valid_space(self.space)
+    }
+
     /// Forms the Cartesian product of two set spaces.
     pub fn product<C: TupleSpec>(self, other: SetSpace<C>) -> SetSpace<Pair<A, C>> {
         let (left, right) = Space::aligned_binary(self.space, other.space);
@@ -1307,7 +1313,7 @@ impl<S: TupleSpec> fmt::Debug for SetSpace<S> {
 }
 
 impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
-    fn from_valid_space(space: Space) -> Self {
+    pub(crate) fn from_valid_space(space: Space) -> Self {
         assert!(space.is_map(), "checked MapSpace must contain a map space");
         assert!(
             D::matches(&space, SpaceTuple::In) && R::matches(&space, SpaceTuple::Out),
@@ -2036,6 +2042,74 @@ fn parse_space(ctx: &Context, parser: &mut Parser<'_>) -> Result<Space, ParseErr
     Ok(Space::new(ctx, params, kind))
 }
 
+pub(crate) struct RelationParseHeader {
+    params: Vec<Option<Id>>,
+}
+
+pub(crate) fn parse_relation_open(
+    ctx: &Context,
+    parser: &mut Parser<'_>,
+) -> Result<RelationParseHeader, ParseError> {
+    let mut names = HashSet::new();
+    let params = if parser.peek()?.kind == TokenKind::Symbol(Symbol::LeftBrace) {
+        Vec::new()
+    } else {
+        let tuple = parse_tuple(ctx, parser, &mut names)?;
+        parser.expect_symbol(Symbol::Arrow)?;
+        if tuple.id.is_some() || tuple.nested.is_some() {
+            let token = parser.peek()?;
+            return Err(parser.error(
+                crate::ParseErrorKind::UnexpectedToken {
+                    expected: String::from("a flat unnamed parameter tuple"),
+                    found: String::from("a named or wrapped tuple"),
+                },
+                token.span,
+            ));
+        }
+        tuple.dims
+    };
+    parser.expect_symbol(Symbol::LeftBrace)?;
+    Ok(RelationParseHeader { params })
+}
+
+pub(crate) fn parse_relation_piece_space(
+    ctx: &Context,
+    parser: &mut Parser<'_>,
+    header: &RelationParseHeader,
+) -> Result<Space, ParseError> {
+    let mut names = header
+        .params
+        .iter()
+        .filter_map(|id| id.as_ref().and_then(Id::name).map(str::to_owned))
+        .collect::<HashSet<_>>();
+    let first = parse_tuple(ctx, parser, &mut names)?;
+    let kind = if parser.eat(Symbol::Arrow)? {
+        let second = parse_tuple(ctx, parser, &mut names)?;
+        SpaceKind::Map {
+            domain: first,
+            range: second,
+        }
+    } else {
+        SpaceKind::Set(first)
+    };
+    Ok(Space::new(ctx, header.params.clone(), kind))
+}
+
+pub(crate) fn parse_aff_domain_space(
+    ctx: &Context,
+    parser: &mut Parser<'_>,
+) -> Result<Space, ParseError> {
+    let header = parse_relation_open(ctx, parser)?;
+    let mut names = header
+        .params
+        .iter()
+        .filter_map(|id| id.as_ref().and_then(Id::name).map(str::to_owned))
+        .collect::<HashSet<_>>();
+    let domain = parse_tuple(ctx, parser, &mut names)?;
+    parser.expect_symbol(Symbol::Arrow)?;
+    Ok(Space::new(ctx, header.params, SpaceKind::Set(domain)))
+}
+
 pub(crate) fn parse_multi_space<T>(
     ctx: &Context,
     parser: &mut Parser<'_>,
@@ -2290,6 +2364,103 @@ pub(crate) fn write_local_space<W: fmt::Write + ?Sized>(
         sink.write_str(" : ")?;
     }
     sink.write_str(" }")
+}
+
+pub(crate) fn write_aff_space<W: fmt::Write + ?Sized>(
+    domain: &Space,
+    n_div: usize,
+    sink: &mut FormatSink<'_, W>,
+    write_expression: impl FnOnce(&mut FormatSink<'_, W>, &PrintedDimNames) -> fmt::Result,
+) -> fmt::Result {
+    let data = domain.handle.get();
+    let SpaceKind::Set(tuple) = &data.kind else {
+        panic!("affine expression domain must be set-shaped")
+    };
+    let names = PrintedDimNames::new(data, n_div);
+    if !data.params.is_empty() {
+        write_flat_dims(sink, &names.params)?;
+        sink.write_str(" -> ")?;
+    }
+    sink.write_str("{ ")?;
+    write_tuple(sink, tuple, &names.input, 0)?;
+    sink.write_str(" -> [(")?;
+    write_expression(sink, &names)?;
+    sink.write_str(")] }")
+}
+
+pub(crate) fn write_point_space<W: fmt::Write + ?Sized>(
+    space: &Space,
+    sink: &mut FormatSink<'_, W>,
+    mut write_parameter: impl FnMut(&mut FormatSink<'_, W>, usize) -> fmt::Result,
+    mut write_coordinate: impl FnMut(&mut FormatSink<'_, W>, usize) -> fmt::Result,
+) -> fmt::Result {
+    let data = space.handle.get();
+    let SpaceKind::Set(tuple) = &data.kind else {
+        panic!("point requires a set-shaped space")
+    };
+    let names = PrintedDimNames::new(data, 0);
+    if !data.params.is_empty() {
+        sink.write_str("[")?;
+        for index in 0..data.params.len() {
+            if index != 0 {
+                sink.write_str(", ")?;
+            }
+            sink.write_str(&names.params[index])?;
+            sink.write_str(" = ")?;
+            write_parameter(sink, index)?;
+        }
+        sink.write_str("] -> ")?;
+    }
+    sink.write_str("{ ")?;
+    write_output_tuple(sink, tuple, 0, &mut write_coordinate)?;
+    sink.write_str(" }")
+}
+
+pub(crate) fn write_relation_space<W: fmt::Write + ?Sized>(
+    space: &Space,
+    n_pieces: usize,
+    n_divs: impl Fn(usize) -> usize,
+    sink: &mut FormatSink<'_, W>,
+    mut write_piece: impl FnMut(&mut FormatSink<'_, W>, usize, &PrintedDimNames) -> fmt::Result,
+) -> fmt::Result {
+    let data = space.handle.get();
+    assert!(
+        !matches!(data.kind, SpaceKind::Params),
+        "relations require a set- or map-shaped space"
+    );
+    let prefix_names = PrintedDimNames::new(data, 0);
+    if !data.params.is_empty() {
+        write_flat_dims(sink, &prefix_names.params)?;
+        sink.write_str(" -> ")?;
+    }
+    sink.write_str("{ ")?;
+    let count = n_pieces.max(1);
+    for piece in 0..count {
+        if piece != 0 {
+            sink.write_str("; ")?;
+        }
+        let names = PrintedDimNames::new(data, n_divs(piece.min(n_pieces.saturating_sub(1))));
+        match &data.kind {
+            SpaceKind::Params => unreachable!(),
+            SpaceKind::Set(tuple) => write_tuple(sink, tuple, &names.input, 0)?,
+            SpaceKind::Map { domain, range } => {
+                write_tuple(sink, domain, &names.input, 0)?;
+                sink.write_str(" -> ")?;
+                write_tuple(sink, range, &names.output, 0)?;
+            }
+        }
+        sink.write_str(" : ")?;
+        write_piece(sink, piece, &names)?;
+    }
+    sink.write_str(" }")
+}
+
+pub(crate) fn with_printed_dim_names<T>(
+    space: &Space,
+    n_div: usize,
+    use_names: impl FnOnce(&PrintedDimNames) -> T,
+) -> T {
+    use_names(&PrintedDimNames::new(space.handle.get(), n_div))
 }
 
 fn write_output_tuple<W: fmt::Write + ?Sized>(

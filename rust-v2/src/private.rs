@@ -15,9 +15,11 @@ pub trait TupleSpecSealed {
 }
 
 pub(crate) mod coeff;
+pub(crate) mod composite;
 pub(crate) mod format;
 pub(crate) mod graph;
 pub(crate) mod int;
+pub(crate) mod relation;
 pub(crate) mod shared;
 pub(crate) mod sort;
 pub(crate) mod syntax;

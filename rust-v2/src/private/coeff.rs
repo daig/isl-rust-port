@@ -175,6 +175,27 @@ impl DenseMatrix {
         self.validate();
     }
 
+    pub(crate) fn push_row(&mut self, row: &[Integer]) {
+        assert_eq!(row.len(), self.cols, "appended matrix row has wrong width");
+        self.data.extend_from_slice(row);
+        self.rows = self.rows.checked_add(1).expect("matrix row count overflow");
+        self.validate();
+    }
+
+    pub(crate) fn retain_rows(&mut self, mut keep: impl FnMut(&[Integer]) -> bool) {
+        let cols = self.cols;
+        let mut data = Vec::with_capacity(self.data.len());
+        for row in 0..self.rows {
+            let values = self.row(row);
+            if keep(values) {
+                data.extend_from_slice(values);
+            }
+        }
+        self.rows = if cols == 0 { 0 } else { data.len() / cols };
+        self.data = data;
+        self.validate();
+    }
+
     pub(crate) fn move_cols(&mut self, dst: usize, src: Range<usize>) {
         assert!(
             src.start <= src.end && src.end <= self.cols,
@@ -323,6 +344,22 @@ impl CoefficientLayout {
 
     pub(crate) fn division_divisions(&self) -> Range<usize> {
         shift(self.divisions(), 1)
+    }
+
+    pub(crate) fn parameter_count(&self) -> usize {
+        self.parameters
+    }
+
+    pub(crate) fn input_or_set_count(&self) -> usize {
+        self.input_or_set
+    }
+
+    pub(crate) fn output_count(&self) -> usize {
+        self.output
+    }
+
+    pub(crate) fn division_count(&self) -> usize {
+        self.divisions
     }
 
     fn new(parameters: usize, input_or_set: usize, output: usize, divisions: usize) -> Self {
