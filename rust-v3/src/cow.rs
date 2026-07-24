@@ -45,62 +45,65 @@ fn outer_allocations() -> usize {
 #[cfg(test)]
 mod tests {
     use super::{outer_allocations, reset_outer_allocations};
-    use crate::{BasicSet, Context, Dyn, Set, SetSpace, Space};
+    use crate::{BasicSet, Context, Dyn, Set, SetSpace};
 
     struct Statement;
 
-    fn set_space(ctx: &Context) -> SetSpace<Dyn> {
-        SetSpace::try_from_space(Space::set(ctx, 1, 2)).expect("set-shaped space")
+    fn set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id, Dyn> {
+        SetSpace::try_from_space(ctx.set_space(1, 2)).expect("set-shaped space")
     }
 
     #[test]
     fn clone_under_sharing_allocates_one_outer_core_and_preserves_the_clone() {
-        let ctx = Context::new();
-        let original = BasicSet::universe(set_space(&ctx));
-        let preserved = original.clone();
+        Context::with(|ctx| {
+            let original = BasicSet::universe(set_space(&ctx));
+            let preserved = original.clone();
 
-        reset_outer_allocations();
-        let changed = original.set_rational(true);
+            reset_outer_allocations();
+            let changed = original.set_rational(true);
 
-        assert_eq!(outer_allocations(), 1);
-        assert!(changed.is_rational());
-        assert!(!preserved.is_rational());
-        assert!(preserved.is_universe());
+            assert_eq!(outer_allocations(), 1);
+            assert!(changed.is_rational());
+            assert!(!preserved.is_rational());
+            assert!(preserved.is_universe());
+        });
     }
 
     #[test]
     fn repeated_unique_mutation_allocates_no_additional_outer_core_storage() {
-        let ctx = Context::new();
-        let unique = BasicSet::universe(set_space(&ctx));
+        Context::with(|ctx| {
+            let unique = BasicSet::universe(set_space(&ctx));
 
-        reset_outer_allocations();
-        let unique = unique
-            .set_rational(true)
-            .set_rational(false)
-            .set_rational(true);
+            reset_outer_allocations();
+            let unique = unique
+                .set_rational(true)
+                .set_rational(false)
+                .set_rational(true);
 
-        assert!(unique.is_rational());
-        assert_eq!(outer_allocations(), 0);
+            assert!(unique.is_rational());
+            assert_eq!(outer_allocations(), 0);
+        });
     }
 
     #[test]
     fn immutable_views_and_marker_conversions_allocate_no_outer_core_storage() {
-        let ctx = Context::new();
-        let checked = set_space(&ctx);
-        let set = Set::universe(checked.clone());
-        let uncached_views = set.clone();
+        Context::with(|ctx| {
+            let checked = set_space(&ctx);
+            let set = Set::universe(checked.clone());
+            let uncached_views = set.clone();
 
-        reset_outer_allocations();
-        let role = checked.clone().assume_role::<Statement>();
-        let fixed = role
-            .try_fix_arity::<2>()
-            .expect("known two-dimensional role");
-        let dynamic = fixed.erase();
-        let borrowed = uncached_views.basic_set(0);
+            reset_outer_allocations();
+            let role = checked.clone().assume_role::<Statement>();
+            let fixed = role
+                .try_fix_arity::<2>()
+                .expect("known two-dimensional role");
+            let dynamic = fixed.erase();
+            let borrowed = uncached_views.basic_set(0);
 
-        assert_eq!(dynamic.as_space(), checked.as_space());
-        assert_eq!(borrowed.space(), checked.as_space());
-        assert_eq!(uncached_views.basic_sets().len(), 1);
-        assert_eq!(outer_allocations(), 0);
+            assert_eq!(dynamic.as_space(), checked.as_space());
+            assert_eq!(borrowed.space(), checked.as_space());
+            assert_eq!(uncached_views.basic_sets().len(), 1);
+            assert_eq!(outer_allocations(), 0);
+        });
     }
 }

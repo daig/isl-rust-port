@@ -1,7 +1,8 @@
 use crate::space::Reordering;
 use crate::storage::{CoeffCategory, Int, IntVec, RowLayout};
-use crate::{Context, IntoVal, Space, SpaceDim, SpaceTuple, Val};
+use crate::{Context, Dyn, IntoVal, Space, SpaceDim, SpaceTuple, Val};
 use core::fmt;
+use core::marker::PhantomData;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -14,31 +15,41 @@ pub(crate) enum LocalDiv {
 }
 
 #[derive(Clone)]
-struct LocalSpaceInner {
-    space: Space,
+struct LocalSpaceInner<'id> {
+    space: Space<'id>,
     divisions: Vec<LocalDiv>,
 }
 
 /// A runtime space together with ordered local integer-division definitions.
-#[derive(Clone)]
-pub struct LocalSpace(Rc<LocalSpaceInner>);
+pub struct LocalSpace<'id, S = Dyn>(Rc<LocalSpaceInner<'id>>, PhantomData<fn() -> S>);
 
-impl LocalSpace {
-    #[must_use]
-    pub fn from_space(space: Space) -> Self {
-        Self(crate::cow::new(LocalSpaceInner {
-            space,
-            divisions: Vec::new(),
-        }))
+impl<'id, S> Clone for LocalSpace<'id, S> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0), PhantomData)
     }
+}
 
+impl<'id> LocalSpace<'id, Dyn> {
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn from_space(space: Space<'id>) -> Self {
+        Self(
+            crate::cow::new(LocalSpaceInner {
+                space,
+                divisions: Vec::new(),
+            }),
+            PhantomData,
+        )
+    }
+}
+
+impl<'id, S> LocalSpace<'id, S> {
+    #[must_use]
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space {
+    pub fn space(&self) -> &Space<'id> {
         &self.0.space
     }
 
@@ -92,15 +103,18 @@ impl LocalSpace {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if contexts or coefficient widths differ, or the denominator is not a finite nonzero integer.
-    pub fn add_division(mut self, denominator: impl IntoVal, coefficients: IntVec) -> Self {
+    /// Panics if coefficient widths differ, or the denominator is not a finite nonzero integer.
+    pub fn add_division(
+        mut self,
+        denominator: impl IntoVal<'id>,
+        coefficients: IntVec<'id>,
+    ) -> Self {
         let denominator = denominator.into_val(self.ctx());
         let Some((numerator, unit)) = denominator.finite_parts() else {
             panic!("known division denominator must be finite");
         };
         assert_eq!(unit, &1, "known division denominator must be an integer");
         assert_ne!(numerator, &0, "known division denominator must be nonzero");
-        self.ctx().assert_same(coefficients.ctx());
         let expected = 1 + self.space().total_dim() + self.n_div();
         assert_eq!(
             coefficients.len(),
@@ -148,7 +162,7 @@ impl LocalSpace {
     /// # Panics
     ///
     /// Panics if `position` is outside the local-division list.
-    pub fn division(&self, position: usize) -> Option<(Val, IntVec)> {
+    pub fn division(&self, position: usize) -> Option<(Val<'id>, IntVec<'id>)> {
         match self
             .0
             .divisions
@@ -355,7 +369,7 @@ impl LocalSpace {
     }
 
     #[must_use]
-    pub(crate) fn align_params_to(&self, model: &Space) -> (Self, Reordering) {
+    pub(crate) fn align_params_to(&self, model: &Space<'id>) -> (Self, Reordering<'id>) {
         let (space, reordering) = self.space().align_params_to(model);
         let source_params = reordering.source_len;
         let target_params = reordering.destination_len;
@@ -375,7 +389,10 @@ impl LocalSpace {
             coefficients.extend(rest);
         }
         (
-            Self(crate::cow::new(LocalSpaceInner { space, divisions })),
+            Self(
+                crate::cow::new(LocalSpaceInner { space, divisions }),
+                PhantomData,
+            ),
             reordering,
         )
     }
@@ -435,7 +452,7 @@ fn floor_div(value: &rug::Integer, positive_divisor: &rug::Integer) -> rug::Inte
     quotient
 }
 
-fn layout_for_space(space: &Space, n_local: usize) -> RowLayout {
+fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
     if space.is_set() {
         RowLayout::for_set(
             space.n_param(),
@@ -455,7 +472,7 @@ fn layout_for_space(space: &Space, n_local: usize) -> RowLayout {
 }
 
 fn coefficient_column(
-    space: &Space,
+    space: &Space<'_>,
     dimension: SpaceDim,
     position: usize,
     n_local: usize,
@@ -471,7 +488,7 @@ fn coefficient_column(
     range.start + position
 }
 
-impl fmt::Debug for LocalSpace {
+impl<S> fmt::Debug for LocalSpace<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalSpace")
             .field("space", self.space())
@@ -514,54 +531,57 @@ mod tests {
         assert_eq!(floor_div(&(-5).into(), &2.into()), -3);
         assert_eq!(floor_div(&(-6).into(), &2.into()), -3);
 
-        let ctx = Context::new();
-        let map = Space::map(&ctx, 1, 2, 3);
-        assert_eq!(coefficient_column(&map, SpaceDim::Param, 0, 2), 1);
-        assert_eq!(coefficient_column(&map, SpaceDim::In, 1, 2), 3);
-        assert_eq!(coefficient_column(&map, SpaceDim::Out, 2, 2), 6);
+        Context::with(|ctx| {
+            let map = ctx.map_space(1, 2, 3);
+            assert_eq!(coefficient_column(&map, SpaceDim::Param, 0, 2), 1);
+            assert_eq!(coefficient_column(&map, SpaceDim::In, 1, 2), 3);
+            assert_eq!(coefficient_column(&map, SpaceDim::Out, 2, 2), 6);
 
-        let moved = LocalSpace::from_space(Space::map(&ctx, 1, 2, 2))
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 10, 20, 21, 30, 31]))
-            .move_dims(SpaceDim::Out, 1, SpaceDim::In, 1, 1);
-        assert_eq!(moved.space().dim(SpaceDim::In), Some(1));
-        assert_eq!(moved.space().dim(SpaceDim::Out), Some(3));
-        let coefficients = moved.division(0).expect("moved division").1;
-        assert_eq!(
-            vector_values(&coefficients),
-            [Some(0), Some(10), Some(20), Some(30), Some(21), Some(31)]
-        );
+            let moved = LocalSpace::from_space(ctx.map_space(1, 2, 2))
+                .add_division(1_i64, ctx.int_vec([0, 10, 20, 21, 30, 31]))
+                .move_dims(SpaceDim::Out, 1, SpaceDim::In, 1, 1);
+            assert_eq!(moved.space().dim(SpaceDim::In), Some(1));
+            assert_eq!(moved.space().dim(SpaceDim::Out), Some(3));
+            let coefficients = moved.division(0).expect("moved division").1;
+            assert_eq!(
+                vector_values(&coefficients),
+                [Some(0), Some(10), Some(20), Some(30), Some(21), Some(31)]
+            );
 
-        let local = LocalSpace::from_space(Space::set(&ctx, 0, 1))
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 1]))
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 0, 1]));
-        let dropped = local.drop_local_divs(0, 1);
-        assert_eq!(dropped.n_div(), 1);
-        let coefficients = dropped.division(0).expect("remaining division").1;
-        assert_eq!(vector_values(&coefficients), [Some(0), Some(0)]);
+            let local = LocalSpace::from_space(ctx.set_space(0, 1))
+                .add_division(1_i64, ctx.int_vec([0, 1]))
+                .add_division(1_i64, ctx.int_vec([0, 0, 1]));
+            let dropped = local.drop_local_divs(0, 1);
+            assert_eq!(dropped.n_div(), 1);
+            let coefficients = dropped.division(0).expect("remaining division").1;
+            assert_eq!(vector_values(&coefficients), [Some(0), Some(0)]);
 
-        let local = LocalSpace::from_space(Space::set(&ctx, 0, 1))
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 1]))
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 0, 1]))
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 0, 0, 1]));
-        let dropped = local.drop_local_divs(1, 1);
-        assert_eq!(dropped.n_div(), 2);
-        let coefficients = dropped.division(0).expect("first remaining division").1;
-        assert_eq!(vector_values(&coefficients), [Some(0), Some(1), Some(0)]);
+            let local = LocalSpace::from_space(ctx.set_space(0, 1))
+                .add_division(1_i64, ctx.int_vec([0, 1]))
+                .add_division(1_i64, ctx.int_vec([0, 0, 1]))
+                .add_division(1_i64, ctx.int_vec([0, 0, 0, 1]));
+            let dropped = local.drop_local_divs(1, 1);
+            assert_eq!(dropped.n_div(), 2);
+            let coefficients = dropped.division(0).expect("first remaining division").1;
+            assert_eq!(vector_values(&coefficients), [Some(0), Some(1), Some(0)]);
 
-        let source = Space::set(&ctx, 2, 1)
-            .set_dim_name(SpaceDim::Param, 0, "a")
-            .set_dim_name(SpaceDim::Param, 1, "b");
-        let model = Space::params(&ctx, 3)
-            .set_dim_name(SpaceDim::Param, 0, "b")
-            .set_dim_name(SpaceDim::Param, 1, "a")
-            .set_dim_name(SpaceDim::Param, 2, "c");
-        let local = LocalSpace::from_space(source)
-            .add_division(1_i64, IntVec::from_i64(&ctx, [0, 2, 3, 4]));
-        let (aligned, _) = local.align_params_to(&model);
-        let coefficients = aligned.division(0).expect("aligned division").1;
-        assert_eq!(
-            vector_values(&coefficients),
-            [Some(0), Some(3), Some(2), Some(0), Some(4)]
-        );
+            let source = ctx
+                .set_space(2, 1)
+                .set_dim_name(SpaceDim::Param, 0, "a")
+                .set_dim_name(SpaceDim::Param, 1, "b");
+            let model = ctx
+                .params_space(3)
+                .set_dim_name(SpaceDim::Param, 0, "b")
+                .set_dim_name(SpaceDim::Param, 1, "a")
+                .set_dim_name(SpaceDim::Param, 2, "c");
+            let local =
+                LocalSpace::from_space(source).add_division(1_i64, ctx.int_vec([0, 2, 3, 4]));
+            let (aligned, _) = local.align_params_to(&model);
+            let coefficients = aligned.division(0).expect("aligned division").1;
+            assert_eq!(
+                vector_values(&coefficients),
+                [Some(0), Some(3), Some(2), Some(0), Some(4)]
+            );
+        });
     }
 }

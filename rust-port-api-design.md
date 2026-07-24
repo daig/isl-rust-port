@@ -2,6 +2,14 @@
 
 **Status:** Gate A architecture frozen. Prose and code fragments explain design intent; the
 machine-reviewed ledgers named in §2.0 are the exhaustive signature and ownership specification.
+
+**Normative context amendment:**
+[`rust-port-api-design-context-brand-addendum.md`](./rust-port-api-design-context-brand-addendum.md)
+supersedes this document's `Context`, context lifetime/identity, mixed-context validation, and
+context-only constructor decisions. In particular, the implemented v3 model uses generative
+`Context::with`, leading invariant `'id` parameters, compile-time same-context composition, and
+canonical context-rooted factories.
+
 **Evidence base:** isl 0.27 source tree (this repository): `include/isl/*.h` (public API +
 `__isl_export` curation), `doc/user.pod` (normative prose), the generated C++/Python bindings and
 their generator (`interface/`, `include/isl/cpp.h`, `include/isl/typed_cpp.h`), the template

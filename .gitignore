@@ -61,3 +61,7 @@ pip_test.sh
 
 # Rust port completion harness cache
 .rust-port-completion/
+
+# Rust build outputs and local probes
+target/
+rust/tmp-floor.input

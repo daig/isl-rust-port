@@ -1,235 +1,228 @@
 use isl::{
-    Aff, BasicMap, Context, Dyn, Id, IntVec, LocalSpace, Map, MapSpace, MultiAff, MultiId,
-    MultiPwAff, MultiUnionPwAff, MultiVal, Point, PwAff, PwMultiAff, Set, SetDim, SetSpace, Space,
-    SpaceDim, SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet, Val,
+    Aff, BasicMap, Context, Dyn, LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff,
+    MultiUnionPwAff, MultiVal, Point, PwAff, PwMultiAff, Set, SetDim, SetSpace, Space, SpaceDim,
+    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace<Dyn> {
-    SetSpace::try_from_space(Space::set(ctx, parameters, dimensions)).expect("set space")
+fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id, Dyn> {
+    SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set space")
 }
 
-fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace<Dyn, Dyn> {
-    MapSpace::try_from_space(Space::map(ctx, parameters, input, output)).expect("map space")
+fn map_space<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    input: usize,
+    output: usize,
+) -> MapSpace<'id, Dyn, Dyn> {
+    MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map space")
 }
 
 #[test]
 fn multi_families_enforce_arity_and_keep_zero_result_spaces() {
-    let ctx = Context::new();
-    let ids = MultiId::new(
-        set_space(&ctx, 0, 2),
-        vec![Id::new(&ctx, "i"), Id::new(&ctx, "j")],
-    );
-    assert_eq!(ids.len(), 2);
-    assert_eq!(ids.at(1).name(), Some("j"));
-    assert_eq!(ids.iter().count(), 2);
+    Context::with(|ctx| {
+        let ids = MultiId::new(set_space(&ctx, 0, 2), vec![ctx.id("i"), ctx.id("j")]);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids.at(1).name(), Some("j"));
+        assert_eq!(ids.iter().count(), 2);
 
-    let values = MultiVal::new(
-        set_space(&ctx, 0, 2),
-        vec![Val::from_i64(&ctx, 3), Val::from_fraction(&ctx, 5, 2)],
-    );
-    assert_eq!(values.at(0).to_i64(), Some(3));
-    assert_eq!(values.iter().count(), 2);
+        let values = MultiVal::new(
+            set_space(&ctx, 0, 2),
+            vec![ctx.val(3), ctx.val_fraction(5, 2)],
+        );
+        assert_eq!(values.at(0).to_i64(), Some(3));
+        assert_eq!(values.iter().count(), 2);
 
-    let zero_map = map_space(&ctx, 0, 1, 0);
-    let zero_multi = MultiAff::<Dyn, Dyn>::new(zero_map.clone(), Vec::new());
-    assert!(zero_multi.is_empty());
-    assert_eq!(zero_multi.space(), zero_map.as_space());
+        let zero_map = map_space(&ctx, 0, 1, 0);
+        let zero_multi = MultiAff::<Dyn, Dyn>::new(zero_map.clone(), Vec::new());
+        assert!(zero_multi.is_empty());
+        assert_eq!(zero_multi.space(), zero_map.as_space());
 
-    let domain = Set::universe(set_space(&ctx, 0, 1));
-    let piecewise = PwMultiAff::from_multi_aff(zero_multi);
-    assert_eq!(piecewise.len(), 1);
-    assert!(piecewise.explicit_domain().is_some());
+        let domain = Set::universe(set_space(&ctx, 0, 1));
+        let piecewise = PwMultiAff::from_multi_aff(zero_multi);
+        assert_eq!(piecewise.len(), 1);
+        assert!(piecewise.explicit_domain().is_some());
 
-    let tuple_of_piecewise = MultiPwAff::new(zero_map, Vec::new(), Some(domain));
-    assert!(tuple_of_piecewise.is_empty());
-    assert!(tuple_of_piecewise.explicit_domain().is_some());
+        let tuple_of_piecewise = MultiPwAff::new(zero_map, Vec::new(), Some(domain));
+        assert!(tuple_of_piecewise.is_empty());
+        assert!(tuple_of_piecewise.explicit_domain().is_some());
 
-    let wrong_arity = catch_unwind(AssertUnwindSafe(|| {
-        let _ = MultiVal::new(set_space(&ctx, 0, 2), vec![Val::one(&ctx)]);
-    }));
-    assert!(wrong_arity.is_err());
+        let wrong_arity = catch_unwind(AssertUnwindSafe(|| {
+            let _ = MultiVal::new(set_space(&ctx, 0, 2), vec![ctx.val(1)]);
+        }));
+        assert!(wrong_arity.is_err());
+    });
 }
 
 #[test]
 fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
-    let ctx = Context::new();
-    let local = LocalSpace::from_space(Space::set(&ctx, 0, 1).set_tuple_name(SpaceTuple::Set, "S"));
-    let affine =
-        Aff::<Dyn>::from_coefficients(local.clone(), 2_i64, IntVec::from_i64(&ctx, [1, 3]));
-    let piecewise = PwAff::from_aff(affine.clone());
-    assert_eq!(piecewise.len(), 1);
-    assert!(piecewise.is_disjoint());
-    let (domain, value) = piecewise.piece(0);
-    assert_eq!(domain.space(), local.space());
-    assert!(value.plain_is_equal(&affine));
-    assert_eq!(piecewise.pieces().count(), 1);
+    Context::with(|ctx| {
+        let local =
+            LocalSpace::from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S"));
+        let affine = Aff::<Dyn>::from_coefficients(local.clone(), 2_i64, ctx.int_vec([1, 3]));
+        let piecewise = PwAff::from_aff(affine.clone());
+        assert_eq!(piecewise.len(), 1);
+        assert!(piecewise.is_disjoint());
+        let (domain, value) = piecewise.piece(0);
+        assert_eq!(domain.space(), local.space());
+        assert!(value.plain_is_equal(&affine));
+        assert_eq!(piecewise.pieces().count(), 1);
 
-    let empty =
-        PwAff::<Dyn>::empty(SetSpace::try_from_space(local.space().clone()).expect("set space"));
-    assert!(empty.is_empty());
-    assert!(empty.is_disjoint());
-    assert_eq!(empty.domain_space(), local.space());
+        let empty = PwAff::<Dyn>::empty(
+            SetSpace::try_from_space(local.space().clone()).expect("set space"),
+        );
+        assert!(empty.is_empty());
+        assert!(empty.is_disjoint());
+        assert_eq!(empty.domain_space(), local.space());
+    });
 }
 
 #[test]
 fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
-    let ctx = Context::new();
-    let p = Id::new(&ctx, "p");
-    let q = Id::new(&ctx, "q");
-    let tuple = Id::new(&ctx, "S");
+    Context::with(|ctx| {
+        let p = ctx.id("p");
+        let q = ctx.id("q");
+        let tuple = ctx.id("S");
 
-    let parameter_witness = Space::params(&ctx, 1).set_dim_id(SpaceDim::Param, 0, p.clone());
-    let source_space = Space::set(&ctx, 2, 1)
-        .set_dim_id(SpaceDim::Param, 0, q.clone())
-        .set_dim_id(SpaceDim::Param, 1, p.clone())
-        .set_tuple_id(SpaceTuple::Set, tuple.clone())
-        .set_dim_name(SpaceDim::Set, 0, "first-name");
-    let aligned_space = Space::set(&ctx, 2, 1)
-        .set_dim_id(SpaceDim::Param, 0, p.clone())
-        .set_dim_id(SpaceDim::Param, 1, q.clone())
-        .set_tuple_id(SpaceTuple::Set, tuple)
-        .set_dim_name(SpaceDim::Set, 0, "other-name");
+        let parameter_witness = ctx
+            .params_space(1)
+            .set_dim_id(SpaceDim::Param, 0, p.clone());
+        let source_space = ctx
+            .set_space(2, 1)
+            .set_dim_id(SpaceDim::Param, 0, q.clone())
+            .set_dim_id(SpaceDim::Param, 1, p.clone())
+            .set_tuple_id(SpaceTuple::Set, tuple.clone())
+            .set_dim_name(SpaceDim::Set, 0, "first-name");
+        let aligned_space = ctx
+            .set_space(2, 1)
+            .set_dim_id(SpaceDim::Param, 0, p.clone())
+            .set_dim_id(SpaceDim::Param, 1, q.clone())
+            .set_tuple_id(SpaceTuple::Set, tuple)
+            .set_dim_name(SpaceDim::Set, 0, "other-name");
 
-    let first = Set::universe(SetSpace::<Dyn>::try_from_space(source_space).expect("set space"));
-    let second =
-        Set::universe(SetSpace::<Dyn>::try_from_space(aligned_space.clone()).expect("set space"));
-    let union = UnionSet::empty(parameter_witness)
-        .add_set(first)
-        .add_set(second);
-    assert_eq!(union.len(), 1);
-    assert_eq!(union.entry(0).n_basic_set(), 2);
-    assert_eq!(union.parameter_space().n_param(), 2);
-    assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 0), Some(&p));
-    assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 1), Some(&q));
+        let first =
+            Set::universe(SetSpace::<Dyn>::try_from_space(source_space).expect("set space"));
+        let second = Set::universe(
+            SetSpace::<Dyn>::try_from_space(aligned_space.clone()).expect("set space"),
+        );
+        let union = UnionSet::empty(parameter_witness)
+            .add_set(first)
+            .add_set(second);
+        assert_eq!(union.len(), 1);
+        assert_eq!(union.entry(0).n_basic_set(), 2);
+        assert_eq!(union.parameter_space().n_param(), 2);
+        assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 0), Some(&p));
+        assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 1), Some(&q));
 
-    let unchanged = union.clone().add_set(Set::empty(
-        SetSpace::<Dyn>::try_from_space(aligned_space).expect("set space"),
-    ));
-    assert!(union.plain_is_equal(&unchanged));
+        let unchanged = union.clone().add_set(Set::empty(
+            SetSpace::<Dyn>::try_from_space(aligned_space).expect("set space"),
+        ));
+        assert!(union.plain_is_equal(&unchanged));
 
-    let map = Map::from_basic_map(BasicMap::universe(map_space(&ctx, 0, 1, 1)));
-    let union_map = UnionMap::empty(Space::params(&ctx, 0)).add_map(map);
-    assert_eq!(union_map.len(), 1);
-    assert_eq!(union_map.entry(0).n_basic_map(), 1);
+        let map = Map::from_basic_map(BasicMap::universe(map_space(&ctx, 0, 1, 1)));
+        let union_map = UnionMap::empty(ctx.params_space(0)).add_map(map);
+        assert_eq!(union_map.len(), 1);
+        assert_eq!(union_map.entry(0).n_basic_map(), 1);
+    });
 }
 
 #[test]
 fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
-    let ctx = Context::new();
-    let parameters = Space::params(&ctx, 0);
-    let local = LocalSpace::from_space(Space::set(&ctx, 0, 1).set_tuple_name(SpaceTuple::Set, "A"));
-    let pw_aff = PwAff::from_aff(Aff::<Dyn>::zero_on_domain(local));
-    let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
-    assert_eq!(union.len(), 1);
-    assert_eq!(union.entry(0).domain_space(), pw_aff.domain_space());
+    Context::with(|ctx| {
+        let parameters = ctx.params_space(0);
+        let local =
+            LocalSpace::from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A"));
+        let pw_aff = PwAff::from_aff(Aff::<Dyn>::zero_on_domain(local));
+        let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
+        assert_eq!(union.len(), 1);
+        assert_eq!(union.entry(0).domain_space(), pw_aff.domain_space());
 
-    let duplicate = catch_unwind(AssertUnwindSafe(|| {
-        let _ = union.clone().add_pw_aff(pw_aff);
-    }));
-    assert!(duplicate.is_err());
+        let duplicate = catch_unwind(AssertUnwindSafe(|| {
+            let _ = union.clone().add_pw_aff(pw_aff);
+        }));
+        assert!(duplicate.is_err());
 
-    let make_pw_multi = |domain: &str, range: &str| {
-        let space = MapSpace::<Dyn, Dyn>::try_from_space(
-            Space::map(&ctx, 0, 1, 1)
-                .set_tuple_name(SpaceTuple::In, domain)
-                .set_tuple_name(SpaceTuple::Out, range),
-        )
-        .expect("map space");
-        let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(
-            Space::set(&ctx, 0, 1).set_tuple_name(SpaceTuple::Set, domain),
-        ));
-        PwMultiAff::from_multi_aff(MultiAff::new(space, vec![affine]))
-    };
-    let first = make_pw_multi("A", "X");
-    let original = UnionPwMultiAff::empty(parameters.clone()).add_pw_multi_aff(first.clone());
-    let same_domain = original.clone().add_pw_multi_aff(make_pw_multi("A", "Y"));
-    assert_eq!(original.len(), 1);
-    assert_eq!(same_domain.len(), 2);
-    assert_eq!(same_domain.entries().len(), 2);
-    let duplicate = catch_unwind(AssertUnwindSafe(|| {
-        let _ = same_domain.clone().add_pw_multi_aff(first);
-    }));
-    assert!(duplicate.is_err());
-    let different_domain = same_domain.add_pw_multi_aff(make_pw_multi("B", "Z"));
-    assert_eq!(different_domain.len(), 3);
+        let make_pw_multi = |domain: &str, range: &str| {
+            let space = MapSpace::<Dyn, Dyn>::try_from_space(
+                ctx.map_space(0, 1, 1)
+                    .set_tuple_name(SpaceTuple::In, domain)
+                    .set_tuple_name(SpaceTuple::Out, range),
+            )
+            .expect("map space");
+            let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(
+                ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, domain),
+            ));
+            PwMultiAff::from_multi_aff(MultiAff::new(space, vec![affine]))
+        };
+        let first = make_pw_multi("A", "X");
+        let original = UnionPwMultiAff::empty(parameters.clone()).add_pw_multi_aff(first.clone());
+        let same_domain = original.clone().add_pw_multi_aff(make_pw_multi("A", "Y"));
+        assert_eq!(original.len(), 1);
+        assert_eq!(same_domain.len(), 2);
+        assert_eq!(same_domain.entries().len(), 2);
+        let duplicate = catch_unwind(AssertUnwindSafe(|| {
+            let _ = same_domain.clone().add_pw_multi_aff(first);
+        }));
+        assert!(duplicate.is_err());
+        let different_domain = same_domain.add_pw_multi_aff(make_pw_multi("B", "Z"));
+        assert_eq!(different_domain.len(), 3);
 
-    let result_space = set_space(&ctx, 0, 0);
-    let explicit_domain = UnionSet::<Dyn>::empty(parameters);
-    let multi_union = MultiUnionPwAff::new(result_space, Vec::new(), Some(explicit_domain));
-    assert!(multi_union.is_empty());
-    assert!(multi_union.explicit_domain().is_some());
+        let result_space = set_space(&ctx, 0, 0);
+        let explicit_domain = UnionSet::<Dyn>::empty(parameters);
+        let multi_union = MultiUnionPwAff::new(result_space, Vec::new(), Some(explicit_domain));
+        assert!(multi_union.is_empty());
+        assert!(multi_union.explicit_domain().is_some());
+    });
 }
 
 #[test]
 fn points_preserve_void_and_normalized_rational_coordinates() {
-    let ctx = Context::new();
-    let point_space = set_space(&ctx, 1, 2);
-    let point = Point::<Dyn>::new(
-        point_space.clone(),
-        6_i64,
-        IntVec::from_i64(&ctx, [3, 6, 9]),
-    );
-    assert_eq!(
-        point.denominator().and_then(|value| value.to_i64()),
-        Some(2)
-    );
-    assert_eq!(
-        point.coordinate(SetDim::Param, 0),
-        Val::from_fraction(&ctx, 1, 2)
-    );
-    assert_eq!(point.coordinate(SetDim::Set, 0).to_i64(), Some(1));
-    assert_eq!(
-        point.coordinate(SetDim::Set, 1),
-        Val::from_fraction(&ctx, 3, 2)
-    );
-    let changed = point
-        .clone()
-        .set_coordinate(SetDim::Set, 1, Val::from_fraction(&ctx, 7, 2));
-    assert_eq!(
-        point.coordinate(SetDim::Set, 1),
-        Val::from_fraction(&ctx, 3, 2)
-    );
-    assert_eq!(
-        changed.coordinate(SetDim::Set, 1),
-        Val::from_fraction(&ctx, 7, 2)
-    );
-    let coordinates = point.coordinates();
-    assert_eq!(coordinates.len(), 2);
-    assert_eq!(coordinates.at(1), Val::from_fraction(&ctx, 3, 2));
+    Context::with(|ctx| {
+        let point_space = set_space(&ctx, 1, 2);
+        let point = Point::<Dyn>::new(point_space.clone(), 6_i64, ctx.int_vec([3, 6, 9]));
+        assert_eq!(
+            point.denominator().and_then(|value| value.to_i64()),
+            Some(2)
+        );
+        assert_eq!(point.coordinate(SetDim::Param, 0), ctx.val_fraction(1, 2));
+        assert_eq!(point.coordinate(SetDim::Set, 0).to_i64(), Some(1));
+        assert_eq!(point.coordinate(SetDim::Set, 1), ctx.val_fraction(3, 2));
+        let changed = point
+            .clone()
+            .set_coordinate(SetDim::Set, 1, ctx.val_fraction(7, 2));
+        assert_eq!(point.coordinate(SetDim::Set, 1), ctx.val_fraction(3, 2));
+        assert_eq!(changed.coordinate(SetDim::Set, 1), ctx.val_fraction(7, 2));
+        let coordinates = point.coordinates();
+        assert_eq!(coordinates.len(), 2);
+        assert_eq!(coordinates.at(1), ctx.val_fraction(3, 2));
 
-    let changed = point
-        .clone()
-        .set_coordinate(SetDim::Set, 1, Val::from_fraction(&ctx, 5, 4));
-    assert_eq!(
-        changed.coordinate(SetDim::Set, 1),
-        Val::from_fraction(&ctx, 5, 4)
-    );
-    assert_eq!(
-        point.coordinate(SetDim::Set, 1),
-        Val::from_fraction(&ctx, 3, 2)
-    );
+        let changed = point
+            .clone()
+            .set_coordinate(SetDim::Set, 1, ctx.val_fraction(5, 4));
+        assert_eq!(changed.coordinate(SetDim::Set, 1), ctx.val_fraction(5, 4));
+        assert_eq!(point.coordinate(SetDim::Set, 1), ctx.val_fraction(3, 2));
 
-    let inserted = changed.insert_params(0, 1);
-    assert_eq!(inserted.coordinate(SetDim::Param, 0).to_i64(), Some(0));
-    assert_eq!(
-        inserted.coordinate(SetDim::Param, 1),
-        Val::from_fraction(&ctx, 1, 2)
-    );
+        let inserted = changed.insert_params(0, 1);
+        assert_eq!(inserted.coordinate(SetDim::Param, 0).to_i64(), Some(0));
+        assert_eq!(
+            inserted.coordinate(SetDim::Param, 1),
+            ctx.val_fraction(1, 2)
+        );
 
-    let void = Point::<Dyn>::void(point_space);
-    assert!(void.is_void());
-    assert!(void.denominator().is_none());
-    assert!(void.clone().erase().is_void());
-    assert!(
-        catch_unwind(AssertUnwindSafe(|| {
-            let _ = void.coordinate(SetDim::Set, 0);
-        }))
-        .is_err()
-    );
+        let void = Point::<Dyn>::void(point_space);
+        assert!(void.is_void());
+        assert!(void.denominator().is_none());
+        assert!(void.clone().erase().is_void());
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = void.coordinate(SetDim::Set, 0);
+            }))
+            .is_err()
+        );
+    });
 }
 
-fn assert_aff_surgery(affine: &Aff<Dyn>) {
+fn assert_aff_surgery<'id>(affine: &Aff<'id, Dyn>) {
     assert_eq!(
         affine.clone().add_params(1).local_space().space().n_param(),
         3
@@ -316,11 +309,11 @@ fn assert_aff_surgery(affine: &Aff<Dyn>) {
     );
 }
 
-fn assert_multi_aff_surgery(
-    runtime_map: &Space,
-    affine: &Aff<Dyn>,
-    other_affine: Aff<Dyn>,
-) -> MultiAff<Dyn, Dyn> {
+fn assert_multi_aff_surgery<'id>(
+    runtime_map: &Space<'id>,
+    affine: &Aff<'id, Dyn>,
+    other_affine: Aff<'id, Dyn>,
+) -> MultiAff<'id, Dyn, Dyn> {
     let expected_second = other_affine.clone();
     let multi = MultiAff::<Dyn, Dyn>::new(
         MapSpace::try_from_space(runtime_map.clone()).expect("map space"),
@@ -375,7 +368,7 @@ fn assert_multi_aff_surgery(
     multi
 }
 
-fn assert_pw_aff_surgery(affine: Aff<Dyn>) -> PwAff<Dyn> {
+fn assert_pw_aff_surgery<'id>(affine: Aff<'id, Dyn>) -> PwAff<'id, Dyn> {
     let piecewise = PwAff::from_aff(affine);
     assert_eq!(piecewise.clone().add_params(1).domain_space().n_param(), 3);
     assert_eq!(
@@ -433,7 +426,7 @@ fn assert_pw_aff_surgery(affine: Aff<Dyn>) -> PwAff<Dyn> {
     piecewise
 }
 
-fn assert_pw_multi_aff_surgery(multi: &MultiAff<Dyn, Dyn>) -> PwMultiAff<Dyn, Dyn> {
+fn assert_pw_multi_aff_surgery<'id>(multi: &MultiAff<'id, Dyn, Dyn>) -> PwMultiAff<'id, Dyn, Dyn> {
     let piecewise_multi = PwMultiAff::from_multi_aff(multi.clone());
     assert_eq!(
         piecewise_multi.clone().drop_params(0..1).space().n_param(),
@@ -453,7 +446,7 @@ fn assert_pw_multi_aff_surgery(multi: &MultiAff<Dyn, Dyn>) -> PwMultiAff<Dyn, Dy
     piecewise_multi
 }
 
-fn assert_multi_pw_aff_surgery(runtime_map: Space, piecewise: &PwAff<Dyn>) {
+fn assert_multi_pw_aff_surgery<'id>(runtime_map: Space<'id>, piecewise: &PwAff<'id, Dyn>) {
     let multi_piecewise = MultiPwAff::<Dyn, Dyn>::new(
         MapSpace::try_from_space(runtime_map).expect("map space"),
         vec![piecewise.clone(), piecewise.clone()],
@@ -516,12 +509,12 @@ fn assert_multi_pw_aff_surgery(runtime_map: Space, piecewise: &PwAff<Dyn>) {
     );
 }
 
-fn assert_union_aff_surgery(
-    ctx: &Context,
-    piecewise: PwAff<Dyn>,
-    piecewise_multi: PwMultiAff<Dyn, Dyn>,
+fn assert_union_aff_surgery<'id>(
+    ctx: &Context<'id>,
+    piecewise: PwAff<'id, Dyn>,
+    piecewise_multi: PwMultiAff<'id, Dyn, Dyn>,
 ) {
-    let parameters = Space::params(ctx, 2);
+    let parameters = ctx.params_space(2);
     let union_aff = UnionPwAff::empty(parameters.clone()).add_pw_aff(piecewise);
     assert_eq!(
         union_aff
@@ -552,20 +545,21 @@ fn assert_union_aff_surgery(
 }
 #[test]
 fn affine_lattice_dimension_surgery_updates_every_containing_family() {
-    let ctx = Context::new();
-    let runtime_map = Space::map(&ctx, 2, 2, 2);
-    let runtime_domain = Space::set(&ctx, 2, 2);
-    let affine = Aff::<Dyn>::from_coefficients(
-        LocalSpace::from_space(runtime_domain.clone()),
-        1_i64,
-        IntVec::from_i64(&ctx, [1, 2, 3, 4, 5]),
-    );
-    let other_affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(runtime_domain));
+    Context::with(|ctx| {
+        let runtime_map = ctx.map_space(2, 2, 2);
+        let runtime_domain = ctx.set_space(2, 2);
+        let affine = Aff::<Dyn>::from_coefficients(
+            LocalSpace::from_space(runtime_domain.clone()),
+            1_i64,
+            ctx.int_vec([1, 2, 3, 4, 5]),
+        );
+        let other_affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(runtime_domain));
 
-    assert_aff_surgery(&affine);
-    let multi = assert_multi_aff_surgery(&runtime_map, &affine, other_affine);
-    let piecewise = assert_pw_aff_surgery(affine);
-    let piecewise_multi = assert_pw_multi_aff_surgery(&multi);
-    assert_multi_pw_aff_surgery(runtime_map, &piecewise);
-    assert_union_aff_surgery(&ctx, piecewise, piecewise_multi);
+        assert_aff_surgery(&affine);
+        let multi = assert_multi_aff_surgery(&runtime_map, &affine, other_affine);
+        let piecewise = assert_pw_aff_surgery(affine);
+        let piecewise_multi = assert_pw_multi_aff_surgery(&multi);
+        assert_multi_pw_aff_surgery(runtime_map, &piecewise);
+        assert_union_aff_surgery(&ctx, piecewise, piecewise_multi);
+    });
 }

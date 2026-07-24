@@ -1,8 +1,17 @@
 # ISL Rust v3: data-model architecture
 
-**Status:** Design notes for the v3 representation-first port. A concrete implementation and migration plan is intentionally deferred to a later session.
+**Status:** Base architecture for the implemented v3 representation-first data model.
 
-**Scope:** This document is based only on `../rust-port-api-design.md` and the original isl C source and headers in the repository root. Existing Rust ports, ledgers, migration documents, and unrelated repository material are out of scope.
+**Normative context amendment:**
+[`data-model-design-context-brand-addendum.md`](data-model-design-context-brand-addendum.md)
+supersedes this document wherever it discusses context construction, context identity, object
+brands, mixed-context validation, or context-rooted factories. The corresponding completion
+contract is
+[`data-model-context-brand-migration-completion-criteria.md`](data-model-context-brand-migration-completion-criteria.md).
+
+**Research scope:** This base document was derived from `../rust-port-api-design.md` and the
+original isl C source and headers. Its original exclusion of later migration documents describes
+how the base study was conducted; it does not override the normative context amendment above.
 
 ## 1. Decision summary
 

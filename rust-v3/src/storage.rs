@@ -32,34 +32,37 @@ impl fmt::Debug for Int {
 }
 
 #[derive(Clone)]
-struct IntVecInner {
-    ctx: Context,
+struct IntVecInner<'id> {
+    ctx: Context<'id>,
     values: Vec<Int>,
 }
 
 /// An opaque dense arbitrary-precision integer vector.
 #[derive(Clone)]
-pub struct IntVec(Rc<IntVecInner>);
+pub struct IntVec<'id>(Rc<IntVecInner<'id>>);
 
-impl IntVec {
+impl<'id> Context<'id> {
     #[must_use]
-    pub fn zero(ctx: &Context, len: usize) -> Self {
-        ctx.checkpoint();
-        Self(crate::cow::new(IntVecInner {
-            ctx: ctx.clone(),
+    pub fn int_vec_zero(&self, len: usize) -> IntVec<'id> {
+        self.checkpoint();
+        IntVec(crate::cow::new(IntVecInner {
+            ctx: self.clone(),
             values: vec![Int::zero(); len],
         }))
     }
 
     #[must_use]
-    pub fn from_i64(ctx: &Context, values: impl IntoIterator<Item = i64>) -> Self {
-        ctx.checkpoint();
-        Self(crate::cow::new(IntVecInner {
-            ctx: ctx.clone(),
+    pub fn int_vec(&self, values: impl IntoIterator<Item = i64>) -> IntVec<'id> {
+        self.checkpoint();
+        IntVec(crate::cow::new(IntVecInner {
+            ctx: self.clone(),
             values: values.into_iter().map(Int::from_i64).collect(),
         }))
     }
-    pub(crate) fn from_ints(ctx: &Context, values: Vec<Int>) -> Self {
+}
+
+impl<'id> IntVec<'id> {
+    pub(crate) fn from_ints(ctx: &Context<'id>, values: Vec<Int>) -> Self {
         Self(crate::cow::new(IntVecInner {
             ctx: ctx.clone(),
             values,
@@ -67,7 +70,7 @@ impl IntVec {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         &self.0.ctx
     }
 
@@ -86,7 +89,7 @@ impl IntVec {
     /// # Panics
     ///
     /// Panics if `position` is outside the vector.
-    pub fn get(&self, position: usize) -> Val {
+    pub fn get(&self, position: usize) -> Val<'id> {
         let value = self
             .0
             .values
@@ -182,15 +185,15 @@ impl IntVec {
     }
 }
 
-impl fmt::Debug for IntVec {
+impl fmt::Debug for IntVec<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(&self.0.values).finish()
     }
 }
 
 #[derive(Clone)]
-struct IntMatInner {
-    ctx: Context,
+struct IntMatInner<'id> {
+    ctx: Context<'id>,
     rows: usize,
     columns: usize,
     values: Vec<Int>,
@@ -198,18 +201,18 @@ struct IntMatInner {
 
 /// An opaque row-major arbitrary-precision integer matrix.
 #[derive(Clone)]
-pub struct IntMat(Rc<IntMatInner>);
+pub struct IntMat<'id>(Rc<IntMatInner<'id>>);
 
-impl IntMat {
+impl<'id> Context<'id> {
     #[must_use]
     /// # Panics
     ///
     /// Panics if `rows * columns` exceeds [`usize::MAX`].
-    pub fn zero(ctx: &Context, rows: usize, columns: usize) -> Self {
+    pub fn int_mat_zero(&self, rows: usize, columns: usize) -> IntMat<'id> {
         let len = rows.checked_mul(columns).expect("matrix size overflow");
-        ctx.checkpoint();
-        Self(crate::cow::new(IntMatInner {
-            ctx: ctx.clone(),
+        self.checkpoint();
+        IntMat(crate::cow::new(IntMatInner {
+            ctx: self.clone(),
             rows,
             columns,
             values: vec![Int::zero(); len],
@@ -221,24 +224,26 @@ impl IntMat {
     /// # Panics
     ///
     /// Panics if the rows have different widths.
-    pub fn from_i64_rows(ctx: &Context, rows: Vec<Vec<i64>>) -> Self {
+    pub fn int_mat(&self, rows: Vec<Vec<i64>>) -> IntMat<'id> {
         let columns = rows.first().map_or(0, Vec::len);
         assert!(
             rows.iter().all(|row| row.len() == columns),
             "matrix rows have different widths"
         );
-        ctx.checkpoint();
+        self.checkpoint();
         let row_count = rows.len();
-        Self(crate::cow::new(IntMatInner {
-            ctx: ctx.clone(),
+        IntMat(crate::cow::new(IntMatInner {
+            ctx: self.clone(),
             rows: row_count,
             columns,
             values: rows.into_iter().flatten().map(Int::from_i64).collect(),
         }))
     }
+}
 
+impl<'id> IntMat<'id> {
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         &self.0.ctx
     }
 
@@ -254,7 +259,7 @@ impl IntMat {
 
     #[must_use]
     #[track_caller]
-    pub fn get(&self, row: usize, column: usize) -> Val {
+    pub fn get(&self, row: usize, column: usize) -> Val<'id> {
         let index = self.index(row, column);
         Val::from_integer(self.ctx(), self.0.values[index].0.clone())
     }
@@ -282,7 +287,7 @@ impl IntMat {
     }
 }
 
-impl fmt::Debug for IntMat {
+impl fmt::Debug for IntMat<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut list = f.debug_list();
         for row in self.0.values.chunks(self.0.columns.max(1)) {

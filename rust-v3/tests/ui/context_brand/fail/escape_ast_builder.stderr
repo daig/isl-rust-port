@@ -1,0 +1,14 @@
+error: lifetime may not live long enough
+ --> tests/ui/context_brand/fail/escape_ast_builder.rs:6:9
+  |
+4 |     let _escaped = Context::with(|ctx| {
+  |                                   ---- return type of closure is AstBuild<'2>
+  |                                   |
+  |                                   has type `isl::Context<'1>`
+5 |         let set = Set::universe(SetSpace::try_from_space(ctx.set_space(0, 0)).unwrap());
+6 |         AstBuild::from_context(set)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+  |
+  = note: requirement occurs because of the type `AstBuild<'_>`, which makes the generic argument `'_` invariant
+  = note: the struct `AstBuild<'id>` is invariant over the parameter `'id`
+  = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

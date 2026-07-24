@@ -65,13 +65,13 @@ pub enum AffCoeffDim {
 }
 
 #[derive(Clone)]
-struct TupleRepr {
-    id: Option<Id>,
-    dims: Vec<Option<Id>>,
-    nested: Option<Space>,
+struct TupleRepr<'id> {
+    id: Option<Id<'id>>,
+    dims: Vec<Option<Id<'id>>>,
+    nested: Option<Space<'id>>,
 }
 
-impl TupleRepr {
+impl TupleRepr<'_> {
     fn anonymous(dimensions: usize) -> Self {
         Self {
             id: None,
@@ -82,54 +82,57 @@ impl TupleRepr {
 }
 
 #[derive(Clone)]
-enum SpaceKind {
+enum SpaceKind<'id> {
     Params,
-    Set(TupleRepr),
-    Map { domain: TupleRepr, range: TupleRepr },
+    Set(TupleRepr<'id>),
+    Map {
+        domain: TupleRepr<'id>,
+        range: TupleRepr<'id>,
+    },
 }
 
 #[derive(Clone)]
-struct SpaceInner {
-    ctx: Context,
-    params: Vec<Option<Id>>,
-    kind: SpaceKind,
+struct SpaceInner<'id> {
+    ctx: Context<'id>,
+    params: Vec<Option<Id<'id>>>,
+    kind: SpaceKind<'id>,
 }
 
 /// Runtime parameter and tuple metadata for an isl value.
 #[derive(Clone)]
-pub struct Space(Rc<SpaceInner>);
+pub struct Space<'id>(Rc<SpaceInner<'id>>);
 
-impl Space {
+impl<'id> Context<'id> {
     #[must_use]
-    pub fn params(ctx: &Context, parameters: usize) -> Self {
-        ctx.checkpoint();
-        Self(crate::cow::new(SpaceInner {
-            ctx: ctx.clone(),
+    pub fn params_space(&self, parameters: usize) -> Space<'id> {
+        self.checkpoint();
+        Space(crate::cow::new(SpaceInner {
+            ctx: self.clone(),
             params: vec![None; parameters],
             kind: SpaceKind::Params,
         }))
     }
 
     #[must_use]
-    pub fn set(ctx: &Context, parameters: usize, dimensions: usize) -> Self {
-        ctx.checkpoint();
-        Self(crate::cow::new(SpaceInner {
-            ctx: ctx.clone(),
+    pub fn set_space(&self, parameters: usize, dimensions: usize) -> Space<'id> {
+        self.checkpoint();
+        Space(crate::cow::new(SpaceInner {
+            ctx: self.clone(),
             params: vec![None; parameters],
             kind: SpaceKind::Set(TupleRepr::anonymous(dimensions)),
         }))
     }
 
     #[must_use]
-    pub fn map(
-        ctx: &Context,
+    pub fn map_space(
+        &self,
         parameters: usize,
         input_dimensions: usize,
         output_dimensions: usize,
-    ) -> Self {
-        ctx.checkpoint();
-        Self(crate::cow::new(SpaceInner {
-            ctx: ctx.clone(),
+    ) -> Space<'id> {
+        self.checkpoint();
+        Space(crate::cow::new(SpaceInner {
+            ctx: self.clone(),
             params: vec![None; parameters],
             kind: SpaceKind::Map {
                 domain: TupleRepr::anonymous(input_dimensions),
@@ -137,9 +140,11 @@ impl Space {
             },
         }))
     }
+}
 
+impl<'id> Space<'id> {
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         &self.0.ctx
     }
 
@@ -160,14 +165,14 @@ impl Space {
     /// # Errors
     ///
     /// Returns `self` when it is not set-shaped.
-    pub fn try_into_set(self) -> Result<SetSpace<Dyn>, Self> {
+    pub fn try_into_set(self) -> Result<SetSpace<'id, Dyn>, Self> {
         SetSpace::try_from_space(self)
     }
 
     /// # Errors
     ///
     /// Returns `self` when it is not map-shaped.
-    pub fn try_into_map(self) -> Result<MapSpace<Dyn, Dyn>, Self> {
+    pub fn try_into_map(self) -> Result<MapSpace<'id, Dyn, Dyn>, Self> {
         MapSpace::try_from_space(self)
     }
 
@@ -219,7 +224,7 @@ impl Space {
     }
 
     #[must_use]
-    pub fn tuple_id(&self, tuple: SpaceTuple) -> Option<&Id> {
+    pub fn tuple_id(&self, tuple: SpaceTuple) -> Option<&Id<'id>> {
         self.tuple(tuple)?.id.as_ref()
     }
     #[must_use]
@@ -233,7 +238,7 @@ impl Space {
     }
 
     #[must_use]
-    pub fn dim_id(&self, dimension: SpaceDim, position: usize) -> Option<&Id> {
+    pub fn dim_id(&self, dimension: SpaceDim, position: usize) -> Option<&Id<'id>> {
         match dimension {
             SpaceDim::Param => self.0.params.get(position)?.as_ref(),
             SpaceDim::Set => self.tuple(SpaceTuple::Set)?.dims.get(position)?.as_ref(),
@@ -243,13 +248,13 @@ impl Space {
     }
 
     #[must_use]
-    pub fn nested(&self, tuple: SpaceTuple) -> Option<&Space> {
+    pub fn nested(&self, tuple: SpaceTuple) -> Option<&Space<'id>> {
         self.tuple(tuple)?.nested.as_ref()
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_tuple_id<'a>(self, tuple: SpaceTuple, id: impl IntoIdArg<'a>) -> Self {
+    pub fn set_tuple_id<'name>(self, tuple: SpaceTuple, id: impl IntoIdArg<'id, 'name>) -> Self {
         let id = id.into_id_arg().resolve(self.ctx());
         self.set_tuple_id_option(tuple, Some(id))
     }
@@ -257,7 +262,7 @@ impl Space {
     #[must_use]
     #[track_caller]
     pub fn set_tuple_name<'a>(self, tuple: SpaceTuple, name: impl IntoName<'a>) -> Self {
-        let id = Id::new(self.ctx(), name);
+        let id = self.ctx().id(name);
         self.set_tuple_id(tuple, id)
     }
 
@@ -268,7 +273,7 @@ impl Space {
     }
 
     #[track_caller]
-    fn set_tuple_id_option(mut self, tuple: SpaceTuple, id: Option<Id>) -> Self {
+    fn set_tuple_id_option(mut self, tuple: SpaceTuple, id: Option<Id<'id>>) -> Self {
         assert!(
             self.tuple(tuple).is_some(),
             "tuple is not present in this space"
@@ -282,11 +287,11 @@ impl Space {
 
     #[must_use]
     #[track_caller]
-    pub fn set_dim_id<'a>(
+    pub fn set_dim_id<'name>(
         self,
         dimension: SpaceDim,
         position: usize,
-        id: impl IntoIdArg<'a>,
+        id: impl IntoIdArg<'id, 'name>,
     ) -> Self {
         let id = id.into_id_arg().resolve(self.ctx());
         self.set_dim_id_option(dimension, position, Some(id))
@@ -300,12 +305,17 @@ impl Space {
         position: usize,
         name: impl IntoName<'a>,
     ) -> Self {
-        let id = Id::new(self.ctx(), name);
+        let id = self.ctx().id(name);
         self.set_dim_id(dimension, position, id)
     }
 
     #[track_caller]
-    fn set_dim_id_option(mut self, dimension: SpaceDim, position: usize, id: Option<Id>) -> Self {
+    fn set_dim_id_option(
+        mut self,
+        dimension: SpaceDim,
+        position: usize,
+        id: Option<Id<'id>>,
+    ) -> Self {
         let size = self
             .dim(dimension)
             .expect("dimension category is invalid for this space");
@@ -336,9 +346,8 @@ impl Space {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if contexts differ, `nested` is not map-shaped, or `tuple` is absent or incompatible.
-    pub fn set_nested(mut self, tuple: SpaceTuple, nested: Space) -> Self {
-        self.ctx().assert_same(nested.ctx());
+    /// Panics if `nested` is not map-shaped, or `tuple` is absent or incompatible.
+    pub fn set_nested(mut self, tuple: SpaceTuple, nested: Space<'id>) -> Self {
         assert!(nested.is_map(), "a nested tuple must contain a map space");
         assert!(
             parameters_equal(&self, &nested),
@@ -614,19 +623,19 @@ impl Space {
     }
 
     #[must_use]
-    pub(crate) fn parameters(&self) -> &[Option<Id>] {
+    pub(crate) fn parameters(&self) -> &[Option<Id<'id>>] {
         &self.0.params
     }
 
     #[must_use]
-    pub(crate) fn align_params_to(&self, model: &Self) -> (Self, Reordering) {
-        self.ctx().assert_same(model.ctx());
+    pub(crate) fn align_params_to(&self, model: &Self) -> (Self, Reordering<'id>) {
         if self.0.params == model.0.params {
             let positions = (0..self.n_param()).collect::<Vec<_>>();
             let reordering = Reordering {
                 source_len: self.n_param(),
                 destination_len: self.n_param(),
                 positions,
+                target_space: self.clone(),
             };
             return (self.clone(), reordering);
         }
@@ -653,11 +662,12 @@ impl Space {
             source_len: source_ids.len(),
             destination_len: target.len(),
             positions,
+            target_space: aligned.clone(),
         };
         (aligned, reordering)
     }
 
-    fn tuple(&self, tuple: SpaceTuple) -> Option<&TupleRepr> {
+    fn tuple(&self, tuple: SpaceTuple) -> Option<&TupleRepr<'id>> {
         match (&self.0.kind, tuple) {
             (SpaceKind::Set(set), SpaceTuple::Set) => Some(set),
             (SpaceKind::Map { domain, .. }, SpaceTuple::In) => Some(domain),
@@ -676,8 +686,8 @@ impl Space {
     }
 }
 
-impl SpaceInner {
-    fn tuple_mut(&mut self, tuple: SpaceTuple) -> Option<&mut TupleRepr> {
+impl<'id> SpaceInner<'id> {
+    fn tuple_mut(&mut self, tuple: SpaceTuple) -> Option<&mut TupleRepr<'id>> {
         match (&mut self.kind, tuple) {
             (SpaceKind::Set(set), SpaceTuple::Set) => Some(set),
             (SpaceKind::Map { domain, .. }, SpaceTuple::In) => Some(domain),
@@ -686,7 +696,7 @@ impl SpaceInner {
         }
     }
 
-    fn dims_mut(&mut self, dimension: SpaceDim) -> Option<&mut Vec<Option<Id>>> {
+    fn dims_mut(&mut self, dimension: SpaceDim) -> Option<&mut Vec<Option<Id<'id>>>> {
         match dimension {
             SpaceDim::Param => Some(&mut self.params),
             SpaceDim::Set => self.tuple_mut(SpaceTuple::Set).map(|tuple| &mut tuple.dims),
@@ -696,11 +706,10 @@ impl SpaceInner {
     }
 }
 
-fn parameters_equal(left: &Space, right: &Space) -> bool {
+fn parameters_equal<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
     left.0.params == right.0.params
 }
-
-fn replace_parameters(space: &Space, parameters: &[Option<Id>]) -> Space {
+fn replace_parameters<'id>(space: &Space<'id>, parameters: &[Option<Id<'id>>]) -> Space<'id> {
     let mut replaced = space.clone();
     let inner = crate::cow::make_mut(&mut replaced.0);
     inner.params = parameters.to_vec();
@@ -715,7 +724,7 @@ fn replace_parameters(space: &Space, parameters: &[Option<Id>]) -> Space {
     replaced
 }
 
-fn named_parameters(space: &Space) -> Vec<Id> {
+fn named_parameters<'id>(space: &Space<'id>) -> Vec<Id<'id>> {
     space
         .parameters()
         .iter()
@@ -726,14 +735,31 @@ fn named_parameters(space: &Space) -> Vec<Id> {
         .collect()
 }
 
-impl PartialEq for Space {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.params == other.0.params && space_kind_eq(&self.0.kind, &other.0.kind)
+fn optional_ids_equal<'left, 'right>(
+    left: &[Option<Id<'left>>],
+    right: &[Option<Id<'right>>],
+) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| match (left, right) {
+                (Some(left), Some(right)) => left == right,
+                (None, None) => true,
+                _ => false,
+            })
+}
+
+impl<'left, 'right> PartialEq<Space<'right>> for Space<'left> {
+    fn eq(&self, other: &Space<'right>) -> bool {
+        optional_ids_equal(&self.0.params, &other.0.params)
+            && space_kind_eq(&self.0.kind, &other.0.kind)
     }
 }
 
-impl Eq for Space {}
-impl Hash for Space {
+impl Eq for Space<'_> {}
+
+impl Hash for Space<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.params.hash(state);
         match &self.0.kind {
@@ -751,13 +777,13 @@ impl Hash for Space {
     }
 }
 
-fn hash_tuple<H: Hasher>(tuple: &TupleRepr, state: &mut H) {
+fn hash_tuple<H: Hasher>(tuple: &TupleRepr<'_>, state: &mut H) {
     tuple.id.hash(state);
     tuple.dims.len().hash(state);
     tuple.nested.hash(state);
 }
 
-fn space_kind_eq(left: &SpaceKind, right: &SpaceKind) -> bool {
+fn space_kind_eq<'left, 'right>(left: &SpaceKind<'left>, right: &SpaceKind<'right>) -> bool {
     match (left, right) {
         (SpaceKind::Params, SpaceKind::Params) => true,
         (SpaceKind::Set(left), SpaceKind::Set(right)) => tuple_eq(left, right),
@@ -775,11 +801,20 @@ fn space_kind_eq(left: &SpaceKind, right: &SpaceKind) -> bool {
     }
 }
 
-fn tuple_eq(left: &TupleRepr, right: &TupleRepr) -> bool {
-    left.id == right.id && left.dims.len() == right.dims.len() && left.nested == right.nested
+fn tuple_eq<'left, 'right>(left: &TupleRepr<'left>, right: &TupleRepr<'right>) -> bool {
+    let ids_equal = match (&left.id, &right.id) {
+        (Some(left), Some(right)) => left == right,
+        (None, None) => true,
+        _ => false,
+    };
+    let nested_equal = match (&left.nested, &right.nested) {
+        (Some(left), Some(right)) => left == right,
+        (None, None) => true,
+        _ => false,
+    };
+    ids_equal && left.dims.len() == right.dims.len() && nested_equal
 }
-
-impl fmt::Debug for Space {
+impl fmt::Debug for Space<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Space")
             .field("parameters", &self.0.params)
@@ -788,9 +823,9 @@ impl fmt::Debug for Space {
     }
 }
 
-struct SpaceKindDebug<'a>(&'a SpaceKind);
+struct SpaceKindDebug<'id, 'view>(&'view SpaceKind<'id>);
 
-impl fmt::Debug for SpaceKindDebug<'_> {
+impl fmt::Debug for SpaceKindDebug<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             SpaceKind::Params => f.write_str("Params"),
@@ -805,12 +840,12 @@ impl fmt::Debug for SpaceKindDebug<'_> {
 }
 
 /// A checked set-shaped space carrying a static tuple specification.
-pub struct SetSpace<S = Dyn> {
-    space: Space,
+pub struct SetSpace<'id, S = Dyn> {
+    space: Space<'id>,
     marker: PhantomData<fn() -> S>,
 }
 
-impl<S> Clone for SetSpace<S> {
+impl<'id, S> Clone for SetSpace<'id, S> {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -818,25 +853,25 @@ impl<S> Clone for SetSpace<S> {
         }
     }
 }
-impl<S> PartialEq for SetSpace<S> {
-    fn eq(&self, other: &Self) -> bool {
+impl<'left, 'right, S> PartialEq<SetSpace<'right, S>> for SetSpace<'left, S> {
+    fn eq(&self, other: &SetSpace<'right, S>) -> bool {
         self.space == other.space
     }
 }
 
-impl<S> Eq for SetSpace<S> {}
+impl<S> Eq for SetSpace<'_, S> {}
 
-impl<S> Hash for SetSpace<S> {
+impl<S> Hash for SetSpace<'_, S> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.space.hash(state);
     }
 }
 
-impl<S: TupleSpec> SetSpace<S> {
+impl<'id, S: TupleSpec> SetSpace<'id, S> {
     /// # Errors
     ///
     /// Returns `space` when it is not set-shaped or its set tuple does not match `S`.
-    pub fn try_from_space(space: Space) -> Result<Self, Space> {
+    pub fn try_from_space(space: Space<'id>) -> Result<Self, Space<'id>> {
         if space.is_set() && S::matches(&space, SpaceTuple::Set) {
             Ok(Self {
                 space,
@@ -856,7 +891,7 @@ impl<S: TupleSpec> SetSpace<S> {
     }
 
     #[must_use]
-    pub fn insert_set_dims(self, position: usize, count: usize) -> SetSpace<S::Weakened> {
+    pub fn insert_set_dims(self, position: usize, count: usize) -> SetSpace<'id, S::Weakened> {
         SetSpace {
             space: self.space.insert_dims(SpaceDim::Set, position, count),
             marker: PhantomData,
@@ -872,7 +907,7 @@ impl<S: TupleSpec> SetSpace<S> {
     }
 
     #[must_use]
-    pub fn drop_set_dims(self, position: usize, count: usize) -> SetSpace<S::Weakened> {
+    pub fn drop_set_dims(self, position: usize, count: usize) -> SetSpace<'id, S::Weakened> {
         SetSpace {
             space: self.space.drop_dims(SpaceDim::Set, position, count),
             marker: PhantomData,
@@ -880,17 +915,17 @@ impl<S: TupleSpec> SetSpace<S> {
     }
 
     #[must_use]
-    pub fn as_space(&self) -> &Space {
+    pub fn as_space(&self) -> &Space<'id> {
         &self.space
     }
 
     #[must_use]
-    pub fn into_space(self) -> Space {
+    pub fn into_space(self) -> Space<'id> {
         self.space
     }
 
     #[must_use]
-    pub fn erase(self) -> SetSpace<Dyn> {
+    pub fn erase(self) -> SetSpace<'id, Dyn> {
         SetSpace {
             space: self.space,
             marker: PhantomData,
@@ -898,9 +933,9 @@ impl<S: TupleSpec> SetSpace<S> {
     }
 }
 
-impl<S: TupleSchema> SetSpace<Exact<S>> {
+impl<'id, S: TupleSchema> SetSpace<'id, Exact<S>> {
     #[must_use]
-    pub fn widen_roles(self) -> SetSpace<Role<S::Role>> {
+    pub fn widen_roles(self) -> SetSpace<'id, Role<S::Role>> {
         SetSpace {
             space: self.space,
             marker: PhantomData,
@@ -908,11 +943,13 @@ impl<S: TupleSchema> SetSpace<Exact<S>> {
     }
 }
 
-impl<R: 'static> SetSpace<Role<R>> {
+impl<'id, R: 'static> SetSpace<'id, Role<R>> {
     /// # Errors
     ///
     /// Returns [`TupleMismatch`] when the runtime set arity is not `N`.
-    pub fn try_fix_arity<const N: usize>(self) -> Result<SetSpace<Fixed<R, N>>, TupleMismatch> {
+    pub fn try_fix_arity<const N: usize>(
+        self,
+    ) -> Result<SetSpace<'id, Fixed<R, N>>, TupleMismatch> {
         if Fixed::<R, N>::matches(&self.space, SpaceTuple::Set) {
             Ok(SetSpace {
                 space: self.space,
@@ -927,11 +964,11 @@ impl<R: 'static> SetSpace<Role<R>> {
     }
 }
 
-impl SetSpace<Dyn> {
+impl<'id> SetSpace<'id, Dyn> {
     /// # Errors
     ///
     /// Returns [`TupleMismatch`] when the runtime set metadata does not exactly match `S`.
-    pub fn try_exact<S: TupleSchema>(self) -> Result<SetSpace<Exact<S>>, TupleMismatch> {
+    pub fn try_exact<S: TupleSchema>(self) -> Result<SetSpace<'id, Exact<S>>, TupleMismatch> {
         if Exact::<S>::matches(&self.space, SpaceTuple::Set) {
             Ok(SetSpace {
                 space: self.space,
@@ -946,7 +983,7 @@ impl SetSpace<Dyn> {
     }
 
     #[must_use]
-    pub fn assume_role<R>(self) -> SetSpace<Role<R>> {
+    pub fn assume_role<R>(self) -> SetSpace<'id, Role<R>> {
         SetSpace {
             space: self.space,
             marker: PhantomData,
@@ -954,19 +991,19 @@ impl SetSpace<Dyn> {
     }
 }
 
-impl<S> fmt::Debug for SetSpace<S> {
+impl<S> fmt::Debug for SetSpace<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SetSpace").field(&self.space).finish()
     }
 }
 
 /// A checked map-shaped space carrying static domain and range specifications.
-pub struct MapSpace<D = Dyn, R = Dyn> {
-    space: Space,
+pub struct MapSpace<'id, D = Dyn, R = Dyn> {
+    space: Space<'id>,
     marker: PhantomData<fn() -> (D, R)>,
 }
 
-impl<D, R> Clone for MapSpace<D, R> {
+impl<'id, D, R> Clone for MapSpace<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -974,25 +1011,25 @@ impl<D, R> Clone for MapSpace<D, R> {
         }
     }
 }
-impl<D, R> PartialEq for MapSpace<D, R> {
-    fn eq(&self, other: &Self) -> bool {
+impl<'left, 'right, D, R> PartialEq<MapSpace<'right, D, R>> for MapSpace<'left, D, R> {
+    fn eq(&self, other: &MapSpace<'right, D, R>) -> bool {
         self.space == other.space
     }
 }
 
-impl<D, R> Eq for MapSpace<D, R> {}
+impl<D, R> Eq for MapSpace<'_, D, R> {}
 
-impl<D, R> Hash for MapSpace<D, R> {
+impl<D, R> Hash for MapSpace<'_, D, R> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.space.hash(state);
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
+impl<'id, D: TupleSpec, R: TupleSpec> MapSpace<'id, D, R> {
     /// # Errors
     ///
     /// Returns `space` when it is not map-shaped or its tuples do not match `D` and `R`.
-    pub fn try_from_space(space: Space) -> Result<Self, Space> {
+    pub fn try_from_space(space: Space<'id>) -> Result<Self, Space<'id>> {
         if space.is_map()
             && D::matches(&space, SpaceTuple::In)
             && R::matches(&space, SpaceTuple::Out)
@@ -1015,7 +1052,7 @@ impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
     }
 
     #[must_use]
-    pub fn insert_input_dims(self, position: usize, count: usize) -> MapSpace<D::Weakened, R> {
+    pub fn insert_input_dims(self, position: usize, count: usize) -> MapSpace<'id, D::Weakened, R> {
         MapSpace {
             space: self.space.insert_dims(SpaceDim::In, position, count),
             marker: PhantomData,
@@ -1023,7 +1060,11 @@ impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
     }
 
     #[must_use]
-    pub fn insert_output_dims(self, position: usize, count: usize) -> MapSpace<D, R::Weakened> {
+    pub fn insert_output_dims(
+        self,
+        position: usize,
+        count: usize,
+    ) -> MapSpace<'id, D, R::Weakened> {
         MapSpace {
             space: self.space.insert_dims(SpaceDim::Out, position, count),
             marker: PhantomData,
@@ -1039,7 +1080,7 @@ impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
     }
 
     #[must_use]
-    pub fn drop_input_dims(self, position: usize, count: usize) -> MapSpace<D::Weakened, R> {
+    pub fn drop_input_dims(self, position: usize, count: usize) -> MapSpace<'id, D::Weakened, R> {
         MapSpace {
             space: self.space.drop_dims(SpaceDim::In, position, count),
             marker: PhantomData,
@@ -1047,7 +1088,7 @@ impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
     }
 
     #[must_use]
-    pub fn drop_output_dims(self, position: usize, count: usize) -> MapSpace<D, R::Weakened> {
+    pub fn drop_output_dims(self, position: usize, count: usize) -> MapSpace<'id, D, R::Weakened> {
         MapSpace {
             space: self.space.drop_dims(SpaceDim::Out, position, count),
             marker: PhantomData,
@@ -1055,17 +1096,17 @@ impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
     }
 
     #[must_use]
-    pub fn as_space(&self) -> &Space {
+    pub fn as_space(&self) -> &Space<'id> {
         &self.space
     }
 
     #[must_use]
-    pub fn into_space(self) -> Space {
+    pub fn into_space(self) -> Space<'id> {
         self.space
     }
 
     #[must_use]
-    pub fn erase(self) -> MapSpace<Dyn, Dyn> {
+    pub fn erase(self) -> MapSpace<'id, Dyn, Dyn> {
         MapSpace {
             space: self.space,
             marker: PhantomData,
@@ -1073,9 +1114,9 @@ impl<D: TupleSpec, R: TupleSpec> MapSpace<D, R> {
     }
 }
 
-impl<DS: TupleSchema, RS: TupleSchema> MapSpace<Exact<DS>, Exact<RS>> {
+impl<'id, DS: TupleSchema, RS: TupleSchema> MapSpace<'id, Exact<DS>, Exact<RS>> {
     #[must_use]
-    pub fn widen_roles(self) -> MapSpace<Role<DS::Role>, Role<RS::Role>> {
+    pub fn widen_roles(self) -> MapSpace<'id, Role<DS::Role>, Role<RS::Role>> {
         MapSpace {
             space: self.space,
             marker: PhantomData,
@@ -1083,13 +1124,13 @@ impl<DS: TupleSchema, RS: TupleSchema> MapSpace<Exact<DS>, Exact<RS>> {
     }
 }
 
-impl<DR: 'static, RR: 'static> MapSpace<Role<DR>, Role<RR>> {
+impl<'id, DR: 'static, RR: 'static> MapSpace<'id, Role<DR>, Role<RR>> {
     /// # Errors
     ///
     /// Returns [`TupleMismatch`] when the runtime domain or range arity is not `ND` and `NR`.
     pub fn try_fix_arities<const ND: usize, const NR: usize>(
         self,
-    ) -> Result<MapSpace<Fixed<DR, ND>, Fixed<RR, NR>>, TupleMismatch> {
+    ) -> Result<MapSpace<'id, Fixed<DR, ND>, Fixed<RR, NR>>, TupleMismatch> {
         if !Fixed::<DR, ND>::matches(&self.space, SpaceTuple::In) {
             return Err(TupleMismatch::for_spec::<Fixed<DR, ND>>(
                 &self.space,
@@ -1109,13 +1150,13 @@ impl<DR: 'static, RR: 'static> MapSpace<Role<DR>, Role<RR>> {
     }
 }
 
-impl MapSpace<Dyn, Dyn> {
+impl<'id> MapSpace<'id, Dyn, Dyn> {
     /// # Errors
     ///
     /// Returns [`TupleMismatch`] when the runtime domain or range metadata does not exactly match `DS` and `RS`.
     pub fn try_exact<DS: TupleSchema, RS: TupleSchema>(
         self,
-    ) -> Result<MapSpace<Exact<DS>, Exact<RS>>, TupleMismatch> {
+    ) -> Result<MapSpace<'id, Exact<DS>, Exact<RS>>, TupleMismatch> {
         if !Exact::<DS>::matches(&self.space, SpaceTuple::In) {
             return Err(TupleMismatch::for_spec::<Exact<DS>>(
                 &self.space,
@@ -1135,7 +1176,7 @@ impl MapSpace<Dyn, Dyn> {
     }
 
     #[must_use]
-    pub fn assume_roles<D, R>(self) -> MapSpace<Role<D>, Role<R>> {
+    pub fn assume_roles<D, R>(self) -> MapSpace<'id, Role<D>, Role<R>> {
         MapSpace {
             space: self.space,
             marker: PhantomData,
@@ -1143,26 +1184,32 @@ impl MapSpace<Dyn, Dyn> {
     }
 }
 
-impl<D, R> fmt::Debug for MapSpace<D, R> {
+impl<D, R> fmt::Debug for MapSpace<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("MapSpace").field(&self.space).finish()
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Reordering {
+pub(crate) struct Reordering<'id> {
     pub(crate) source_len: usize,
     pub(crate) destination_len: usize,
     pub(crate) positions: Vec<usize>,
+    target_space: Space<'id>,
 }
 
-impl Reordering {
+impl Reordering<'_> {
     #[must_use]
     pub(crate) fn apply<T: Clone>(&self, source: &[T], zero: T) -> Vec<T> {
         assert_eq!(
             source.len(),
             self.source_len,
             "reordering source width mismatch"
+        );
+        assert_eq!(
+            self.target_space.n_param(),
+            self.destination_len,
+            "reordering target width mismatch"
         );
         let mut destination = vec![zero; self.destination_len];
         for (source_position, destination_position) in self.positions.iter().copied().enumerate() {
@@ -1187,117 +1234,123 @@ mod tests {
         assert_eq!(normalize_range(5, ..=2), (0, 3));
         assert_eq!(normalize_range(5, 2..), (2, 3));
 
-        let ctx = Context::new();
-        let parameters = Space::set(&ctx, 2, 0)
-            .set_dim_name(SpaceDim::Param, 0, "a")
-            .set_dim_name(SpaceDim::Param, 1, "b");
-        assert!(parameters_equal(&parameters, &parameters));
-        assert!(!parameters_equal(
-            &parameters,
-            &Space::set(&ctx, 1, 0).set_dim_name(SpaceDim::Param, 0, "a")
-        ));
-        assert!(!parameters_equal(
-            &parameters,
-            &Space::set(&ctx, 2, 0)
+        Context::with(|ctx| {
+            let parameters = ctx
+                .set_space(2, 0)
                 .set_dim_name(SpaceDim::Param, 0, "a")
-                .set_dim_name(SpaceDim::Param, 1, "other")
-        ));
+                .set_dim_name(SpaceDim::Param, 1, "b");
+            assert!(parameters_equal(&parameters, &parameters));
+            assert!(!parameters_equal(
+                &parameters,
+                &ctx.set_space(1, 0).set_dim_name(SpaceDim::Param, 0, "a")
+            ));
+            assert!(!parameters_equal(
+                &parameters,
+                &ctx.set_space(2, 0)
+                    .set_dim_name(SpaceDim::Param, 0, "a")
+                    .set_dim_name(SpaceDim::Param, 1, "other")
+            ));
 
-        let map = Space::map(&ctx, 0, 1, 1)
-            .set_tuple_name(SpaceTuple::In, "D")
-            .set_tuple_name(SpaceTuple::Out, "R");
-        assert!(space_kind_eq(&map.0.kind, &map.0.kind));
-        assert!(!space_kind_eq(
-            &map.0.kind,
-            &map.clone()
-                .set_tuple_name(SpaceTuple::In, "other-domain")
-                .0
-                .kind
-        ));
-        assert!(!space_kind_eq(
-            &map.0.kind,
-            &map.clone()
-                .set_tuple_name(SpaceTuple::Out, "other-range")
-                .0
-                .kind
-        ));
+            let map = ctx
+                .map_space(0, 1, 1)
+                .set_tuple_name(SpaceTuple::In, "D")
+                .set_tuple_name(SpaceTuple::Out, "R");
+            assert!(space_kind_eq(&map.0.kind, &map.0.kind));
+            assert!(!space_kind_eq(
+                &map.0.kind,
+                &map.clone()
+                    .set_tuple_name(SpaceTuple::In, "other-domain")
+                    .0
+                    .kind
+            ));
+            assert!(!space_kind_eq(
+                &map.0.kind,
+                &map.clone()
+                    .set_tuple_name(SpaceTuple::Out, "other-range")
+                    .0
+                    .kind
+            ));
 
-        let nested = Space::map(&ctx, 0, 1, 1);
-        let plain = Space::set(&ctx, 0, 2).set_tuple_name(SpaceTuple::Set, "S");
-        let wrapped = plain.clone().set_nested(SpaceTuple::Set, nested);
-        assert!(!space_kind_eq(&plain.0.kind, &wrapped.0.kind));
+            let nested = ctx.map_space(0, 1, 1);
+            let plain = ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "S");
+            let wrapped = plain.clone().set_nested(SpaceTuple::Set, nested);
+            assert!(!space_kind_eq(&plain.0.kind, &wrapped.0.kind));
+        });
     }
 
     #[test]
     fn parameter_moves_propagate_to_nested_spaces_and_preserve_order() {
-        let ctx = Context::new();
-
-        let nested = Space::map(&ctx, 2, 1, 1)
-            .set_dim_name(SpaceDim::Param, 0, "a")
-            .set_dim_name(SpaceDim::Param, 1, "b");
-        let outer = Space::map(&ctx, 2, 2, 2)
-            .set_dim_name(SpaceDim::Param, 0, "a")
-            .set_dim_name(SpaceDim::Param, 1, "b")
-            .set_nested(SpaceTuple::Out, nested);
-        let moved_from_params = outer
-            .clone()
-            .move_dims(SpaceDim::In, 0, SpaceDim::Param, 0, 1);
-        let nested = moved_from_params
-            .nested(SpaceTuple::Out)
-            .expect("unaffected nested range");
-        assert_eq!(nested.n_param(), 1);
-        assert_eq!(
-            nested.dim_id(SpaceDim::Param, 0),
-            moved_from_params.dim_id(SpaceDim::Param, 0)
-        );
-
-        let moved_to_params = outer.move_dims(SpaceDim::Param, 1, SpaceDim::In, 0, 1);
-        assert_eq!(
-            dimension_name(&moved_to_params, SpaceDim::Param, 0).as_deref(),
-            Some("a")
-        );
-        assert!(dimension_name(&moved_to_params, SpaceDim::Param, 1).is_none());
-        assert_eq!(
-            dimension_name(&moved_to_params, SpaceDim::Param, 2).as_deref(),
-            Some("b")
-        );
-        let nested = moved_to_params
-            .nested(SpaceTuple::Out)
-            .expect("unaffected nested range");
-        assert_eq!(nested.n_param(), 3);
-        for position in 0..3 {
+        Context::with(|ctx| {
+            let nested = ctx
+                .map_space(2, 1, 1)
+                .set_dim_name(SpaceDim::Param, 0, "a")
+                .set_dim_name(SpaceDim::Param, 1, "b");
+            let outer = ctx
+                .map_space(2, 2, 2)
+                .set_dim_name(SpaceDim::Param, 0, "a")
+                .set_dim_name(SpaceDim::Param, 1, "b")
+                .set_nested(SpaceTuple::Out, nested);
+            let moved_from_params = outer
+                .clone()
+                .move_dims(SpaceDim::In, 0, SpaceDim::Param, 0, 1);
+            let nested = moved_from_params
+                .nested(SpaceTuple::Out)
+                .expect("unaffected nested range");
+            assert_eq!(nested.n_param(), 1);
             assert_eq!(
-                nested.dim_id(SpaceDim::Param, position),
-                moved_to_params.dim_id(SpaceDim::Param, position)
+                nested.dim_id(SpaceDim::Param, 0),
+                moved_from_params.dim_id(SpaceDim::Param, 0)
             );
-        }
 
-        let reordered = Space::set(&ctx, 0, 5)
-            .set_dim_name(SpaceDim::Set, 0, "s0")
-            .set_dim_name(SpaceDim::Set, 1, "s1")
-            .set_dim_name(SpaceDim::Set, 2, "s2")
-            .set_dim_name(SpaceDim::Set, 3, "s3")
-            .set_dim_name(SpaceDim::Set, 4, "s4")
-            .move_dims(SpaceDim::Set, 5, SpaceDim::Set, 1, 2);
-        assert_eq!(
-            dimension_name(&reordered, SpaceDim::Set, 0).as_deref(),
-            Some("s0")
-        );
-        assert_eq!(
-            dimension_name(&reordered, SpaceDim::Set, 1).as_deref(),
-            Some("s3")
-        );
-        assert_eq!(
-            dimension_name(&reordered, SpaceDim::Set, 2).as_deref(),
-            Some("s4")
-        );
-        assert_eq!(
-            dimension_name(&reordered, SpaceDim::Set, 3).as_deref(),
-            Some("s1")
-        );
-        assert_eq!(
-            dimension_name(&reordered, SpaceDim::Set, 4).as_deref(),
-            Some("s2")
-        );
+            let moved_to_params = outer.move_dims(SpaceDim::Param, 1, SpaceDim::In, 0, 1);
+            assert_eq!(
+                dimension_name(&moved_to_params, SpaceDim::Param, 0).as_deref(),
+                Some("a")
+            );
+            assert!(dimension_name(&moved_to_params, SpaceDim::Param, 1).is_none());
+            assert_eq!(
+                dimension_name(&moved_to_params, SpaceDim::Param, 2).as_deref(),
+                Some("b")
+            );
+            let nested = moved_to_params
+                .nested(SpaceTuple::Out)
+                .expect("unaffected nested range");
+            assert_eq!(nested.n_param(), 3);
+            for position in 0..3 {
+                assert_eq!(
+                    nested.dim_id(SpaceDim::Param, position),
+                    moved_to_params.dim_id(SpaceDim::Param, position)
+                );
+            }
+
+            let reordered = ctx
+                .set_space(0, 5)
+                .set_dim_name(SpaceDim::Set, 0, "s0")
+                .set_dim_name(SpaceDim::Set, 1, "s1")
+                .set_dim_name(SpaceDim::Set, 2, "s2")
+                .set_dim_name(SpaceDim::Set, 3, "s3")
+                .set_dim_name(SpaceDim::Set, 4, "s4")
+                .move_dims(SpaceDim::Set, 5, SpaceDim::Set, 1, 2);
+            assert_eq!(
+                dimension_name(&reordered, SpaceDim::Set, 0).as_deref(),
+                Some("s0")
+            );
+            assert_eq!(
+                dimension_name(&reordered, SpaceDim::Set, 1).as_deref(),
+                Some("s3")
+            );
+            assert_eq!(
+                dimension_name(&reordered, SpaceDim::Set, 2).as_deref(),
+                Some("s4")
+            );
+            assert_eq!(
+                dimension_name(&reordered, SpaceDim::Set, 3).as_deref(),
+                Some("s1")
+            );
+            assert_eq!(
+                dimension_name(&reordered, SpaceDim::Set, 4).as_deref(),
+                Some("s2")
+            );
+        });
     }
 }

@@ -3,12 +3,12 @@ use core::fmt;
 use std::rc::Rc;
 
 /// The mutually exclusive execution-order witness for dependence input.
-pub enum ExecutionOrder<S = Dyn> {
-    Schedule(Schedule<S>),
-    ScheduleMap(UnionMap<S, Dyn>),
+pub enum ExecutionOrder<'id, S = Dyn> {
+    Schedule(Schedule<'id, S>),
+    ScheduleMap(UnionMap<'id, S, Dyn>),
 }
 
-impl<S> Clone for ExecutionOrder<S> {
+impl<'id, S> Clone for ExecutionOrder<'id, S> {
     fn clone(&self) -> Self {
         match self {
             Self::Schedule(schedule) => Self::Schedule(schedule.clone()),
@@ -17,7 +17,7 @@ impl<S> Clone for ExecutionOrder<S> {
     }
 }
 
-impl<S> fmt::Debug for ExecutionOrder<S> {
+impl<S> fmt::Debug for ExecutionOrder<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Schedule(schedule) => f.debug_tuple("Schedule").field(schedule).finish(),
@@ -26,15 +26,15 @@ impl<S> fmt::Debug for ExecutionOrder<S> {
     }
 }
 
-struct UnionAccessInfoInner<S, A> {
-    sink: UnionMap<S, A>,
-    must_source: UnionMap<S, A>,
-    may_source: UnionMap<S, A>,
-    kill: UnionMap<S, A>,
-    order: ExecutionOrder<S>,
+struct UnionAccessInfoInner<'id, S, A> {
+    sink: UnionMap<'id, S, A>,
+    must_source: UnionMap<'id, S, A>,
+    may_source: UnionMap<'id, S, A>,
+    kill: UnionMap<'id, S, A>,
+    order: ExecutionOrder<'id, S>,
 }
 
-impl<S, A> Clone for UnionAccessInfoInner<S, A> {
+impl<'id, S, A> Clone for UnionAccessInfoInner<'id, S, A> {
     fn clone(&self) -> Self {
         Self {
             sink: self.sink.clone(),
@@ -47,17 +47,17 @@ impl<S, A> Clone for UnionAccessInfoInner<S, A> {
 }
 
 /// Persistent dependence-analysis input state; computation is intentionally absent.
-pub struct UnionAccessInfo<S = Dyn, A = Dyn>(Rc<UnionAccessInfoInner<S, A>>);
+pub struct UnionAccessInfo<'id, S = Dyn, A = Dyn>(Rc<UnionAccessInfoInner<'id, S, A>>);
 
-impl<S, A> Clone for UnionAccessInfo<S, A> {
+impl<'id, S, A> Clone for UnionAccessInfo<'id, S, A> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
+impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
     #[must_use]
-    pub fn from_sink(sink: UnionMap<S, A>) -> Self {
+    pub fn from_sink(sink: UnionMap<'id, S, A>) -> Self {
         let parameters = sink.parameter_space().clone();
         Self(crate::cow::new(UnionAccessInfoInner {
             sink,
@@ -69,43 +69,43 @@ impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.sink.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space {
+    pub fn parameter_space(&self) -> &Space<'id> {
         self.0.sink.parameter_space()
     }
 
     #[must_use]
-    pub fn sink(&self) -> &UnionMap<S, A> {
+    pub fn sink(&self) -> &UnionMap<'id, S, A> {
         &self.0.sink
     }
 
     #[must_use]
-    pub fn must_source(&self) -> &UnionMap<S, A> {
+    pub fn must_source(&self) -> &UnionMap<'id, S, A> {
         &self.0.must_source
     }
 
     #[must_use]
-    pub fn may_source(&self) -> &UnionMap<S, A> {
+    pub fn may_source(&self) -> &UnionMap<'id, S, A> {
         &self.0.may_source
     }
 
     #[must_use]
-    pub fn kill(&self) -> &UnionMap<S, A> {
+    pub fn kill(&self) -> &UnionMap<'id, S, A> {
         &self.0.kill
     }
 
     #[must_use]
-    pub fn execution_order(&self) -> &ExecutionOrder<S> {
+    pub fn execution_order(&self) -> &ExecutionOrder<'id, S> {
         &self.0.order
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_must_source(mut self, relation: UnionMap<S, A>) -> Self {
+    pub fn set_must_source(mut self, relation: UnionMap<'id, S, A>) -> Self {
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).must_source = relation;
         self
@@ -113,7 +113,7 @@ impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_may_source(mut self, relation: UnionMap<S, A>) -> Self {
+    pub fn set_may_source(mut self, relation: UnionMap<'id, S, A>) -> Self {
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).may_source = relation;
         self
@@ -121,7 +121,7 @@ impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_kill(mut self, relation: UnionMap<S, A>) -> Self {
+    pub fn set_kill(mut self, relation: UnionMap<'id, S, A>) -> Self {
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).kill = relation;
         self
@@ -129,7 +129,7 @@ impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_schedule(mut self, schedule: Schedule<S>) -> Self {
+    pub fn set_schedule(mut self, schedule: Schedule<'id, S>) -> Self {
         validate_parameters(self.parameter_space(), schedule.domain().parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::Schedule(schedule);
         self
@@ -137,7 +137,7 @@ impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_schedule_map<T: TupleSpec>(mut self, schedule: UnionMap<S, T>) -> Self {
+    pub fn set_schedule_map<T: TupleSpec>(mut self, schedule: UnionMap<'id, S, T>) -> Self {
         validate_parameters(self.parameter_space(), schedule.parameter_space());
         let schedule = schedule.erase_range();
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::ScheduleMap(schedule);
@@ -145,7 +145,7 @@ impl<S: TupleSpec, A: TupleSpec> UnionAccessInfo<S, A> {
     }
 }
 
-impl<S, A> fmt::Debug for UnionAccessInfo<S, A> {
+impl<S, A> fmt::Debug for UnionAccessInfo<'_, S, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionAccessInfo")
             .field("sink", &self.0.sink)
@@ -157,14 +157,14 @@ impl<S, A> fmt::Debug for UnionAccessInfo<S, A> {
     }
 }
 
-struct UnionFlowInner<S, A> {
-    must_dependence: UnionMap<S, S>,
-    may_dependence: UnionMap<S, S>,
-    must_no_source: UnionMap<S, A>,
-    may_no_source: UnionMap<S, A>,
+struct UnionFlowInner<'id, S, A> {
+    must_dependence: UnionMap<'id, S, S>,
+    may_dependence: UnionMap<'id, S, S>,
+    must_no_source: UnionMap<'id, S, A>,
+    may_no_source: UnionMap<'id, S, A>,
 }
 
-impl<S, A> Clone for UnionFlowInner<S, A> {
+impl<'id, S, A> Clone for UnionFlowInner<'id, S, A> {
     fn clone(&self) -> Self {
         Self {
             must_dependence: self.must_dependence.clone(),
@@ -176,23 +176,23 @@ impl<S, A> Clone for UnionFlowInner<S, A> {
 }
 
 /// A fully materialized dependence result produced outside this model-only milestone.
-pub struct UnionFlow<S = Dyn, A = Dyn>(Rc<UnionFlowInner<S, A>>);
+pub struct UnionFlow<'id, S = Dyn, A = Dyn>(Rc<UnionFlowInner<'id, S, A>>);
 
-impl<S, A> Clone for UnionFlow<S, A> {
+impl<'id, S, A> Clone for UnionFlow<'id, S, A> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<S: TupleSpec, A: TupleSpec> UnionFlow<S, A> {
+impl<'id, S: TupleSpec, A: TupleSpec> UnionFlow<'id, S, A> {
     #[cfg(test)]
     #[must_use]
     #[track_caller]
     pub(crate) fn from_parts(
-        must_dependence: UnionMap<S, S>,
-        may_dependence: UnionMap<S, S>,
-        must_no_source: UnionMap<S, A>,
-        may_no_source: UnionMap<S, A>,
+        must_dependence: UnionMap<'id, S, S>,
+        may_dependence: UnionMap<'id, S, S>,
+        must_no_source: UnionMap<'id, S, A>,
+        may_no_source: UnionMap<'id, S, A>,
     ) -> Self {
         let parameters = must_dependence.parameter_space();
         validate_parameters(parameters, may_dependence.parameter_space());
@@ -207,32 +207,32 @@ impl<S: TupleSpec, A: TupleSpec> UnionFlow<S, A> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.must_dependence.ctx()
     }
 
     #[must_use]
-    pub fn must_dependence(&self) -> &UnionMap<S, S> {
+    pub fn must_dependence(&self) -> &UnionMap<'id, S, S> {
         &self.0.must_dependence
     }
 
     #[must_use]
-    pub fn may_dependence(&self) -> &UnionMap<S, S> {
+    pub fn may_dependence(&self) -> &UnionMap<'id, S, S> {
         &self.0.may_dependence
     }
 
     #[must_use]
-    pub fn must_no_source(&self) -> &UnionMap<S, A> {
+    pub fn must_no_source(&self) -> &UnionMap<'id, S, A> {
         &self.0.must_no_source
     }
 
     #[must_use]
-    pub fn may_no_source(&self) -> &UnionMap<S, A> {
+    pub fn may_no_source(&self) -> &UnionMap<'id, S, A> {
         &self.0.may_no_source
     }
 }
 
-impl<S, A> fmt::Debug for UnionFlow<S, A> {
+impl<S, A> fmt::Debug for UnionFlow<'_, S, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionFlow")
             .field("must_dependence", &self.0.must_dependence)
@@ -243,8 +243,7 @@ impl<S, A> fmt::Debug for UnionFlow<S, A> {
     }
 }
 
-fn validate_parameters(expected: &Space, actual: &Space) {
-    expected.ctx().assert_same(actual.ctx());
+fn validate_parameters<'id>(expected: &Space<'id>, actual: &Space<'id>) {
     assert_eq!(expected, actual, "dependence parameter-space mismatch");
 }
 
@@ -256,116 +255,110 @@ mod tests {
     struct Statement;
     struct Array;
 
-    fn relation<D: 'static, R: 'static>(ctx: &Context) -> UnionMap<Role<D>, Role<R>> {
-        let parameters = Space::params(ctx, 0);
-        let space = MapSpace::<Dyn, Dyn>::try_from_space(Space::map(ctx, 0, 1, 1))
+    fn relation<'id, D: 'static, R: 'static>(
+        ctx: &Context<'id>,
+    ) -> UnionMap<'id, Role<D>, Role<R>> {
+        let parameters = ctx.params_space(0);
+        let space = MapSpace::<Dyn, Dyn>::try_from_space(ctx.map_space(0, 1, 1))
             .expect("map-shaped space")
             .assume_roles::<D, R>();
         UnionMap::empty(parameters).add_map(Map::universe(space))
     }
 
-    fn dynamic_relation(ctx: &Context, name: &str) -> UnionMap<Dyn, Dyn> {
-        let parameters = Space::params(ctx, 0);
-        let space = Space::map(ctx, 0, 1, 1).set_tuple_name(crate::SpaceTuple::In, name);
+    fn dynamic_relation<'id>(ctx: &Context<'id>, name: &str) -> UnionMap<'id, Dyn, Dyn> {
+        let parameters = ctx.params_space(0);
+        let space = ctx
+            .map_space(0, 1, 1)
+            .set_tuple_name(crate::SpaceTuple::In, name);
         let space = MapSpace::try_from_space(space).expect("map-shaped space");
         UnionMap::empty(parameters).add_map(Map::universe(space))
     }
 
     #[test]
     fn access_input_supports_both_execution_order_witnesses() {
-        let ctx = Context::new();
-        let parameters = Space::params(&ctx, 0);
-        let sink = UnionMap::<Dyn, Dyn>::empty(parameters.clone());
-        let schedule = Schedule::from_domain(UnionSet::empty(parameters.clone()));
-        let access = UnionAccessInfo::from_sink(sink).set_schedule(schedule);
-        assert!(matches!(
-            access.execution_order(),
-            ExecutionOrder::Schedule(_)
-        ));
+        Context::with(|ctx| {
+            let parameters = ctx.params_space(0);
+            let sink = UnionMap::<Dyn, Dyn>::empty(parameters.clone());
+            let schedule = Schedule::from_domain(UnionSet::empty(parameters.clone()));
+            let access = UnionAccessInfo::from_sink(sink).set_schedule(schedule);
+            assert!(matches!(
+                access.execution_order(),
+                ExecutionOrder::Schedule(_)
+            ));
 
-        let access = access.set_schedule_map(UnionMap::<Dyn, Dyn>::empty(parameters.clone()));
-        assert!(matches!(
-            access.execution_order(),
-            ExecutionOrder::ScheduleMap(_)
-        ));
+            let access = access.set_schedule_map(UnionMap::<Dyn, Dyn>::empty(parameters.clone()));
+            assert!(matches!(
+                access.execution_order(),
+                ExecutionOrder::ScheduleMap(_)
+            ));
 
-        let must = dynamic_relation(&ctx, "must");
-        let may = dynamic_relation(&ctx, "may");
-        let kill = dynamic_relation(&ctx, "kill");
-        let access = access
-            .set_must_source(must.clone())
-            .set_may_source(may.clone())
-            .set_kill(kill.clone());
-        assert!(access.must_source().plain_is_equal(&must));
-        assert!(access.may_source().plain_is_equal(&may));
-        assert!(access.kill().plain_is_equal(&kill));
+            let must = dynamic_relation(&ctx, "must");
+            let may = dynamic_relation(&ctx, "may");
+            let kill = dynamic_relation(&ctx, "kill");
+            let access = access
+                .set_must_source(must.clone())
+                .set_may_source(may.clone())
+                .set_kill(kill.clone());
+            assert!(access.must_source().plain_is_equal(&must));
+            assert!(access.may_source().plain_is_equal(&may));
+            assert!(access.kill().plain_is_equal(&kill));
+        });
     }
 
     #[cfg(panic = "unwind")]
     #[test]
     fn rejected_setters_leave_shared_access_state_unchanged() {
-        let ctx = Context::new();
-        let parameters = Space::params(&ctx, 0);
-        let access = UnionAccessInfo::from_sink(UnionMap::<Dyn, Dyn>::empty(parameters.clone()));
-        let original = access.clone();
-        let mismatched = UnionMap::<Dyn, Dyn>::empty(Space::params(&ctx, 1));
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = access.set_must_source(mismatched);
-            }))
-            .is_err()
-        );
-        assert!(original.must_source().is_empty());
-        assert_eq!(original.parameter_space(), &parameters);
-
-        let foreign = Context::new();
-        let foreign_schedule = UnionMap::<Dyn, Dyn>::empty(Space::params(&foreign, 0));
-        let preserved = original.clone();
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = original.set_schedule_map(foreign_schedule);
-            }))
-            .is_err()
-        );
-        assert!(matches!(
-            preserved.execution_order(),
-            ExecutionOrder::ScheduleMap(map) if map.is_empty()
-        ));
+        Context::with(|ctx| {
+            let parameters = ctx.params_space(0);
+            let access =
+                UnionAccessInfo::from_sink(UnionMap::<Dyn, Dyn>::empty(parameters.clone()));
+            let original = access.clone();
+            let mismatched = UnionMap::<Dyn, Dyn>::empty(ctx.params_space(1));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = access.set_must_source(mismatched);
+                }))
+                .is_err()
+            );
+            assert!(original.must_source().is_empty());
+            assert_eq!(original.parameter_space(), &parameters);
+        });
     }
 
     #[test]
     fn flow_result_fixture_retains_every_typed_nonempty_field() {
-        let ctx = Context::new();
-        let must_dependence = relation::<Statement, Statement>(&ctx);
-        let may_dependence = relation::<Statement, Statement>(&ctx);
-        let must_no_source = relation::<Statement, Array>(&ctx);
-        let may_no_source = relation::<Statement, Array>(&ctx);
-        let flow = UnionFlow::from_parts(
-            must_dependence.clone(),
-            may_dependence.clone(),
-            must_no_source.clone(),
-            may_no_source.clone(),
-        );
-        assert!(flow.must_dependence().plain_is_equal(&must_dependence));
-        assert!(flow.may_dependence().plain_is_equal(&may_dependence));
-        assert!(flow.must_no_source().plain_is_equal(&must_no_source));
-        assert!(flow.may_no_source().plain_is_equal(&may_no_source));
-        assert!(flow.ctx().same(&ctx));
+        Context::with(|ctx| {
+            let must_dependence = relation::<Statement, Statement>(&ctx);
+            let may_dependence = relation::<Statement, Statement>(&ctx);
+            let must_no_source = relation::<Statement, Array>(&ctx);
+            let may_no_source = relation::<Statement, Array>(&ctx);
+            let flow = UnionFlow::from_parts(
+                must_dependence.clone(),
+                may_dependence.clone(),
+                must_no_source.clone(),
+                may_no_source.clone(),
+            );
+            assert!(flow.must_dependence().plain_is_equal(&must_dependence));
+            assert!(flow.may_dependence().plain_is_equal(&may_dependence));
+            assert!(flow.must_no_source().plain_is_equal(&must_no_source));
+            assert!(flow.may_no_source().plain_is_equal(&may_no_source));
+            assert!(flow.ctx().same(&ctx));
 
-        let preserved = flow.clone();
-        let mismatched =
-            UnionMap::<Role<Statement>, Role<Statement>>::empty(Space::params(&ctx, 1));
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = UnionFlow::from_parts(
-                    mismatched,
-                    may_dependence,
-                    must_no_source,
-                    may_no_source,
-                );
-            }))
-            .is_err()
-        );
-        assert!(preserved.must_dependence().plain_is_equal(&must_dependence));
+            let preserved = flow.clone();
+            let mismatched =
+                UnionMap::<Role<Statement>, Role<Statement>>::empty(ctx.params_space(1));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = UnionFlow::from_parts(
+                        mismatched,
+                        may_dependence,
+                        must_no_source,
+                        may_no_source,
+                    );
+                }))
+                .is_err()
+            );
+            assert!(preserved.must_dependence().plain_is_equal(&must_dependence));
+        });
     }
 }

@@ -18,24 +18,27 @@ pub enum ConstraintKind {
 }
 
 #[derive(Clone)]
-struct ConstraintInner {
-    local_space: LocalSpace,
+struct ConstraintInner<'id> {
+    local_space: LocalSpace<'id>,
     kind: ConstraintKind,
     coefficients: Vec<Int>,
 }
 
 /// A low-level affine equality or nonnegative inequality.
 #[derive(Clone)]
-pub struct Constraint(Rc<ConstraintInner>);
+pub struct Constraint<'id>(Rc<ConstraintInner<'id>>);
 
-impl Constraint {
+impl<'id> Constraint<'id> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the vector belongs to another context or its width does not match the local space.
-    pub fn new(local_space: LocalSpace, kind: ConstraintKind, coefficients: IntVec) -> Self {
-        local_space.ctx().assert_same(coefficients.ctx());
+    /// Panics if the vector width does not match the local space.
+    pub fn new(
+        local_space: LocalSpace<'id>,
+        kind: ConstraintKind,
+        coefficients: IntVec<'id>,
+    ) -> Self {
         assert_eq!(
             coefficients.len(),
             local_space.layout().constraint_width(),
@@ -49,22 +52,22 @@ impl Constraint {
     }
 
     #[must_use]
-    pub fn equality(local_space: LocalSpace, coefficients: IntVec) -> Self {
+    pub fn equality(local_space: LocalSpace<'id>, coefficients: IntVec<'id>) -> Self {
         Self::new(local_space, ConstraintKind::Equality, coefficients)
     }
 
     #[must_use]
-    pub fn inequality(local_space: LocalSpace, coefficients: IntVec) -> Self {
+    pub fn inequality(local_space: LocalSpace<'id>, coefficients: IntVec<'id>) -> Self {
         Self::new(local_space, ConstraintKind::Inequality, coefficients)
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.local_space.ctx()
     }
 
     #[must_use]
-    pub fn local_space(&self) -> &LocalSpace {
+    pub fn local_space(&self) -> &LocalSpace<'id> {
         &self.0.local_space
     }
 
@@ -74,7 +77,7 @@ impl Constraint {
     }
 
     #[must_use]
-    pub fn coefficients(&self) -> IntVec {
+    pub fn coefficients(&self) -> IntVec<'id> {
         IntVec::from_ints(self.ctx(), self.0.coefficients.clone())
     }
 
@@ -85,13 +88,13 @@ impl Constraint {
             && self.0.coefficients == other.0.coefficients
     }
 
-    pub(crate) fn into_parts(self) -> (LocalSpace, ConstraintKind, Vec<Int>) {
+    pub(crate) fn into_parts(self) -> (LocalSpace<'id>, ConstraintKind, Vec<Int>) {
         let inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
         (inner.local_space, inner.kind, inner.coefficients)
     }
 }
 
-impl fmt::Debug for Constraint {
+impl fmt::Debug for Constraint<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Constraint")
             .field("kind", &self.kind())
@@ -111,18 +114,18 @@ enum AffRepr {
 }
 
 #[derive(Clone)]
-pub(crate) struct AffInner {
-    local_space: LocalSpace,
+pub(crate) struct AffInner<'id> {
+    local_space: LocalSpace<'id>,
     repr: AffRepr,
 }
 
 /// An exact affine expression over a set-shaped local space.
-pub struct Aff<D = Dyn> {
-    pub(crate) core: Rc<AffInner>,
+pub struct Aff<'id, D = Dyn> {
+    pub(crate) core: Rc<AffInner<'id>>,
     marker: PhantomData<fn() -> D>,
 }
 
-impl<D> Clone for Aff<D> {
+impl<'id, D> Clone for Aff<'id, D> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -131,10 +134,10 @@ impl<D> Clone for Aff<D> {
     }
 }
 
-impl<D> Aff<D> {
+impl<'id, D> Aff<'id, D> {
     #[must_use]
     #[track_caller]
-    pub fn zero_on_domain(local_space: LocalSpace) -> Self {
+    pub fn zero_on_domain(local_space: LocalSpace<'id>) -> Self {
         validate_aff_domain(&local_space);
         let width = local_space.layout().constraint_width();
         Self {
@@ -154,7 +157,7 @@ impl<D> Aff<D> {
     /// # Panics
     ///
     /// Panics if `local_space` is not set-shaped.
-    pub fn nan_on_domain(local_space: LocalSpace) -> Self {
+    pub fn nan_on_domain(local_space: LocalSpace<'id>) -> Self {
         assert!(local_space.is_set(), "affine domain must be set-shaped");
         Self {
             core: crate::cow::new(AffInner {
@@ -171,12 +174,11 @@ impl<D> Aff<D> {
     ///
     /// Panics if the domain is not set-shaped, contexts or coefficient widths differ, or the denominator is not a finite nonzero integer.
     pub fn from_coefficients(
-        local_space: LocalSpace,
-        denominator: impl IntoVal,
-        coefficients: IntVec,
+        local_space: LocalSpace<'id>,
+        denominator: impl IntoVal<'id>,
+        coefficients: IntVec<'id>,
     ) -> Self {
         validate_aff_domain(&local_space);
-        local_space.ctx().assert_same(coefficients.ctx());
         let denominator = denominator.into_val(local_space.ctx());
         let Some((numerator, unit)) = denominator.finite_parts() else {
             panic!("affine denominator must be finite");
@@ -203,12 +205,12 @@ impl<D> Aff<D> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.local_space.ctx()
     }
 
     #[must_use]
-    pub fn local_space(&self) -> &LocalSpace {
+    pub fn local_space(&self) -> &LocalSpace<'id> {
         &self.core.local_space
     }
 
@@ -218,7 +220,7 @@ impl<D> Aff<D> {
     }
 
     #[must_use]
-    pub fn denominator(&self) -> Option<Val> {
+    pub fn denominator(&self) -> Option<Val<'id>> {
         match &self.core.repr {
             AffRepr::NaN => None,
             AffRepr::Finite { denominator, .. } => {
@@ -228,7 +230,7 @@ impl<D> Aff<D> {
     }
 
     #[must_use]
-    pub fn coefficients(&self) -> Option<IntVec> {
+    pub fn coefficients(&self) -> Option<IntVec<'id>> {
         match &self.core.repr {
             AffRepr::NaN => None,
             AffRepr::Finite { coefficients, .. } => {
@@ -260,7 +262,7 @@ impl<D> Aff<D> {
     }
 
     #[must_use]
-    pub fn erase(self) -> Aff<Dyn> {
+    pub fn erase(self) -> Aff<'id, Dyn> {
         Aff {
             core: self.core,
             marker: PhantomData,
@@ -270,7 +272,7 @@ impl<D> Aff<D> {
     /// # Errors
     ///
     /// Returns `self` when its runtime set tuple does not match `S`.
-    pub fn try_refine<S: TupleSpec>(self) -> Result<Aff<S>, Self> {
+    pub fn try_refine<S: TupleSpec>(self) -> Result<Aff<'id, S>, Self> {
         if S::matches(self.local_space().space(), SpaceTuple::Set) {
             Ok(Aff {
                 core: self.core,
@@ -281,7 +283,7 @@ impl<D> Aff<D> {
         }
     }
 
-    pub(crate) fn from_core(core: Rc<AffInner>) -> Self {
+    pub(crate) fn from_core(core: Rc<AffInner<'id>>) -> Self {
         Self {
             core,
             marker: PhantomData,
@@ -289,7 +291,7 @@ impl<D> Aff<D> {
     }
 }
 
-impl<S: TupleSpec> Aff<S> {
+impl<'id, S: TupleSpec> Aff<'id, S> {
     #[must_use]
     #[track_caller]
     pub fn add_params(self, count: usize) -> Self {
@@ -302,7 +304,7 @@ impl<S: TupleSpec> Aff<S> {
     /// # Panics
     ///
     /// Panics if the affine domain is not set-shaped or the resulting dimension count overflows.
-    pub fn add_domain_dims(self, count: usize) -> Aff<S::Weakened> {
+    pub fn add_domain_dims(self, count: usize) -> Aff<'id, S::Weakened> {
         let position = self
             .local_space()
             .space()
@@ -326,7 +328,7 @@ impl<S: TupleSpec> Aff<S> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_domain_dims(self, at: usize, count: usize) -> Aff<S::Weakened> {
+    pub fn insert_domain_dims(self, at: usize, count: usize) -> Aff<'id, S::Weakened> {
         self.insert_coordinate_dims(SpaceDim::Set, at, count)
             .retype()
     }
@@ -370,7 +372,7 @@ impl<S: TupleSpec> Aff<S> {
     /// # Panics
     ///
     /// Panics if the affine domain is not set-shaped or `range` is out of bounds.
-    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Aff<S::Weakened> {
+    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Aff<'id, S::Weakened> {
         let size = self
             .local_space()
             .space()
@@ -406,7 +408,7 @@ impl<S: TupleSpec> Aff<S> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> Aff<S::Weakened> {
+    ) -> Aff<'id, S::Weakened> {
         let (source, count) = normalize_range(self.local_space().space().n_param(), source);
         self.move_coordinate_dims(SpaceDim::Set, destination, SpaceDim::Param, source, count)
             .retype()
@@ -421,7 +423,7 @@ impl<S: TupleSpec> Aff<S> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> Aff<S::Weakened> {
+    ) -> Aff<'id, S::Weakened> {
         let size = self
             .local_space()
             .space()
@@ -503,7 +505,11 @@ impl<S: TupleSpec> Aff<S> {
         })
     }
 
-    fn with_surgery(mut self, local_space: LocalSpace, update: impl FnOnce(&mut Vec<Int>)) -> Self {
+    fn with_surgery(
+        mut self,
+        local_space: LocalSpace<'id>,
+        update: impl FnOnce(&mut Vec<Int>),
+    ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         if let AffRepr::Finite { coefficients, .. } = &mut core.repr {
             update(coefficients);
@@ -512,7 +518,7 @@ impl<S: TupleSpec> Aff<S> {
         self
     }
 
-    pub(crate) fn retype<T>(self) -> Aff<T> {
+    pub(crate) fn retype<T>(self) -> Aff<'id, T> {
         Aff {
             core: self.core,
             marker: PhantomData,
@@ -520,7 +526,7 @@ impl<S: TupleSpec> Aff<S> {
     }
 }
 
-fn affine_column(local_space: &LocalSpace, dimension: SpaceDim, position: usize) -> usize {
+fn affine_column(local_space: &LocalSpace<'_>, dimension: SpaceDim, position: usize) -> usize {
     let category = match dimension {
         SpaceDim::Param => CoeffCategory::Param,
         SpaceDim::Set => CoeffCategory::Out,
@@ -531,7 +537,7 @@ fn affine_column(local_space: &LocalSpace, dimension: SpaceDim, position: usize)
     range.start + position
 }
 
-fn validate_aff_domain(local_space: &LocalSpace) {
+fn validate_aff_domain(local_space: &LocalSpace<'_>) {
     assert!(local_space.is_set(), "affine domain must be set-shaped");
     assert!(
         local_space.divs_known(),
@@ -574,7 +580,7 @@ fn integer_gcd(mut left: Integer, mut right: Integer) -> Integer {
     left
 }
 
-impl<D> fmt::Debug for Aff<D> {
+impl<D> fmt::Debug for Aff<'_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = f.debug_struct("Aff");
         debug.field("local_space", self.local_space());
@@ -592,19 +598,19 @@ impl<D> fmt::Debug for Aff<D> {
 }
 
 #[derive(Clone)]
-struct MultiAffCore {
-    space: crate::Space,
-    elements: Vec<Rc<AffInner>>,
+struct MultiAffCore<'id> {
+    space: crate::Space<'id>,
+    elements: Vec<Rc<AffInner<'id>>>,
 }
 
 /// A tuple of affine expressions sharing one domain.
-pub struct MultiAff<D = Dyn, R = Dyn> {
-    core: Rc<MultiAffCore>,
-    views: OnceCell<Vec<Aff<D>>>,
+pub struct MultiAff<'id, D = Dyn, R = Dyn> {
+    core: Rc<MultiAffCore<'id>>,
+    views: OnceCell<Vec<Aff<'id, D>>>,
     marker: PhantomData<fn() -> R>,
 }
 
-impl<D, R> Clone for MultiAff<D, R> {
+impl<'id, D, R> Clone for MultiAff<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -613,8 +619,8 @@ impl<D, R> Clone for MultiAff<D, R> {
         }
     }
 }
-impl<D, R> MultiAff<D, R> {
-    fn from_parts(space: crate::Space, elements: Vec<Aff<D>>) -> Self {
+impl<'id, D, R> MultiAff<'id, D, R> {
+    fn from_parts(space: crate::Space<'id>, elements: Vec<Aff<'id, D>>) -> Self {
         let cores = elements
             .iter()
             .map(|element| Rc::clone(&element.core))
@@ -629,7 +635,7 @@ impl<D, R> MultiAff<D, R> {
         }
     }
 
-    fn views(&self) -> &[Aff<D>] {
+    fn views(&self) -> &[Aff<'id, D>] {
         self.views
             .get_or_init(|| {
                 self.core
@@ -642,7 +648,7 @@ impl<D, R> MultiAff<D, R> {
             .as_slice()
     }
 
-    fn into_parts(self) -> (crate::Space, Vec<Aff<D>>) {
+    fn into_parts(self) -> (crate::Space<'id>, Vec<Aff<'id, D>>) {
         let cached = self.views.into_inner();
         match Rc::try_unwrap(self.core) {
             Ok(core) => {
@@ -667,7 +673,7 @@ impl<D, R> MultiAff<D, R> {
             }
         }
     }
-    pub(crate) fn retype<T, U>(self) -> MultiAff<T, U> {
+    pub(crate) fn retype<T, U>(self) -> MultiAff<'id, T, U> {
         MultiAff {
             core: self.core,
             views: OnceCell::new(),
@@ -676,20 +682,19 @@ impl<D, R> MultiAff<D, R> {
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
+impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the space is not map-shaped, the element count differs from the range arity, or an element has an incompatible context or domain.
-    pub fn new(space: MapSpace<D, R>, elements: Vec<Aff<D>>) -> Self {
+    /// Panics if the space is not map-shaped, the element count differs from the range arity, or an element has an incompatible domain.
+    pub fn new(space: MapSpace<'id, D, R>, elements: Vec<Aff<'id, D>>) -> Self {
         let runtime = space.into_space();
         let output = runtime
             .tuple_dim(SpaceTuple::Out)
             .expect("checked map space");
         assert_eq!(elements.len(), output, "multi-affine result arity mismatch");
         for element in &elements {
-            runtime.ctx().assert_same(element.ctx());
             assert!(
                 domains_match(&runtime, element.local_space().space()),
                 "multi-affine element has a different domain"
@@ -699,12 +704,12 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &crate::Space {
+    pub fn space(&self) -> &crate::Space<'id> {
         &self.core.space
     }
 
@@ -723,13 +728,13 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the range tuple.
-    pub fn at(&self, position: usize) -> &Aff<D> {
+    pub fn at(&self, position: usize) -> &Aff<'id, D> {
         self.views()
             .get(position)
             .expect("multi-affine position out of bounds")
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Aff<D>> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Aff<'id, D>> {
         self.views().iter()
     }
     #[must_use]
@@ -744,7 +749,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or the resulting dimension count overflows.
-    pub fn add_domain_dims(self, count: usize) -> MultiAff<D::Weakened, R> {
+    pub fn add_domain_dims(self, count: usize) -> MultiAff<'id, D::Weakened, R> {
         let position = self
             .space()
             .dim(SpaceDim::In)
@@ -766,7 +771,11 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_domain_dims(self, position: usize, count: usize) -> MultiAff<D::Weakened, R> {
+    pub fn insert_domain_dims(
+        self,
+        position: usize,
+        count: usize,
+    ) -> MultiAff<'id, D::Weakened, R> {
         let (space, elements) = self.into_parts();
         let space = space.insert_dims(SpaceDim::In, position, count);
         let elements = elements
@@ -795,7 +804,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
-    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> MultiAff<D::Weakened, R> {
+    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> MultiAff<'id, D::Weakened, R> {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -816,7 +825,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its range tuple.
-    pub fn drop_range_dims(self, range: impl RangeBounds<usize>) -> MultiAff<D, R::Weakened> {
+    pub fn drop_range_dims(self, range: impl RangeBounds<usize>) -> MultiAff<'id, D, R::Weakened> {
         let size = self
             .space()
             .dim(SpaceDim::Out)
@@ -834,7 +843,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> MultiAff<D::Weakened, R> {
+    ) -> MultiAff<'id, D::Weakened, R> {
         let (position, count) = normalize_range(self.space().n_param(), source);
         let end = position + count;
         let (space, elements) = self.into_parts();
@@ -855,7 +864,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> MultiAff<D::Weakened, R> {
+    ) -> MultiAff<'id, D::Weakened, R> {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -882,7 +891,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     }
 
     #[must_use]
-    pub fn erase(self) -> MultiAff<Dyn, Dyn> {
+    pub fn erase(self) -> MultiAff<'id, Dyn, Dyn> {
         MultiAff {
             core: self.core,
             views: OnceCell::new(),
@@ -891,7 +900,10 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
     }
 }
 
-pub(crate) fn domains_match(map_space: &crate::Space, domain: &crate::Space) -> bool {
+pub(crate) fn domains_match<'id>(
+    map_space: &crate::Space<'id>,
+    domain: &crate::Space<'id>,
+) -> bool {
     if !map_space.is_map() || !domain.is_set() {
         return false;
     }
@@ -899,7 +911,7 @@ pub(crate) fn domains_match(map_space: &crate::Space, domain: &crate::Space) -> 
         && tuples_match(map_space, SpaceTuple::In, domain, SpaceTuple::Set)
 }
 
-pub(crate) fn parameters_match(left: &crate::Space, right: &crate::Space) -> bool {
+pub(crate) fn parameters_match<'id>(left: &crate::Space<'id>, right: &crate::Space<'id>) -> bool {
     left.n_param() == right.n_param()
         && (0..left.n_param()).all(|position| {
             left.dim_id(crate::SpaceDim::Param, position)
@@ -907,10 +919,10 @@ pub(crate) fn parameters_match(left: &crate::Space, right: &crate::Space) -> boo
         })
 }
 
-pub(crate) fn tuples_match(
-    left: &crate::Space,
+pub(crate) fn tuples_match<'id>(
+    left: &crate::Space<'id>,
     left_tuple: SpaceTuple,
-    right: &crate::Space,
+    right: &crate::Space<'id>,
     right_tuple: SpaceTuple,
 ) -> bool {
     left.tuple_dim(left_tuple) == right.tuple_dim(right_tuple)
@@ -918,7 +930,7 @@ pub(crate) fn tuples_match(
         && left.nested(left_tuple) == right.nested(right_tuple)
 }
 
-impl<D, R> fmt::Debug for MultiAff<D, R> {
+impl<D, R> fmt::Debug for MultiAff<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiAff")
             .field("space", &self.core.space)
@@ -928,18 +940,18 @@ impl<D, R> fmt::Debug for MultiAff<D, R> {
 }
 
 #[derive(Clone)]
-struct MultiValInner {
-    space: crate::Space,
-    elements: Vec<Val>,
+struct MultiValInner<'id> {
+    space: crate::Space<'id>,
+    elements: Vec<Val<'id>>,
 }
 
 /// A tuple of exact scalar values with no domain semantics.
-pub struct MultiVal<R = Dyn> {
-    core: Rc<MultiValInner>,
+pub struct MultiVal<'id, R = Dyn> {
+    core: Rc<MultiValInner<'id>>,
     marker: PhantomData<fn() -> R>,
 }
 
-impl<R> Clone for MultiVal<R> {
+impl<'id, R> Clone for MultiVal<'id, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -948,21 +960,18 @@ impl<R> Clone for MultiVal<R> {
     }
 }
 
-impl<R: TupleSpec> MultiVal<R> {
+impl<'id, R: TupleSpec> MultiVal<'id, R> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the element count differs from the set arity or an element belongs to another context.
-    pub fn new(space: SetSpace<R>, elements: Vec<Val>) -> Self {
+    /// Panics if the element count differs from the set arity.
+    pub fn new(space: SetSpace<'id, R>, elements: Vec<Val<'id>>) -> Self {
         let runtime = space.into_space();
         let arity = runtime
             .tuple_dim(SpaceTuple::Set)
             .expect("checked set space");
         assert_eq!(arity, elements.len(), "multi-value arity mismatch");
-        for element in &elements {
-            runtime.ctx().assert_same(element.ctx());
-        }
         Self {
             core: crate::cow::new(MultiValInner {
                 space: runtime,
@@ -973,12 +982,12 @@ impl<R: TupleSpec> MultiVal<R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &crate::Space {
+    pub fn space(&self) -> &crate::Space<'id> {
         &self.core.space
     }
 
@@ -997,7 +1006,7 @@ impl<R: TupleSpec> MultiVal<R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the tuple.
-    pub fn at(&self, position: usize) -> Val {
+    pub fn at(&self, position: usize) -> Val<'id> {
         self.core
             .elements
             .get(position)
@@ -1006,12 +1015,12 @@ impl<R: TupleSpec> MultiVal<R> {
     }
 
     #[must_use]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = Val> + '_ {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = Val<'id>> + '_ {
         self.core.elements.iter().cloned()
     }
 }
 
-impl<R> fmt::Debug for MultiVal<R> {
+impl<R> fmt::Debug for MultiVal<'_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiVal")
             .field("space", &self.core.space)
@@ -1021,18 +1030,18 @@ impl<R> fmt::Debug for MultiVal<R> {
 }
 
 #[derive(Clone)]
-struct MultiIdInner {
-    space: crate::Space,
-    elements: Vec<Id>,
+struct MultiIdInner<'id> {
+    space: crate::Space<'id>,
+    elements: Vec<Id<'id>>,
 }
 
 /// A tuple of identifiers with no domain semantics.
-pub struct MultiId<R = Dyn> {
-    core: Rc<MultiIdInner>,
+pub struct MultiId<'id, R = Dyn> {
+    core: Rc<MultiIdInner<'id>>,
     marker: PhantomData<fn() -> R>,
 }
 
-impl<R> Clone for MultiId<R> {
+impl<'id, R> Clone for MultiId<'id, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -1041,21 +1050,18 @@ impl<R> Clone for MultiId<R> {
     }
 }
 
-impl<R: TupleSpec> MultiId<R> {
+impl<'id, R: TupleSpec> MultiId<'id, R> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the element count differs from the set arity or an identifier belongs to another context.
-    pub fn new(space: SetSpace<R>, elements: Vec<Id>) -> Self {
+    /// Panics if the element count differs from the set arity.
+    pub fn new(space: SetSpace<'id, R>, elements: Vec<Id<'id>>) -> Self {
         let runtime = space.into_space();
         let arity = runtime
             .tuple_dim(SpaceTuple::Set)
             .expect("checked set space");
         assert_eq!(arity, elements.len(), "multi-id arity mismatch");
-        for element in &elements {
-            runtime.ctx().assert_same(element.ctx());
-        }
         Self {
             core: crate::cow::new(MultiIdInner {
                 space: runtime,
@@ -1066,12 +1072,12 @@ impl<R: TupleSpec> MultiId<R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &crate::Space {
+    pub fn space(&self) -> &crate::Space<'id> {
         &self.core.space
     }
 
@@ -1090,7 +1096,7 @@ impl<R: TupleSpec> MultiId<R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the tuple.
-    pub fn at(&self, position: usize) -> Id {
+    pub fn at(&self, position: usize) -> Id<'id> {
         self.core
             .elements
             .get(position)
@@ -1099,12 +1105,12 @@ impl<R: TupleSpec> MultiId<R> {
     }
 
     #[must_use]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = Id> + '_ {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = Id<'id>> + '_ {
         self.core.elements.iter().cloned()
     }
 }
 
-impl<R> fmt::Debug for MultiId<R> {
+impl<R> fmt::Debug for MultiId<'_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiId")
             .field("space", &self.core.space)
@@ -1116,8 +1122,6 @@ impl<R> fmt::Debug for MultiId<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Space;
-
     fn values(items: &[Int]) -> Vec<i64> {
         items
             .iter()
@@ -1141,20 +1145,21 @@ mod tests {
         assert_eq!(denominator.0, 2);
         assert_eq!(values(&coefficients), [-1, -3]);
 
-        let ctx = Context::new();
-        let local = LocalSpace::from_space(Space::set(&ctx, 0, 2));
-        assert_eq!(affine_column(&local, SpaceDim::Set, 2), 3);
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_aff_domain(&LocalSpace::from_space(Space::map(&ctx, 0, 1, 1)));
-            }))
-            .is_err()
-        );
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_aff_domain(&LocalSpace::from_space(Space::set(&ctx, 0, 1)).add_unknown());
-            }))
-            .is_err()
-        );
+        Context::with(|ctx| {
+            let local = LocalSpace::from_space(ctx.set_space(0, 2));
+            assert_eq!(affine_column(&local, SpaceDim::Set, 2), 3);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_aff_domain(&LocalSpace::from_space(ctx.map_space(0, 1, 1)));
+                }))
+                .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_aff_domain(&LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown());
+                }))
+                .is_err()
+            );
+        });
     }
 }

@@ -1,0 +1,14 @@
+error: lifetime may not live long enough
+ --> tests/ui/context_brand/fail/escape_expression.rs:6:9
+  |
+4 |     let _escaped = Context::with(|ctx| {
+  |                                   ---- return type of closure is PwAff<'2>
+  |                                   |
+  |                                   has type `isl::Context<'1>`
+5 |         let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(ctx.set_space(0, 1)));
+6 |         PwAff::<Dyn>::from_aff(affine)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+  |
+  = note: requirement occurs because of the type `PwAff<'_>`, which makes the generic argument `'_` invariant
+  = note: the struct `PwAff<'id, D>` is invariant over the parameter `'id`
+  = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

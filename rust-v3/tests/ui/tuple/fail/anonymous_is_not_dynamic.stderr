@@ -2,14 +2,14 @@ error[E0308]: mismatched types
  --> tests/ui/tuple/fail/anonymous_is_not_dynamic.rs:6:21
   |
 6 |     accepts_dynamic(value);
-  |     --------------- ^^^^^ expected `SetSpace`, found `SetSpace<Anonymous>`
+  |     --------------- ^^^^^ expected `SetSpace<'_>`, found `SetSpace<'_, Anonymous>`
   |     |
   |     arguments to this function are incorrect
   |
-  = note: expected struct `SetSpace<Dyn>`
-             found struct `SetSpace<Anonymous>`
+  = note: expected struct `SetSpace<'_, Dyn>`
+             found struct `SetSpace<'id, Anonymous>`
 note: function defined here
  --> tests/ui/tuple/fail/anonymous_is_not_dynamic.rs:3:4
   |
-3 | fn accepts_dynamic(_: SetSpace<Dyn>) {}
-  |    ^^^^^^^^^^^^^^^ ----------------
+3 | fn accepts_dynamic<'id>(_: SetSpace<'id, Dyn>) {}
+  |    ^^^^^^^^^^^^^^^      ---------------------

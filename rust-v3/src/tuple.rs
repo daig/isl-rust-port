@@ -35,7 +35,7 @@ pub struct TupleMismatch {
 }
 
 impl TupleMismatch {
-    pub(crate) fn for_spec<S: TupleSpec>(space: &Space, tuple: SpaceTuple) -> Self {
+    pub(crate) fn for_spec<S: TupleSpec>(space: &Space<'_>, tuple: SpaceTuple) -> Self {
         let arity = space.tuple_dim(tuple);
         let identity = if space.tuple_id(tuple).is_some() {
             "named"
@@ -94,7 +94,7 @@ impl<A, B> fmt::Debug for Pair<A, B> {
 pub trait TupleSchema: 'static {
     type Role: 'static;
 
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool;
+    fn matches(space: &Space<'_>, tuple: SpaceTuple) -> bool;
 }
 
 mod private {
@@ -112,13 +112,13 @@ mod private {
 pub trait TupleSpec: private::Sealed + 'static {
     type Weakened: TupleSpec;
 
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool;
+    fn matches(space: &Space<'_>, tuple: SpaceTuple) -> bool;
 }
 
 impl TupleSpec for Dyn {
     type Weakened = Self;
 
-    fn matches(_space: &Space, _tuple: SpaceTuple) -> bool {
+    fn matches(_space: &Space<'_>, _tuple: SpaceTuple) -> bool {
         true
     }
 }
@@ -126,7 +126,7 @@ impl TupleSpec for Dyn {
 impl<R: 'static> TupleSpec for Role<R> {
     type Weakened = Self;
 
-    fn matches(_space: &Space, _tuple: SpaceTuple) -> bool {
+    fn matches(_space: &Space<'_>, _tuple: SpaceTuple) -> bool {
         true
     }
 }
@@ -134,7 +134,7 @@ impl<R: 'static> TupleSpec for Role<R> {
 impl<R: 'static, const N: usize> TupleSpec for Fixed<R, N> {
     type Weakened = Role<R>;
 
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool {
+    fn matches(space: &Space<'_>, tuple: SpaceTuple) -> bool {
         space.tuple_dim(tuple) == Some(N)
     }
 }
@@ -142,7 +142,7 @@ impl<R: 'static, const N: usize> TupleSpec for Fixed<R, N> {
 impl<S: TupleSchema> TupleSpec for Exact<S> {
     type Weakened = Role<S::Role>;
 
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool {
+    fn matches(space: &Space<'_>, tuple: SpaceTuple) -> bool {
         S::matches(space, tuple)
     }
 }
@@ -150,7 +150,7 @@ impl<S: TupleSchema> TupleSpec for Exact<S> {
 impl<A: TupleSpec, B: TupleSpec> TupleSpec for Pair<A, B> {
     type Weakened = Pair<A::Weakened, B::Weakened>;
 
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool {
+    fn matches(space: &Space<'_>, tuple: SpaceTuple) -> bool {
         let Some(nested) = space.nested(tuple) else {
             return false;
         };
@@ -161,7 +161,7 @@ impl<A: TupleSpec, B: TupleSpec> TupleSpec for Pair<A, B> {
 impl TupleSpec for Anonymous {
     type Weakened = Self;
 
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool {
+    fn matches(space: &Space<'_>, tuple: SpaceTuple) -> bool {
         space.tuple_id(tuple).is_none()
     }
 }

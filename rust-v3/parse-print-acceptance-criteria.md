@@ -4,7 +4,9 @@
 
 **Source contract:** [`data-model-acceptance-criteria.md`](data-model-acceptance-criteria.md)
 
-**API architecture:** [`../rust-port-api-design.md`](../rust-port-api-design.md)
+**API architecture:**
+[`../rust-port-api-design-context-brand-addendum.md`](../rust-port-api-design-context-brand-addendum.md)
+amending [`../rust-port-api-design.md`](../rust-port-api-design.md).
 
 ## 1. Partition contract
 
@@ -20,7 +22,7 @@ This document owns the parsing, default-format printing, dynamic textual dispatc
 
 The partitioned candidate surface consists of:
 
-- `Parse` and context-explicit whole-value parsing;
+- generative, context-rooted whole-value parsing;
 - `parse_prefix` and strict trailing-input behavior;
 - default ISL-compatible `Display` emission;
 - diagnostic `Debug` behavior where it was previously coupled to text acceptance;

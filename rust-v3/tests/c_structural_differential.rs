@@ -1,6 +1,6 @@
 use isl::{
-    BasicMap, Constraint, Context, Dyn, Id, IntVec, LocalSpace, Map, MapDim, Point, SetDim,
-    SetSpace, Space, SpaceDim, SpaceTuple, UnionMap, Val,
+    BasicMap, Constraint, Context, Dyn, Id, LocalSpace, Map, MapDim, Point, SetDim, SetSpace,
+    Space, SpaceDim, SpaceTuple, UnionMap,
 };
 use std::env;
 use std::ffi::OsString;
@@ -181,8 +181,14 @@ struct SurgeryCase {
     count: usize,
 }
 
-fn named_map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> Space {
-    let mut space = Space::map(ctx, parameters, input, output)
+fn named_map_space<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    input: usize,
+    output: usize,
+) -> Space<'id> {
+    let mut space = ctx
+        .map_space(parameters, input, output)
         .set_tuple_name(SpaceTuple::In, "D")
         .set_tuple_name(SpaceTuple::Out, "R");
     for (dimension, size, prefix) in [
@@ -197,11 +203,11 @@ fn named_map_space(ctx: &Context, parameters: usize, input: usize, output: usize
     space
 }
 
-fn canonical_space(space: &Space) -> String {
+fn canonical_space(space: &Space<'_>) -> String {
     fn name(value: Option<&str>) -> &str {
         value.unwrap_or("-")
     }
-    fn dimensions(space: &Space, dimension: SpaceDim) -> String {
+    fn dimensions(space: &Space<'_>, dimension: SpaceDim) -> String {
         let count = space.dim(dimension).expect("applicable map dimension");
         (0..count)
             .map(|position| {
@@ -226,7 +232,7 @@ fn canonical_space(space: &Space) -> String {
     )
 }
 
-fn apply_space(mut space: Space, case: SurgeryCase) -> Space {
+fn apply_space<'id>(mut space: Space<'id>, case: SurgeryCase) -> Space<'id> {
     let destination = case.destination.space_dim();
     let source = case.source.space_dim();
     space = match case.operation {
@@ -248,7 +254,12 @@ fn apply_space(mut space: Space, case: SurgeryCase) -> Space {
     space
 }
 
-fn basic_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> BasicMap {
+fn basic_map<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    input: usize,
+    output: usize,
+) -> BasicMap<'id, Dyn, Dyn> {
     let local = LocalSpace::from_space(named_map_space(ctx, parameters, input, output));
     let coefficients = std::iter::once(7_i64)
         .chain(
@@ -262,16 +273,16 @@ fn basic_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> B
             (0..output)
                 .map(|position| 301 + i64::try_from(position).expect("output count fits i64")),
         );
-    let constraint = Constraint::equality(local.clone(), IntVec::from_i64(ctx, coefficients));
+    let constraint = Constraint::equality(local.clone(), ctx.int_vec(coefficients));
     BasicMap::from_constraints(local, vec![constraint])
 }
 
-fn insert_basic_map(
-    basic: BasicMap,
+fn insert_basic_map<'id>(
+    basic: BasicMap<'id, Dyn, Dyn>,
     dimension: Dimension,
     position: usize,
     count: usize,
-) -> BasicMap {
+) -> BasicMap<'id, Dyn, Dyn> {
     match dimension {
         Dimension::Param => basic.insert_params(position, count),
         Dimension::Input => basic.insert_domain_dims(position, count),
@@ -279,12 +290,12 @@ fn insert_basic_map(
     }
 }
 
-fn remove_basic_map(
-    basic: BasicMap,
+fn remove_basic_map<'id>(
+    basic: BasicMap<'id, Dyn, Dyn>,
     dimension: Dimension,
     position: usize,
     count: usize,
-) -> BasicMap {
+) -> BasicMap<'id, Dyn, Dyn> {
     match dimension {
         Dimension::Param => basic.remove_params(position..position + count),
         Dimension::Input => basic.remove_domain_dims(position..position + count),
@@ -292,7 +303,10 @@ fn remove_basic_map(
     }
 }
 
-fn apply_basic_map(basic: BasicMap, case: SurgeryCase) -> BasicMap {
+fn apply_basic_map<'id>(
+    basic: BasicMap<'id, Dyn, Dyn>,
+    case: SurgeryCase,
+) -> BasicMap<'id, Dyn, Dyn> {
     match case.operation {
         "N" => basic,
         "I" => insert_basic_map(
@@ -330,7 +344,7 @@ fn apply_basic_map(basic: BasicMap, case: SurgeryCase) -> BasicMap {
     }
 }
 
-fn canonical_basic_map(basic: &BasicMap) -> String {
+fn canonical_basic_map(basic: &BasicMap<'_, Dyn, Dyn>) -> String {
     let constraint = basic
         .constraints()
         .into_iter()
@@ -442,43 +456,44 @@ fn surgery_cases() -> Vec<SurgeryCase> {
 
 #[test]
 fn same_source_space_and_relation_surgery_match_c() {
-    let ctx = Context::new();
-    let parameters = 3;
-    let input = 3;
-    let output = 3;
-    for case in surgery_cases() {
-        let c_space = run_oracle(&oracle_surgery_arguments(
-            "SPACE", parameters, input, output, case,
-        ));
-        let rust_space = apply_space(named_map_space(&ctx, parameters, input, output), case);
-        assert_eq!(canonical_space(&rust_space), c_space, "space case {case:?}");
-
-        if case.operation != "D" {
-            let c_basic = run_oracle(&oracle_surgery_arguments(
-                "ROW", parameters, input, output, case,
+    Context::with(|ctx| {
+        let parameters = 3;
+        let input = 3;
+        let output = 3;
+        for case in surgery_cases() {
+            let c_space = run_oracle(&oracle_surgery_arguments(
+                "SPACE", parameters, input, output, case,
             ));
-            let rust_basic = apply_basic_map(basic_map(&ctx, parameters, input, output), case);
-            assert_eq!(
-                canonical_basic_map(&rust_basic),
-                c_basic,
-                "basic-map case {case:?}"
-            );
-        }
-    }
+            let rust_space = apply_space(named_map_space(&ctx, parameters, input, output), case);
+            assert_eq!(canonical_space(&rust_space), c_space, "space case {case:?}");
 
-    for dimension in Dimension::ALL {
-        let case = SurgeryCase {
-            operation: "I",
-            destination: dimension,
-            destination_position: 0,
-            source: dimension,
-            source_position: 0,
-            count: 0,
-        };
-        let c_space = run_oracle(&oracle_surgery_arguments("SPACE", 0, 0, 0, case));
-        let rust_space = apply_space(named_map_space(&ctx, 0, 0, 0), case);
-        assert_eq!(canonical_space(&rust_space), c_space, "zero case {case:?}");
-    }
+            if case.operation != "D" {
+                let c_basic = run_oracle(&oracle_surgery_arguments(
+                    "ROW", parameters, input, output, case,
+                ));
+                let rust_basic = apply_basic_map(basic_map(&ctx, parameters, input, output), case);
+                assert_eq!(
+                    canonical_basic_map(&rust_basic),
+                    c_basic,
+                    "basic-map case {case:?}"
+                );
+            }
+        }
+
+        for dimension in Dimension::ALL {
+            let case = SurgeryCase {
+                operation: "I",
+                destination: dimension,
+                destination_position: 0,
+                source: dimension,
+                source_position: 0,
+                count: 0,
+            };
+            let c_space = run_oracle(&oracle_surgery_arguments("SPACE", 0, 0, 0, case));
+            let rust_space = apply_space(named_map_space(&ctx, 0, 0, 0), case);
+            assert_eq!(canonical_space(&rust_space), c_space, "zero case {case:?}");
+        }
+    });
 }
 
 fn permutations(count: usize) -> Vec<Vec<usize>> {
@@ -495,28 +510,33 @@ fn permutations(count: usize) -> Vec<Vec<usize>> {
 
 #[test]
 fn same_source_parameter_reordering_matches_c() {
-    let ctx = Context::new();
-    for count in 0..=6 {
-        for permutation in permutations(count) {
-            let mut arguments = vec!["ALIGN".to_owned(), count.to_string()];
-            arguments.extend(permutation.iter().map(usize::to_string));
-            let c_basic = run_oracle(&arguments);
+    Context::with(|ctx| {
+        for count in 0..=6 {
+            for permutation in permutations(count) {
+                let mut arguments = vec!["ALIGN".to_owned(), count.to_string()];
+                arguments.extend(permutation.iter().map(usize::to_string));
+                let c_basic = run_oracle(&arguments);
 
-            let source = basic_map(&ctx, count, 1, 1);
-            let mut model = Space::params(&ctx, count);
-            for (position, &source_position) in permutation.iter().enumerate() {
-                model =
-                    model.set_dim_name(SpaceDim::Param, position, format!("p{source_position}"));
+                let source = basic_map(&ctx, count, 1, 1);
+                let mut model = ctx.params_space(count);
+                for (position, &source_position) in permutation.iter().enumerate() {
+                    model = model.set_dim_name(
+                        SpaceDim::Param,
+                        position,
+                        format!("p{source_position}"),
+                    );
+                }
+                let aligned =
+                    UnionMap::<Dyn, Dyn>::empty(model).add_map(Map::from_basic_map(source));
+                let rust_basic = aligned.entry(0).basic_map(0);
+                assert_eq!(
+                    canonical_basic_map(rust_basic),
+                    c_basic,
+                    "parameter permutation {permutation:?}"
+                );
             }
-            let aligned = UnionMap::<Dyn, Dyn>::empty(model).add_map(Map::from_basic_map(source));
-            let rust_basic = aligned.entry(0).basic_map(0);
-            assert_eq!(
-                canonical_basic_map(rust_basic),
-                c_basic,
-                "parameter permutation {permutation:?}"
-            );
         }
-    }
+    });
 }
 
 #[test]
@@ -554,23 +574,24 @@ fn same_source_rational_point_construction_matches_c() {
         };
         assert_eq!(fractions.len(), parameters + dimensions);
 
-        let ctx = Context::new();
-        let point = Point::<Dyn>::new(
-            SetSpace::try_from_space(Space::set(&ctx, parameters, dimensions))
-                .expect("set-shaped space"),
-            denominator,
-            IntVec::from_i64(&ctx, numerators),
-        );
-        for (position, &(numerator, denominator)) in fractions.iter().enumerate() {
-            let (dimension, coordinate) = if position < parameters {
-                (SetDim::Param, position)
-            } else {
-                (SetDim::Set, position - parameters)
-            };
-            assert_eq!(
-                point.coordinate(dimension, coordinate),
-                Val::from_fraction(&ctx, numerator, denominator),
+        Context::with(|ctx| {
+            let point = Point::<Dyn>::new(
+                SetSpace::try_from_space(ctx.set_space(parameters, dimensions))
+                    .expect("set-shaped space"),
+                denominator,
+                ctx.int_vec(numerators),
             );
-        }
+            for (position, &(numerator, denominator)) in fractions.iter().enumerate() {
+                let (dimension, coordinate) = if position < parameters {
+                    (SetDim::Param, position)
+                } else {
+                    (SetDim::Set, position - parameters)
+                };
+                assert_eq!(
+                    point.coordinate(dimension, coordinate),
+                    ctx.val_fraction(numerator, denominator),
+                );
+            }
+        });
     }
 }

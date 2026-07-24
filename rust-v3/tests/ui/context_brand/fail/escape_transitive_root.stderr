@@ -1,0 +1,12 @@
+error: lifetime may not live long enough
+ --> tests/ui/context_brand/fail/escape_transitive_root.rs:4:40
+  |
+4 |     let _escaped = Context::with(|ctx| UnionSet::<isl::Dyn>::empty(ctx.params_space(0)));
+  |                                   ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+  |                                   |  |
+  |                                   |  return type of closure is UnionSet<'2>
+  |                                   has type `isl::Context<'1>`
+  |
+  = note: requirement occurs because of the type `UnionSet<'_>`, which makes the generic argument `'_` invariant
+  = note: the struct `UnionSet<'id, S>` is invariant over the parameter `'id`
+  = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

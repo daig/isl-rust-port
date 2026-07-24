@@ -4,7 +4,21 @@
 
 **Companion architecture:** [`data-model-design.md`](data-model-design.md)
 
-**Purpose:** This document, together with the companion architecture, is the anchor for the implementation `/goal`. It defines what “port the data model” means, what evidence proves completion, and what work is explicitly outside the milestone. It is not an implementation sequence or permission to broaden the task into the full isl algorithm port. Parsing, printing, dynamic text dispatch, and textual corpus validation are partitioned into [`parse-print-acceptance-criteria.md`](parse-print-acceptance-criteria.md) and do not gate this milestone.
+**Normative context-brand amendment:**
+[`data-model-design-context-brand-addendum.md`](data-model-design-context-brand-addendum.md), with
+executable completion requirements in
+[`data-model-context-brand-migration-completion-criteria.md`](data-model-context-brand-migration-completion-criteria.md).
+Those documents replace this contract's unbranded `Context`, runtime mixed-context, constructor,
+identity-token, and lifecycle criteria. Unrelated representation and behavioral criteria here
+remain in force.
+
+**Purpose:** This document, together with the companion architecture and amendment above, is the
+anchor for the implementation `/goal`. It defines what “port the data model” means, what evidence
+proves completion, and what work is explicitly outside the milestone. It is not an implementation
+sequence or permission to broaden the task into the full isl algorithm port. Parsing, printing,
+dynamic text dispatch, and textual corpus validation are partitioned into
+[`parse-print-acceptance-criteria.md`](parse-print-acceptance-criteria.md) and do not gate this
+milestone.
 
 ## 1. Normative language and completion rule
 

@@ -1,6 +1,6 @@
 use isl::{
-    Aff, BasicMap, Constraint, Context, Dyn, Id, IntMat, IntVec, LocalSpace, MapDim, MapSpace,
-    Point, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
+    Aff, BasicMap, Constraint, Context, Dyn, Id, IdUser, LocalSpace, MapDim, MapSpace, Point,
+    SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{RngAlgorithm, RngSeed};
@@ -27,23 +27,33 @@ fn hash<T: Hash>(value: &T) -> u64 {
     hasher.finish()
 }
 
-fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace<Dyn> {
-    SetSpace::try_from_space(Space::set(ctx, parameters, dimensions)).expect("set-shaped space")
+fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id, Dyn> {
+    SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
 }
 
-fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace<Dyn, Dyn> {
-    MapSpace::try_from_space(Space::map(ctx, parameters, input, output)).expect("map-shaped space")
+fn map_space<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    input: usize,
+    output: usize,
+) -> MapSpace<'id, Dyn, Dyn> {
+    MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
 }
 
-fn dimension_ids(space: &Space, dimension: SpaceDim) -> Vec<Option<Id>> {
+fn dimension_ids<'id>(space: &Space<'id>, dimension: SpaceDim) -> Vec<Option<Id<'id>>> {
     let size = space.dim(dimension).expect("applicable dimension");
     (0..size)
         .map(|position| space.dim_id(dimension, position).cloned())
         .collect()
 }
 
-fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> Space {
-    let mut space = Space::map(ctx, parameters, input, output);
+fn named_map<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    input: usize,
+    output: usize,
+) -> Space<'id> {
+    let mut space = ctx.map_space(parameters, input, output);
     for (dimension, size, prefix) in [
         (SpaceDim::Param, parameters, "p"),
         (SpaceDim::In, input, "i"),
@@ -56,14 +66,14 @@ fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> S
     space
 }
 
-fn inverse_move(
-    moved: Space,
+fn inverse_move<'id>(
+    moved: Space<'id>,
     destination: SpaceDim,
     destination_position: usize,
     source: SpaceDim,
     source_position: usize,
     count: usize,
-) -> Space {
+) -> Space<'id> {
     let moved_position = if source == destination && destination_position >= source_position + count
     {
         destination_position - count
@@ -78,14 +88,14 @@ fn inverse_move(
     moved.move_dims(source, restore_position, destination, moved_position, count)
 }
 
-fn inverse_basic_map_move(
-    moved: BasicMap<Dyn, Dyn>,
+fn inverse_basic_map_move<'id>(
+    moved: BasicMap<'id, Dyn, Dyn>,
     destination: MapDim,
     destination_position: usize,
     source: MapDim,
     source_position: usize,
     count: usize,
-) -> BasicMap<Dyn, Dyn> {
+) -> BasicMap<'id, Dyn, Dyn> {
     let moved_position = if source == destination && destination_position >= source_position + count
     {
         destination_position - count
@@ -113,7 +123,7 @@ fn map_dim(dimension: SpaceDim) -> MapDim {
     }
 }
 
-fn val_i64(value: &Val) -> i64 {
+fn val_i64(value: &Val<'_>) -> i64 {
     value.to_i64().expect("generated value fits i64")
 }
 
@@ -128,7 +138,7 @@ proptest! {
         insert_controls in any::<[u8; 6]>(),
         move_controls in any::<[u8; 18]>(),
     ) {
-        let ctx = Context::new();
+        Context::with(|ctx| {
         let base = named_map(&ctx, parameters, input, output);
         let dimensions = [SpaceDim::Param, SpaceDim::In, SpaceDim::Out];
 
@@ -193,7 +203,7 @@ proptest! {
 
         let parameter_position = usize::from(insert_controls[0]) % (parameters + 1);
         let parameter_count = usize::from(insert_controls[1]) % 3;
-        let mut nested = Space::map(&ctx, parameters, 1, 1);
+        let mut nested = ctx.map_space(parameters, 1, 1);
         for position in 0..parameters {
             nested = nested.set_dim_id(
                 SpaceDim::Param,
@@ -201,7 +211,7 @@ proptest! {
                 base.dim_id(SpaceDim::Param, position).expect("named parameter"),
             );
         }
-        let mut wrapped = Space::set(&ctx, parameters, 2);
+        let mut wrapped = ctx.set_space(parameters, 2);
         for position in 0..parameters {
             wrapped = wrapped.set_dim_id(
                 SpaceDim::Param,
@@ -215,6 +225,8 @@ proptest! {
             .insert_dims(SpaceDim::Param, parameter_position, parameter_count)
             .drop_dims(SpaceDim::Param, parameter_position, parameter_count);
         prop_assert_eq!(wrapped_round_trip, wrapped);
+            Ok(())
+        })?;
     }
 
     #[test]
@@ -226,10 +238,9 @@ proptest! {
         row_values in any::<[i16; 17]>(),
         controls in any::<[u8; 18]>(),
     ) {
-        let ctx = Context::new();
+        Context::with(|ctx| {
         let width_without_locals = 1 + parameters + input + output;
-        let division = IntVec::from_i64(
-            &ctx,
+        let division = ctx.int_vec(
             division_values[..width_without_locals]
                 .iter()
                 .copied()
@@ -240,10 +251,7 @@ proptest! {
         let row_width = width_without_locals + 1;
         let constraint = Constraint::equality(
             local.clone(),
-            IntVec::from_i64(
-                &ctx,
-                row_values[..row_width].iter().copied().map(i64::from),
-            ),
+            ctx.int_vec(row_values[..row_width].iter().copied().map(i64::from)),
         );
         let base = BasicMap::<Dyn, Dyn>::from_constraints(local, vec![constraint]);
         let sizes = [parameters, input, output];
@@ -310,6 +318,8 @@ proptest! {
                 prop_assert!(base.plain_is_equal(&round_trip));
             }
         }
+            Ok(())
+        })?;
     }
 }
 
@@ -324,8 +334,8 @@ proptest! {
         numerators in any::<[i16; 11]>(),
         denominator in 1i64..10,
     ) {
-        let ctx = Context::new();
-        let mut source = Space::set(&ctx, parameter_count, set_count);
+        Context::with(|ctx| {
+        let mut source = ctx.set_space(parameter_count, set_count);
         for position in 0..parameter_count {
             source = source.set_dim_name(SpaceDim::Param, position, format!("p{position}"));
         }
@@ -340,8 +350,7 @@ proptest! {
         let point = Point::<Dyn>::new(
             SetSpace::try_from_space(source.clone()).expect("set-shaped source"),
             denominator,
-            IntVec::from_i64(
-                &ctx,
+            ctx.int_vec(
                 numerators[..parameter_count + set_count]
                     .iter()
                     .copied()
@@ -351,7 +360,7 @@ proptest! {
 
         let mut permutation = (0..parameter_count).collect::<Vec<_>>();
         permutation.sort_by_key(|&position| (order_keys[position], position));
-        let mut model = Space::params(&ctx, parameter_count);
+        let mut model = ctx.params_space(parameter_count);
         for (position, &source_position) in permutation.iter().enumerate() {
             model = model.set_dim_id(SpaceDim::Param, position, &source_ids[source_position]);
         }
@@ -371,6 +380,8 @@ proptest! {
         }
         let round_trip = aligned.align_params(&source);
         prop_assert!(point.plain_is_equal(&round_trip));
+            Ok(())
+        })?;
     }
 
     #[test]
@@ -379,25 +390,28 @@ proptest! {
         parameters in 0usize..5,
         dimensions in 0usize..5,
     ) {
-        let ctx = Context::new();
-        let other_ctx = Context::new();
+        Context::with(|ctx| {
         let name = format!("id_{name_key}");
-        let a = Id::new(&ctx, &name);
-        let b = Id::new(&ctx, name.clone());
+        let a = ctx.id(&name);
+        let b = ctx.id(name.clone());
         let c = a.clone();
         prop_assert_eq!(&a, &a);
         prop_assert_eq!(a == b, b == a);
         prop_assert!(a == b && b == c && a == c);
         prop_assert_eq!(hash(&a), hash(&b));
-        prop_assert_ne!(a, Id::new(&other_ctx, &name));
-        prop_assert_ne!(Id::with_user(&ctx, &name, 1_u8), Id::with_user(&ctx, &name, 1_u8));
+        let first_user = IdUser::new(1_u8);
+        let second_user = IdUser::new(1_u8);
+        prop_assert_ne!(
+            ctx.id_with_user(&name, &first_user),
+            ctx.id_with_user(&name, &second_user)
+        );
 
-        let mut first = Space::set(&ctx, parameters, dimensions);
+        let mut first = ctx.set_space(parameters, dimensions);
         for position in 0..parameters {
             first = first.set_dim_name(SpaceDim::Param, position, format!("p{position}"));
         }
-        let mut second = Space::set(&ctx, parameters, dimensions);
-        let mut third = Space::set(&ctx, parameters, dimensions);
+        let mut second = ctx.set_space(parameters, dimensions);
+        let mut third = ctx.set_space(parameters, dimensions);
         for position in 0..parameters {
             let id = first
                 .dim_id(SpaceDim::Param, position)
@@ -419,13 +433,15 @@ proptest! {
         prop_assert_eq!(&typed_first, &typed_second);
         prop_assert_eq!(hash(&typed_first), hash(&typed_second));
 
-        let anonymous = Space::map(&ctx, parameters, dimensions, dimensions);
+        let anonymous = ctx.map_space(parameters, dimensions, dimensions);
         let anonymous_clone = anonymous.clone();
         let typed_map = MapSpace::<Dyn, Dyn>::try_from_space(anonymous).expect("map space");
         let typed_map_clone = MapSpace::<Dyn, Dyn>::try_from_space(anonymous_clone)
             .expect("map space");
         prop_assert_eq!(&typed_map, &typed_map_clone);
         prop_assert_eq!(hash(&typed_map), hash(&typed_map_clone));
+            Ok(())
+        })?;
     }
 }
 
@@ -439,14 +455,13 @@ proptest! {
         values in any::<[i16; 9]>(),
         raw_position in any::<u8>(),
     ) {
-        let ctx = Context::new();
-        let other_ctx = Context::new();
+        Context::with(|ctx| {
         let width = 1 + parameters + dimensions;
-        let local = LocalSpace::from_space(Space::set(&ctx, parameters, dimensions));
+        let local = LocalSpace::from_space(ctx.set_space(parameters, dimensions));
         let aff = Aff::<Dyn>::from_coefficients(
             local.clone(),
             1_i64,
-            IntVec::from_i64(&ctx, values[..width].iter().copied().map(i64::from)),
+            ctx.int_vec(values[..width].iter().copied().map(i64::from)),
         );
         let aff_sibling = aff.clone();
         let position = usize::from(raw_position) % (dimensions + 1);
@@ -457,27 +472,24 @@ proptest! {
         let restored = changed.drop_domain_dims(position..=position);
         prop_assert!(aff.plain_is_equal(&restored));
 
-        let vector = IntVec::from_i64(&ctx, values.iter().copied().map(i64::from));
+        let vector = ctx.int_vec(values.iter().copied().map(i64::from));
         let vector_sibling = vector.clone();
         let changed_vector = vector.clone().set(0, i64::from(values[0]) + 1);
         prop_assert_eq!(val_i64(&vector.get(0)), i64::from(values[0]));
         prop_assert_eq!(val_i64(&vector_sibling.get(0)), i64::from(values[0]));
         prop_assert_eq!(val_i64(&changed_vector.get(0)), i64::from(values[0]) + 1);
 
-        let matrix = IntMat::from_i64_rows(
-            &ctx,
-            vec![
-                values[..3].iter().copied().map(i64::from).collect(),
-                values[3..6].iter().copied().map(i64::from).collect(),
-            ],
-        );
+        let matrix = ctx.int_mat(vec![
+            values[..3].iter().copied().map(i64::from).collect(),
+            values[3..6].iter().copied().map(i64::from).collect(),
+        ]);
         let matrix_sibling = matrix.clone();
         let changed_matrix = matrix.clone().set(1, 2, i64::from(values[5]) + 1);
         prop_assert!(matrix.plain_is_equal(&matrix_sibling));
         prop_assert_eq!(val_i64(&matrix.get(1, 2)), i64::from(values[5]));
         prop_assert_eq!(val_i64(&changed_matrix.get(1, 2)), i64::from(values[5]) + 1);
 
-        let space = Space::set(&ctx, parameters, dimensions);
+        let space = ctx.set_space(parameters, dimensions);
         let retained_space = space.clone();
         let invalid_space = catch_unwind(AssertUnwindSafe(|| {
             let _ = space.clone().insert_dims(SpaceDim::Set, dimensions + 1, 1);
@@ -497,35 +509,31 @@ proptest! {
             );
         }
 
-        let mixed_context = catch_unwind(AssertUnwindSafe(|| {
-            let _ = Constraint::equality(
-                local.clone(),
-                IntVec::zero(&other_ctx, width),
-            );
-        }));
-        prop_assert!(mixed_context.is_err());
         prop_assert!(aff.plain_is_equal(&aff_sibling));
+            Ok(())
+        })?;
     }
 }
 
 #[test]
 fn empty_and_zero_arity_storage_matrix_is_semantically_stable() {
-    let ctx = Context::new();
-    let empty_vector = IntVec::zero(&ctx, 0);
-    assert!(empty_vector.is_empty());
-    assert_eq!(empty_vector.clone().insert(0, 0).len(), 0);
+    Context::with(|ctx| {
+        let empty_vector = ctx.int_vec_zero(0);
+        assert!(empty_vector.is_empty());
+        assert_eq!(empty_vector.clone().insert(0, 0).len(), 0);
 
-    for (rows, columns) in [(0, 0), (0, 3), (3, 0)] {
-        let matrix = IntMat::zero(&ctx, rows, columns);
-        assert_eq!(matrix.rows(), rows);
-        assert_eq!(matrix.columns(), columns);
-        assert!(matrix.plain_is_equal(&matrix.clone()));
-    }
+        for (rows, columns) in [(0, 0), (0, 3), (3, 0)] {
+            let matrix = ctx.int_mat_zero(rows, columns);
+            assert_eq!(matrix.rows(), rows);
+            assert_eq!(matrix.columns(), columns);
+            assert!(matrix.plain_is_equal(&matrix.clone()));
+        }
 
-    let point = Point::new(set_space(&ctx, 0, 0), 1_i64, IntVec::zero(&ctx, 0));
-    assert!(!point.is_void());
-    assert_eq!(point.coordinates().len(), 0);
-    assert!(Point::<Dyn>::void(set_space(&ctx, 0, 0)).is_void());
+        let point = Point::new(set_space(&ctx, 0, 0), 1_i64, ctx.int_vec_zero(0));
+        assert!(!point.is_void());
+        assert_eq!(point.coordinates().len(), 0);
+        assert!(Point::<Dyn>::void(set_space(&ctx, 0, 0)).is_void());
 
-    assert_eq!(map_space(&ctx, 0, 0, 0).as_space().total_dim(), 0);
+        assert_eq!(map_space(&ctx, 0, 0, 0).as_space().total_dim(), 0);
+    });
 }

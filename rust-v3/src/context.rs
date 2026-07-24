@@ -1,4 +1,4 @@
-use crate::id::IdInner;
+use crate::id::{IdInner, IdKey};
 use core::fmt;
 use core::marker::PhantomData;
 use std::cell::{Cell, RefCell};
@@ -12,10 +12,38 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(test)]
+std::thread_local! {
+    static CONTEXT_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static CONTEXT_DROPS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+fn lifecycle_counts() -> (usize, usize) {
+    (
+        CONTEXT_ALLOCATIONS.with(Cell::get),
+        CONTEXT_DROPS.with(Cell::get),
+    )
+}
+
 #[derive(Clone, Debug)]
-pub(crate) struct ContextOptions {
-    pub(crate) schedule_serialize_sccs: bool,
-    pub(crate) ast_build_atomic_upper_bound: bool,
+pub struct ContextOptions {
+    schedule_serialize_sccs: bool,
+    ast_build_atomic_upper_bound: bool,
+}
+
+impl ContextOptions {
+    #[must_use]
+    pub fn with_schedule_serialize_sccs(mut self, value: bool) -> Self {
+        self.schedule_serialize_sccs = value;
+        self
+    }
+
+    #[must_use]
+    pub fn with_ast_build_atomic_upper_bound(mut self, value: bool) -> Self {
+        self.ast_build_atomic_upper_bound = value;
+        self
+    }
 }
 
 impl Default for ContextOptions {
@@ -27,9 +55,10 @@ impl Default for ContextOptions {
     }
 }
 
+pub(crate) type Invariant<'id> = PhantomData<Cell<&'id ()>>;
+
 pub(crate) struct CtxInner {
-    pub(crate) identity: u64,
-    pub(crate) ids: RefCell<HashMap<Rc<str>, Weak<IdInner>>>,
+    identity: u64,
     options: RefCell<ContextOptions>,
     aborted: Cell<bool>,
     frames: RefCell<Vec<OperationFrame>>,
@@ -37,105 +66,134 @@ pub(crate) struct CtxInner {
     next_scope: Cell<u64>,
 }
 
+pub(crate) struct ContextState<'id> {
+    inner: CtxInner,
+    pub(crate) ids: RefCell<HashMap<IdKey, Weak<IdInner<'id>>>>,
+    brand: Invariant<'id>,
+}
+
+#[cfg(test)]
+impl Drop for ContextState<'_> {
+    fn drop(&mut self) {
+        CONTEXT_DROPS.with(|drops| drops.set(drops.get() + 1));
+    }
+}
+
 #[derive(Clone)]
 struct OperationFrame {
     id: u64,
-    limit: Option<u64>,
     operations: u64,
     token: Option<Arc<AtomicBool>>,
 }
 
 /// Shared state and options for one independent isl object universe.
+///
+/// `'id` is an invariant, generatively created context identity—not a borrow of the local
+/// [`Context`] variable passed to [`Context::with`]. Every object created by this context retains a
+/// strong direct or transitive path to the same inner allocation.
+///
+/// A `Context<'id>` can be cloned and stored with its objects inside the generating closure, but
+/// neither the context nor any branded object can leave that closure through safe Rust.
 #[derive(Clone)]
-pub struct Context(pub(crate) Rc<CtxInner>);
+pub struct Context<'id>(pub(crate) Rc<ContextState<'id>>);
 
-impl Context {
-    #[must_use]
-    pub fn new() -> Self {
-        Self(crate::cow::new(CtxInner {
-            identity: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
-            ids: RefCell::new(HashMap::new()),
-            options: RefCell::new(ContextOptions::default()),
-            aborted: Cell::new(false),
-            frames: RefCell::new(Vec::new()),
-            #[cfg(panic = "unwind")]
-            next_scope: Cell::new(1),
-        }))
+impl<'id> Context<'id> {
+    /// Creates one fresh context universe for the duration of `f`.
+    ///
+    /// The higher-ranked closure makes `'fresh` unnameable outside this invocation. `f` may return
+    /// context-free data, but it cannot return the context or an object constructed from it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use isl::Context;
+    ///
+    /// let finite = Context::with(|ctx| {
+    ///     let value = ctx.val_fraction(3, 2);
+    ///     value.is_finite()
+    /// });
+    /// assert!(finite);
+    /// ```
+    ///
+    /// Branded values cannot escape:
+    ///
+    /// ```compile_fail
+    /// use isl::Context;
+    ///
+    /// let _value = Context::with(|ctx| ctx.val(1));
+    /// ```
+    pub fn with<R>(f: impl for<'fresh> FnOnce(Context<'fresh>) -> R) -> R {
+        Self::with_options(ContextOptions::default(), f)
     }
 
+    /// Creates one fresh context universe initialized with `options`.
+    ///
+    /// This has the same generative non-escape contract as [`Context::with`].
+    pub fn with_options<R>(
+        options: ContextOptions,
+        f: impl for<'fresh> FnOnce(Context<'fresh>) -> R,
+    ) -> R {
+        let state = ContextState {
+            inner: CtxInner {
+                identity: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
+                options: RefCell::new(options),
+                aborted: Cell::new(false),
+                frames: RefCell::new(Vec::new()),
+                #[cfg(panic = "unwind")]
+                next_scope: Cell::new(1),
+            },
+            ids: RefCell::new(HashMap::new()),
+            brand: PhantomData,
+        };
+        let context = Self(crate::cow::new(state));
+        #[cfg(test)]
+        CONTEXT_ALLOCATIONS.with(|allocations| allocations.set(allocations.get() + 1));
+        f(context)
+    }
+
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
-    #[track_caller]
-    pub(crate) fn assert_same(&self, other: &Self) {
-        assert!(self.same(other), "objects belong to different contexts");
-    }
-
     #[must_use]
     pub fn schedule_serialize_sccs(&self) -> bool {
-        self.0.options.borrow().schedule_serialize_sccs
+        self.0.inner.options.borrow().schedule_serialize_sccs
     }
 
     pub fn set_schedule_serialize_sccs(&self, value: bool) {
-        self.0.options.borrow_mut().schedule_serialize_sccs = value;
+        self.0.inner.options.borrow_mut().schedule_serialize_sccs = value;
     }
 
     #[must_use]
     pub fn ast_build_atomic_upper_bound(&self) -> bool {
-        self.0.options.borrow().ast_build_atomic_upper_bound
+        self.0.inner.options.borrow().ast_build_atomic_upper_bound
     }
 
     pub fn set_ast_build_atomic_upper_bound(&self, value: bool) {
-        self.0.options.borrow_mut().ast_build_atomic_upper_bound = value;
+        self.0
+            .inner
+            .options
+            .borrow_mut()
+            .ast_build_atomic_upper_bound = value;
     }
 
     pub fn abort(&self) {
-        self.0.aborted.set(true);
+        self.0.inner.aborted.set(true);
     }
 
     #[must_use]
     pub fn is_aborted(&self) -> bool {
-        self.0.aborted.get()
+        self.0.inner.aborted.get()
     }
 
     #[must_use]
     pub fn cancel_token(&self) -> CancelToken {
         CancelToken {
             #[cfg(panic = "unwind")]
-            context_id: self.0.identity,
+            context_id: self.0.inner.identity,
             cancelled: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    #[cfg(panic = "unwind")]
-    #[track_caller]
-    /// # Errors
-    ///
-    /// Returns [`Cancelled`] when the operation limit is reached.
-    pub fn with_max_operations<T>(
-        &self,
-        limit: u64,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> T,
-    ) -> Result<T, Cancelled> {
-        self.run_scope(Some(limit), None, f)
-    }
-
-    #[cfg(panic = "unwind")]
-    #[track_caller]
-    /// # Errors
-    ///
-    /// Returns [`ScopeError::Cancelled`] when the operation limit is reached, or [`ScopeError::User`] when `f` returns an error.
-    pub fn try_with_max_operations<T, E>(
-        &self,
-        limit: u64,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> Result<T, E>,
-    ) -> Result<T, ScopeError<E>> {
-        match self.run_scope(Some(limit), None, f) {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(ScopeError::User(error)),
-            Err(cancelled) => Err(ScopeError::Cancelled(cancelled)),
         }
     }
 
@@ -151,13 +209,13 @@ impl Context {
     pub fn with_cancellation<T>(
         &self,
         token: &CancelToken,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> T,
+        f: impl for<'scope> FnOnce(&'scope CancelScope<'id, 'scope>) -> T,
     ) -> Result<T, Cancelled> {
         assert_eq!(
-            self.0.identity, token.context_id,
+            self.0.inner.identity, token.context_id,
             "cancellation token belongs to a different context"
         );
-        self.run_scope(None, Some(Arc::clone(&token.cancelled)), f)
+        self.run_scope(Some(Arc::clone(&token.cancelled)), f)
     }
 
     #[cfg(panic = "unwind")]
@@ -168,17 +226,18 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// Returns [`ScopeError::Cancelled`] when `token` is cancelled, or [`ScopeError::User`] when `f` returns an error.
+    /// Returns [`ScopeError::Cancelled`] when `token` is cancelled, or
+    /// [`ScopeError::User`] when `f` returns an error.
     pub fn try_with_cancellation<T, E>(
         &self,
         token: &CancelToken,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> Result<T, E>,
+        f: impl for<'scope> FnOnce(&'scope CancelScope<'id, 'scope>) -> Result<T, E>,
     ) -> Result<T, ScopeError<E>> {
         assert_eq!(
-            self.0.identity, token.context_id,
+            self.0.inner.identity, token.context_id,
             "cancellation token belongs to a different context"
         );
-        match self.run_scope(None, Some(Arc::clone(&token.cancelled)), f) {
+        match self.run_scope(Some(Arc::clone(&token.cancelled)), f) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(ScopeError::User(error)),
             Err(cancelled) => Err(ScopeError::Cancelled(cancelled)),
@@ -188,17 +247,16 @@ impl Context {
     #[cfg(panic = "unwind")]
     fn run_scope<T>(
         &self,
-        limit: Option<u64>,
         token: Option<Arc<AtomicBool>>,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> T,
+        f: impl for<'scope> FnOnce(&'scope CancelScope<'id, 'scope>) -> T,
     ) -> Result<T, Cancelled> {
-        let id = self.0.next_scope.get();
+        let id = self.0.inner.next_scope.get();
         self.0
+            .inner
             .next_scope
             .set(id.checked_add(1).expect("scope id overflow"));
-        self.0.frames.borrow_mut().push(OperationFrame {
+        self.0.inner.frames.borrow_mut().push(OperationFrame {
             id,
-            limit,
             operations: 0,
             token,
         });
@@ -223,9 +281,9 @@ impl Context {
     }
 
     pub(crate) fn checkpoint(&self) {
-        assert!(!self.0.aborted.get(), "context is aborted");
+        assert!(!self.0.inner.aborted.get(), "context is aborted");
         let cancelled = {
-            let mut frames = self.0.frames.borrow_mut();
+            let mut frames = self.0.inner.frames.borrow_mut();
             for frame in frames.iter_mut() {
                 frame.operations = frame
                     .operations
@@ -233,29 +291,16 @@ impl Context {
                     .expect("operation count overflow");
             }
             frames.iter().find_map(|frame| {
-                if frame
+                frame
                     .token
                     .as_ref()
                     .is_some_and(|token| token.load(Ordering::Acquire))
-                {
-                    Some((
+                    .then_some((
                         frame.id,
                         Cancelled {
                             kind: CancelKind::TokenCancelled,
                         },
                     ))
-                } else if frame.limit.is_some_and(|limit| frame.operations > limit) {
-                    Some((
-                        frame.id,
-                        Cancelled {
-                            kind: CancelKind::QuotaExceeded {
-                                limit: frame.limit.expect("checked operation limit"),
-                            },
-                        },
-                    ))
-                } else {
-                    None
-                }
             })
         };
         if let Some((scope_id, cancelled)) = cancelled {
@@ -278,30 +323,24 @@ impl Context {
     }
 }
 
-impl Default for Context {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl fmt::Debug for Context {
+impl fmt::Debug for Context<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
-            .field("identity", &self.0.identity)
+            .field("identity", &self.0.inner.identity)
             .finish_non_exhaustive()
     }
 }
 
 #[cfg(panic = "unwind")]
-struct FrameGuard<'a> {
-    ctx: &'a Context,
+struct FrameGuard<'ctx, 'id> {
+    ctx: &'ctx Context<'id>,
     id: u64,
 }
 
 #[cfg(panic = "unwind")]
-impl Drop for FrameGuard<'_> {
+impl Drop for FrameGuard<'_, '_> {
     fn drop(&mut self) {
-        let popped = self.ctx.0.frames.borrow_mut().pop();
+        let popped = self.ctx.0.inner.frames.borrow_mut().pop();
         assert_eq!(
             popped.as_ref().map(|frame| frame.id),
             Some(self.id),
@@ -320,7 +359,6 @@ struct CancelPanic {
 /// The reason a context-scoped computation was cancelled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CancelKind {
-    QuotaExceeded { limit: u64 },
     TokenCancelled,
 }
 
@@ -333,9 +371,6 @@ pub struct Cancelled {
 impl fmt::Display for Cancelled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
-            CancelKind::QuotaExceeded { limit } => {
-                write!(f, "operation quota of {limit} exceeded")
-            }
             CancelKind::TokenCancelled => f.write_str("cancelled by token"),
         }
     }
@@ -381,15 +416,15 @@ impl CancelToken {
 }
 
 /// Lexically binds lazy work to an active operation/cancellation scope.
-pub struct CancelScope<'scope> {
-    ctx: &'scope Context,
+pub struct CancelScope<'id, 'scope> {
+    ctx: &'scope Context<'id>,
     id: u64,
     invariant: PhantomData<&'scope mut &'scope ()>,
 }
 
-impl CancelScope<'_> {
+impl<'id> CancelScope<'id, '_> {
     #[must_use]
-    pub fn context(&self) -> &Context {
+    pub fn context(&self) -> &Context<'id> {
         self.ctx
     }
 
@@ -400,6 +435,7 @@ impl CancelScope<'_> {
         let active = self
             .ctx
             .0
+            .inner
             .frames
             .borrow()
             .iter()
@@ -409,7 +445,7 @@ impl CancelScope<'_> {
     }
 }
 
-impl fmt::Debug for CancelScope<'_> {
+impl fmt::Debug for CancelScope<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CancelScope")
             .field("context", &self.ctx)
@@ -421,31 +457,88 @@ impl fmt::Debug for CancelScope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Id;
+    use crate::{AstNode, Dyn, Schedule, Set, SetSpace, UnionSet};
+    #[cfg(feature = "polynomial")]
+    use crate::{LocalSpace, QPolynomial};
+
+    fn assert_single_context_path<'id, T>(
+        ctx: Context<'id>,
+        build: impl FnOnce(&Context<'id>) -> T,
+    ) {
+        assert_eq!(ctx.strong_count(), 1);
+        let value = build(&ctx);
+        assert_eq!(
+            ctx.strong_count(),
+            2,
+            "object retained a duplicate context path"
+        );
+
+        let weak = Rc::downgrade(&ctx.0);
+        drop(ctx);
+        assert_eq!(weak.strong_count(), 1);
+        assert!(weak.upgrade().is_some());
+
+        drop(value);
+        assert_eq!(weak.strong_count(), 0);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
-    fn weak_id_interning_does_not_cycle_context_ownership() {
-        let ctx = Context::new();
-        assert_eq!(ctx.strong_count(), 1);
-        let id = Id::new(&ctx, "name");
-        assert_eq!(ctx.strong_count(), 2);
-        assert!(
-            ctx.0
-                .ids
-                .borrow()
-                .get("name")
-                .and_then(Weak::upgrade)
-                .is_some()
-        );
-        drop(id);
-        assert_eq!(ctx.strong_count(), 1);
-        assert!(
-            ctx.0
-                .ids
-                .borrow()
-                .get("name")
-                .and_then(Weak::upgrade)
-                .is_none()
-        );
+    fn generative_context_allocates_one_inner_and_tears_down_normally() {
+        let before = lifecycle_counts();
+        Context::with(|ctx| {
+            assert_eq!(ctx.strong_count(), 1);
+            let clone = ctx.clone();
+            assert_eq!(ctx.strong_count(), 2);
+            drop(clone);
+            assert_eq!(ctx.strong_count(), 1);
+        });
+        let after = lifecycle_counts();
+        assert_eq!(after.0 - before.0, 1);
+        assert_eq!(after.1 - before.1, 1);
+    }
+
+    #[test]
+    fn every_ownership_class_keeps_one_context_path_and_releases_it() {
+        let before = lifecycle_counts();
+
+        Context::with(|ctx| assert_single_context_path(ctx, |ctx| ctx.val(1)));
+        Context::with(|ctx| {
+            assert_single_context_path(ctx, |ctx| {
+                Set::<Dyn>::universe(SetSpace::<Dyn>::try_from_space(ctx.set_space(0, 1)).unwrap())
+            });
+        });
+        Context::with(|ctx| {
+            assert_single_context_path(ctx, |ctx| UnionSet::<Dyn>::empty(ctx.params_space(0)));
+        });
+        Context::with(|ctx| {
+            assert_single_context_path(ctx, |ctx| {
+                Schedule::from_domain(UnionSet::<Dyn>::empty(ctx.params_space(0)))
+            });
+        });
+        Context::with(|ctx| {
+            assert_single_context_path(ctx, |ctx| {
+                Schedule::from_domain(UnionSet::<Dyn>::empty(ctx.params_space(0)))
+                    .root()
+                    .into_owned()
+            });
+        });
+        Context::with(|ctx| {
+            assert_single_context_path(ctx, |ctx| ctx.ast_block(Vec::<AstNode<'_>>::new()));
+        });
+        #[cfg(feature = "polynomial")]
+        Context::with(|ctx| {
+            assert_single_context_path(ctx, |ctx| {
+                QPolynomial::<Dyn>::constant(
+                    LocalSpace::from_space(ctx.set_space(0, 1)),
+                    ctx.val(1),
+                )
+            });
+        });
+
+        let expected = 6 + usize::from(cfg!(feature = "polynomial"));
+        let after = lifecycle_counts();
+        assert_eq!(after.0 - before.0, expected);
+        assert_eq!(after.1 - before.1, expected);
     }
 }

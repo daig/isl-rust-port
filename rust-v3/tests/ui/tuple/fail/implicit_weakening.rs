@@ -6,14 +6,14 @@ struct StatementSchema;
 impl TupleSchema for StatementSchema {
     type Role = Statement;
 
-    fn matches(_: &Space, _: SpaceTuple) -> bool {
+    fn matches(_: &Space<'_>, _: SpaceTuple) -> bool {
         true
     }
 }
 
-fn accepts_role(_: SetSpace<Role<Statement>>) {}
+fn accepts_role<'id>(_: SetSpace<'id, Role<Statement>>) {}
 
-fn implicit_weakening(value: SetSpace<Exact<StatementSchema>>) {
+fn implicit_weakening<'id>(value: SetSpace<'id, Exact<StatementSchema>>) {
     accepts_role(value);
 }
 

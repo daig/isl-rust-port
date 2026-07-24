@@ -32,24 +32,24 @@ pub enum ScheduleNodeKind {
 }
 
 #[derive(Clone, Debug)]
-struct BandState {
-    partial_schedule: MultiUnionPwAff<Dyn>,
+struct BandState<'id> {
+    partial_schedule: MultiUnionPwAff<'id, Dyn>,
     coincident: Vec<bool>,
     permutable: bool,
     anchored: bool,
-    ast_build_options: UnionSet<Dyn>,
+    ast_build_options: UnionSet<'id, Dyn>,
     loop_types: Vec<AstLoopType>,
     isolate_loop_types: Vec<AstLoopType>,
 }
 
-impl BandState {
+impl<'id> BandState<'id> {
     #[track_caller]
     fn new(
-        partial_schedule: MultiUnionPwAff<Dyn>,
+        partial_schedule: MultiUnionPwAff<'id, Dyn>,
         coincident: Vec<bool>,
         permutable: bool,
         anchored: bool,
-        ast_build_options: UnionSet<Dyn>,
+        ast_build_options: UnionSet<'id, Dyn>,
         loop_types: Vec<AstLoopType>,
         isolate_loop_types: Vec<AstLoopType>,
     ) -> Self {
@@ -61,7 +61,6 @@ impl BandState {
             members,
             "band isolate-loop-type arity mismatch"
         );
-        partial_schedule.ctx().assert_same(ast_build_options.ctx());
         Self {
             partial_schedule,
             coincident,
@@ -82,46 +81,46 @@ impl BandState {
         reason = "expansion and extension producers are excluded; validated test fixtures cover their stored states"
     )
 )]
-enum ScheduleTreeKind {
+enum ScheduleTreeKind<'id> {
     Band {
-        state: BandState,
-        child: Option<Rc<ScheduleTree>>,
+        state: BandState<'id>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Context {
-        context: Set<Dyn>,
-        child: Option<Rc<ScheduleTree>>,
+        context: Set<'id, Dyn>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Domain {
-        domain: UnionSet<Dyn>,
-        child: Option<Rc<ScheduleTree>>,
+        domain: UnionSet<'id, Dyn>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Expansion {
-        contraction: UnionPwMultiAff,
-        expansion: UnionMap<Dyn, Dyn>,
-        child: Option<Rc<ScheduleTree>>,
+        contraction: UnionPwMultiAff<'id>,
+        expansion: UnionMap<'id, Dyn, Dyn>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Extension {
-        extension: UnionMap<Dyn, Dyn>,
-        child: Option<Rc<ScheduleTree>>,
+        extension: UnionMap<'id, Dyn, Dyn>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Filter {
-        filter: UnionSet<Dyn>,
-        child: Option<Rc<ScheduleTree>>,
+        filter: UnionSet<'id, Dyn>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Leaf,
     Guard {
-        guard: Set<Dyn>,
-        child: Option<Rc<ScheduleTree>>,
+        guard: Set<'id, Dyn>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
     Mark {
-        mark: Id,
-        child: Option<Rc<ScheduleTree>>,
+        mark: Id<'id>,
+        child: Option<Rc<ScheduleTree<'id>>>,
     },
-    Sequence(Vec<Rc<ScheduleTree>>),
-    Set(Vec<Rc<ScheduleTree>>),
+    Sequence(Vec<Rc<ScheduleTree<'id>>>),
+    Set(Vec<Rc<ScheduleTree<'id>>>),
 }
 
-impl ScheduleTreeKind {
+impl<'id> ScheduleTreeKind<'id> {
     fn kind(&self) -> ScheduleNodeKind {
         match self {
             Self::Band { .. } => ScheduleNodeKind::Band,
@@ -153,7 +152,7 @@ impl ScheduleTreeKind {
         }
     }
 
-    fn unary_child(&self) -> Option<&Option<Rc<ScheduleTree>>> {
+    fn unary_child(&self) -> Option<&Option<Rc<ScheduleTree<'id>>>> {
         match self {
             Self::Band { child, .. }
             | Self::Context { child, .. }
@@ -177,14 +176,14 @@ impl ScheduleTreeKind {
 }
 
 #[derive(Clone, Debug)]
-struct ScheduleTree {
-    kind: ScheduleTreeKind,
+struct ScheduleTree<'id> {
+    kind: ScheduleTreeKind<'id>,
     anchored: bool,
 }
 
-impl ScheduleTree {
+impl<'id> ScheduleTree<'id> {
     #[track_caller]
-    fn new(kind: ScheduleTreeKind) -> Rc<Self> {
+    fn new(kind: ScheduleTreeKind<'id>) -> Rc<Self> {
         match &kind {
             ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => {
                 assert!(!children.is_empty(), "sequence/set nodes require children");
@@ -196,7 +195,9 @@ impl ScheduleTree {
     }
 }
 
-fn children_of(kind: &ScheduleTreeKind) -> impl Iterator<Item = &Rc<ScheduleTree>> {
+fn children_of<'a, 'id>(
+    kind: &'a ScheduleTreeKind<'id>,
+) -> impl Iterator<Item = &'a Rc<ScheduleTree<'id>>> {
     let unary = kind.unary_child().and_then(Option::as_ref);
     let multiple = match kind {
         ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => {
@@ -207,12 +208,12 @@ fn children_of(kind: &ScheduleTreeKind) -> impl Iterator<Item = &Rc<ScheduleTree
     unary.into_iter().chain(multiple.into_iter().flatten())
 }
 
-struct ScheduleCore<S> {
-    domain: UnionSet<S>,
-    root: Rc<ScheduleTree>,
+struct ScheduleCore<'id, S> {
+    domain: UnionSet<'id, S>,
+    root: Rc<ScheduleTree<'id>>,
 }
 
-impl<S> Clone for ScheduleCore<S> {
+impl<'id, S> Clone for ScheduleCore<'id, S> {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -222,17 +223,17 @@ impl<S> Clone for ScheduleCore<S> {
 }
 
 /// A persistent schedule tree over a statically described statement domain.
-pub struct Schedule<S = Dyn>(Rc<ScheduleCore<S>>);
+pub struct Schedule<'id, S = Dyn>(Rc<ScheduleCore<'id, S>>);
 
-impl<S> Clone for Schedule<S> {
+impl<'id, S> Clone for Schedule<'id, S> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<S: TupleSpec> Schedule<S> {
+impl<'id, S: TupleSpec> Schedule<'id, S> {
     #[must_use]
-    pub fn from_domain(domain: UnionSet<S>) -> Self {
+    pub fn from_domain(domain: UnionSet<'id, S>) -> Self {
         let tree_domain = domain.clone().erase();
         Self(crate::cow::new(ScheduleCore {
             domain,
@@ -244,24 +245,24 @@ impl<S: TupleSpec> Schedule<S> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.domain.ctx()
     }
 
     #[must_use]
-    pub fn domain(&self) -> &UnionSet<S> {
+    pub fn domain(&self) -> &UnionSet<'id, S> {
         &self.0.domain
     }
 
     #[must_use]
-    pub fn root(&self) -> ScheduleNode<S> {
+    pub fn root(&self) -> ScheduleNode<'id, S> {
         ScheduleNode {
             schedule: self.clone(),
             path: crate::cow::new(CursorPath::Root),
         }
     }
 
-    fn with_root(&self, root: Rc<ScheduleTree>) -> Self {
+    fn with_root(&self, root: Rc<ScheduleTree<'id>>) -> Self {
         Self(crate::cow::new(ScheduleCore {
             domain: self.0.domain.clone(),
             root,
@@ -269,7 +270,7 @@ impl<S: TupleSpec> Schedule<S> {
     }
 }
 
-impl<S> fmt::Debug for Schedule<S> {
+impl<S> fmt::Debug for Schedule<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Schedule")
             .field("domain", &self.0.domain)
@@ -323,12 +324,12 @@ impl CursorPath {
 }
 
 /// An O(1)-clone cursor whose persistent path distinguishes equal/reused subtrees.
-pub struct ScheduleNode<S = Dyn> {
-    schedule: Schedule<S>,
+pub struct ScheduleNode<'id, S = Dyn> {
+    schedule: Schedule<'id, S>,
     path: Rc<CursorPath>,
 }
 
-impl<S> Clone for ScheduleNode<S> {
+impl<'id, S> Clone for ScheduleNode<'id, S> {
     fn clone(&self) -> Self {
         Self {
             schedule: self.schedule.clone(),
@@ -337,14 +338,14 @@ impl<S> Clone for ScheduleNode<S> {
     }
 }
 
-impl<S: TupleSpec> ScheduleNode<S> {
+impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.schedule.ctx()
     }
 
     #[must_use]
-    pub fn schedule(&self) -> &Schedule<S> {
+    pub fn schedule(&self) -> &Schedule<'id, S> {
         &self.schedule
     }
 
@@ -430,7 +431,6 @@ impl<S: TupleSpec> ScheduleNode<S> {
     #[must_use]
     #[track_caller]
     pub fn replace_with(self, replacement: &Self) -> Self {
-        self.ctx().assert_same(replacement.ctx());
         let replacement_tree =
             subtree_at(&replacement.schedule.0.root, &replacement.path.indices());
         let indices = self.path.indices();
@@ -442,7 +442,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
     }
 
     #[must_use]
-    pub fn same_position<T: TupleSpec>(&self, other: &ScheduleNode<T>) -> bool {
+    pub fn same_position<T: TupleSpec>(&self, other: &ScheduleNode<'id, T>) -> bool {
         Rc::as_ptr(&self.schedule.0).cast::<()>() == Rc::as_ptr(&other.schedule.0).cast::<()>()
             && self.path.indices() == other.path.indices()
     }
@@ -450,9 +450,11 @@ impl<S: TupleSpec> ScheduleNode<S> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if contexts or parameter spaces differ.
-    pub fn insert_partial_schedule(self, partial_schedule: MultiUnionPwAff<Dyn>) -> BandNode<S> {
-        self.ctx().assert_same(partial_schedule.ctx());
+    /// Panics if parameter spaces differ.
+    pub fn insert_partial_schedule(
+        self,
+        partial_schedule: MultiUnionPwAff<'id, Dyn>,
+    ) -> BandNode<'id, S> {
         assert!(
             parameters_match(
                 self.schedule.domain().parameter_space(),
@@ -475,44 +477,45 @@ impl<S: TupleSpec> ScheduleNode<S> {
     }
 
     #[track_caller]
-    pub fn insert_context(self, context: Set<Dyn>) -> ContextNode<S> {
+    pub fn insert_context(self, context: Set<'id, Dyn>) -> ContextNode<'id, S> {
         self.validate_parameter_payload(context.space(), "context");
         ContextNode(self.insert_unary(|child| ScheduleTreeKind::Context { context, child }))
     }
 
     #[track_caller]
-    pub fn insert_filter(self, filter: UnionSet<Dyn>) -> FilterNode<S> {
+    pub fn insert_filter(self, filter: UnionSet<'id, Dyn>) -> FilterNode<'id, S> {
         self.validate_parameter_payload(filter.parameter_space(), "filter");
         FilterNode(self.insert_unary(|child| ScheduleTreeKind::Filter { filter, child }))
     }
 
     #[track_caller]
-    pub fn insert_guard(self, guard: Set<Dyn>) -> GuardNode<S> {
+    pub fn insert_guard(self, guard: Set<'id, Dyn>) -> GuardNode<'id, S> {
         self.validate_parameter_payload(guard.space(), "guard");
         GuardNode(self.insert_unary(|child| ScheduleTreeKind::Guard { guard, child }))
     }
 
     #[track_caller]
-    pub fn insert_mark(self, mark: Id) -> MarkNode<S> {
-        self.ctx().assert_same(mark.ctx());
+    pub fn insert_mark(self, mark: Id<'id>) -> MarkNode<'id, S> {
         MarkNode(self.insert_unary(|child| ScheduleTreeKind::Mark { mark, child }))
     }
 
     #[track_caller]
     pub fn insert_sequence(
         self,
-        filters: impl IntoIterator<Item = UnionSet<Dyn>>,
-    ) -> SequenceNode<S> {
+        filters: impl IntoIterator<Item = UnionSet<'id, Dyn>>,
+    ) -> SequenceNode<'id, S> {
         SequenceNode(self.insert_filter_children(filters, true))
     }
 
     #[track_caller]
-    pub fn insert_set(self, filters: impl IntoIterator<Item = UnionSet<Dyn>>) -> SetNode<S> {
+    pub fn insert_set(
+        self,
+        filters: impl IntoIterator<Item = UnionSet<'id, Dyn>>,
+    ) -> SetNode<'id, S> {
         SetNode(self.insert_filter_children(filters, false))
     }
 
-    fn validate_parameter_payload(&self, payload_space: &Space, name: &str) {
-        self.ctx().assert_same(payload_space.ctx());
+    fn validate_parameter_payload(&self, payload_space: &Space<'id>, name: &str) {
         assert!(
             parameters_match(self.schedule.domain().parameter_space(), payload_space),
             "schedule {name} has a different parameter space"
@@ -521,7 +524,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
 
     fn insert_unary(
         self,
-        make_kind: impl FnOnce(Option<Rc<ScheduleTree>>) -> ScheduleTreeKind,
+        make_kind: impl FnOnce(Option<Rc<ScheduleTree<'id>>>) -> ScheduleTreeKind<'id>,
     ) -> Self {
         let child = self.current_subtree();
         self.replace_current(ScheduleTree::new(make_kind(child)))
@@ -529,7 +532,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
 
     fn insert_filter_children(
         self,
-        filters: impl IntoIterator<Item = UnionSet<Dyn>>,
+        filters: impl IntoIterator<Item = UnionSet<'id, Dyn>>,
         sequence: bool,
     ) -> Self {
         let child = self.current_subtree();
@@ -551,11 +554,11 @@ impl<S: TupleSpec> ScheduleNode<S> {
         self.replace_current(ScheduleTree::new(kind))
     }
 
-    fn current_subtree(&self) -> Option<Rc<ScheduleTree>> {
+    fn current_subtree(&self) -> Option<Rc<ScheduleTree<'id>>> {
         subtree_at(&self.schedule.0.root, &self.path.indices())
     }
 
-    fn replace_current(self, replacement: Rc<ScheduleTree>) -> Self {
+    fn replace_current(self, replacement: Rc<ScheduleTree<'id>>) -> Self {
         let indices = self.path.indices();
         let root = replace_at(&self.schedule.0.root, &indices, Some(replacement));
         Self {
@@ -564,7 +567,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
         }
     }
 
-    fn update_band_state(self, update: impl FnOnce(&mut BandState)) -> Self {
+    fn update_band_state(self, update: impl FnOnce(&mut BandState<'id>)) -> Self {
         let (mut state, child) = match self.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Band { state, child },
@@ -579,9 +582,9 @@ impl<S: TupleSpec> ScheduleNode<S> {
     #[cfg(test)]
     fn insert_expansion_fixture(
         self,
-        contraction: UnionPwMultiAff,
-        expansion: UnionMap<Dyn, Dyn>,
-    ) -> ExpansionNode<S> {
+        contraction: UnionPwMultiAff<'id>,
+        expansion: UnionMap<'id, Dyn, Dyn>,
+    ) -> ExpansionNode<'id, S> {
         self.validate_parameter_payload(contraction.parameter_space(), "contraction");
         self.validate_parameter_payload(expansion.parameter_space(), "expansion");
         ExpansionNode(self.insert_unary(|child| ScheduleTreeKind::Expansion {
@@ -592,13 +595,13 @@ impl<S: TupleSpec> ScheduleNode<S> {
     }
 
     #[cfg(test)]
-    fn insert_extension_fixture(self, extension: UnionMap<Dyn, Dyn>) -> ExtensionNode<S> {
+    fn insert_extension_fixture(self, extension: UnionMap<'id, Dyn, Dyn>) -> ExtensionNode<'id, S> {
         self.validate_parameter_payload(extension.parameter_space(), "extension");
         ExtensionNode(self.insert_unary(|child| ScheduleTreeKind::Extension { extension, child }))
     }
 
     #[must_use]
-    pub fn view(&self) -> ScheduleNodeView<'_, S> {
+    pub fn view(&self) -> ScheduleNodeView<'id, '_, S> {
         match self.kind() {
             ScheduleNodeKind::Band => ScheduleNodeView::Band(BandNodeRef { node: self }),
             ScheduleNodeKind::Context => ScheduleNodeView::Context(ContextNodeRef { node: self }),
@@ -621,7 +624,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
     }
 
     #[must_use]
-    pub fn into_owned(self) -> ScheduleNodeOwned<S> {
+    pub fn into_owned(self) -> ScheduleNodeOwned<'id, S> {
         match self.kind() {
             ScheduleNodeKind::Band => ScheduleNodeOwned::Band(BandNode(self)),
             ScheduleNodeKind::Context => ScheduleNodeOwned::Context(ContextNode(self)),
@@ -640,7 +643,9 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a band.
-    pub fn try_into_band(self) -> Result<BandNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_band(
+        self,
+    ) -> Result<BandNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Band, BandNode)
     }
 
@@ -649,7 +654,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// Returns a downcast error containing `self` when the node is not a context.
     pub fn try_into_context(
         self,
-    ) -> Result<ContextNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    ) -> Result<ContextNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Context, ContextNode)
     }
 
@@ -658,7 +663,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// Returns a downcast error containing `self` when the node is not a domain.
     pub fn try_into_domain(
         self,
-    ) -> Result<DomainNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    ) -> Result<DomainNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Domain, DomainNode)
     }
 
@@ -667,7 +672,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// Returns a downcast error containing `self` when the node is not an expansion.
     pub fn try_into_expansion(
         self,
-    ) -> Result<ExpansionNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    ) -> Result<ExpansionNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Expansion, ExpansionNode)
     }
 
@@ -676,7 +681,7 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// Returns a downcast error containing `self` when the node is not an extension.
     pub fn try_into_extension(
         self,
-    ) -> Result<ExtensionNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    ) -> Result<ExtensionNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Extension, ExtensionNode)
     }
 
@@ -685,28 +690,34 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// Returns a downcast error containing `self` when the node is not a filter.
     pub fn try_into_filter(
         self,
-    ) -> Result<FilterNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    ) -> Result<FilterNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Filter, FilterNode)
     }
 
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a leaf.
-    pub fn try_into_leaf(self) -> Result<LeafNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_leaf(
+        self,
+    ) -> Result<LeafNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Leaf, LeafNode)
     }
 
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a guard.
-    pub fn try_into_guard(self) -> Result<GuardNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_guard(
+        self,
+    ) -> Result<GuardNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Guard, GuardNode)
     }
 
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a mark.
-    pub fn try_into_mark(self) -> Result<MarkNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_mark(
+        self,
+    ) -> Result<MarkNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Mark, MarkNode)
     }
 
@@ -715,14 +726,16 @@ impl<S: TupleSpec> ScheduleNode<S> {
     /// Returns a downcast error containing `self` when the node is not a sequence.
     pub fn try_into_sequence(
         self,
-    ) -> Result<SequenceNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    ) -> Result<SequenceNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Sequence, SequenceNode)
     }
 
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a set.
-    pub fn try_into_set(self) -> Result<SetNode<S>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_set(
+        self,
+    ) -> Result<SetNode<'id, S>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Set, SetNode)
     }
 
@@ -739,12 +752,12 @@ impl<S: TupleSpec> ScheduleNode<S> {
         }
     }
 
-    fn resolved(&self) -> ResolvedNode<'_> {
+    fn resolved(&self) -> ResolvedNode<'_, 'id> {
         resolve_path(&self.schedule.0.root, &self.path.indices())
     }
 }
 
-impl<S> fmt::Debug for ScheduleNode<S> {
+impl<S> fmt::Debug for ScheduleNode<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScheduleNode")
             .field("path", &self.path)
@@ -753,12 +766,12 @@ impl<S> fmt::Debug for ScheduleNode<S> {
 }
 
 #[derive(Clone, Copy)]
-enum ResolvedNode<'a> {
-    Explicit(&'a ScheduleTree),
+enum ResolvedNode<'a, 'id> {
+    Explicit(&'a ScheduleTree<'id>),
     ImplicitLeaf,
 }
 
-impl ResolvedNode<'_> {
+impl ResolvedNode<'_, '_> {
     fn kind(self) -> ScheduleNodeKind {
         match self {
             Self::Explicit(tree) => tree.kind.kind(),
@@ -774,7 +787,7 @@ impl ResolvedNode<'_> {
     }
 }
 
-fn resolve_path<'a>(root: &'a ScheduleTree, indices: &[usize]) -> ResolvedNode<'a> {
+fn resolve_path<'a, 'id>(root: &'a ScheduleTree<'id>, indices: &[usize]) -> ResolvedNode<'a, 'id> {
     let mut current = root;
     for (offset, index) in indices.iter().copied().enumerate() {
         match &current.kind {
@@ -804,11 +817,11 @@ fn resolve_path<'a>(root: &'a ScheduleTree, indices: &[usize]) -> ResolvedNode<'
     ResolvedNode::Explicit(current)
 }
 
-fn replace_at(
-    tree: &Rc<ScheduleTree>,
+fn replace_at<'id>(
+    tree: &Rc<ScheduleTree<'id>>,
     path: &[usize],
-    replacement: Option<Rc<ScheduleTree>>,
-) -> Rc<ScheduleTree> {
+    replacement: Option<Rc<ScheduleTree<'id>>>,
+) -> Rc<ScheduleTree<'id>> {
     if path.is_empty() {
         return replacement.unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf));
     }
@@ -822,7 +835,7 @@ fn replace_at(
     ScheduleTree::new(replace_child(&tree.kind, index, replacement))
 }
 
-fn subtree_at(tree: &Rc<ScheduleTree>, path: &[usize]) -> Option<Rc<ScheduleTree>> {
+fn subtree_at<'id>(tree: &Rc<ScheduleTree<'id>>, path: &[usize]) -> Option<Rc<ScheduleTree<'id>>> {
     if path.is_empty() {
         return Some(Rc::clone(tree));
     }
@@ -849,7 +862,7 @@ fn subtree_at(tree: &Rc<ScheduleTree>, path: &[usize]) -> Option<Rc<ScheduleTree
     }
 }
 
-fn explicit_child(tree: &ScheduleTree, index: usize) -> Rc<ScheduleTree> {
+fn explicit_child<'id>(tree: &ScheduleTree<'id>, index: usize) -> Rc<ScheduleTree<'id>> {
     match &tree.kind {
         ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => children
             .get(index)
@@ -865,11 +878,11 @@ fn explicit_child(tree: &ScheduleTree, index: usize) -> Rc<ScheduleTree> {
     }
 }
 
-fn replace_child(
-    kind: &ScheduleTreeKind,
+fn replace_child<'id>(
+    kind: &ScheduleTreeKind<'id>,
     index: usize,
-    replacement: Option<Rc<ScheduleTree>>,
-) -> ScheduleTreeKind {
+    replacement: Option<Rc<ScheduleTree<'id>>>,
+) -> ScheduleTreeKind<'id> {
     macro_rules! unary {
         ($variant:ident, $($field:ident),+ $(,)?) => {{
             assert_eq!(index, 0, "unary schedule child out of bounds");
@@ -910,13 +923,13 @@ fn replace_child(
 
 macro_rules! node_ref {
     ($name:ident) => {
-        pub struct $name<'a, S = Dyn> {
-            node: &'a ScheduleNode<S>,
+        pub struct $name<'id, 'a, S = Dyn> {
+            node: &'a ScheduleNode<'id, S>,
         }
 
-        impl<'a, S> $name<'a, S> {
+        impl<'id, 'a, S> $name<'id, 'a, S> {
             #[must_use]
-            pub fn as_node(&self) -> &ScheduleNode<S> {
+            pub fn as_node(&self) -> &ScheduleNode<'id, S> {
                 self.node
             }
         }
@@ -935,8 +948,8 @@ node_ref!(MarkNodeRef);
 node_ref!(SequenceNodeRef);
 node_ref!(SetNodeRef);
 
-impl<S: TupleSpec> BandNodeRef<'_, S> {
-    fn state(&self) -> &BandState {
+impl<'id, S: TupleSpec> BandNodeRef<'id, '_, S> {
+    fn state(&self) -> &BandState<'id> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Band { state, .. },
@@ -947,12 +960,12 @@ impl<S: TupleSpec> BandNodeRef<'_, S> {
     }
 
     #[must_use]
-    pub fn partial_schedule(&self) -> MultiUnionPwAff<Dyn, Dyn> {
+    pub fn partial_schedule(&self) -> MultiUnionPwAff<'id, Dyn, Dyn> {
         self.state().partial_schedule.clone()
     }
 
     #[must_use]
-    pub fn space(&self) -> Space {
+    pub fn space(&self) -> Space<'id> {
         self.state().partial_schedule.space().clone()
     }
 
@@ -980,7 +993,7 @@ impl<S: TupleSpec> BandNodeRef<'_, S> {
     }
 
     #[must_use]
-    pub fn ast_build_options(&self) -> UnionSet<Dyn> {
+    pub fn ast_build_options(&self) -> UnionSet<'id, Dyn> {
         self.state().ast_build_options.clone()
     }
 
@@ -1011,9 +1024,9 @@ impl<S: TupleSpec> BandNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> ContextNodeRef<'_, S> {
+impl<'id, S: TupleSpec> ContextNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn context(&self) -> &Set<Dyn> {
+    pub fn context(&self) -> &Set<'id, Dyn> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Context { context, .. },
@@ -1024,9 +1037,9 @@ impl<S: TupleSpec> ContextNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> DomainNodeRef<'_, S> {
+impl<'id, S: TupleSpec> DomainNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn domain(&self) -> &UnionSet<Dyn> {
+    pub fn domain(&self) -> &UnionSet<'id, Dyn> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Domain { domain, .. },
@@ -1037,9 +1050,9 @@ impl<S: TupleSpec> DomainNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> ExpansionNodeRef<'_, S> {
+impl<'id, S: TupleSpec> ExpansionNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn contraction(&self) -> &UnionPwMultiAff {
+    pub fn contraction(&self) -> &UnionPwMultiAff<'id> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Expansion { contraction, .. },
@@ -1050,7 +1063,7 @@ impl<S: TupleSpec> ExpansionNodeRef<'_, S> {
     }
 
     #[must_use]
-    pub fn expansion(&self) -> &UnionMap<Dyn, Dyn> {
+    pub fn expansion(&self) -> &UnionMap<'id, Dyn, Dyn> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Expansion { expansion, .. },
@@ -1061,9 +1074,9 @@ impl<S: TupleSpec> ExpansionNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> ExtensionNodeRef<'_, S> {
+impl<'id, S: TupleSpec> ExtensionNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn extension(&self) -> &UnionMap<Dyn, Dyn> {
+    pub fn extension(&self) -> &UnionMap<'id, Dyn, Dyn> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Extension { extension, .. },
@@ -1074,9 +1087,9 @@ impl<S: TupleSpec> ExtensionNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> FilterNodeRef<'_, S> {
+impl<'id, S: TupleSpec> FilterNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn filter(&self) -> &UnionSet<Dyn> {
+    pub fn filter(&self) -> &UnionSet<'id, Dyn> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Filter { filter, .. },
@@ -1087,9 +1100,9 @@ impl<S: TupleSpec> FilterNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> GuardNodeRef<'_, S> {
+impl<'id, S: TupleSpec> GuardNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn guard(&self) -> &Set<Dyn> {
+    pub fn guard(&self) -> &Set<'id, Dyn> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Guard { guard, .. },
@@ -1100,9 +1113,9 @@ impl<S: TupleSpec> GuardNodeRef<'_, S> {
     }
 }
 
-impl<S: TupleSpec> MarkNodeRef<'_, S> {
+impl<'id, S: TupleSpec> MarkNodeRef<'id, '_, S> {
     #[must_use]
-    pub fn mark(&self) -> &Id {
+    pub fn mark(&self) -> &Id<'id> {
         match self.node.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Mark { mark, .. },
@@ -1113,38 +1126,38 @@ impl<S: TupleSpec> MarkNodeRef<'_, S> {
     }
 }
 
-pub enum ScheduleNodeView<'a, S = Dyn> {
-    Band(BandNodeRef<'a, S>),
-    Context(ContextNodeRef<'a, S>),
-    Domain(DomainNodeRef<'a, S>),
-    Expansion(ExpansionNodeRef<'a, S>),
-    Extension(ExtensionNodeRef<'a, S>),
-    Filter(FilterNodeRef<'a, S>),
-    Leaf(LeafNodeRef<'a, S>),
-    Guard(GuardNodeRef<'a, S>),
-    Mark(MarkNodeRef<'a, S>),
-    Sequence(SequenceNodeRef<'a, S>),
-    Set(SetNodeRef<'a, S>),
+pub enum ScheduleNodeView<'id, 'a, S = Dyn> {
+    Band(BandNodeRef<'id, 'a, S>),
+    Context(ContextNodeRef<'id, 'a, S>),
+    Domain(DomainNodeRef<'id, 'a, S>),
+    Expansion(ExpansionNodeRef<'id, 'a, S>),
+    Extension(ExtensionNodeRef<'id, 'a, S>),
+    Filter(FilterNodeRef<'id, 'a, S>),
+    Leaf(LeafNodeRef<'id, 'a, S>),
+    Guard(GuardNodeRef<'id, 'a, S>),
+    Mark(MarkNodeRef<'id, 'a, S>),
+    Sequence(SequenceNodeRef<'id, 'a, S>),
+    Set(SetNodeRef<'id, 'a, S>),
 }
 
 macro_rules! node_owned {
     ($name:ident) => {
         #[must_use]
-        pub struct $name<S = Dyn>(ScheduleNode<S>);
+        pub struct $name<'id, S = Dyn>(ScheduleNode<'id, S>);
 
-        impl<S> $name<S> {
+        impl<'id, S> $name<'id, S> {
             #[must_use]
-            pub fn as_node(&self) -> &ScheduleNode<S> {
+            pub fn as_node(&self) -> &ScheduleNode<'id, S> {
                 &self.0
             }
 
             #[must_use]
-            pub fn into_node(self) -> ScheduleNode<S> {
+            pub fn into_node(self) -> ScheduleNode<'id, S> {
                 self.0
             }
         }
 
-        impl<S> Clone for $name<S> {
+        impl<'id, S> Clone for $name<'id, S> {
             fn clone(&self) -> Self {
                 Self(self.0.clone())
             }
@@ -1164,8 +1177,8 @@ node_owned!(MarkNode);
 node_owned!(SequenceNode);
 node_owned!(SetNode);
 
-impl<S: TupleSpec> BandNode<S> {
-    fn state(&self) -> &BandState {
+impl<'id, S: TupleSpec> BandNode<'id, S> {
+    fn state(&self) -> &BandState<'id> {
         match self.0.resolved() {
             ResolvedNode::Explicit(ScheduleTree {
                 kind: ScheduleTreeKind::Band { state, .. },
@@ -1230,9 +1243,8 @@ impl<S: TupleSpec> BandNode<S> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if `options` belongs to another context or has a different parameter space.
-    pub fn set_ast_build_options(self, options: UnionSet<Dyn>) -> Self {
-        self.0.ctx().assert_same(options.ctx());
+    /// Panics if `options` has a different parameter space.
+    pub fn set_ast_build_options(self, options: UnionSet<'id, Dyn>) -> Self {
         assert!(
             parameters_match(
                 self.state().partial_schedule.space(),
@@ -1252,31 +1264,31 @@ impl<S: TupleSpec> BandNode<S> {
     }
 }
 
-pub enum ScheduleNodeOwned<S = Dyn> {
-    Band(BandNode<S>),
-    Context(ContextNode<S>),
-    Domain(DomainNode<S>),
-    Expansion(ExpansionNode<S>),
-    Extension(ExtensionNode<S>),
-    Filter(FilterNode<S>),
-    Leaf(LeafNode<S>),
-    Guard(GuardNode<S>),
-    Mark(MarkNode<S>),
-    Sequence(SequenceNode<S>),
-    Set(SetNode<S>),
+pub enum ScheduleNodeOwned<'id, S = Dyn> {
+    Band(BandNode<'id, S>),
+    Context(ContextNode<'id, S>),
+    Domain(DomainNode<'id, S>),
+    Expansion(ExpansionNode<'id, S>),
+    Extension(ExtensionNode<'id, S>),
+    Filter(FilterNode<'id, S>),
+    Leaf(LeafNode<'id, S>),
+    Guard(GuardNode<'id, S>),
+    Mark(MarkNode<'id, S>),
+    Sequence(SequenceNode<'id, S>),
+    Set(SetNode<'id, S>),
 }
 
-struct ScheduleConstraintsInner<S> {
-    domain: UnionSet<S>,
-    context: Set<Dyn>,
-    validity: UnionMap<S, S>,
-    proximity: UnionMap<S, S>,
-    coincidence: UnionMap<S, S>,
-    condition: UnionMap<S, S>,
-    conditional_validity: UnionMap<S, S>,
+struct ScheduleConstraintsInner<'id, S> {
+    domain: UnionSet<'id, S>,
+    context: Set<'id, Dyn>,
+    validity: UnionMap<'id, S, S>,
+    proximity: UnionMap<'id, S, S>,
+    coincidence: UnionMap<'id, S, S>,
+    condition: UnionMap<'id, S, S>,
+    conditional_validity: UnionMap<'id, S, S>,
 }
 
-impl<S> Clone for ScheduleConstraintsInner<S> {
+impl<'id, S> Clone for ScheduleConstraintsInner<'id, S> {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -1291,20 +1303,20 @@ impl<S> Clone for ScheduleConstraintsInner<S> {
 }
 
 /// Persistent, always-valid input state for future schedule synthesis.
-pub struct ScheduleConstraints<S = Dyn>(Rc<ScheduleConstraintsInner<S>>);
+pub struct ScheduleConstraints<'id, S = Dyn>(Rc<ScheduleConstraintsInner<'id, S>>);
 
-impl<S> Clone for ScheduleConstraints<S> {
+impl<'id, S> Clone for ScheduleConstraints<'id, S> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<S: TupleSpec> ScheduleConstraints<S> {
+impl<'id, S: TupleSpec> ScheduleConstraints<'id, S> {
     #[must_use]
     /// # Panics
     ///
     /// Panics if the domain's parameter metadata cannot form a parameter context.
-    pub fn on_domain(domain: UnionSet<S>) -> Self {
+    pub fn on_domain(domain: UnionSet<'id, S>) -> Self {
         let parameters = domain.parameter_space().clone();
         let context = Set::universe(
             SetSpace::<Dyn>::try_from_space(parameter_context_space(&parameters))
@@ -1322,90 +1334,90 @@ impl<S: TupleSpec> ScheduleConstraints<S> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.domain.ctx()
     }
 
     #[must_use]
-    pub fn domain(&self) -> &UnionSet<S> {
+    pub fn domain(&self) -> &UnionSet<'id, S> {
         &self.0.domain
     }
 
     #[must_use]
-    pub fn context(&self) -> &Set<Dyn> {
+    pub fn context(&self) -> &Set<'id, Dyn> {
         &self.0.context
     }
 
     #[must_use]
-    pub fn validity(&self) -> &UnionMap<S, S> {
+    pub fn validity(&self) -> &UnionMap<'id, S, S> {
         &self.0.validity
     }
 
     #[must_use]
-    pub fn proximity(&self) -> &UnionMap<S, S> {
+    pub fn proximity(&self) -> &UnionMap<'id, S, S> {
         &self.0.proximity
     }
 
     #[must_use]
-    pub fn coincidence(&self) -> &UnionMap<S, S> {
+    pub fn coincidence(&self) -> &UnionMap<'id, S, S> {
         &self.0.coincidence
     }
 
     #[must_use]
-    pub fn condition(&self) -> &UnionMap<S, S> {
+    pub fn condition(&self) -> &UnionMap<'id, S, S> {
         &self.0.condition
     }
 
     #[must_use]
-    pub fn conditional_validity(&self) -> &UnionMap<S, S> {
+    pub fn conditional_validity(&self) -> &UnionMap<'id, S, S> {
         &self.0.conditional_validity
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_context(mut self, context: Set<Dyn>) -> Self {
+    pub fn set_context(mut self, context: Set<'id, Dyn>) -> Self {
         validate_constraint_context(self.0.domain.parameter_space(), &context);
         crate::cow::make_mut(&mut self.0).context = context;
         self
     }
 
     #[must_use]
-    pub fn set_validity(mut self, validity: UnionMap<S, S>) -> Self {
+    pub fn set_validity(mut self, validity: UnionMap<'id, S, S>) -> Self {
         validate_constraint_relation(self.0.domain.parameter_space(), &validity);
         crate::cow::make_mut(&mut self.0).validity = validity;
         self
     }
 
     #[must_use]
-    pub fn set_proximity(mut self, proximity: UnionMap<S, S>) -> Self {
+    pub fn set_proximity(mut self, proximity: UnionMap<'id, S, S>) -> Self {
         validate_constraint_relation(self.0.domain.parameter_space(), &proximity);
         crate::cow::make_mut(&mut self.0).proximity = proximity;
         self
     }
 
     #[must_use]
-    pub fn set_coincidence(mut self, coincidence: UnionMap<S, S>) -> Self {
+    pub fn set_coincidence(mut self, coincidence: UnionMap<'id, S, S>) -> Self {
         validate_constraint_relation(self.0.domain.parameter_space(), &coincidence);
         crate::cow::make_mut(&mut self.0).coincidence = coincidence;
         self
     }
 
     #[must_use]
-    pub fn set_condition(mut self, condition: UnionMap<S, S>) -> Self {
+    pub fn set_condition(mut self, condition: UnionMap<'id, S, S>) -> Self {
         validate_constraint_relation(self.0.domain.parameter_space(), &condition);
         crate::cow::make_mut(&mut self.0).condition = condition;
         self
     }
 
     #[must_use]
-    pub fn set_conditional_validity(mut self, conditional_validity: UnionMap<S, S>) -> Self {
+    pub fn set_conditional_validity(mut self, conditional_validity: UnionMap<'id, S, S>) -> Self {
         validate_constraint_relation(self.0.domain.parameter_space(), &conditional_validity);
         crate::cow::make_mut(&mut self.0).conditional_validity = conditional_validity;
         self
     }
 }
 
-impl<S> fmt::Debug for ScheduleConstraints<S> {
+impl<S> fmt::Debug for ScheduleConstraints<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScheduleConstraints")
             .field("domain", &self.0.domain)
@@ -1414,8 +1426,8 @@ impl<S> fmt::Debug for ScheduleConstraints<S> {
     }
 }
 
-fn parameter_context_space(parameters: &Space) -> Space {
-    let mut context = Space::set(parameters.ctx(), parameters.n_param(), 0);
+fn parameter_context_space<'id>(parameters: &Space<'id>) -> Space<'id> {
+    let mut context = parameters.ctx().set_space(parameters.n_param(), 0);
     for position in 0..parameters.n_param() {
         if let Some(id) = parameters.dim_id(SpaceDim::Param, position) {
             context = context.set_dim_id(SpaceDim::Param, position, id);
@@ -1424,8 +1436,7 @@ fn parameter_context_space(parameters: &Space) -> Space {
     context
 }
 
-fn validate_constraint_context<S: TupleSpec>(parameters: &Space, context: &Set<S>) {
-    parameters.ctx().assert_same(context.ctx());
+fn validate_constraint_context<'id, S: TupleSpec>(parameters: &Space<'id>, context: &Set<'id, S>) {
     assert!(
         parameters_match(parameters, context.space()),
         "schedule context has a different parameter space"
@@ -1437,8 +1448,10 @@ fn validate_constraint_context<S: TupleSpec>(parameters: &Space, context: &Set<S
     );
 }
 
-fn validate_constraint_relation<S: TupleSpec>(parameters: &Space, relation: &UnionMap<S, S>) {
-    parameters.ctx().assert_same(relation.ctx());
+fn validate_constraint_relation<'id, S: TupleSpec>(
+    parameters: &Space<'id>,
+    relation: &UnionMap<'id, S, S>,
+) {
     assert_eq!(
         parameters,
         relation.parameter_space(),
@@ -1451,35 +1464,35 @@ mod tests {
     use super::*;
     use crate::UnionPwAff;
 
-    fn parameters(ctx: &Context) -> Space {
-        Space::params(ctx, 0)
+    fn parameters<'id>(ctx: &Context<'id>) -> Space<'id> {
+        ctx.params_space(0)
     }
 
-    fn schedule(ctx: &Context) -> Schedule<Dyn> {
+    fn schedule<'id>(ctx: &Context<'id>) -> Schedule<'id, Dyn> {
         Schedule::from_domain(UnionSet::empty(parameters(ctx)))
     }
 
-    fn zero_set(ctx: &Context) -> Set<Dyn> {
+    fn zero_set<'id>(ctx: &Context<'id>) -> Set<'id, Dyn> {
         Set::universe(
-            SetSpace::try_from_space(Space::set(ctx, 0, 0)).expect("zero-dimensional set space"),
+            SetSpace::try_from_space(ctx.set_space(0, 0)).expect("zero-dimensional set space"),
         )
     }
 
-    fn partial_schedule(ctx: &Context) -> MultiUnionPwAff<Dyn> {
+    fn partial_schedule<'id>(ctx: &Context<'id>) -> MultiUnionPwAff<'id, Dyn> {
         let params = parameters(ctx);
-        let range = SetSpace::try_from_space(Space::set(ctx, 0, 1)).expect("band range space");
+        let range = SetSpace::try_from_space(ctx.set_space(0, 1)).expect("band range space");
         MultiUnionPwAff::new(range, vec![UnionPwAff::empty(params)], None)
     }
 
-    fn leaf(schedule: &Schedule<Dyn>) -> ScheduleNode<Dyn> {
+    fn leaf<'id>(schedule: &Schedule<'id, Dyn>) -> ScheduleNode<'id, Dyn> {
         schedule.root().child(0)
     }
 
-    fn schedule_kind_matrix(
-        ctx: &Context,
-        base: &Schedule<Dyn>,
-        params: &Space,
-    ) -> Vec<ScheduleNode<Dyn>> {
+    fn schedule_kind_matrix<'id>(
+        ctx: &Context<'id>,
+        base: &Schedule<'id, Dyn>,
+        params: &Space<'id>,
+    ) -> Vec<ScheduleNode<'id, Dyn>> {
         vec![
             leaf(base)
                 .insert_partial_schedule(partial_schedule(ctx))
@@ -1500,9 +1513,7 @@ mod tests {
                 .into_node(),
             leaf(base),
             leaf(base).insert_guard(zero_set(ctx)).into_node(),
-            leaf(base)
-                .insert_mark(Id::new(ctx, "matrix_mark"))
-                .into_node(),
+            leaf(base).insert_mark(ctx.id("matrix_mark")).into_node(),
             leaf(base)
                 .insert_sequence([
                     UnionSet::empty(params.clone()),
@@ -1520,399 +1531,401 @@ mod tests {
 
     #[test]
     fn all_schedule_node_variants_retain_their_payloads() {
-        let ctx = Context::new();
-        let base = schedule(&ctx);
-        let params = parameters(&ctx);
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let params = parameters(&ctx);
 
-        assert!(matches!(base.root().view(), ScheduleNodeView::Domain(_)));
-        assert!(matches!(leaf(&base).view(), ScheduleNodeView::Leaf(_)));
+            assert!(matches!(base.root().view(), ScheduleNodeView::Domain(_)));
+            assert!(matches!(leaf(&base).view(), ScheduleNodeView::Leaf(_)));
 
-        let band = leaf(&base)
-            .insert_partial_schedule(partial_schedule(&ctx))
-            .into_node();
-        match band.view() {
-            ScheduleNodeView::Band(band) => {
-                assert_eq!(band.partial_schedule().len(), 1);
-                assert_eq!(band.n_members(), 1);
-                assert!(!band.member_coincident(0));
-                assert!(!band.is_permutable());
-                assert!(!band.as_node().is_subtree_anchored());
-                assert_eq!(band.member_ast_loop_type(0), AstLoopType::Default);
-                assert_eq!(band.member_isolate_ast_loop_type(0), AstLoopType::Default);
-                assert!(band.ast_build_options().is_empty());
+            let band = leaf(&base)
+                .insert_partial_schedule(partial_schedule(&ctx))
+                .into_node();
+            match band.view() {
+                ScheduleNodeView::Band(band) => {
+                    assert_eq!(band.partial_schedule().len(), 1);
+                    assert_eq!(band.n_members(), 1);
+                    assert!(!band.member_coincident(0));
+                    assert!(!band.is_permutable());
+                    assert!(!band.as_node().is_subtree_anchored());
+                    assert_eq!(band.member_ast_loop_type(0), AstLoopType::Default);
+                    assert_eq!(band.member_isolate_ast_loop_type(0), AstLoopType::Default);
+                    assert!(band.ast_build_options().is_empty());
+                }
+                _ => panic!("expected band"),
             }
-            _ => panic!("expected band"),
-        }
 
-        let context = leaf(&base).insert_context(zero_set(&ctx)).into_node();
-        assert!(matches!(context.view(), ScheduleNodeView::Context(_)));
-        assert!(context.is_subtree_anchored());
+            let context = leaf(&base).insert_context(zero_set(&ctx)).into_node();
+            assert!(matches!(context.view(), ScheduleNodeView::Context(_)));
+            assert!(context.is_subtree_anchored());
 
-        let contraction = UnionPwMultiAff::empty(params.clone());
-        let expansion = UnionMap::empty(params.clone());
-        let expansion_node = leaf(&base)
-            .insert_expansion_fixture(contraction, expansion)
-            .into_node();
-        match expansion_node.view() {
-            ScheduleNodeView::Expansion(node) => {
-                assert!(node.contraction().is_empty());
-                assert!(node.expansion().is_empty());
+            let contraction = UnionPwMultiAff::empty(params.clone());
+            let expansion = UnionMap::empty(params.clone());
+            let expansion_node = leaf(&base)
+                .insert_expansion_fixture(contraction, expansion)
+                .into_node();
+            match expansion_node.view() {
+                ScheduleNodeView::Expansion(node) => {
+                    assert!(node.contraction().is_empty());
+                    assert!(node.expansion().is_empty());
+                }
+                _ => panic!("expected expansion"),
             }
-            _ => panic!("expected expansion"),
-        }
 
-        let extension = UnionMap::empty(params.clone());
-        let extension_node = leaf(&base).insert_extension_fixture(extension).into_node();
-        assert!(matches!(
-            extension_node.view(),
-            ScheduleNodeView::Extension(_)
-        ));
-        assert!(extension_node.is_subtree_anchored());
+            let extension = UnionMap::empty(params.clone());
+            let extension_node = leaf(&base).insert_extension_fixture(extension).into_node();
+            assert!(matches!(
+                extension_node.view(),
+                ScheduleNodeView::Extension(_)
+            ));
+            assert!(extension_node.is_subtree_anchored());
 
-        let filter = leaf(&base)
-            .insert_filter(UnionSet::empty(params.clone()))
-            .into_node();
-        assert!(matches!(filter.view(), ScheduleNodeView::Filter(_)));
+            let filter = leaf(&base)
+                .insert_filter(UnionSet::empty(params.clone()))
+                .into_node();
+            assert!(matches!(filter.view(), ScheduleNodeView::Filter(_)));
 
-        let guard = leaf(&base).insert_guard(zero_set(&ctx)).into_node();
-        assert!(matches!(guard.view(), ScheduleNodeView::Guard(_)));
-        assert!(guard.is_subtree_anchored());
+            let guard = leaf(&base).insert_guard(zero_set(&ctx)).into_node();
+            assert!(matches!(guard.view(), ScheduleNodeView::Guard(_)));
+            assert!(guard.is_subtree_anchored());
 
-        let mark_id = Id::new(&ctx, "mark");
-        let mark = leaf(&base).insert_mark(mark_id.clone()).into_node();
-        match mark.view() {
-            ScheduleNodeView::Mark(node) => assert_eq!(node.mark(), &mark_id),
-            _ => panic!("expected mark"),
-        }
+            let mark_id = ctx.id("mark");
+            let mark = leaf(&base).insert_mark(mark_id.clone()).into_node();
+            match mark.view() {
+                ScheduleNodeView::Mark(node) => assert_eq!(node.mark(), &mark_id),
+                _ => panic!("expected mark"),
+            }
 
-        let sequence = leaf(&base)
-            .insert_sequence([
-                UnionSet::empty(params.clone()),
-                UnionSet::empty(params.clone()),
-            ])
-            .into_node();
-        assert_eq!(sequence.child_count(), 2);
-        assert!(matches!(sequence.view(), ScheduleNodeView::Sequence(_)));
-        assert!(matches!(
-            sequence.child(0).view(),
-            ScheduleNodeView::Filter(_)
-        ));
+            let sequence = leaf(&base)
+                .insert_sequence([
+                    UnionSet::empty(params.clone()),
+                    UnionSet::empty(params.clone()),
+                ])
+                .into_node();
+            assert_eq!(sequence.child_count(), 2);
+            assert!(matches!(sequence.view(), ScheduleNodeView::Sequence(_)));
+            assert!(matches!(
+                sequence.child(0).view(),
+                ScheduleNodeView::Filter(_)
+            ));
 
-        let set = leaf(&base)
-            .insert_set([UnionSet::empty(params.clone()), UnionSet::empty(params)])
-            .into_node();
-        assert_eq!(set.child_count(), 2);
-        assert!(matches!(set.view(), ScheduleNodeView::Set(_)));
+            let set = leaf(&base)
+                .insert_set([UnionSet::empty(params.clone()), UnionSet::empty(params)])
+                .into_node();
+            assert_eq!(set.child_count(), 2);
+            assert!(matches!(set.view(), ScheduleNodeView::Set(_)));
+        });
     }
 
     #[test]
     fn schedule_kind_matrix_covers_views_owned_downcasts_failures_and_cow() {
-        let ctx = Context::new();
-        let base = schedule(&ctx);
-        let params = parameters(&ctx);
-        let nodes = schedule_kind_matrix(&ctx, &base, &params);
-        assert_eq!(nodes.len(), 11);
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let params = parameters(&ctx);
+            let nodes = schedule_kind_matrix(&ctx, &base, &params);
+            assert_eq!(nodes.len(), 11);
 
-        for node in &nodes {
-            let borrowed_kind = match node.view() {
-                ScheduleNodeView::Band(value) => value.as_node().kind(),
-                ScheduleNodeView::Context(value) => value.as_node().kind(),
-                ScheduleNodeView::Domain(value) => value.as_node().kind(),
-                ScheduleNodeView::Expansion(value) => value.as_node().kind(),
-                ScheduleNodeView::Extension(value) => value.as_node().kind(),
-                ScheduleNodeView::Filter(value) => value.as_node().kind(),
-                ScheduleNodeView::Leaf(value) => value.as_node().kind(),
-                ScheduleNodeView::Guard(value) => value.as_node().kind(),
-                ScheduleNodeView::Mark(value) => value.as_node().kind(),
-                ScheduleNodeView::Sequence(value) => value.as_node().kind(),
-                ScheduleNodeView::Set(value) => value.as_node().kind(),
-            };
-            assert_eq!(borrowed_kind, node.kind());
+            for node in &nodes {
+                let borrowed_kind = match node.view() {
+                    ScheduleNodeView::Band(value) => value.as_node().kind(),
+                    ScheduleNodeView::Context(value) => value.as_node().kind(),
+                    ScheduleNodeView::Domain(value) => value.as_node().kind(),
+                    ScheduleNodeView::Expansion(value) => value.as_node().kind(),
+                    ScheduleNodeView::Extension(value) => value.as_node().kind(),
+                    ScheduleNodeView::Filter(value) => value.as_node().kind(),
+                    ScheduleNodeView::Leaf(value) => value.as_node().kind(),
+                    ScheduleNodeView::Guard(value) => value.as_node().kind(),
+                    ScheduleNodeView::Mark(value) => value.as_node().kind(),
+                    ScheduleNodeView::Sequence(value) => value.as_node().kind(),
+                    ScheduleNodeView::Set(value) => value.as_node().kind(),
+                };
+                assert_eq!(borrowed_kind, node.kind());
 
-            let owned_kind = match node.clone().into_owned() {
-                ScheduleNodeOwned::Band(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Context(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Domain(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Expansion(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Extension(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Filter(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Leaf(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Guard(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Mark(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Sequence(value) => value.as_node().kind(),
-                ScheduleNodeOwned::Set(value) => value.as_node().kind(),
-            };
-            assert_eq!(owned_kind, node.kind());
+                let owned_kind = match node.clone().into_owned() {
+                    ScheduleNodeOwned::Band(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Context(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Domain(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Expansion(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Extension(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Filter(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Leaf(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Guard(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Mark(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Sequence(value) => value.as_node().kind(),
+                    ScheduleNodeOwned::Set(value) => value.as_node().kind(),
+                };
+                assert_eq!(owned_kind, node.kind());
 
-            match node.kind() {
-                ScheduleNodeKind::Band => assert!(node.clone().try_into_band().is_ok()),
-                ScheduleNodeKind::Context => assert!(node.clone().try_into_context().is_ok()),
-                ScheduleNodeKind::Domain => assert!(node.clone().try_into_domain().is_ok()),
-                ScheduleNodeKind::Expansion => assert!(node.clone().try_into_expansion().is_ok()),
-                ScheduleNodeKind::Extension => assert!(node.clone().try_into_extension().is_ok()),
-                ScheduleNodeKind::Filter => assert!(node.clone().try_into_filter().is_ok()),
-                ScheduleNodeKind::Leaf => assert!(node.clone().try_into_leaf().is_ok()),
-                ScheduleNodeKind::Guard => assert!(node.clone().try_into_guard().is_ok()),
-                ScheduleNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()),
-                ScheduleNodeKind::Sequence => assert!(node.clone().try_into_sequence().is_ok()),
-                ScheduleNodeKind::Set => assert!(node.clone().try_into_set().is_ok()),
+                match node.kind() {
+                    ScheduleNodeKind::Band => assert!(node.clone().try_into_band().is_ok()),
+                    ScheduleNodeKind::Context => assert!(node.clone().try_into_context().is_ok()),
+                    ScheduleNodeKind::Domain => assert!(node.clone().try_into_domain().is_ok()),
+                    ScheduleNodeKind::Expansion => {
+                        assert!(node.clone().try_into_expansion().is_ok());
+                    }
+                    ScheduleNodeKind::Extension => {
+                        assert!(node.clone().try_into_extension().is_ok());
+                    }
+                    ScheduleNodeKind::Filter => assert!(node.clone().try_into_filter().is_ok()),
+                    ScheduleNodeKind::Leaf => assert!(node.clone().try_into_leaf().is_ok()),
+                    ScheduleNodeKind::Guard => assert!(node.clone().try_into_guard().is_ok()),
+                    ScheduleNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()),
+                    ScheduleNodeKind::Sequence => assert!(node.clone().try_into_sequence().is_ok()),
+                    ScheduleNodeKind::Set => assert!(node.clone().try_into_set().is_ok()),
+                }
+
+                let failure = if node.kind() == ScheduleNodeKind::Band {
+                    match node.clone().try_into_leaf() {
+                        Ok(_) => panic!("band unexpectedly downcast as leaf"),
+                        Err(failure) => failure,
+                    }
+                } else {
+                    match node.clone().try_into_band() {
+                        Ok(_) => panic!("non-band unexpectedly downcast as band"),
+                        Err(failure) => failure,
+                    }
+                };
+                assert_eq!(*failure.actual(), node.kind());
+                assert!(failure.into_value().same_position(node));
+
+                let original = node.clone();
+                let changed = node
+                    .clone()
+                    .insert_mark(ctx.id(format!("cow_{:?}", node.kind())))
+                    .into_node();
+                assert_eq!(original.kind(), node.kind());
+                assert_eq!(changed.kind(), ScheduleNodeKind::Mark);
+                assert_eq!(changed.child(0).kind(), node.kind());
             }
 
-            let failure = if node.kind() == ScheduleNodeKind::Band {
-                match node.clone().try_into_leaf() {
-                    Ok(_) => panic!("band unexpectedly downcast as leaf"),
-                    Err(failure) => failure,
-                }
-            } else {
-                match node.clone().try_into_band() {
-                    Ok(_) => panic!("non-band unexpectedly downcast as band"),
-                    Err(failure) => failure,
-                }
-            };
-            assert_eq!(*failure.actual(), node.kind());
-            assert!(failure.into_value().same_position(node));
-
-            let original = node.clone();
-            let changed = node
-                .clone()
-                .insert_mark(Id::new(&ctx, format!("cow_{:?}", node.kind())))
-                .into_node();
-            assert_eq!(original.kind(), node.kind());
-            assert_eq!(changed.kind(), ScheduleNodeKind::Mark);
-            assert_eq!(changed.child(0).kind(), node.kind());
-        }
-
-        let band = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
-        for loop_type in [
-            AstLoopType::Default,
-            AstLoopType::Atomic,
-            AstLoopType::Unroll,
-            AstLoopType::Separate,
-        ] {
-            let changed = band
-                .clone()
-                .set_member_ast_loop_type(0, loop_type)
-                .set_member_isolate_ast_loop_type(0, loop_type);
-            let ScheduleNodeView::Band(view) = changed.as_node().view() else {
-                unreachable!();
-            };
-            assert_eq!(view.member_ast_loop_type(0), loop_type);
-            assert_eq!(view.member_isolate_ast_loop_type(0), loop_type);
-        }
+            let band = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
+            for loop_type in [
+                AstLoopType::Default,
+                AstLoopType::Atomic,
+                AstLoopType::Unroll,
+                AstLoopType::Separate,
+            ] {
+                let changed = band
+                    .clone()
+                    .set_member_ast_loop_type(0, loop_type)
+                    .set_member_isolate_ast_loop_type(0, loop_type);
+                let ScheduleNodeView::Band(view) = changed.as_node().view() else {
+                    unreachable!();
+                };
+                assert_eq!(view.member_ast_loop_type(0), loop_type);
+                assert_eq!(view.member_isolate_ast_loop_type(0), loop_type);
+            }
+        });
     }
 
     #[test]
     fn band_semantic_state_setters_are_persistent_and_bounds_checked() {
-        let ctx = Context::new();
-        let base = schedule(&ctx);
-        let original = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
-        let zero_range =
-            SetSpace::try_from_space(Space::set(&ctx, 0, 0)).expect("zero-member band range");
-        let zero_partial = MultiUnionPwAff::new(
-            zero_range,
-            Vec::new(),
-            Some(UnionSet::empty(parameters(&ctx))),
-        );
-        let zero_band = leaf(&base).insert_partial_schedule(zero_partial);
-        let ScheduleNodeView::Band(zero_state) = zero_band.as_node().view() else {
-            panic!("expected zero-member band");
-        };
-        assert_eq!(zero_state.n_members(), 0);
-        let changed = original
-            .clone()
-            .set_member_coincident(0, true)
-            .set_member_ast_loop_type(0, AstLoopType::Unroll)
-            .set_member_isolate_ast_loop_type(0, AstLoopType::Atomic)
-            .set_permutable(true);
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let original = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
+            let zero_range =
+                SetSpace::try_from_space(ctx.set_space(0, 0)).expect("zero-member band range");
+            let zero_partial = MultiUnionPwAff::new(
+                zero_range,
+                Vec::new(),
+                Some(UnionSet::empty(parameters(&ctx))),
+            );
+            let zero_band = leaf(&base).insert_partial_schedule(zero_partial);
+            let ScheduleNodeView::Band(zero_state) = zero_band.as_node().view() else {
+                panic!("expected zero-member band");
+            };
+            assert_eq!(zero_state.n_members(), 0);
+            let changed = original
+                .clone()
+                .set_member_coincident(0, true)
+                .set_member_ast_loop_type(0, AstLoopType::Unroll)
+                .set_member_isolate_ast_loop_type(0, AstLoopType::Atomic)
+                .set_permutable(true);
 
-        let ScheduleNodeView::Band(original_state) = original.as_node().view() else {
-            panic!("expected original band");
-        };
-        assert!(!original_state.member_coincident(0));
-        assert!(!original_state.is_permutable());
-        assert_eq!(original_state.member_ast_loop_type(0), AstLoopType::Default);
-        assert_eq!(
-            original_state.member_isolate_ast_loop_type(0),
-            AstLoopType::Default
-        );
+            let ScheduleNodeView::Band(original_state) = original.as_node().view() else {
+                panic!("expected original band");
+            };
+            assert!(!original_state.member_coincident(0));
+            assert!(!original_state.is_permutable());
+            assert_eq!(original_state.member_ast_loop_type(0), AstLoopType::Default);
+            assert_eq!(
+                original_state.member_isolate_ast_loop_type(0),
+                AstLoopType::Default
+            );
 
-        let ScheduleNodeView::Band(changed_state) = changed.as_node().view() else {
-            panic!("expected changed band");
-        };
-        assert!(changed_state.member_coincident(0));
-        assert!(changed_state.is_permutable());
-        assert_eq!(changed_state.member_ast_loop_type(0), AstLoopType::Unroll);
-        assert_eq!(
-            changed_state.member_isolate_ast_loop_type(0),
-            AstLoopType::Atomic
-        );
+            let ScheduleNodeView::Band(changed_state) = changed.as_node().view() else {
+                panic!("expected changed band");
+            };
+            assert!(changed_state.member_coincident(0));
+            assert!(changed_state.is_permutable());
+            assert_eq!(changed_state.member_ast_loop_type(0), AstLoopType::Unroll);
+            assert_eq!(
+                changed_state.member_isolate_ast_loop_type(0),
+                AstLoopType::Atomic
+            );
 
-        let isolate = Set::universe(
-            SetSpace::<Dyn>::try_from_space(
-                Space::map(&ctx, 0, 0, 1)
-                    .wrap()
-                    .set_tuple_name(SpaceTuple::Set, "isolate"),
-            )
-            .expect("wrapped isolate option space"),
-        );
-        let options = UnionSet::empty(parameters(&ctx)).add_set(isolate);
-        let anchored = changed.clone().set_ast_build_options(options);
-        assert!(anchored.as_node().is_subtree_anchored());
-        let ScheduleNodeView::Band(anchored_state) = anchored.as_node().view() else {
-            panic!("expected anchored band");
-        };
-        assert_eq!(anchored_state.ast_build_options().len(), 1);
-        assert!(!changed.as_node().is_subtree_anchored());
+            let isolate = Set::universe(
+                SetSpace::<Dyn>::try_from_space(
+                    ctx.map_space(0, 0, 1)
+                        .wrap()
+                        .set_tuple_name(SpaceTuple::Set, "isolate"),
+                )
+                .expect("wrapped isolate option space"),
+            );
+            let options = UnionSet::empty(parameters(&ctx)).add_set(isolate);
+            let anchored = changed.clone().set_ast_build_options(options);
+            assert!(anchored.as_node().is_subtree_anchored());
+            let ScheduleNodeView::Band(anchored_state) = anchored.as_node().view() else {
+                panic!("expected anchored band");
+            };
+            assert_eq!(anchored_state.ast_build_options().len(), 1);
+            assert!(!changed.as_node().is_subtree_anchored());
 
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = changed.clone().set_member_coincident(1, true);
-            }))
-            .is_err()
-        );
-        let ScheduleNodeView::Band(still_changed) = changed.as_node().view() else {
-            panic!("expected preserved band");
-        };
-        assert!(still_changed.member_coincident(0));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = changed.clone().set_member_coincident(1, true);
+                }))
+                .is_err()
+            );
+            let ScheduleNodeView::Band(still_changed) = changed.as_node().view() else {
+                panic!("expected preserved band");
+            };
+            assert!(still_changed.member_coincident(0));
+        });
     }
 
     #[test]
     fn persistent_surgery_preserves_shared_subtrees_and_exact_positions() {
-        let ctx = Context::new();
-        let base = schedule(&ctx);
-        let marked = leaf(&base).insert_mark(Id::new(&ctx, "shared")).into_node();
-        let old_marked = marked.clone();
-        let cloned_cursor = marked.clone();
-        assert!(Rc::ptr_eq(&marked.path, &cloned_cursor.path));
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let marked = leaf(&base).insert_mark(ctx.id("shared")).into_node();
+            let old_marked = marked.clone();
+            let cloned_cursor = marked.clone();
+            assert!(Rc::ptr_eq(&marked.path, &cloned_cursor.path));
 
-        let params = parameters(&ctx);
-        let sequence = marked
-            .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)])
-            .into_node();
-        let first_filter = sequence.child(0);
-        let second_filter = sequence.child(1);
-        assert!(first_filter.previous_sibling().is_none());
-        assert!(
-            first_filter
-                .next_sibling()
-                .expect("second filter")
-                .same_position(&second_filter)
-        );
-        assert!(
-            second_filter
-                .previous_sibling()
-                .expect("first filter")
-                .same_position(&first_filter)
-        );
-        assert!(second_filter.next_sibling().is_none());
-        assert!(
-            first_filter
-                .parent()
-                .expect("sequence parent")
-                .same_position(&sequence)
-        );
-        let left = first_filter.child(0);
-        let right = second_filter.child(0);
-        assert_eq!(left.kind(), ScheduleNodeKind::Mark);
-        assert_eq!(right.kind(), ScheduleNodeKind::Mark);
-        assert!(!left.same_position(&right));
+            let params = parameters(&ctx);
+            let sequence = marked
+                .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)])
+                .into_node();
+            let first_filter = sequence.child(0);
+            let second_filter = sequence.child(1);
+            assert!(first_filter.previous_sibling().is_none());
+            assert!(
+                first_filter
+                    .next_sibling()
+                    .expect("second filter")
+                    .same_position(&second_filter)
+            );
+            assert!(
+                second_filter
+                    .previous_sibling()
+                    .expect("first filter")
+                    .same_position(&first_filter)
+            );
+            assert!(second_filter.next_sibling().is_none());
+            assert!(
+                first_filter
+                    .parent()
+                    .expect("sequence parent")
+                    .same_position(&sequence)
+            );
+            let left = first_filter.child(0);
+            let right = second_filter.child(0);
+            assert_eq!(left.kind(), ScheduleNodeKind::Mark);
+            assert_eq!(right.kind(), ScheduleNodeKind::Mark);
+            assert!(!left.same_position(&right));
 
-        let left_tree =
-            subtree_at(&sequence.schedule.0.root, &left.path.indices()).expect("left mark");
-        let right_tree =
-            subtree_at(&sequence.schedule.0.root, &right.path.indices()).expect("right mark");
-        assert!(Rc::ptr_eq(&left_tree, &right_tree));
+            let left_tree =
+                subtree_at(&sequence.schedule.0.root, &left.path.indices()).expect("left mark");
+            let right_tree =
+                subtree_at(&sequence.schedule.0.root, &right.path.indices()).expect("right mark");
+            assert!(Rc::ptr_eq(&left_tree, &right_tree));
 
-        assert_eq!(old_marked.kind(), ScheduleNodeKind::Mark);
-        assert_eq!(old_marked.child(0).kind(), ScheduleNodeKind::Leaf);
-        assert_eq!(sequence.kind(), ScheduleNodeKind::Sequence);
-        assert!(!old_marked.same_position(&sequence));
+            assert_eq!(old_marked.kind(), ScheduleNodeKind::Mark);
+            assert_eq!(old_marked.child(0).kind(), ScheduleNodeKind::Leaf);
+            assert_eq!(sequence.kind(), ScheduleNodeKind::Sequence);
+            assert!(!old_marked.same_position(&sequence));
+        });
     }
 
     #[test]
     fn invalid_structure_and_failed_downcast_preserve_invariants() {
-        let ctx = Context::new();
-        let base = schedule(&ctx);
-        let anchored = leaf(&base).insert_context(zero_set(&ctx)).into_node();
-        assert!(anchored.is_subtree_anchored());
-        assert!(anchored.schedule.root().is_subtree_anchored());
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = leaf(&base).insert_sequence([]);
-            }))
-            .is_err()
-        );
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let anchored = leaf(&base).insert_context(zero_set(&ctx)).into_node();
+            assert!(anchored.is_subtree_anchored());
+            assert!(anchored.schedule.root().is_subtree_anchored());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = leaf(&base).insert_sequence([]);
+                }))
+                .is_err()
+            );
 
-        let mismatched_parameters = Space::params(&ctx, 1);
-        let mismatched_range =
-            SetSpace::try_from_space(Space::set(&ctx, 1, 1)).expect("band range");
-        let mismatched_partial = MultiUnionPwAff::new(
-            mismatched_range,
-            vec![UnionPwAff::empty(mismatched_parameters)],
-            None,
-        );
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
-            }))
-            .is_err()
-        );
+            let mismatched_parameters = ctx.params_space(1);
+            let mismatched_range =
+                SetSpace::try_from_space(ctx.set_space(1, 1)).expect("band range");
+            let mismatched_partial = MultiUnionPwAff::new(
+                mismatched_range,
+                vec![UnionPwAff::empty(mismatched_parameters)],
+                None,
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
+                }))
+                .is_err()
+            );
 
-        let original = leaf(&base);
-        let Err(failure) = original.clone().try_into_band() else {
-            panic!("leaf unexpectedly refined as band")
-        };
-        assert_eq!(*failure.expected(), ScheduleNodeKind::Band);
-        assert_eq!(*failure.actual(), ScheduleNodeKind::Leaf);
-        assert!(failure.into_value().same_position(&original));
-
-        let foreign = Context::new();
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = leaf(&base).insert_mark(Id::new(&foreign, "foreign"));
-            }))
-            .is_err()
-        );
+            let original = leaf(&base);
+            let Err(failure) = original.clone().try_into_band() else {
+                panic!("leaf unexpectedly refined as band")
+            };
+            assert_eq!(*failure.expected(), ScheduleNodeKind::Band);
+            assert_eq!(*failure.actual(), ScheduleNodeKind::Leaf);
+            assert!(failure.into_value().same_position(&original));
+        });
     }
 
     #[test]
     fn schedule_constraints_defaults_and_cow_setters_remain_valid() {
-        let ctx = Context::new();
-        let domain = UnionSet::<Dyn>::empty(parameters(&ctx));
-        let defaults = ScheduleConstraints::on_domain(domain);
-        assert!(defaults.context().basic_set(0).is_universe());
-        assert!(defaults.validity().is_empty());
-        assert!(defaults.proximity().is_empty());
-        assert!(defaults.coincidence().is_empty());
-        assert!(defaults.condition().is_empty());
-        assert!(defaults.conditional_validity().is_empty());
+        Context::with(|ctx| {
+            let domain = UnionSet::<Dyn>::empty(parameters(&ctx));
+            let defaults = ScheduleConstraints::on_domain(domain);
+            assert!(defaults.context().basic_set(0).is_universe());
+            assert!(defaults.validity().is_empty());
+            assert!(defaults.proximity().is_empty());
+            assert!(defaults.coincidence().is_empty());
+            assert!(defaults.condition().is_empty());
+            assert!(defaults.conditional_validity().is_empty());
 
-        let original = defaults.clone();
-        let relation = UnionMap::<Dyn, Dyn>::empty(parameters(&ctx));
-        let changed = defaults.set_validity(relation);
-        assert!(original.validity().is_empty());
-        assert!(changed.validity().is_empty());
-        assert!(!Rc::ptr_eq(&original.0, &changed.0));
+            let original = defaults.clone();
+            let relation = UnionMap::<Dyn, Dyn>::empty(parameters(&ctx));
+            let changed = defaults.set_validity(relation);
+            assert!(original.validity().is_empty());
+            assert!(changed.validity().is_empty());
+            assert!(!Rc::ptr_eq(&original.0, &changed.0));
 
-        let preserved = changed.clone();
-        let mismatched = UnionMap::<Dyn, Dyn>::empty(Space::params(&ctx, 1));
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = changed.set_proximity(mismatched);
-            }))
-            .is_err()
-        );
-        assert!(preserved.proximity().is_empty());
+            let preserved = changed.clone();
+            let mismatched = UnionMap::<Dyn, Dyn>::empty(ctx.params_space(1));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = changed.set_proximity(mismatched);
+                }))
+                .is_err()
+            );
+            assert!(preserved.proximity().is_empty());
 
-        let non_parameter_context =
-            Set::universe(SetSpace::try_from_space(Space::set(&ctx, 0, 1)).expect("set space"));
-        let still_preserved = preserved.clone();
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = preserved.set_context(non_parameter_context);
-            }))
-            .is_err()
-        );
-        assert!(still_preserved.context().basic_set(0).is_universe());
+            let non_parameter_context =
+                Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space"));
+            let still_preserved = preserved.clone();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = preserved.set_context(non_parameter_context);
+                }))
+                .is_err()
+            );
+            assert!(still_preserved.context().basic_set(0).is_universe());
+        });
     }
 }

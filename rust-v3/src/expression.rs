@@ -10,11 +10,11 @@ use core::marker::PhantomData;
 use std::rc::Rc;
 
 use core::ops::RangeBounds;
-struct PwAffPieceCore {
-    domain: Set<Dyn>,
-    value: Aff<Dyn>,
+struct PwAffPieceCore<'id> {
+    domain: Set<'id, Dyn>,
+    value: Aff<'id, Dyn>,
 }
-impl Clone for PwAffPieceCore {
+impl<'id> Clone for PwAffPieceCore<'id> {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -23,17 +23,17 @@ impl Clone for PwAffPieceCore {
     }
 }
 
-struct PwAffPiece<D> {
-    domain: Set<D>,
-    value: Aff<D>,
+struct PwAffPiece<'id, D> {
+    domain: Set<'id, D>,
+    value: Aff<'id, D>,
 }
 
-struct PwAffInner {
-    domain_space: Space,
-    pieces: Vec<PwAffPieceCore>,
+struct PwAffInner<'id> {
+    domain_space: Space<'id>,
+    pieces: Vec<PwAffPieceCore<'id>>,
     disjoint: bool,
 }
-impl Clone for PwAffInner {
+impl<'id> Clone for PwAffInner<'id> {
     fn clone(&self) -> Self {
         Self {
             domain_space: self.domain_space.clone(),
@@ -44,12 +44,12 @@ impl Clone for PwAffInner {
 }
 
 /// A scalar affine expression defined piecewise over an ordered set partition.
-pub struct PwAff<D = Dyn> {
-    core: Rc<PwAffInner>,
-    views: OnceCell<Vec<PwAffPiece<D>>>,
+pub struct PwAff<'id, D = Dyn> {
+    core: Rc<PwAffInner<'id>>,
+    views: OnceCell<Vec<PwAffPiece<'id, D>>>,
 }
 
-impl<D> Clone for PwAff<D> {
+impl<'id, D> Clone for PwAff<'id, D> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -57,12 +57,12 @@ impl<D> Clone for PwAff<D> {
         }
     }
 }
-impl<D> PwAff<D> {
+impl<'id, D> PwAff<'id, D> {
     fn transform<T>(
         self,
-        update_space: impl FnOnce(Space) -> Space,
-        mut update_piece: impl FnMut(PwAffPieceCore) -> PwAffPieceCore,
-    ) -> PwAff<T> {
+        update_space: impl FnOnce(Space<'id>) -> Space<'id>,
+        mut update_piece: impl FnMut(PwAffPieceCore<'id>) -> PwAffPieceCore<'id>,
+    ) -> PwAff<'id, T> {
         let core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
         PwAff {
             core: crate::cow::new(PwAffInner {
@@ -74,7 +74,7 @@ impl<D> PwAff<D> {
         }
     }
 
-    fn retype<T>(self) -> PwAff<T> {
+    fn retype<T>(self) -> PwAff<'id, T> {
         PwAff {
             core: self.core,
             views: OnceCell::new(),
@@ -82,8 +82,8 @@ impl<D> PwAff<D> {
     }
 }
 
-impl<D: TupleSpec> PwAff<D> {
-    fn views(&self) -> &[PwAffPiece<D>] {
+impl<'id, D: TupleSpec> PwAff<'id, D> {
+    fn views(&self) -> &[PwAffPiece<'id, D>] {
         self.views
             .get_or_init(|| {
                 self.core
@@ -98,7 +98,7 @@ impl<D: TupleSpec> PwAff<D> {
             .as_slice()
     }
     #[must_use]
-    pub fn empty(space: SetSpace<D>) -> Self {
+    pub fn empty(space: SetSpace<'id, D>) -> Self {
         Self {
             core: crate::cow::new(PwAffInner {
                 domain_space: space.into_space(),
@@ -113,7 +113,7 @@ impl<D: TupleSpec> PwAff<D> {
     /// # Panics
     ///
     /// Panics if the affine value's runtime tuple does not match `D`.
-    pub fn from_aff(value: Aff<D>) -> Self {
+    pub fn from_aff(value: Aff<'id, D>) -> Self {
         let checked = SetSpace::<D>::try_from_space(value.local_space().space().clone())
             .expect("affine tuple descriptor mismatch");
         let domain = Set::universe(checked);
@@ -123,12 +123,12 @@ impl<D: TupleSpec> PwAff<D> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.domain_space.ctx()
     }
 
     #[must_use]
-    pub fn domain_space(&self) -> &Space {
+    pub fn domain_space(&self) -> &Space<'id> {
         &self.core.domain_space
     }
 
@@ -152,7 +152,7 @@ impl<D: TupleSpec> PwAff<D> {
     /// # Panics
     ///
     /// Panics if `position` is outside the piece list.
-    pub fn piece(&self, position: usize) -> (&Set<D>, &Aff<D>) {
+    pub fn piece(&self, position: usize) -> (&Set<'id, D>, &Aff<'id, D>) {
         let piece = self
             .views()
             .get(position)
@@ -160,7 +160,7 @@ impl<D: TupleSpec> PwAff<D> {
         (&piece.domain, &piece.value)
     }
 
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (&Set<D>, &Aff<D>)> {
+    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (&Set<'id, D>, &Aff<'id, D>)> {
         self.views()
             .iter()
             .map(|piece| (&piece.domain, &piece.value))
@@ -168,9 +168,7 @@ impl<D: TupleSpec> PwAff<D> {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn add_piece(mut self, domain: Set<D>, value: Aff<D>) -> Self {
-        self.ctx().assert_same(domain.ctx());
-        self.ctx().assert_same(value.ctx());
+    pub(crate) fn add_piece(mut self, domain: Set<'id, D>, value: Aff<'id, D>) -> Self {
         assert_eq!(
             self.domain_space(),
             domain.space(),
@@ -209,7 +207,7 @@ impl<D: TupleSpec> PwAff<D> {
     /// # Panics
     ///
     /// Panics if the domain is not set-shaped or the resulting dimension count overflows.
-    pub fn add_domain_dims(self, count: usize) -> PwAff<D::Weakened> {
+    pub fn add_domain_dims(self, count: usize) -> PwAff<'id, D::Weakened> {
         let position = self
             .domain_space()
             .dim(SpaceDim::Set)
@@ -231,7 +229,7 @@ impl<D: TupleSpec> PwAff<D> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_domain_dims(self, position: usize, count: usize) -> PwAff<D::Weakened> {
+    pub fn insert_domain_dims(self, position: usize, count: usize) -> PwAff<'id, D::Weakened> {
         self.transform(
             |space| space.insert_dims(SpaceDim::Set, position, count),
             |piece| PwAffPieceCore {
@@ -260,7 +258,7 @@ impl<D: TupleSpec> PwAff<D> {
     /// # Panics
     ///
     /// Panics if the domain is not set-shaped or `range` is out of bounds.
-    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> PwAff<D::Weakened> {
+    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> PwAff<'id, D::Weakened> {
         let size = self
             .domain_space()
             .dim(SpaceDim::Set)
@@ -282,7 +280,7 @@ impl<D: TupleSpec> PwAff<D> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> PwAff<D::Weakened> {
+    ) -> PwAff<'id, D::Weakened> {
         let (position, count) = normalize_range(self.domain_space().n_param(), source);
         let end = position + count;
         self.transform(
@@ -309,7 +307,7 @@ impl<D: TupleSpec> PwAff<D> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> PwAff<D::Weakened> {
+    ) -> PwAff<'id, D::Weakened> {
         let size = self
             .domain_space()
             .dim(SpaceDim::Set)
@@ -345,12 +343,12 @@ impl<D: TupleSpec> PwAff<D> {
     }
 
     #[must_use]
-    pub fn erase(self) -> PwAff<Dyn> {
+    pub fn erase(self) -> PwAff<'id, Dyn> {
         self.retype()
     }
 }
 
-impl<D> fmt::Debug for PwAff<D> {
+impl<D> fmt::Debug for PwAff<'_, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwAff")
             .field("domain_space", &self.core.domain_space)
@@ -360,11 +358,11 @@ impl<D> fmt::Debug for PwAff<D> {
     }
 }
 
-struct PwMultiAffPieceCore {
-    domain: Set<Dyn>,
-    value: MultiAff<Dyn, Dyn>,
+struct PwMultiAffPieceCore<'id> {
+    domain: Set<'id, Dyn>,
+    value: MultiAff<'id, Dyn, Dyn>,
 }
-impl Clone for PwMultiAffPieceCore {
+impl<'id> Clone for PwMultiAffPieceCore<'id> {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -373,18 +371,18 @@ impl Clone for PwMultiAffPieceCore {
     }
 }
 
-struct PwMultiAffPiece<D, R> {
-    domain: Set<D>,
-    value: MultiAff<D, R>,
+struct PwMultiAffPiece<'id, D, R> {
+    domain: Set<'id, D>,
+    value: MultiAff<'id, D, R>,
 }
 
-struct PwMultiAffInner {
-    space: Space,
-    pieces: Vec<PwMultiAffPieceCore>,
-    explicit_domain: Option<Set<Dyn>>,
+struct PwMultiAffInner<'id> {
+    space: Space<'id>,
+    pieces: Vec<PwMultiAffPieceCore<'id>>,
+    explicit_domain: Option<Set<'id, Dyn>>,
     disjoint: bool,
 }
-impl Clone for PwMultiAffInner {
+impl<'id> Clone for PwMultiAffInner<'id> {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -396,13 +394,13 @@ impl Clone for PwMultiAffInner {
 }
 
 /// A tuple-valued affine expression defined piecewise over one domain space.
-pub struct PwMultiAff<D = Dyn, R = Dyn> {
-    core: Rc<PwMultiAffInner>,
-    views: OnceCell<Vec<PwMultiAffPiece<D, R>>>,
-    explicit_domain_view: OnceCell<Option<Set<D>>>,
+pub struct PwMultiAff<'id, D = Dyn, R = Dyn> {
+    core: Rc<PwMultiAffInner<'id>>,
+    views: OnceCell<Vec<PwMultiAffPiece<'id, D, R>>>,
+    explicit_domain_view: OnceCell<Option<Set<'id, D>>>,
 }
 
-impl<D, R> Clone for PwMultiAff<D, R> {
+impl<'id, D, R> Clone for PwMultiAff<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -411,13 +409,13 @@ impl<D, R> Clone for PwMultiAff<D, R> {
         }
     }
 }
-impl<D, R> PwMultiAff<D, R> {
+impl<'id, D, R> PwMultiAff<'id, D, R> {
     fn transform<T, U>(
         self,
-        update_space: impl FnOnce(Space) -> Space,
-        mut update_piece: impl FnMut(PwMultiAffPieceCore) -> PwMultiAffPieceCore,
-        update_explicit_domain: impl FnOnce(Option<Set<Dyn>>) -> Option<Set<Dyn>>,
-    ) -> PwMultiAff<T, U> {
+        update_space: impl FnOnce(Space<'id>) -> Space<'id>,
+        mut update_piece: impl FnMut(PwMultiAffPieceCore<'id>) -> PwMultiAffPieceCore<'id>,
+        update_explicit_domain: impl FnOnce(Option<Set<'id, Dyn>>) -> Option<Set<'id, Dyn>>,
+    ) -> PwMultiAff<'id, T, U> {
         let core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
         PwMultiAff {
             core: crate::cow::new(PwMultiAffInner {
@@ -431,7 +429,7 @@ impl<D, R> PwMultiAff<D, R> {
         }
     }
 
-    fn retype<T, U>(self) -> PwMultiAff<T, U> {
+    fn retype<T, U>(self) -> PwMultiAff<'id, T, U> {
         PwMultiAff {
             core: self.core,
             views: OnceCell::new(),
@@ -440,8 +438,8 @@ impl<D, R> PwMultiAff<D, R> {
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
-    fn views(&self) -> &[PwMultiAffPiece<D, R>] {
+impl<'id, D: TupleSpec, R: TupleSpec> PwMultiAff<'id, D, R> {
+    fn views(&self) -> &[PwMultiAffPiece<'id, D, R>] {
         self.views
             .get_or_init(|| {
                 self.core
@@ -457,7 +455,7 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     }
     #[must_use]
     #[track_caller]
-    pub fn empty(space: MapSpace<D, R>, explicit_domain: Option<Set<D>>) -> Self {
+    pub fn empty(space: MapSpace<'id, D, R>, explicit_domain: Option<Set<'id, D>>) -> Self {
         let runtime = space.into_space();
         validate_explicit_domain(&runtime, explicit_domain.as_ref());
         let explicit_domain = explicit_domain.map(Set::erase);
@@ -477,7 +475,7 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value's runtime domain or range tuple does not match its type descriptor.
-    pub fn from_multi_aff(value: MultiAff<D, R>) -> Self {
+    pub fn from_multi_aff(value: MultiAff<'id, D, R>) -> Self {
         let space = value.space().clone();
         let domain = set_universe_for_map_domain::<D>(&space);
         let checked = MapSpace::<D, R>::try_from_space(space.clone())
@@ -489,17 +487,17 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space {
+    pub fn space(&self) -> &Space<'id> {
         &self.core.space
     }
 
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&Set<D>> {
+    pub fn explicit_domain(&self) -> Option<&Set<'id, D>> {
         self.explicit_domain_view
             .get_or_init(|| {
                 self.core
@@ -530,7 +528,7 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the piece list.
-    pub fn piece(&self, position: usize) -> (&Set<D>, &MultiAff<D, R>) {
+    pub fn piece(&self, position: usize) -> (&Set<'id, D>, &MultiAff<'id, D, R>) {
         let piece = self
             .views()
             .get(position)
@@ -538,7 +536,7 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
         (&piece.domain, &piece.value)
     }
 
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (&Set<D>, &MultiAff<D, R>)> {
+    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (&Set<'id, D>, &MultiAff<'id, D, R>)> {
         self.views()
             .iter()
             .map(|piece| (&piece.domain, &piece.value))
@@ -546,9 +544,7 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn add_piece(mut self, domain: Set<D>, value: MultiAff<D, R>) -> Self {
-        self.ctx().assert_same(domain.ctx());
-        self.ctx().assert_same(value.ctx());
+    pub(crate) fn add_piece(mut self, domain: Set<'id, D>, value: MultiAff<'id, D, R>) -> Self {
         assert!(
             domains_match(self.space(), domain.space()),
             "piece domain does not match the expression domain"
@@ -594,7 +590,10 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
-    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> PwMultiAff<D::Weakened, R> {
+    pub fn drop_domain_dims(
+        self,
+        range: impl RangeBounds<usize>,
+    ) -> PwMultiAff<'id, D::Weakened, R> {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -616,7 +615,10 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its range tuple.
-    pub fn drop_range_dims(self, range: impl RangeBounds<usize>) -> PwMultiAff<D, R::Weakened> {
+    pub fn drop_range_dims(
+        self,
+        range: impl RangeBounds<usize>,
+    ) -> PwMultiAff<'id, D, R::Weakened> {
         let size = self
             .space()
             .dim(SpaceDim::Out)
@@ -666,12 +668,12 @@ impl<D: TupleSpec, R: TupleSpec> PwMultiAff<D, R> {
     }
 
     #[must_use]
-    pub fn erase(self) -> PwMultiAff<Dyn, Dyn> {
+    pub fn erase(self) -> PwMultiAff<'id, Dyn, Dyn> {
         self.retype()
     }
 }
 
-impl<D, R> fmt::Debug for PwMultiAff<D, R> {
+impl<D, R> fmt::Debug for PwMultiAff<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwMultiAff")
             .field("space", &self.core.space)
@@ -682,12 +684,12 @@ impl<D, R> fmt::Debug for PwMultiAff<D, R> {
     }
 }
 
-struct MultiPwAffInner {
-    space: Space,
-    elements: Vec<PwAff<Dyn>>,
-    explicit_domain: Option<Set<Dyn>>,
+struct MultiPwAffInner<'id> {
+    space: Space<'id>,
+    elements: Vec<PwAff<'id, Dyn>>,
+    explicit_domain: Option<Set<'id, Dyn>>,
 }
-impl Clone for MultiPwAffInner {
+impl<'id> Clone for MultiPwAffInner<'id> {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -698,14 +700,14 @@ impl Clone for MultiPwAffInner {
 }
 
 /// A tuple whose elements are scalar piecewise-affine expressions.
-pub struct MultiPwAff<D = Dyn, R = Dyn> {
-    core: Rc<MultiPwAffInner>,
-    views: OnceCell<Vec<PwAff<D>>>,
-    explicit_domain_view: OnceCell<Option<Set<D>>>,
+pub struct MultiPwAff<'id, D = Dyn, R = Dyn> {
+    core: Rc<MultiPwAffInner<'id>>,
+    views: OnceCell<Vec<PwAff<'id, D>>>,
+    explicit_domain_view: OnceCell<Option<Set<'id, D>>>,
     marker: PhantomData<fn() -> R>,
 }
 
-impl<D, R> Clone for MultiPwAff<D, R> {
+impl<'id, D, R> Clone for MultiPwAff<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -715,13 +717,13 @@ impl<D, R> Clone for MultiPwAff<D, R> {
         }
     }
 }
-impl<D, R> MultiPwAff<D, R> {
+impl<'id, D, R> MultiPwAff<'id, D, R> {
     fn transform<T, U>(
         self,
-        update_space: impl FnOnce(Space) -> Space,
-        mut update_element: impl FnMut(PwAff<Dyn>) -> PwAff<Dyn>,
-        update_explicit_domain: impl FnOnce(Option<Set<Dyn>>) -> Option<Set<Dyn>>,
-    ) -> MultiPwAff<T, U> {
+        update_space: impl FnOnce(Space<'id>) -> Space<'id>,
+        mut update_element: impl FnMut(PwAff<'id, Dyn>) -> PwAff<'id, Dyn>,
+        update_explicit_domain: impl FnOnce(Option<Set<'id, Dyn>>) -> Option<Set<'id, Dyn>>,
+    ) -> MultiPwAff<'id, T, U> {
         let core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
         MultiPwAff {
             core: crate::cow::new(MultiPwAffInner {
@@ -735,7 +737,7 @@ impl<D, R> MultiPwAff<D, R> {
         }
     }
 
-    fn retype<T, U>(self) -> MultiPwAff<T, U> {
+    fn retype<T, U>(self) -> MultiPwAff<'id, T, U> {
         MultiPwAff {
             core: self.core,
             views: OnceCell::new(),
@@ -745,8 +747,8 @@ impl<D, R> MultiPwAff<D, R> {
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
-    fn views(&self) -> &[PwAff<D>] {
+impl<'id, D: TupleSpec, R: TupleSpec> MultiPwAff<'id, D, R> {
+    fn views(&self) -> &[PwAff<'id, D>] {
         self.views
             .get_or_init(|| {
                 self.core
@@ -761,11 +763,11 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if element arity, contexts, tuple descriptors, or the explicit domain do not match `space`.
+    /// Panics if element arity, tuple descriptors, or the explicit domain do not match `space`.
     pub fn new(
-        space: MapSpace<D, R>,
-        elements: Vec<PwAff<D>>,
-        explicit_domain: Option<Set<D>>,
+        space: MapSpace<'id, D, R>,
+        elements: Vec<PwAff<'id, D>>,
+        explicit_domain: Option<Set<'id, D>>,
     ) -> Self {
         let runtime = space.into_space();
         let arity = runtime
@@ -778,7 +780,6 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
         );
         validate_explicit_domain(&runtime, explicit_domain.as_ref());
         for element in &elements {
-            runtime.ctx().assert_same(element.ctx());
             assert!(
                 domains_match(&runtime, element.domain_space()),
                 "multi-piecewise-affine element has a different domain"
@@ -797,17 +798,17 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space {
+    pub fn space(&self) -> &Space<'id> {
         &self.core.space
     }
 
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&Set<D>> {
+    pub fn explicit_domain(&self) -> Option<&Set<'id, D>> {
         self.explicit_domain_view
             .get_or_init(|| {
                 self.core
@@ -833,13 +834,13 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the element tuple.
-    pub fn at(&self, position: usize) -> &PwAff<D> {
+    pub fn at(&self, position: usize) -> &PwAff<'id, D> {
         self.views()
             .get(position)
             .expect("multi-piecewise-affine position out of bounds")
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &PwAff<D>> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &PwAff<'id, D>> {
         self.views().iter()
     }
 
@@ -855,7 +856,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or the resulting dimension count overflows.
-    pub fn add_domain_dims(self, count: usize) -> MultiPwAff<D::Weakened, R> {
+    pub fn add_domain_dims(self, count: usize) -> MultiPwAff<'id, D::Weakened, R> {
         let position = self
             .space()
             .dim(SpaceDim::In)
@@ -875,7 +876,11 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_domain_dims(self, position: usize, count: usize) -> MultiPwAff<D::Weakened, R> {
+    pub fn insert_domain_dims(
+        self,
+        position: usize,
+        count: usize,
+    ) -> MultiPwAff<'id, D::Weakened, R> {
         self.transform(
             |space| space.insert_dims(SpaceDim::In, position, count),
             |element| element.insert_domain_dims(position, count),
@@ -900,7 +905,10 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
-    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> MultiPwAff<D::Weakened, R> {
+    pub fn drop_domain_dims(
+        self,
+        range: impl RangeBounds<usize>,
+    ) -> MultiPwAff<'id, D::Weakened, R> {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -919,7 +927,10 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its range tuple.
-    pub fn drop_range_dims(self, range: impl RangeBounds<usize>) -> MultiPwAff<D, R::Weakened> {
+    pub fn drop_range_dims(
+        self,
+        range: impl RangeBounds<usize>,
+    ) -> MultiPwAff<'id, D, R::Weakened> {
         let size = self
             .space()
             .dim(SpaceDim::Out)
@@ -952,7 +963,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> MultiPwAff<D::Weakened, R> {
+    ) -> MultiPwAff<'id, D::Weakened, R> {
         let (position, count) = normalize_range(self.space().n_param(), source);
         let end = position + count;
         self.transform(
@@ -975,7 +986,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
-    ) -> MultiPwAff<D::Weakened, R> {
+    ) -> MultiPwAff<'id, D::Weakened, R> {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -1005,12 +1016,12 @@ impl<D: TupleSpec, R: TupleSpec> MultiPwAff<D, R> {
     }
 
     #[must_use]
-    pub fn erase(self) -> MultiPwAff<Dyn, Dyn> {
+    pub fn erase(self) -> MultiPwAff<'id, Dyn, Dyn> {
         self.retype()
     }
 }
 
-impl<D, R> fmt::Debug for MultiPwAff<D, R> {
+impl<D, R> fmt::Debug for MultiPwAff<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiPwAff")
             .field("space", &self.core.space)
@@ -1020,12 +1031,12 @@ impl<D, R> fmt::Debug for MultiPwAff<D, R> {
     }
 }
 
-struct UnionSetInner {
-    parameter_space: Space,
-    entries: Vec<Set<Dyn>>,
+struct UnionSetInner<'id> {
+    parameter_space: Space<'id>,
+    entries: Vec<Set<'id, Dyn>>,
 }
 
-impl Clone for UnionSetInner {
+impl<'id> Clone for UnionSetInner<'id> {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1035,12 +1046,12 @@ impl Clone for UnionSetInner {
 }
 
 /// A heterogeneous collection with at most one set per parameter-insensitive tuple key.
-pub struct UnionSet<S = Dyn> {
-    core: Rc<UnionSetInner>,
-    views: OnceCell<Vec<Set<S>>>,
+pub struct UnionSet<'id, S = Dyn> {
+    core: Rc<UnionSetInner<'id>>,
+    views: OnceCell<Vec<Set<'id, S>>>,
 }
 
-impl<S> Clone for UnionSet<S> {
+impl<'id, S> Clone for UnionSet<'id, S> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -1048,8 +1059,8 @@ impl<S> Clone for UnionSet<S> {
         }
     }
 }
-impl<S: TupleSpec> UnionSet<S> {
-    fn views(&self) -> &[Set<S>] {
+impl<'id, S: TupleSpec> UnionSet<'id, S> {
+    fn views(&self) -> &[Set<'id, S>] {
         self.views
             .get_or_init(|| {
                 self.core
@@ -1061,7 +1072,7 @@ impl<S: TupleSpec> UnionSet<S> {
             .as_slice()
     }
 
-    fn retype<T>(self) -> UnionSet<T> {
+    fn retype<T>(self) -> UnionSet<'id, T> {
         UnionSet {
             core: self.core,
             views: OnceCell::new(),
@@ -1069,13 +1080,13 @@ impl<S: TupleSpec> UnionSet<S> {
     }
 }
 
-impl<S: TupleSpec> UnionSet<S> {
+impl<'id, S: TupleSpec> UnionSet<'id, S> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space) -> Self {
+    pub fn empty(parameter_space: Space<'id>) -> Self {
         assert!(
             parameter_space.is_params(),
             "union set requires a parameter space"
@@ -1090,12 +1101,12 @@ impl<S: TupleSpec> UnionSet<S> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space {
+    pub fn parameter_space(&self) -> &Space<'id> {
         &self.core.parameter_space
     }
 
@@ -1114,20 +1125,19 @@ impl<S: TupleSpec> UnionSet<S> {
     /// # Panics
     ///
     /// Panics if `position` is outside the union.
-    pub fn entry(&self, position: usize) -> &Set<S> {
+    pub fn entry(&self, position: usize) -> &Set<'id, S> {
         self.views()
             .get(position)
             .expect("union-set entry out of bounds")
     }
 
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = &Set<S>> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &Set<'id, S>> {
         self.views().iter()
     }
 
     #[must_use]
     #[track_caller]
-    pub fn add_set(self, set: Set<S>) -> Self {
-        self.ctx().assert_same(set.ctx());
+    pub fn add_set(self, set: Set<'id, S>) -> Self {
         let set = set.align_params_to(self.parameter_space()).erase();
         let parameter_space = set.space().parameter_space();
         let mut entries = self
@@ -1186,12 +1196,12 @@ impl<S: TupleSpec> UnionSet<S> {
     }
 
     #[must_use]
-    pub fn erase(self) -> UnionSet<Dyn> {
+    pub fn erase(self) -> UnionSet<'id, Dyn> {
         self.retype()
     }
 }
 
-impl<S> fmt::Debug for UnionSet<S> {
+impl<S> fmt::Debug for UnionSet<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionSet")
             .field("parameter_space", &self.core.parameter_space)
@@ -1200,12 +1210,12 @@ impl<S> fmt::Debug for UnionSet<S> {
     }
 }
 
-struct UnionMapInner {
-    parameter_space: Space,
-    entries: Vec<crate::Map<Dyn, Dyn>>,
+struct UnionMapInner<'id> {
+    parameter_space: Space<'id>,
+    entries: Vec<crate::Map<'id, Dyn, Dyn>>,
 }
 
-impl Clone for UnionMapInner {
+impl<'id> Clone for UnionMapInner<'id> {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1215,12 +1225,12 @@ impl Clone for UnionMapInner {
 }
 
 /// A heterogeneous collection with at most one map per parameter-insensitive tuple key.
-pub struct UnionMap<D = Dyn, R = Dyn> {
-    core: Rc<UnionMapInner>,
-    views: OnceCell<Vec<crate::Map<D, R>>>,
+pub struct UnionMap<'id, D = Dyn, R = Dyn> {
+    core: Rc<UnionMapInner<'id>>,
+    views: OnceCell<Vec<crate::Map<'id, D, R>>>,
 }
 
-impl<D, R> Clone for UnionMap<D, R> {
+impl<'id, D, R> Clone for UnionMap<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -1228,8 +1238,8 @@ impl<D, R> Clone for UnionMap<D, R> {
         }
     }
 }
-impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
-    fn views(&self) -> &[crate::Map<D, R>] {
+impl<'id, D: TupleSpec, R: TupleSpec> UnionMap<'id, D, R> {
+    fn views(&self) -> &[crate::Map<'id, D, R>] {
         self.views
             .get_or_init(|| {
                 self.core
@@ -1241,7 +1251,7 @@ impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
             .as_slice()
     }
 
-    fn retype<T, U>(self) -> UnionMap<T, U> {
+    fn retype<T, U>(self) -> UnionMap<'id, T, U> {
         UnionMap {
             core: self.core,
             views: OnceCell::new(),
@@ -1249,13 +1259,13 @@ impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
+impl<'id, D: TupleSpec, R: TupleSpec> UnionMap<'id, D, R> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space) -> Self {
+    pub fn empty(parameter_space: Space<'id>) -> Self {
         assert!(
             parameter_space.is_params(),
             "union map requires a parameter space"
@@ -1270,12 +1280,12 @@ impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space {
+    pub fn parameter_space(&self) -> &Space<'id> {
         &self.core.parameter_space
     }
 
@@ -1294,20 +1304,19 @@ impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the union.
-    pub fn entry(&self, position: usize) -> &crate::Map<D, R> {
+    pub fn entry(&self, position: usize) -> &crate::Map<'id, D, R> {
         self.views()
             .get(position)
             .expect("union-map entry out of bounds")
     }
 
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = &crate::Map<D, R>> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &crate::Map<'id, D, R>> {
         self.views().iter()
     }
 
     #[must_use]
     #[track_caller]
-    pub fn add_map(self, map: crate::Map<D, R>) -> Self {
-        self.ctx().assert_same(map.ctx());
+    pub fn add_map(self, map: crate::Map<'id, D, R>) -> Self {
         let map = map.align_params_to(self.parameter_space()).erase();
         let parameter_space = map.space().parameter_space();
         let mut entries = self
@@ -1348,21 +1357,21 @@ impl<D: TupleSpec, R: TupleSpec> UnionMap<D, R> {
     }
 
     #[must_use]
-    pub fn erase(self) -> UnionMap<Dyn, Dyn> {
+    pub fn erase(self) -> UnionMap<'id, Dyn, Dyn> {
         self.retype()
     }
     #[must_use]
-    pub fn erase_domain(self) -> UnionMap<Dyn, R> {
+    pub fn erase_domain(self) -> UnionMap<'id, Dyn, R> {
         self.retype()
     }
 
     #[must_use]
-    pub fn erase_range(self) -> UnionMap<D, Dyn> {
+    pub fn erase_range(self) -> UnionMap<'id, D, Dyn> {
         self.retype()
     }
 }
 
-impl<D, R> fmt::Debug for UnionMap<D, R> {
+impl<D, R> fmt::Debug for UnionMap<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionMap")
             .field("parameter_space", &self.core.parameter_space)
@@ -1371,12 +1380,12 @@ impl<D, R> fmt::Debug for UnionMap<D, R> {
     }
 }
 
-struct UnionPwAffInner<S> {
-    parameter_space: Space,
-    entries: Vec<PwAff<S>>,
+struct UnionPwAffInner<'id, S> {
+    parameter_space: Space<'id>,
+    entries: Vec<PwAff<'id, S>>,
 }
 
-impl<S> Clone for UnionPwAffInner<S> {
+impl<'id, S> Clone for UnionPwAffInner<'id, S> {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1386,21 +1395,21 @@ impl<S> Clone for UnionPwAffInner<S> {
 }
 
 /// A scalar piecewise-affine expression over heterogeneous domain spaces.
-pub struct UnionPwAff<S = Dyn>(Rc<UnionPwAffInner<S>>);
+pub struct UnionPwAff<'id, S = Dyn>(Rc<UnionPwAffInner<'id, S>>);
 
-impl<S> Clone for UnionPwAff<S> {
+impl<'id, S> Clone for UnionPwAff<'id, S> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<S: TupleSpec> UnionPwAff<S> {
+impl<'id, S: TupleSpec> UnionPwAff<'id, S> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space) -> Self {
+    pub fn empty(parameter_space: Space<'id>) -> Self {
         assert!(parameter_space.is_params(), "expected a parameter space");
         Self(crate::cow::new(UnionPwAffInner {
             parameter_space,
@@ -1409,12 +1418,12 @@ impl<S: TupleSpec> UnionPwAff<S> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space {
+    pub fn parameter_space(&self) -> &Space<'id> {
         &self.0.parameter_space
     }
 
@@ -1433,7 +1442,7 @@ impl<S: TupleSpec> UnionPwAff<S> {
     /// # Panics
     ///
     /// Panics if `position` is outside the union.
-    pub fn entry(&self, position: usize) -> &PwAff<S> {
+    pub fn entry(&self, position: usize) -> &PwAff<'id, S> {
         self.0
             .entries
             .get(position)
@@ -1441,7 +1450,7 @@ impl<S: TupleSpec> UnionPwAff<S> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = &PwAff<S>> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &PwAff<'id, S>> {
         self.0.entries.iter()
     }
 
@@ -1449,8 +1458,8 @@ impl<S: TupleSpec> UnionPwAff<S> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if contexts or parameter spaces differ, or the union already contains the value's tuple key.
-    pub fn add_pw_aff(mut self, value: PwAff<S>) -> Self {
+    /// Panics if parameter spaces differ or the union already contains the value's tuple key.
+    pub fn add_pw_aff(mut self, value: PwAff<'id, S>) -> Self {
         validate_union_parameters(self.parameter_space(), value.domain_space());
         assert!(
             !self
@@ -1493,7 +1502,7 @@ impl<S: TupleSpec> UnionPwAff<S> {
     }
 }
 
-impl<S> fmt::Debug for UnionPwAff<S> {
+impl<S> fmt::Debug for UnionPwAff<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionPwAff")
             .field("parameter_space", &self.0.parameter_space)
@@ -1502,12 +1511,12 @@ impl<S> fmt::Debug for UnionPwAff<S> {
     }
 }
 
-struct UnionPwMultiAffGroup<D, R> {
-    domain_space: Space,
-    entries: Vec<PwMultiAff<D, R>>,
+struct UnionPwMultiAffGroup<'id, D, R> {
+    domain_space: Space<'id>,
+    entries: Vec<PwMultiAff<'id, D, R>>,
 }
 
-impl<D, R> Clone for UnionPwMultiAffGroup<D, R> {
+impl<'id, D, R> Clone for UnionPwMultiAffGroup<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             domain_space: self.domain_space.clone(),
@@ -1516,12 +1525,12 @@ impl<D, R> Clone for UnionPwMultiAffGroup<D, R> {
     }
 }
 
-struct UnionPwMultiAffInner<D, R> {
-    parameter_space: Space,
-    groups: Vec<UnionPwMultiAffGroup<D, R>>,
+struct UnionPwMultiAffInner<'id, D, R> {
+    parameter_space: Space<'id>,
+    groups: Vec<UnionPwMultiAffGroup<'id, D, R>>,
 }
 
-impl<D, R> Clone for UnionPwMultiAffInner<D, R> {
+impl<'id, D, R> Clone for UnionPwMultiAffInner<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1530,15 +1539,15 @@ impl<D, R> Clone for UnionPwMultiAffInner<D, R> {
     }
 }
 
-struct GroupedPwMultiAffIter<'a, D, R> {
-    groups: &'a [UnionPwMultiAffGroup<D, R>],
+struct GroupedPwMultiAffIter<'a, 'id, D, R> {
+    groups: &'a [UnionPwMultiAffGroup<'id, D, R>],
     group: usize,
     entry: usize,
     remaining: usize,
 }
 
-impl<'a, D, R> GroupedPwMultiAffIter<'a, D, R> {
-    fn new(groups: &'a [UnionPwMultiAffGroup<D, R>]) -> Self {
+impl<'a, 'id, D, R> GroupedPwMultiAffIter<'a, 'id, D, R> {
+    fn new(groups: &'a [UnionPwMultiAffGroup<'id, D, R>]) -> Self {
         let remaining = groups.iter().fold(0_usize, |total, group| {
             total
                 .checked_add(group.entries.len())
@@ -1553,8 +1562,8 @@ impl<'a, D, R> GroupedPwMultiAffIter<'a, D, R> {
     }
 }
 
-impl<'a, D, R> Iterator for GroupedPwMultiAffIter<'a, D, R> {
-    type Item = &'a PwMultiAff<D, R>;
+impl<'a, 'id, D, R> Iterator for GroupedPwMultiAffIter<'a, 'id, D, R> {
+    type Item = &'a PwMultiAff<'id, D, R>;
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(group) = self.groups.get(self.group) {
@@ -1575,30 +1584,30 @@ impl<'a, D, R> Iterator for GroupedPwMultiAffIter<'a, D, R> {
     }
 }
 
-impl<D, R> ExactSizeIterator for GroupedPwMultiAffIter<'_, D, R> {
+impl<D, R> ExactSizeIterator for GroupedPwMultiAffIter<'_, '_, D, R> {
     fn len(&self) -> usize {
         self.remaining
     }
 }
 
-impl<D, R> core::iter::FusedIterator for GroupedPwMultiAffIter<'_, D, R> {}
+impl<D, R> core::iter::FusedIterator for GroupedPwMultiAffIter<'_, '_, D, R> {}
 
 /// Piecewise multi-affine expressions grouped first by domain and then by full expression space.
-pub struct UnionPwMultiAff<D = Dyn, R = Dyn>(Rc<UnionPwMultiAffInner<D, R>>);
+pub struct UnionPwMultiAff<'id, D = Dyn, R = Dyn>(Rc<UnionPwMultiAffInner<'id, D, R>>);
 
-impl<D, R> Clone for UnionPwMultiAff<D, R> {
+impl<'id, D, R> Clone for UnionPwMultiAff<'id, D, R> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> UnionPwMultiAff<D, R> {
+impl<'id, D: TupleSpec, R: TupleSpec> UnionPwMultiAff<'id, D, R> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space) -> Self {
+    pub fn empty(parameter_space: Space<'id>) -> Self {
         assert!(parameter_space.is_params(), "expected a parameter space");
         Self(crate::cow::new(UnionPwMultiAffInner {
             parameter_space,
@@ -1607,12 +1616,12 @@ impl<D: TupleSpec, R: TupleSpec> UnionPwMultiAff<D, R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.0.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space {
+    pub fn parameter_space(&self) -> &Space<'id> {
         &self.0.parameter_space
     }
 
@@ -1638,7 +1647,7 @@ impl<D: TupleSpec, R: TupleSpec> UnionPwMultiAff<D, R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the union.
-    pub fn entry(&self, mut position: usize) -> &PwMultiAff<D, R> {
+    pub fn entry(&self, mut position: usize) -> &PwMultiAff<'id, D, R> {
         for group in &self.0.groups {
             if position < group.entries.len() {
                 return &group.entries[position];
@@ -1649,7 +1658,7 @@ impl<D: TupleSpec, R: TupleSpec> UnionPwMultiAff<D, R> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = &PwMultiAff<D, R>> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &PwMultiAff<'id, D, R>> {
         GroupedPwMultiAffIter::new(&self.0.groups)
     }
 
@@ -1657,8 +1666,8 @@ impl<D: TupleSpec, R: TupleSpec> UnionPwMultiAff<D, R> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if contexts or parameter spaces differ, or a grouped entry has an incompatible domain tuple.
-    pub fn add_pw_multi_aff(mut self, value: PwMultiAff<D, R>) -> Self {
+    /// Panics if parameter spaces differ or a grouped entry has an incompatible domain tuple.
+    pub fn add_pw_multi_aff(mut self, value: PwMultiAff<'id, D, R>) -> Self {
         validate_union_parameters(self.parameter_space(), value.space());
         let domain_space = map_domain_space(value.space());
         let group = self
@@ -1726,7 +1735,7 @@ impl<D: TupleSpec, R: TupleSpec> UnionPwMultiAff<D, R> {
     }
 }
 
-impl<D, R> fmt::Debug for UnionPwMultiAff<D, R> {
+impl<D, R> fmt::Debug for UnionPwMultiAff<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionPwMultiAff")
             .field("parameter_space", &self.0.parameter_space)
@@ -1744,13 +1753,13 @@ impl<D, R> fmt::Debug for UnionPwMultiAff<D, R> {
     }
 }
 
-struct MultiUnionPwAffInner<D> {
-    space: Space,
-    elements: Vec<UnionPwAff<D>>,
-    explicit_domain: Option<UnionSet<D>>,
+struct MultiUnionPwAffInner<'id, D> {
+    space: Space<'id>,
+    elements: Vec<UnionPwAff<'id, D>>,
+    explicit_domain: Option<UnionSet<'id, D>>,
 }
 
-impl<D> Clone for MultiUnionPwAffInner<D> {
+impl<'id, D> Clone for MultiUnionPwAffInner<'id, D> {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -1761,12 +1770,12 @@ impl<D> Clone for MultiUnionPwAffInner<D> {
 }
 
 /// A tuple whose elements are union piecewise-affine expressions.
-pub struct MultiUnionPwAff<D = Dyn, R = Dyn> {
-    core: Rc<MultiUnionPwAffInner<D>>,
+pub struct MultiUnionPwAff<'id, D = Dyn, R = Dyn> {
+    core: Rc<MultiUnionPwAffInner<'id, D>>,
     marker: PhantomData<fn() -> R>,
 }
 
-impl<D, R> Clone for MultiUnionPwAff<D, R> {
+impl<'id, D, R> Clone for MultiUnionPwAff<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -1775,16 +1784,16 @@ impl<D, R> Clone for MultiUnionPwAff<D, R> {
     }
 }
 
-impl<D: TupleSpec, R: TupleSpec> MultiUnionPwAff<D, R> {
+impl<'id, D: TupleSpec, R: TupleSpec> MultiUnionPwAff<'id, D, R> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if element arity, contexts, range tuples, or the explicit domain do not match `space`.
+    /// Panics if element arity, range tuples, or the explicit domain do not match `space`.
     pub fn new(
-        space: SetSpace<R>,
-        elements: Vec<UnionPwAff<D>>,
-        explicit_domain: Option<UnionSet<D>>,
+        space: SetSpace<'id, R>,
+        elements: Vec<UnionPwAff<'id, D>>,
+        explicit_domain: Option<UnionSet<'id, D>>,
     ) -> Self {
         let runtime = space.into_space();
         let arity = runtime
@@ -1813,12 +1822,12 @@ impl<D: TupleSpec, R: TupleSpec> MultiUnionPwAff<D, R> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context {
+    pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space {
+    pub fn space(&self) -> &Space<'id> {
         &self.core.space
     }
 
@@ -1837,7 +1846,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiUnionPwAff<D, R> {
     /// # Panics
     ///
     /// Panics if `position` is outside the element tuple.
-    pub fn at(&self, position: usize) -> &UnionPwAff<D> {
+    pub fn at(&self, position: usize) -> &UnionPwAff<'id, D> {
         self.core
             .elements
             .get(position)
@@ -1845,12 +1854,12 @@ impl<D: TupleSpec, R: TupleSpec> MultiUnionPwAff<D, R> {
     }
 
     #[must_use]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &UnionPwAff<D>> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &UnionPwAff<'id, D>> {
         self.core.elements.iter()
     }
 
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&UnionSet<D>> {
+    pub fn explicit_domain(&self) -> Option<&UnionSet<'id, D>> {
         self.core.explicit_domain.as_ref()
     }
     #[must_use]
@@ -1883,7 +1892,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiUnionPwAff<D, R> {
     pub fn drop_range_dims(
         self,
         range: impl RangeBounds<usize>,
-    ) -> MultiUnionPwAff<D, R::Weakened> {
+    ) -> MultiUnionPwAff<'id, D, R::Weakened> {
         let size = self
             .space()
             .dim(SpaceDim::Set)
@@ -1909,7 +1918,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiUnionPwAff<D, R> {
     }
 }
 
-impl<D, R> fmt::Debug for MultiUnionPwAff<D, R> {
+impl<D, R> fmt::Debug for MultiUnionPwAff<'_, D, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiUnionPwAff")
             .field("space", &self.core.space)
@@ -1919,7 +1928,10 @@ impl<D, R> fmt::Debug for MultiUnionPwAff<D, R> {
     }
 }
 
-fn validate_explicit_domain<D: TupleSpec>(space: &Space, explicit_domain: Option<&Set<D>>) {
+fn validate_explicit_domain<'id, D: TupleSpec>(
+    space: &Space<'id>,
+    explicit_domain: Option<&Set<'id, D>>,
+) {
     let zero_result = space.tuple_dim(SpaceTuple::Out) == Some(0);
     assert_eq!(
         zero_result,
@@ -1927,7 +1939,6 @@ fn validate_explicit_domain<D: TupleSpec>(space: &Space, explicit_domain: Option
         "zero-result expression requires exactly one explicit domain witness"
     );
     if let Some(domain) = explicit_domain {
-        space.ctx().assert_same(domain.ctx());
         assert!(
             domains_match(space, domain.space()),
             "explicit domain does not match the expression domain"
@@ -1935,7 +1946,10 @@ fn validate_explicit_domain<D: TupleSpec>(space: &Space, explicit_domain: Option
     }
 }
 
-fn option_set_equal<D: TupleSpec>(left: Option<&Set<D>>, right: Option<&Set<D>>) -> bool {
+fn option_set_equal<'id, D: TupleSpec>(
+    left: Option<&Set<'id, D>>,
+    right: Option<&Set<'id, D>>,
+) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left), Some(right)) => left.plain_is_equal(right),
@@ -1943,33 +1957,35 @@ fn option_set_equal<D: TupleSpec>(left: Option<&Set<D>>, right: Option<&Set<D>>)
     }
 }
 
-fn validate_union_parameters(parameter_space: &Space, entry_space: &Space) {
-    parameter_space.ctx().assert_same(entry_space.ctx());
+fn validate_union_parameters<'id>(parameter_space: &Space<'id>, entry_space: &Space<'id>) {
     assert!(
         parameters_match(parameter_space, entry_space),
         "union entry has a different parameter space"
     );
 }
 
-fn set_tuple_key_matches(left: &Space, right: &Space) -> bool {
+fn set_tuple_key_matches<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
     left.is_set() && right.is_set() && tuples_match(left, SpaceTuple::Set, right, SpaceTuple::Set)
 }
 
-fn map_tuple_key_matches(left: &Space, right: &Space) -> bool {
+fn map_tuple_key_matches<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
     left.is_map()
         && right.is_map()
         && tuples_match(left, SpaceTuple::In, right, SpaceTuple::In)
         && tuples_match(left, SpaceTuple::Out, right, SpaceTuple::Out)
 }
 
-fn set_universe_for_map_domain<D: TupleSpec>(space: &Space) -> Set<D> {
+fn set_universe_for_map_domain<'id, D: TupleSpec>(space: &Space<'id>) -> Set<'id, D> {
     let domain = map_domain_space(space);
     Set::universe(
         SetSpace::<D>::try_from_space(domain).expect("map domain tuple descriptor mismatch"),
     )
 }
 
-fn union_piece_domains(space: &Space, pieces: &[PwMultiAffPieceCore]) -> Set<Dyn> {
+fn union_piece_domains<'id>(
+    space: &Space<'id>,
+    pieces: &[PwMultiAffPieceCore<'id>],
+) -> Set<'id, Dyn> {
     let domain_space = SetSpace::<Dyn>::try_from_space(map_domain_space(space))
         .expect("map domain tuple descriptor mismatch");
     pieces
@@ -1979,10 +1995,9 @@ fn union_piece_domains(space: &Space, pieces: &[PwMultiAffPieceCore]) -> Set<Dyn
         })
 }
 
-fn map_domain_space(space: &Space) -> Space {
+fn map_domain_space<'id>(space: &Space<'id>) -> Space<'id> {
     assert!(space.is_map(), "expected a map space");
-    let mut domain = Space::set(
-        space.ctx(),
+    let mut domain = space.ctx().set_space(
         space.n_param(),
         space.tuple_dim(SpaceTuple::In).expect("map input tuple"),
     );
@@ -2017,115 +2032,114 @@ mod tests {
 
     #[test]
     fn domain_and_tuple_validators_reject_each_independent_mismatch() {
-        let ctx = Context::new();
-        let set_runtime = Space::set(&ctx, 0, 1).set_tuple_name(SpaceTuple::Set, "S");
-        let same_set_runtime = set_runtime.clone();
-        let other_set_runtime = Space::set(&ctx, 0, 1).set_tuple_name(SpaceTuple::Set, "other");
-        let map_space = Space::map(&ctx, 0, 1, 1)
-            .set_tuple_name(SpaceTuple::In, "D")
-            .set_tuple_name(SpaceTuple::Out, "R");
-        assert!(set_tuple_key_matches(&set_runtime, &same_set_runtime));
-        assert!(!set_tuple_key_matches(&map_space, &set_runtime));
-        assert!(!set_tuple_key_matches(&set_runtime, &other_set_runtime));
-        assert!(map_tuple_key_matches(&map_space, &map_space));
-        assert!(!map_tuple_key_matches(&set_runtime, &map_space));
-        assert!(!map_tuple_key_matches(
-            &map_space,
-            &map_space
-                .clone()
-                .set_tuple_name(SpaceTuple::In, "other-domain")
-        ));
-        assert!(!map_tuple_key_matches(
-            &map_space,
-            &map_space
-                .clone()
-                .set_tuple_name(SpaceTuple::Out, "other-range")
-        ));
+        Context::with(|ctx| {
+            let set_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+            let same_set_runtime = set_runtime.clone();
+            let other_set_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "other");
+            let map_space = ctx
+                .map_space(0, 1, 1)
+                .set_tuple_name(SpaceTuple::In, "D")
+                .set_tuple_name(SpaceTuple::Out, "R");
+            assert!(set_tuple_key_matches(&set_runtime, &same_set_runtime));
+            assert!(!set_tuple_key_matches(&map_space, &set_runtime));
+            assert!(!set_tuple_key_matches(&set_runtime, &other_set_runtime));
+            assert!(map_tuple_key_matches(&map_space, &map_space));
+            assert!(!map_tuple_key_matches(&set_runtime, &map_space));
+            assert!(!map_tuple_key_matches(
+                &map_space,
+                &map_space
+                    .clone()
+                    .set_tuple_name(SpaceTuple::In, "other-domain")
+            ));
+            assert!(!map_tuple_key_matches(
+                &map_space,
+                &map_space
+                    .clone()
+                    .set_tuple_name(SpaceTuple::Out, "other-range")
+            ));
 
-        let domain = Set::universe(set_space(Space::set(&ctx, 0, 1)));
-        let other_domain = Set::empty(set_space(Space::set(&ctx, 0, 1)));
-        assert!(option_set_equal(Some(&domain), Some(&domain)));
-        assert!(!option_set_equal(Some(&domain), Some(&other_domain)));
-        assert!(option_set_equal::<Dyn>(None, None));
-        assert!(!option_set_equal(Some(&domain), None));
-        assert!(!option_set_equal(None, Some(&domain)));
+            let domain = Set::universe(set_space(ctx.set_space(0, 1)));
+            let other_domain = Set::empty(set_space(ctx.set_space(0, 1)));
+            assert!(option_set_equal(Some(&domain), Some(&domain)));
+            assert!(!option_set_equal(Some(&domain), Some(&other_domain)));
+            assert!(option_set_equal::<Dyn>(None, None));
+            assert!(!option_set_equal(Some(&domain), None));
+            assert!(!option_set_equal(None, Some(&domain)));
 
-        let zero_result = Space::map(&ctx, 0, 1, 0);
-        validate_explicit_domain(&zero_result, Some(&domain));
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_explicit_domain::<Dyn>(&zero_result, None);
-            }))
-            .is_err()
-        );
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_explicit_domain(
-                    &zero_result,
-                    Some(&Set::universe(set_space(Space::set(&ctx, 0, 2)))),
-                );
-            }))
-            .is_err()
-        );
-        let one_result = Space::map(&ctx, 0, 1, 1);
-        validate_explicit_domain::<Dyn>(&one_result, None);
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_explicit_domain(&one_result, Some(&domain));
-            }))
-            .is_err()
-        );
+            let zero_result = ctx.map_space(0, 1, 0);
+            validate_explicit_domain(&zero_result, Some(&domain));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_explicit_domain::<Dyn>(&zero_result, None);
+                }))
+                .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_explicit_domain(
+                        &zero_result,
+                        Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
+                    );
+                }))
+                .is_err()
+            );
+            let one_result = ctx.map_space(0, 1, 1);
+            validate_explicit_domain::<Dyn>(&one_result, None);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_explicit_domain(&one_result, Some(&domain));
+                }))
+                .is_err()
+            );
 
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_union_parameters(&Space::params(&ctx, 0), &Space::set(&ctx, 1, 1));
-            }))
-            .is_err()
-        );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
+                }))
+                .is_err()
+            );
+        });
     }
 
     #[test]
     fn multi_union_range_drop_uses_the_normalized_half_open_range() {
-        let ctx = Context::new();
-        let parameters = Space::params(&ctx, 0);
-        let elements = (0..4)
-            .map(|_| UnionPwAff::empty(parameters.clone()))
-            .collect();
-        let value =
-            MultiUnionPwAff::<Dyn, Dyn>::new(set_space(Space::set(&ctx, 0, 4)), elements, None);
-        let dropped = value.drop_range_dims(1..3);
-        assert_eq!(dropped.len(), 2);
-        assert_eq!(dropped.space().tuple_dim(SpaceTuple::Set), Some(2));
+        Context::with(|ctx| {
+            let parameters = ctx.params_space(0);
+            let elements = (0..4)
+                .map(|_| UnionPwAff::empty(parameters.clone()))
+                .collect();
+            let value =
+                MultiUnionPwAff::<Dyn, Dyn>::new(set_space(ctx.set_space(0, 4)), elements, None);
+            let dropped = value.drop_range_dims(1..3);
+            assert_eq!(dropped.len(), 2);
+            assert_eq!(dropped.space().tuple_dim(SpaceTuple::Set), Some(2));
 
-        let local = LocalSpace::from_space(Space::set(&ctx, 0, 1));
-        let affines = (0..4)
-            .map(|constant| {
-                Aff::<Dyn>::from_coefficients(
-                    local.clone(),
-                    1_i64,
-                    crate::IntVec::from_i64(&ctx, [constant, 0]),
-                )
-            })
-            .collect();
-        let multi = MultiAff::<Dyn, Dyn>::new(
-            MapSpace::try_from_space(Space::map(&ctx, 0, 1, 4)).expect("map-shaped space"),
-            affines,
-        );
-        let piecewise = PwMultiAff::from_multi_aff(multi);
-        let dropped = piecewise.clone().drop_range_dims(1..3);
-        assert!(dropped.explicit_domain().is_none());
-        assert_eq!(dropped.space().tuple_dim(SpaceTuple::Out), Some(2));
-        let (_, value) = dropped.piece(0);
-        assert_eq!(value.len(), 2);
-        assert_eq!(
-            value
-                .at(1)
-                .coefficients()
-                .expect("finite affine")
-                .get(0)
-                .to_i64(),
-            Some(3)
-        );
-        assert!(piecewise.drop_range_dims(..).explicit_domain().is_some());
+            let local = LocalSpace::from_space(ctx.set_space(0, 1));
+            let affines = (0..4)
+                .map(|constant| {
+                    Aff::<Dyn>::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]))
+                })
+                .collect();
+            let multi = MultiAff::<Dyn, Dyn>::new(
+                MapSpace::try_from_space(ctx.map_space(0, 1, 4)).expect("map-shaped space"),
+                affines,
+            );
+            let piecewise = PwMultiAff::from_multi_aff(multi);
+            let dropped = piecewise.clone().drop_range_dims(1..3);
+            assert!(dropped.explicit_domain().is_none());
+            assert_eq!(dropped.space().tuple_dim(SpaceTuple::Out), Some(2));
+            let (_, value) = dropped.piece(0);
+            assert_eq!(value.len(), 2);
+            assert_eq!(
+                value
+                    .at(1)
+                    .coefficients()
+                    .expect("finite affine")
+                    .get(0)
+                    .to_i64(),
+                Some(3)
+            );
+            assert!(piecewise.drop_range_dims(..).explicit_domain().is_some());
+        });
     }
 }

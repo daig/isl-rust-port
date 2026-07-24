@@ -1,6 +1,8 @@
 # ISL Rust v3 data-model addendum: generative context brands
 
-**Status:** Targeted normative delta for the representation-first v3 data model.
+**Status:** Implemented normative architecture for the v3 persistent data model. Parser, printer,
+stream, callback-sidecar, and algorithm-only rules remain forward constraints for their separately
+gated milestones.
 
 **Amends:** [`data-model-design.md`](./data-model-design.md).
 
@@ -318,6 +320,8 @@ impl<'id> Context<'id> {
     pub fn val(&self, value: impl IntoVal<'id>) -> Val<'id>;
     pub fn val_nan(&self) -> Val<'id>;
     pub fn val_infty(&self) -> Val<'id>;
+    pub fn val_neg_infty(&self) -> Val<'id>;
+    pub fn val_fraction(&self, numerator: i64, denominator: i64) -> Val<'id>;
 
     pub fn id(&self, name: impl IntoName) -> Id<'id>;
     pub fn anonymous_id(&self) -> Id<'id>;
@@ -326,12 +330,34 @@ impl<'id> Context<'id> {
         name: impl IntoName,
         user: &IdUser<T>,
     ) -> Id<'id>;
+    pub fn anonymous_id_with_user<T>(&self, user: &IdUser<T>) -> Id<'id>;
 
-    pub fn parse<T: Parse<'id>>(&self, text: &str) -> Result<T, ParseError>;
-    pub fn parse_prefix<T: Parse<'id>>(
+    pub fn params_space(&self, parameters: usize) -> Space<'id>;
+    pub fn set_space(&self, parameters: usize, dimensions: usize) -> Space<'id>;
+    pub fn map_space(
         &self,
-        text: &str,
-    ) -> Result<T, ParseError>;
+        parameters: usize,
+        input: usize,
+        output: usize,
+    ) -> Space<'id>;
+
+    pub fn int_vec(&self, values: impl IntoIterator<Item = i64>) -> IntVec<'id>;
+    pub fn int_vec_zero(&self, len: usize) -> IntVec<'id>;
+    pub fn int_mat(&self, rows: Vec<Vec<i64>>) -> IntMat<'id>;
+    pub fn int_mat_zero(&self, rows: usize, columns: usize) -> IntMat<'id>;
+
+    pub fn ast_block(&self, children: Vec<AstNode<'id>>) -> AstNode<'id>;
+    pub fn ast_print_options(&self) -> AstPrintOptions<'id>;
+}
+
+```
+When the separately gated text surface is activated, its only public entry points are likewise
+context-rooted:
+
+```rust
+impl<'id> Context<'id> {
+    pub fn parse<T: Parse<'id>>(&self, text: &str) -> Result<T, ParseError>;
+    pub fn parse_prefix<T: Parse<'id>>(&self, text: &str) -> Result<T, ParseError>;
 }
 ```
 
@@ -354,7 +380,7 @@ Existing values and richer witnesses determine context without another argument:
 
 ```rust
 impl<'id, S> Set<'id, S> {
-    pub fn intersect(self, other: Set<'id, S>) -> Set<'id, S>;
+    pub fn add_basic_set(self, basic: BasicSet<'id, S>) -> Set<'id, S>;
     pub fn empty(space: SetSpace<'id, S>) -> Set<'id, S>;
     pub fn universe(space: SetSpace<'id, S>) -> Set<'id, S>;
 }
@@ -817,11 +843,12 @@ public compatibility layer:
 5. Brand local spaces, points, affine objects, basic relations, finite unions, and their caches.
 6. Brand semantic unions and all concrete multi/piecewise/union expression families, including
    empty and explicit-domain witnesses.
-7. Brand schedules, ASTs, subsystem builders/results, views, iterators, callback sidecars, printers,
-   streams, and cancellation scopes as each implemented family enters the model.
-8. Remove public type-associated context-only constructors, redundant context parameters, release-
-   mode context-pointer checks, and mixed-context panic/error wording.
-9. Add the compile-pass, compile-fail, runtime, COW, text, and surface checks below.
+7. Brand schedules, ASTs, subsystem builders/results, views, iterators, and cancellation scopes.
+   Apply the same rules to callback sidecars, printers, and streams if those separate surfaces are
+   activated.
+8. Remove public type-associated context-only constructors, redundant context parameters,
+   release-mode context-pointer checks, and mixed-context panic/error wording.
+9. Add the compile-pass, compile-fail, runtime, COW, documentation, and surface checks below.
 
 Do not introduce a temporary `type Set<S> = Set<'static, S>`, a universal erased brand, an unbranded
 parallel object family, or a hidden global context to keep intermediate code compiling. Such a shim
@@ -839,11 +866,14 @@ and isolated algorithm scratch data remain context-free.
 
 Compile-pass cases prove:
 
-- one `Context::with` body can build, clone, store, transform, parse, and print arbitrary same-brand
-  object graphs;
+- one `Context::with` body can build, clone, store, and transform arbitrary same-brand object
+  graphs;
 - helper functions generic over `'id` can accept and return branded values within the invocation;
 - nested computations can retain an outer-brand value while an inner context exists;
-- context-free output such as `String`, integers, booleans, and user results can leave the closure.
+- context-free output such as integers, booleans, diagnostics, and user results can leave the
+  closure;
+- if the separately gated text surface is activated, printed text can leave one invocation and be
+  parsed inside another.
 
 Compile-fail cases prove:
 
@@ -852,9 +882,9 @@ Compile-fail cases prove:
   view, callback sidecar, printer, or branded composite can escape;
 - values from nested `Context::with` invocations cannot be passed to same-brand algebra;
 - no safe API fabricates, erases, substitutes, widens, or narrows `'id`;
-- there is no public `Context::new` or owner wrapper bypass.
+- there is no public `Context::new` or owner-wrapper bypass.
 
-Tests must compile snippets/types, not search source text.
+Tests must compile snippets and types, not search source text.
 
 ### D.14.2 Context ownership and teardown gate
 
@@ -907,12 +937,13 @@ All base §19.3–§19.6 cases remain. Add these requirements:
 
 ### D.14.6 Callback, cancellation, and text gate
 
-- callback sidecars cannot outlive captures, branded owners, or context;
-- `CancelScope<'id, 'scope>` cannot be used with another brand or beyond its lexical scope;
-- `CancelToken` remains `Send + Sync`; branded objects remain `!Send + !Sync`;
-- all implemented families parse through `Context<'id>` and print C-compatible text;
-- printed text can leave the scope and parse into a newly generated context;
-- no public duplicate type-associated parse/printer root remains.
+- Implemented scoped sidecars cannot outlive captures, branded owners, or context.
+- `CancelScope<'id, 'scope>` cannot be used with another brand or beyond its lexical scope.
+- `CancelToken` remains `Send + Sync`; branded objects remain `!Send + !Sync`.
+- When parsing, printing, streams, or callback sidecars are separately activated, they carry the
+  same brand, use canonical context-rooted entry points, and receive their own executable gates.
+- Their absence from the current persistent model is not a placeholder and does not block this
+  milestone.
 
 ### D.14.7 Public surface gate
 
@@ -998,15 +1029,15 @@ Implementers should not use the brand migration as a reason to revisit any item 
 
 ## D.17 Amended v3 representation milestone
 
-The first meaningful v3 milestone is now:
+The implemented v3 persistent-data-model milestone is:
 
 > A generative `Context<'id>` and weak branded identity model; exact branded runtime spaces;
 > tuple-typed opaque handles with direct-or-transitive context ownership; coefficient and
-> local-division storage; core branded set/map/affine containers; and canonical context-rooted
-> C-compatible parse/print, all with O(1) public clone, verified COW isolation, compile-time
-> mixed-context rejection, and compile-time non-escape.
+> local-division storage; core branded set/map/affine containers; canonical context-rooted
+> construction; O(1) public clone; verified COW isolation; compile-time mixed-context rejection;
+> and compile-time non-escape.
 
-The milestone is not complete until:
+For the implemented persistent surface, the milestone is not complete until:
 
 1. all implemented context-bearing public and stored types propagate invariant `'id`;
 2. root, composite, and empty objects retain exactly the required strong context path;
@@ -1015,10 +1046,12 @@ The milestone is not complete until:
 4. same-brand algebra has no release-mode context-pointer check;
 5. cross-brand `Val`, `Id`, and `Space` comparisons preserve their distinct semantics;
 6. ID interning, user-token identity, and teardown are cycle-free;
-7. parse/print round trips pass through one branded context and produce context-free transferable
-   text;
-8. all compile-pass, compile-fail, ownership, COW, space, coefficient, tuple, empty-object, callback,
-   cancellation, text, and surface gates above pass.
+7. all compile-pass, compile-fail, ownership, COW, space, coefficient, tuple, empty-object,
+   cancellation, documentation, and public-surface gates pass.
+
+Parsing, printing, streams, and callback sidecars are separate gated surfaces under D.12 and the
+partitioned acceptance contracts. If activated, they must obey this architecture, but their current
+absence does not block completion of the persistent data model.
 
 After this cutover, algorithm migration can rely simultaneously on the base document's storage and
 tuple invariants and the unified API's compile-time context identity. No later algorithm should need

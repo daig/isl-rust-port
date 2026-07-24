@@ -5,9 +5,12 @@ struct B;
 struct C;
 struct D;
 
-fn compose<X, Y, Z>(_: Map<X, Y>, _: Map<Y, Z>) {}
+fn compose<'id, X, Y, Z>(_: Map<'id, X, Y>, _: Map<'id, Y, Z>) {}
 
-fn wrong_endpoints(left: Map<Role<A>, Role<B>>, right: Map<Role<C>, Role<D>>) {
+fn wrong_endpoints<'id>(
+    left: Map<'id, Role<A>, Role<B>>,
+    right: Map<'id, Role<C>, Role<D>>,
+) {
     compose(left, right);
 }
 
