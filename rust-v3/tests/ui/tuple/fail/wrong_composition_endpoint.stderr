@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/tuple/fail/wrong_composition_endpoint.rs:11:19
+   |
+11 |     compose(left, right);
+   |     -------       ^^^^^ expected `Map<Role<B>, _>`, found `Map<Role<C>, Role<D>>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected struct `isl::Map<Role<B>, _>`
+              found struct `isl::Map<Role<C>, Role<D>>`
+note: function defined here
+  --> tests/ui/tuple/fail/wrong_composition_endpoint.rs:8:4
+   |
+ 8 | fn compose<X, Y, Z>(_: Map<X, Y>, _: Map<Y, Z>) {}
+   |    ^^^^^^^                        ------------

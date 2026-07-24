@@ -1,0 +1,146 @@
+# Mutation testing is intentionally scoped to semantic algorithms and state transitions.
+# Compile-time typestate is covered by trybuild/static assertions; C parity is covered by
+# c_structural_differential; formatters, passive accessors, clone glue, and structural Eq/Hash
+# are excluded because cargo-mutants' default-return mutations are invalid, observationally
+# equivalent under representation invariants, or test implementation details rather than behavior.
+all_features = true
+cap_lints = true
+minimum_test_timeout = 30.0
+timeout_multiplier = 4.0
+skip_calls = ["reserve"]
+additional_cargo_test_args = [
+    "--lib",
+    "--test", "core_model",
+    "--test", "expression_model",
+    "--test", "model_properties",
+    "--test", "subsystem_fixtures",
+]
+
+# Rc copy-on-write and cancellation/context state transitions.
+examine_re = [
+    "make_mut",
+    "Context::assert_same",
+    "Context::checkpoint",
+    "Context::run_scope",
+    "CancelScope.*::checkpoint",
+    "CancelToken::cancel",
+
+    # Scalar normalization and extended-number arithmetic.
+    "Val::from_integers",
+    "Val::add_val",
+    "Val::mul_val",
+    "Val::div_val",
+    "Val::neg_val",
+    "is_negative_kind",
+    "infinity_with_sign",
+    "gcd",
+
+    # Space identity, parameter alignment, and dimension surgery.
+    "normalize_range",
+    "tuple_eq",
+    "parameters_equal",
+    "space_kind_eq",
+    "Reordering::apply",
+    "Space::insert_dims",
+    "Space::drop_dims",
+    "Space::move_dims",
+    "Space::align_params_to",
+    "replace_parameters",
+
+    # Dense vector, matrix, row-layout, and local-division surgery.
+    "IntVec::set",
+    "IntVec::insert",
+    "IntVec::remove",
+    "IntVec::move_range",
+    "IntMat::set",
+    "IntMat::index",
+    "RowLayout::for_set",
+    "RowLayout::for_map",
+    "RowLayout::constraint_width",
+    "RowLayout::variable_width",
+    "RowLayout::range",
+    "DenseRows::push",
+    "DenseRows::insert_columns",
+    "DenseRows::drop_columns",
+    "DenseRows::move_columns",
+    "LocalSpace::add_division",
+    "floor_div",
+    "move_coefficients",
+    "LocalSpace::align_params_to",
+    "LocalSpace::drop_local_divs",
+    "LocalSpace::drop_dims",
+    "LocalSpace::insert_dims",
+    "LocalSpace::move_dims",
+    "coefficient_column",
+
+    # Affine, relation, point, and union invariant transitions.
+    "normalize_aff",
+    "affine_column",
+    "Aff<S>::insert_coordinate_dims",
+    "Aff<S>::drop_coordinate_dims",
+    "Aff<S>::move_coordinate_dims",
+    "MultiAff<D, R>::drop_range_dims",
+    "MultiAff<D, R>::move_params_to_domain",
+    "MultiAff<D, R>::move_domain_to_params",
+    "normalize_point",
+    "RelationCore::add_constraint",
+    "RelationCore::invalidate",
+    "RelationCore::insert_dims",
+    "RelationCore::drop_dims",
+    "RelationCore::move_dims",
+    "RelationCore::align_params_to",
+    "reorder_relation_rows",
+    "relation_column",
+    "UnionCore::invalidate_after",
+    "Point<S>::set_coordinate",
+    "Point<S>::insert_set_dims",
+    "Point<S>::drop_set_dims",
+    "Set<S>::append_same_space",
+    "Map<D, R>::append_same_space",
+
+    # Cross-family validators, AST arity, and persistent schedule-tree surgery.
+    "validate_explicit_domain",
+    "validate_union_parameters",
+    "validate_union_entry",
+    "validate_domain",
+    "set_tuple_key_matches",
+    "map_tuple_key_matches",
+    "option_set_equal",
+    "validate_parameters",
+    "AstOp::validate_arity",
+    "validate_for_context",
+    "generated_iterator_id",
+    "parameter_has_name",
+    "validate_ast_options",
+    "default_iterators",
+    "ScheduleNode<S>::same_position",
+    "ScheduleNode<S>::next_sibling",
+    "ScheduleNode<S>::previous_sibling",
+    "children_of",
+    "resolve_path",
+    "replace_at",
+    "replace_child",
+    "explicit_child",
+    "ScheduleNode<S>::insert_unary",
+    "ScheduleNode<S>::update_band_state",
+    "ScheduleNode<S>::validate_parameter_payload",
+    "validate_constraint_context",
+    "validate_constraint_relation",
+
+    # Polynomial coefficient conversion and recursive semantic predicates.
+    "node_is_zero",
+    "node_involves_nan",
+    "PolynomialCoeff::from_val",
+    "PolynomialCoeff::to_val",
+    "RationalCoeff::from_val",
+]
+
+# Each comparison below differs only on a state ruled out by its enclosing invariant:
+# finite denominators are nonzero, normalized gcds may be one, zero is never passed to the
+# private sign helper, and destinations equal to the moved range end have already returned.
+# Keep the semantic gate focused on distinguishable behavior rather than arithmetic no-ops.
+exclude_re = [
+    "replace % with \\+ in (integer_gcd|gcd)",
+    "replace < with <= in (Val::from_integers|normalize_aff|LocalSpace::add_division|normalize_point|floor_div|is_negative_kind)",
+    "replace > with >= in (normalize_aff|LocalSpace::add_division|normalize_point|IntVec::move_range|DenseRows::move_columns|move_coefficients)",
+]

@@ -1,0 +1,28 @@
+[package]
+name = "isl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Native Rust data model for Integer Set Library objects"
+publish = false
+
+[features]
+default = []
+polynomial = []
+stream = []
+
+[dependencies]
+rug = { version = "1.28", default-features = false, features = ["integer"] }
+
+[dev-dependencies]
+proptest = "1.9"
+static_assertions = "1.1"
+trybuild = "1.0"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

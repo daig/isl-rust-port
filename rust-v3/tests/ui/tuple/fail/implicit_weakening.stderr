@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/tuple/fail/implicit_weakening.rs:17:18
+   |
+17 |     accepts_role(value);
+   |     ------------ ^^^^^ expected `SetSpace<Role<Statement>>`, found `SetSpace<Exact<StatementSchema>>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected struct `SetSpace<Role<Statement>>`
+              found struct `SetSpace<Exact<StatementSchema>>`
+note: function defined here
+  --> tests/ui/tuple/fail/implicit_weakening.rs:14:4
+   |
+14 | fn accepts_role(_: SetSpace<Role<Statement>>) {}
+   |    ^^^^^^^^^^^^ ----------------------------
