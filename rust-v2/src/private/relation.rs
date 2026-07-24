@@ -1,6 +1,6 @@
 //! Final dense storage shared by basic and union relation handles.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -11,7 +11,12 @@ use crate::private::shared::{CloneForWrite, CowHandle};
 use crate::space::reorder::ReorderingPlan;
 use crate::{Context, Space};
 
-const FINALIZED: u16 = 1 << 0;
+// Rust publication state.  This is deliberately not the C
+// ISL_BASIC_MAP_FINAL flag: C uses that flag to protect copy-on-write
+// mutation and `isl_basic_map_finalize` also removes redundant divs.
+// `CowHandle` provides the ownership protection here, while exact C
+// finalization remains a separate Phase-4 algorithm.
+const PUBLISHED: u16 = 1 << 0;
 const NO_IMPLICIT: u16 = 1 << 1;
 const NO_REDUNDANT: u16 = 1 << 2;
 const RATIONAL: u16 = 1 << 3;
@@ -38,7 +43,7 @@ pub(crate) enum SampleCache {
 pub(crate) struct BasicRelationData {
     layout: CoefficientLayout,
     equalities: DenseMatrix,
-    inequalities: DenseMatrix,
+    inequalities: RefCell<DenseMatrix>,
     divisions: DenseMatrix,
     facts: Cell<u16>,
     sample: RefCell<SampleCache>,
@@ -60,48 +65,12 @@ pub(crate) enum RelationDim {
     Division,
 }
 
-pub(crate) struct RelationRows<'a> {
-    equalities: &'a DenseMatrix,
-    inequalities: &'a DenseMatrix,
-    position: usize,
-}
-
-impl<'a> Iterator for RelationRows<'a> {
-    type Item = (bool, &'a [Integer]);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let equalities = self.equalities.rows();
-        let total = equalities + self.inequalities.rows();
-        if self.position >= total {
-            return None;
-        }
-        let position = self.position;
-        self.position += 1;
-        if position < equalities {
-            Some((true, self.equalities.row(position)))
-        } else {
-            Some((false, self.inequalities.row(position - equalities)))
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.len();
-        (remaining, Some(remaining))
-    }
-}
-
-impl ExactSizeIterator for RelationRows<'_> {
-    fn len(&self) -> usize {
-        self.equalities.rows() + self.inequalities.rows() - self.position
-    }
-}
-
 impl CloneForWrite for BasicRelationData {
     fn clone_for_write(&self) -> Self {
         Self {
             layout: self.layout,
             equalities: self.equalities.clone(),
-            inequalities: self.inequalities.clone(),
+            inequalities: RefCell::new(self.inequalities.borrow().clone()),
             divisions: self.divisions.clone(),
             facts: Cell::new(self.facts.get()),
             sample: RefCell::new(self.sample.borrow().clone()),
@@ -125,10 +94,10 @@ impl BasicRelationData {
         let result = Self {
             layout,
             equalities: DenseMatrix::zero(0, layout.constraint_cols()),
-            inequalities: DenseMatrix::zero(0, layout.constraint_cols()),
+            inequalities: RefCell::new(DenseMatrix::zero(0, layout.constraint_cols())),
             divisions,
             facts: Cell::new(
-                FINALIZED
+                PUBLISHED
                     | NO_IMPLICIT
                     | NO_REDUNDANT
                     | SORTED
@@ -160,13 +129,65 @@ impl BasicRelationData {
         let result = Self {
             layout,
             equalities,
-            inequalities,
+            inequalities: RefCell::new(inequalities),
             divisions,
-            facts: Cell::new(FINALIZED),
+            facts: Cell::new(PUBLISHED),
             sample: RefCell::new(SampleCache::Unknown),
         };
         result.validate();
         result
+    }
+
+    /// Reproduces `isl_basic_map_from_constraint`.
+    ///
+    /// C first constructs a basic relation from the constraint's local
+    /// space.  That construction materializes both inequalities defining
+    /// every known floor division before it installs the supplied
+    /// constraint row.  Keeping only the division table is not equivalent:
+    /// the defining inequalities are observable through constraint
+    /// iteration and matrix extraction.
+    pub(crate) fn from_constraint(
+        layout: CoefficientLayout,
+        divisions: DenseMatrix,
+        equality: bool,
+        row: &[Integer],
+    ) -> Self {
+        assert_eq!(
+            row.len(),
+            layout.constraint_cols(),
+            "constraint row width does not match relation layout"
+        );
+        let mut equalities = DenseMatrix::zero(0, layout.constraint_cols());
+        let mut inequalities = DenseMatrix::zero(0, layout.constraint_cols());
+
+        for div in 0..layout.division_count() {
+            let definition = divisions.row(div);
+            let denominator = &definition[0];
+            if denominator.is_zero() {
+                continue;
+            }
+
+            let mut upper = definition[1..].to_vec();
+            upper[layout.divisions().start + div].set_neg(denominator);
+            inequalities.push_row(&upper);
+
+            let mut lower = definition[1..].to_vec();
+            for value in &mut lower {
+                value.neg_assign();
+            }
+            lower[layout.divisions().start + div].assign(denominator);
+            lower[0].add_assign(denominator);
+            lower[0].add_i64_assign(-1);
+            inequalities.push_row(&lower);
+        }
+
+        if equality {
+            equalities.push_row(row);
+        } else {
+            inequalities.push_row(row);
+        }
+
+        Self::from_tables(layout, divisions, equalities, inequalities)
     }
 
     pub(crate) fn from_set_matrices(
@@ -236,10 +257,16 @@ impl BasicRelationData {
             self.layout.input_or_set_count(),
             self.layout.division_count(),
         ];
-        IntMat::from_matrix(
-            context,
-            export_matrix(self.table(equality), sizes, order.canonical_positions()),
-        )
+        let matrix = if equality {
+            export_matrix(&self.equalities, sizes, order.canonical_positions())
+        } else {
+            export_matrix(
+                &self.inequalities.borrow(),
+                sizes,
+                order.canonical_positions(),
+            )
+        };
+        IntMat::from_matrix(context, matrix)
     }
 
     pub(crate) fn export_map_matrix(
@@ -255,10 +282,16 @@ impl BasicRelationData {
             self.layout.output_count(),
             self.layout.division_count(),
         ];
-        IntMat::from_matrix(
-            context,
-            export_matrix(self.table(equality), sizes, order.canonical_positions()),
-        )
+        let matrix = if equality {
+            export_matrix(&self.equalities, sizes, order.canonical_positions())
+        } else {
+            export_matrix(
+                &self.inequalities.borrow(),
+                sizes,
+                order.canonical_positions(),
+            )
+        };
+        IntMat::from_matrix(context, matrix)
     }
 
     pub(crate) fn layout(&self) -> CoefficientLayout {
@@ -269,8 +302,19 @@ impl BasicRelationData {
         &self.equalities
     }
 
-    pub(crate) fn inequalities(&self) -> &DenseMatrix {
-        &self.inequalities
+    pub(crate) fn inequalities(&self) -> Ref<'_, DenseMatrix> {
+        self.inequalities.borrow()
+    }
+
+    pub(crate) fn sort_inequalities_by(
+        &self,
+        compare: impl FnMut(&[Integer], &[Integer]) -> Ordering,
+    ) {
+        if self.facts.get() & SORTED != 0 {
+            return;
+        }
+        self.inequalities.borrow_mut().sort_rows_by(compare);
+        self.facts.set(self.facts.get() | SORTED);
     }
 
     pub(crate) fn divisions(&self) -> &DenseMatrix {
@@ -291,51 +335,38 @@ impl BasicRelationData {
 
     pub(crate) fn plain_is_empty(&self) -> bool {
         matches!(*self.sample.borrow(), SampleCache::Empty)
-            || self
-                .equalities
-                .data()
-                .chunks(self.equalities.cols())
-                .any(impossible_equality)
-            || self
-                .inequalities
-                .data()
-                .chunks(self.inequalities.cols())
-                .any(impossible_inequality)
     }
 
     pub(crate) fn plain_is_universe(&self) -> bool {
-        !self.plain_is_empty()
-            && self.equalities.rows() == 0
-            && self.inequalities.rows() == 0
-            && self.layout.division_count() == 0
+        self.equalities.rows() == 0 && self.inequalities.borrow().rows() == 0
     }
 
     pub(crate) fn plain_is_equal(&self, other: &Self) -> bool {
-        self.layout == other.layout
-            && self.equalities == other.equalities
-            && self.inequalities == other.inequalities
-            && self.divisions == other.divisions
-            && self.is_rational() == other.is_rational()
+        self.structural_cmp(other) == Ordering::Equal
     }
 
     pub(crate) fn structural_cmp(&self, other: &Self) -> Ordering {
-        self.layout
-            .parameter_count()
-            .cmp(&other.layout.parameter_count())
-            .then_with(|| {
-                self.layout
-                    .input_or_set_count()
-                    .cmp(&other.layout.input_or_set_count())
-            })
-            .then_with(|| self.layout.output_count().cmp(&other.layout.output_count()))
-            .then_with(|| {
-                self.layout
-                    .division_count()
-                    .cmp(&other.layout.division_count())
-            })
-            .then_with(|| self.divisions.data().cmp(other.divisions.data()))
+        match (self.is_rational(), other.is_rational()) {
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            _ => {}
+        }
+        match (self.plain_is_empty(), other.plain_is_empty()) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            _ => {}
+        }
+        let left_inequalities = self.inequalities.borrow();
+        let right_inequalities = other.inequalities.borrow();
+        self.equalities
+            .rows()
+            .cmp(&other.equalities.rows())
+            .then_with(|| left_inequalities.rows().cmp(&right_inequalities.rows()))
+            .then_with(|| self.divisions.rows().cmp(&other.divisions.rows()))
             .then_with(|| self.equalities.data().cmp(other.equalities.data()))
-            .then_with(|| self.inequalities.data().cmp(other.inequalities.data()))
+            .then_with(|| left_inequalities.data().cmp(right_inequalities.data()))
+            .then_with(|| compare_division_tables(&self.divisions, &other.divisions))
     }
 
     pub(crate) fn add_equality(&mut self, row: &[Integer]) {
@@ -346,12 +377,20 @@ impl BasicRelationData {
         self.add_row(false, row);
     }
 
-    pub(crate) fn rows(&self) -> RelationRows<'_> {
-        RelationRows {
-            equalities: &self.equalities,
-            inequalities: &self.inequalities,
-            position: 0,
-        }
+    pub(crate) fn rows(&self) -> std::vec::IntoIter<(bool, Vec<Integer>)> {
+        let inequalities = self.inequalities.borrow();
+        self.equalities
+            .data()
+            .chunks(self.equalities.cols())
+            .map(|row| (true, row.to_vec()))
+            .chain(
+                inequalities
+                    .data()
+                    .chunks(inequalities.cols())
+                    .map(|row| (false, row.to_vec())),
+            )
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     pub(crate) fn insert_dims(&mut self, dim: RelationDim, pos: usize, n: usize) {
@@ -365,7 +404,7 @@ impl BasicRelationData {
         }
         let column = range.start + pos;
         self.equalities.insert_zero_cols(column, n);
-        self.inequalities.insert_zero_cols(column, n);
+        self.inequalities.get_mut().insert_zero_cols(column, n);
         self.divisions.insert_zero_cols(column + 1, n);
         if dim == RelationDim::Division {
             self.divisions.insert_zero_rows(pos, n);
@@ -386,7 +425,7 @@ impl BasicRelationData {
         }
         let columns = available.start + range.start..available.start + range.end;
         self.equalities.drop_cols(columns.clone());
-        self.inequalities.drop_cols(columns.clone());
+        self.inequalities.get_mut().drop_cols(columns.clone());
         self.divisions.drop_cols(columns.start + 1..columns.end + 1);
         if dim == RelationDim::Division {
             self.divisions.drop_rows(range.clone());
@@ -414,7 +453,9 @@ impl BasicRelationData {
         let src_columns = src_range.start + src_pos..src_range.start + src_pos + n;
         let dst_column = dst_range.start + dst_pos;
         self.equalities.move_cols(dst_column, src_columns.clone());
-        self.inequalities.move_cols(dst_column, src_columns.clone());
+        self.inequalities
+            .get_mut()
+            .move_cols(dst_column, src_columns.clone());
         self.divisions
             .move_cols(dst_column + 1, src_columns.start + 1..src_columns.end + 1);
         if src != dst {
@@ -430,14 +471,16 @@ impl BasicRelationData {
         let new_params = plan.target().dim(crate::SpaceDim::Param);
         let non_params = self.layout.constraint_cols() - 1 - old_params;
         let mut equality = DenseMatrix::zero(self.equalities.rows(), 1 + new_params + non_params);
-        let mut inequality =
-            DenseMatrix::zero(self.inequalities.rows(), 1 + new_params + non_params);
+        let mut inequality = DenseMatrix::zero(
+            self.inequalities.get_mut().rows(),
+            1 + new_params + non_params,
+        );
         let mut divisions = DenseMatrix::zero(self.divisions.rows(), 2 + new_params + non_params);
         reorder_parameter_table(&self.equalities, &mut equality, plan, false);
-        reorder_parameter_table(&self.inequalities, &mut inequality, plan, false);
+        reorder_parameter_table(self.inequalities.get_mut(), &mut inequality, plan, false);
         reorder_parameter_table(&self.divisions, &mut divisions, plan, true);
         self.equalities = equality;
-        self.inequalities = inequality;
+        self.inequalities = RefCell::new(inequality);
         self.divisions = divisions;
         self.layout = if self.layout.output_count() == 0 {
             CoefficientLayout::set(
@@ -473,9 +516,12 @@ impl BasicRelationData {
             let involves = row[columns.clone()].iter().any(|value| !value.is_zero());
             involves != involving
         };
+        let constraints = self.equalities.rows() + self.inequalities.get_mut().rows();
         self.equalities.retain_rows(keep);
-        self.inequalities.retain_rows(keep);
-        self.invalidate_constraints(false);
+        self.inequalities.get_mut().retain_rows(keep);
+        if self.equalities.rows() + self.inequalities.get_mut().rows() != constraints {
+            self.invalidate_deleted_constraints();
+        }
     }
 
     pub(crate) fn involves_dims(&self, dim: RelationDim, range: Range<usize>) -> bool {
@@ -485,14 +531,16 @@ impl BasicRelationData {
             "relation dimension range is out of bounds"
         );
         let columns = available.start + range.start..available.start + range.end;
+        let inequalities = self.inequalities.borrow();
         self.equalities
             .data()
             .chunks(self.equalities.cols())
-            .chain(self.inequalities.data().chunks(self.inequalities.cols()))
+            .chain(inequalities.data().chunks(inequalities.cols()))
             .chain(
                 self.divisions
                     .data()
                     .chunks(self.divisions.cols())
+                    .filter(|row| !row[0].is_zero())
                     .map(|row| &row[1..]),
             )
             .any(|row| row[columns.clone()].iter().any(|value| !value.is_zero()))
@@ -502,7 +550,7 @@ impl BasicRelationData {
         let available = self.range(dim);
         assert!(range.end <= available.len());
         let columns = available.start + range.start..available.start + range.end;
-        for table in [&mut self.equalities, &mut self.inequalities] {
+        for table in [&mut self.equalities, self.inequalities.get_mut()] {
             for row in 0..table.rows() {
                 for col in columns.clone() {
                     table.element_mut(row, col).neg_assign();
@@ -568,12 +616,12 @@ impl BasicRelationData {
             source_at_target,
             self.layout.division_count(),
         );
-        self.inequalities = permute_table(
-            &self.inequalities,
+        self.inequalities = RefCell::new(permute_table(
+            self.inequalities.get_mut(),
             1,
             source_at_target,
             self.layout.division_count(),
-        );
+        ));
         self.divisions = permute_table(
             &self.divisions,
             2,
@@ -650,14 +698,6 @@ impl BasicRelationData {
         }
     }
 
-    fn table(&self, equality: bool) -> &DenseMatrix {
-        if equality {
-            &self.equalities
-        } else {
-            &self.inequalities
-        }
-    }
-
     fn add_row(&mut self, equality: bool, row: &[Integer]) {
         assert_eq!(
             row.len(),
@@ -667,9 +707,9 @@ impl BasicRelationData {
         if equality {
             self.equalities.push_row(row);
         } else {
-            self.inequalities.push_row(row);
+            self.inequalities.get_mut().push_row(row);
         }
-        self.invalidate_constraints(true);
+        self.invalidate_added_constraint(equality);
     }
 
     fn range(&self, dim: RelationDim) -> Range<usize> {
@@ -681,13 +721,28 @@ impl BasicRelationData {
         }
     }
 
-    fn invalidate_constraints(&self, added: bool) {
+    fn invalidate_added_constraint(&self, equality: bool) {
         let mut facts = self.facts.get();
-        facts &= !(NO_IMPLICIT | NO_REDUNDANT | SORTED | ALL_EQUALITIES | REDUCED_COEFFICIENTS);
-        self.facts.set(facts | FINALIZED);
-        if added {
+        let invalidated = if equality {
+            // isl_basic_map_alloc_equality
+            NO_REDUNDANT | NO_IMPLICIT | ALL_EQUALITIES | NORMALIZED_DIVS
+        } else {
+            // isl_basic_map_alloc_inequality
+            NO_IMPLICIT | NO_REDUNDANT | SORTED | ALL_EQUALITIES | REDUCED_COEFFICIENTS
+        };
+        facts &= !invalidated;
+        self.facts.set(facts | PUBLISHED);
+        if matches!(*self.sample.borrow(), SampleCache::Witness(_)) {
             *self.sample.borrow_mut() = SampleCache::Unknown;
-        } else if matches!(*self.sample.borrow(), SampleCache::Empty) {
+        }
+    }
+
+    fn invalidate_deleted_constraints(&self) {
+        // Removing constraints can make a relation previously known empty
+        // feasible, while any existing witness remains valid.  retain_rows
+        // preserves row order, so none of the structural proof bits need to
+        // be discarded by the removal itself.
+        if matches!(*self.sample.borrow(), SampleCache::Empty) {
             *self.sample.borrow_mut() = SampleCache::Unknown;
         }
     }
@@ -701,17 +756,22 @@ impl BasicRelationData {
                     | NORMALIZED_DIVS
                     | ALL_EQUALITIES
                     | REDUCED_COEFFICIENTS))
-                | FINALIZED,
+                | PUBLISHED,
         );
-        *self.sample.borrow_mut() = SampleCache::Unknown;
+        if matches!(*self.sample.borrow(), SampleCache::Witness(_)) {
+            *self.sample.borrow_mut() = SampleCache::Unknown;
+        }
     }
 
     fn validate(&self) {
         assert_eq!(self.equalities.cols(), self.layout.constraint_cols());
-        assert_eq!(self.inequalities.cols(), self.layout.constraint_cols());
+        assert_eq!(
+            self.inequalities.borrow().cols(),
+            self.layout.constraint_cols()
+        );
         assert_eq!(self.divisions.rows(), self.layout.division_count());
         assert_eq!(self.divisions.cols(), self.layout.division_cols());
-        assert!(self.facts.get() & FINALIZED != 0);
+        assert!(self.facts.get() & PUBLISHED != 0);
         for row in 0..self.divisions.rows() {
             assert!(
                 self.divisions.element(row, 0).sign() != Ordering::Less,
@@ -725,7 +785,7 @@ impl RelationData {
     pub(crate) fn empty() -> Self {
         Self {
             pieces: Vec::new(),
-            facts: Cell::new(NORMALIZED | DISJOINT),
+            facts: Cell::new(DISJOINT),
             simple_hull: [OnceCell::new(), OnceCell::new()],
         }
     }
@@ -733,7 +793,7 @@ impl RelationData {
     pub(crate) fn from_basic(piece: BasicRelationData) -> Self {
         Self {
             pieces: vec![CowHandle::new(piece)],
-            facts: Cell::new(NORMALIZED | DISJOINT),
+            facts: Cell::new(DISJOINT),
             simple_hull: [OnceCell::new(), OnceCell::new()],
         }
     }
@@ -768,11 +828,13 @@ impl RelationData {
     }
 
     pub(crate) fn plain_is_empty(&self) -> bool {
-        self.pieces.is_empty() || self.pieces.iter().all(|piece| piece.get().plain_is_empty())
+        self.pieces.is_empty()
     }
 
     pub(crate) fn plain_is_universe(&self) -> bool {
-        self.pieces.len() == 1 && self.pieces[0].get().plain_is_universe()
+        self.pieces
+            .iter()
+            .any(|piece| piece.get().plain_is_universe())
     }
 
     pub(crate) fn plain_is_equal(&self, other: &Self) -> bool {
@@ -784,13 +846,20 @@ impl RelationData {
                 .all(|(left, right)| left.get().plain_is_equal(right.get()))
     }
 
-    pub(crate) fn structural_cmp(&self, other: &Self) -> Ordering {
+    pub(crate) fn structural_cmp(
+        &self,
+        self_space: &Space,
+        other: &Self,
+        other_space: &Space,
+    ) -> Ordering {
         self.pieces.len().cmp(&other.pieces.len()).then_with(|| {
             self.pieces
                 .iter()
                 .zip(&other.pieces)
                 .find_map(|(left, right)| {
-                    let ordering = left.get().structural_cmp(right.get());
+                    let ordering = self_space
+                        .structural_cmp(other_space)
+                        .then_with(|| left.get().structural_cmp(right.get()));
                     (ordering != Ordering::Equal).then_some(ordering)
                 })
                 .unwrap_or(Ordering::Equal)
@@ -808,6 +877,24 @@ impl RelationData {
     fn clear_caches(&mut self) {
         self.simple_hull = [OnceCell::new(), OnceCell::new()];
     }
+}
+
+fn compare_division_tables(left: &DenseMatrix, right: &DenseMatrix) -> Ordering {
+    for row in 0..left.rows() {
+        let left = left.row(row);
+        let right = right.row(row);
+        match (left[0].is_zero(), right[0].is_zero()) {
+            (true, true) => continue,
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            (false, false) => {}
+        }
+        let ordering = left.cmp(right);
+        if ordering != Ordering::Equal {
+            return ordering;
+        }
+    }
+    Ordering::Equal
 }
 
 fn adjusted_layout(layout: CoefficientLayout, dim: RelationDim, delta: isize) -> CoefficientLayout {
@@ -829,14 +916,6 @@ fn adjusted_layout(layout: CoefficientLayout, dim: RelationDim, delta: isize) ->
     } else {
         CoefficientLayout::map(params, input, output, divisions)
     }
-}
-
-fn impossible_equality(row: &[Integer]) -> bool {
-    !row[0].is_zero() && row[1..].iter().all(Integer::is_zero)
-}
-
-fn impossible_inequality(row: &[Integer]) -> bool {
-    row[0].sign() == Ordering::Less && row[1..].iter().all(Integer::is_zero)
 }
 
 fn import_matrix<const N: usize>(
@@ -987,7 +1066,7 @@ mod tests {
         let mut data = BasicRelationData::universe(layout);
         assert_eq!(
             data.facts.get(),
-            FINALIZED
+            PUBLISHED
                 | NO_IMPLICIT
                 | NO_REDUNDANT
                 | SORTED
@@ -1006,12 +1085,23 @@ mod tests {
 
         data.add_inequality(&integers(&[0, 1]));
         assert!(matches!(*data.sample.borrow(), SampleCache::Unknown));
-        assert_eq!(data.facts.get() & FINALIZED, FINALIZED);
+        assert_eq!(data.facts.get() & PUBLISHED, PUBLISHED);
         assert_eq!(
             data.facts.get()
                 & (NO_IMPLICIT | NO_REDUNDANT | SORTED | ALL_EQUALITIES | REDUCED_COEFFICIENTS),
             0
         );
+        assert_ne!(data.facts.get() & NORMALIZED_DIVS, 0);
+
+        let mut equality_data = BasicRelationData::universe(layout);
+        equality_data.add_equality(&integers(&[0, 1]));
+        assert_eq!(
+            equality_data.facts.get()
+                & (NO_IMPLICIT | NO_REDUNDANT | ALL_EQUALITIES | NORMALIZED_DIVS),
+            0
+        );
+        assert_ne!(equality_data.facts.get() & SORTED, 0);
+        assert_ne!(equality_data.facts.get() & REDUCED_COEFFICIENTS, 0);
 
         *data.sample.borrow_mut() = SampleCache::Witness(witness);
         data.drop_constraints(RelationDim::InputOrSet, 0..1, true);
@@ -1020,8 +1110,31 @@ mod tests {
         data.insert_dims(RelationDim::InputOrSet, 1, 1);
         assert!(matches!(*data.sample.borrow(), SampleCache::Unknown));
         assert_eq!(data.equalities.cols(), data.layout.constraint_cols());
-        assert_eq!(data.inequalities.cols(), data.layout.constraint_cols());
+        assert_eq!(
+            data.inequalities.borrow().cols(),
+            data.layout.constraint_cols()
+        );
         assert_eq!(data.divisions.cols(), data.layout.division_cols());
+
+        let mut empty = BasicRelationData::empty(layout);
+        empty.add_inequality(&integers(&[0, 1]));
+        assert!(matches!(*empty.sample.borrow(), SampleCache::Empty));
+        empty.insert_dims(RelationDim::InputOrSet, 1, 1);
+        assert!(matches!(*empty.sample.borrow(), SampleCache::Empty));
+
+        let mut unchanged_empty = BasicRelationData::empty(layout);
+        unchanged_empty.drop_constraints(RelationDim::InputOrSet, 0..1, true);
+        assert!(matches!(
+            *unchanged_empty.sample.borrow(),
+            SampleCache::Empty
+        ));
+
+        let mut weakened_empty = BasicRelationData::empty(layout);
+        weakened_empty.drop_constraints(RelationDim::InputOrSet, 0..1, false);
+        assert!(matches!(
+            *weakened_empty.sample.borrow(),
+            SampleCache::Unknown
+        ));
     }
 
     #[test]
@@ -1031,7 +1144,7 @@ mod tests {
         let mut relation = RelationData::from_basic(BasicRelationData::universe(layout));
         assert!(relation.simple_hull[0].set(hull.clone()).is_ok());
         assert!(relation.simple_hull[1].set(hull).is_ok());
-        assert_eq!(relation.facts.get(), NORMALIZED | DISJOINT);
+        assert_eq!(relation.facts.get(), DISJOINT);
 
         let detached = relation.clone_for_write();
         assert_eq!(detached.facts.get(), relation.facts.get());
@@ -1053,5 +1166,41 @@ mod tests {
                 .all(|cache| cache.get().is_none())
         );
         assert_eq!(relation.pieces[0].get().equalities.rows(), 1);
+    }
+
+    #[test]
+    fn plain_universe_matches_c_for_unknown_divs_and_unions() {
+        let with_unknown_div = BasicRelationData::universe(CoefficientLayout::set(0, 1, 1));
+        assert!(with_unknown_div.plain_is_universe());
+
+        let layout = CoefficientLayout::set(0, 1, 0);
+        let mut constrained = BasicRelationData::universe(layout);
+        constrained.add_inequality(&integers(&[0, 1]));
+        let relation = RelationData::from_pieces(
+            vec![
+                CowHandle::new(constrained),
+                CowHandle::new(BasicRelationData::universe(layout)),
+            ],
+            false,
+        );
+        assert!(relation.plain_is_universe());
+        assert!(!RelationData::empty().plain_is_universe());
+    }
+
+    #[test]
+    fn plain_empty_reads_only_the_c_structural_empty_state() {
+        let layout = CoefficientLayout::set(0, 1, 0);
+        let unmarked_contradiction = BasicRelationData::from_tables(
+            layout,
+            DenseMatrix::zero(0, layout.division_cols()),
+            DenseMatrix::from_data(1, layout.constraint_cols(), integers(&[1, 0])),
+            DenseMatrix::zero(0, layout.constraint_cols()),
+        );
+        assert!(!unmarked_contradiction.plain_is_empty());
+        assert!(BasicRelationData::empty(layout).plain_is_empty());
+
+        let retained_empty_piece = RelationData::from_basic(BasicRelationData::empty(layout));
+        assert!(!retained_empty_piece.plain_is_empty());
+        assert!(RelationData::empty().plain_is_empty());
     }
 }

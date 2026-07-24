@@ -47,6 +47,11 @@ impl IntVec {
         &self.handle.get().context
     }
 
+    /// Writes the C `isl_vec_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
+    }
+
     /// Returns the number of elements.
     pub fn len(&self) -> usize {
         self.matrix().cols()
@@ -116,10 +121,10 @@ impl IntVec {
 
     /// Inserts `n` zero elements before `pos`.
     pub fn insert_zeros(mut self, pos: usize, n: usize) -> Self {
-        assert!(pos <= self.len(), "vector position is out of bounds");
         if n == 0 {
             return self;
         }
+        assert!(pos <= self.len(), "vector position is out of bounds");
         let operation = self.ctx().operation();
         for _ in 0..n {
             operation.checkpoint();
@@ -130,10 +135,11 @@ impl IntVec {
 
     /// Removes the normalized element range.
     pub fn drop(mut self, range: impl RangeBounds<usize>) -> Self {
-        let range = normalize_range(range, self.len());
+        let range = range_bounds(range, self.len());
         if range.is_empty() {
             return self;
         }
+        assert!(range.end <= self.len(), "vector range is out of bounds");
         self.handle.make_mut().matrix.drop_cols(range);
         self
     }
@@ -370,6 +376,12 @@ pub(crate) fn normalize_row(values: &mut [Integer], context: &Context) {
 }
 
 fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> std::ops::Range<usize> {
+    let range = range_bounds(range, len);
+    assert!(range.end <= len, "vector range is out of bounds");
+    range
+}
+
+fn range_bounds(range: impl RangeBounds<usize>, len: usize) -> std::ops::Range<usize> {
     let start = match range.start_bound() {
         Bound::Included(&start) => start,
         Bound::Excluded(&start) => start
@@ -384,7 +396,7 @@ fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> std::ops::Rang
         Bound::Excluded(&end) => end,
         Bound::Unbounded => len,
     };
-    assert!(start <= end && end <= len, "vector range is out of bounds");
+    assert!(start <= end, "vector range is out of bounds");
     start..end
 }
 
@@ -481,7 +493,7 @@ mod tests {
         let context = Context::new();
         let original = vector(&context, &[1, 2, 3]);
         let branch = original.clone();
-        let result = context.with_max_operations(1, |_| branch.fill(9));
+        let result = context.with_checkpoint_budget(1, |_| branch.fill(9));
         assert!(result.is_err());
         assert_eq!(original.to_string(), "[1,2,3]");
     }

@@ -404,7 +404,7 @@ The v1 public surface is closed and has three jointly exhaustive sources:
    not owned by one supported C candidate: 20 crate-owned definitions and 13 external
    standard-library contracts. Every crate-owned row has exactly one namespace-qualified definition
    owner in `modules.json`; external rows document dependencies and create no crate definition.
-3. The namespace-qualified `public_exports` in `modules.json` own all 154 crate definitions named by
+3. The namespace-qualified `public_exports` in `modules.json` own all 155 crate definitions named by
    the two API ledgers. No other public type, trait, function, or compatibility alias is part of v1.
 
 Every excluded C row with a Rust replacement names one or more canonical IDs from these ledgers.
@@ -566,7 +566,8 @@ each public operation by what a caller can do, rather than apply one mechanical 
 | infallible | plain return | non-null structural getters, kind inspection, cheap `Clone`/`Drop`, iteration over already-materialized components |
 | contract violation | `#[track_caller]` panic | mixed contexts, wrong space/applicability, unnamed params required for alignment, bad positions/ranges |
 | recoverable computation | focused `Result` | parsing, scheduler failure, valid-but-unsupported operations/formats, `io::Write`, user callback errors |
-| quota/cancellation | lexical scope returning `Cancelled` | operation budget and cross-thread `CancelToken` |
+| persistent abort flag | `Context::abort` / `Context::is_aborted` | exact C context state |
+| Rust-only token cancellation | lexical scope returning `Cancelled` | cross-thread `CancelToken` |
 | internal invariant failure | panic as a library bug | C `isl_error_internal`, "cannot happen", inconsistent private state |
 
 Parsing returns `Result<T, ParseError>`. Scheduling is also genuinely data-dependent:
@@ -588,8 +589,12 @@ scheduling, printing, lazy scans, and valid-but-unsupported computations are cla
 individually. Internal invariant failures are not a public `Error::Internal`; they panic so bugs
 remain visible. OOM follows Rust's global policy (normally abort).
 
-Quota and cancellation stay scoped so the rare budgeted caller does not tax every algebra method
-with `Result`:
+`Context::abort` and `Context::is_aborted` preserve the mapped persistent C abort flag.
+Cross-thread token cancellation is a distinctly named Rust-only facility. The former public
+checkpoint-budget methods are absent: they counted explicit Rust checkpoints and therefore were
+not an implementation of C's persistent allocation/pivot-counting
+`isl_ctx_set_max_operations`. Whether to exclude that C row or approve a separate Rust-only quota
+API is an explicit Phase 0–2 closure decision.
 
 ```rust
 pub struct Cancelled { pub kind: CancelKind }
@@ -599,21 +604,9 @@ pub struct CancelToken { /* cloneable, Send + Sync, sticky once cancelled */ }
 pub struct CancelScope<'scope> { /* invariant lifetime; not user-constructible */ }
 
 impl Context {
+    pub fn abort(&self);
+    pub fn is_aborted(&self) -> bool;
     pub fn cancel_token(&self) -> CancelToken;
-
-    #[cfg(panic = "unwind")]
-    pub fn with_max_operations<T>(
-        &self,
-        limit: u64,
-        f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> T,
-    ) -> Result<T, Cancelled>;
-
-    #[cfg(panic = "unwind")]
-    pub fn try_with_max_operations<T, E>(
-        &self,
-        limit: u64,
-        f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> Result<T, E>,
-    ) -> Result<T, ScopeError<E>>;
 
     #[cfg(panic = "unwind")]
     pub fn with_cancellation<T>(
@@ -754,6 +747,10 @@ dedicated `constant()`/`set_constant()` methods and validated matrix-column-orde
 address local divisions. The low-level module therefore has broader but still object-specific
 selectors (`BasicSetDim`, `BasicMapDim`, `ConstraintDim`, `LocalSpaceDim`) and validated
 `SetMatrixOrder`/`MapMatrixOrder` values; it does not reintroduce one universal enum.
+`BasicSet::local_div` is valid because its local space is set-shaped.
+`BasicMap::local_div` is not callable: C's `isl_basic_map_get_div` forwards a map-shaped local space
+to `isl_local_space_get_div`, which rejects it because `isl_aff` cannot represent that domain.
+A different Rust return contract would be an API redesign and requires explicit approval.
 
 Contiguous C `(type, first, n)` triples become a tuple-side-specific method plus
 `RangeBounds<usize>`. Queries still use the small selector enums; shape-changing methods are named
@@ -765,9 +762,12 @@ map.project_out_domain(..);       // all input dimensions
 map.move_dims((MapDim::Out, 0), (MapDim::Param, 0), 1);
 ```
 
-Range normalization queries the selected dimension count once. Empty ranges are no-ops;
-out-of-bounds, overflow, and unsupported custom excluded-start bounds panic as contract violations.
-`..` means all dimensions of the selected kind, not C's cross-kind `isl_dim_all`.
+Range normalization queries the selected dimension count once. Zero-length dimension surgery
+preserves the corresponding C operation's metadata behavior: in particular, space
+`add_dims`/`insert_dims`/`drop_dims`/`move_dims` still reset affected tuple identity and nesting,
+and their ignored positions are not bounds-checked. Out-of-bounds non-empty ranges, overflow, and
+unsupported custom excluded-start bounds panic as contract violations. `..` means all dimensions
+of the selected kind, not C's cross-kind `isl_dim_all`.
 
 Affine APIs use their external relation vocabulary: `AffCoeffDim::In` addresses the affine domain,
 even where the C implementation internally remaps it to a set dimension. Union objects expose
@@ -818,6 +818,11 @@ impl Val {
 impl Add/Sub/Mul/Div/Neg for Val (and &Val);     // NaN-propagating, like f64
 impl PartialEq/PartialOrd for Val;               // NaN ⇒ false / None, like f64
 ```
+
+`to_f64` retains `isl_val_get_d`'s rational-only operation domain; NaN and
+infinity are contract errors, not IEEE conversion extensions. Chunk import and
+export retain C's least-significant-chunk-first order and native byte order
+within each fixed-size chunk.
 
 Every C `_si`/`_ui`/`_val` triple collapses through one conversion trait (the Rust version of the
 binding generator's automatic `long` overloads):
@@ -1081,17 +1086,21 @@ pub trait IntoName<'a>: private::Sealed {
     fn into_name(self) -> Cow<'a, str>;
 }
 
+pub struct IdUser<T: Any> { /* reusable typed payload identity */ }
+
 impl Id {
     pub fn new<'a>(ctx: &Context, name: impl IntoName<'a>) -> Id;
+    pub fn anonymous(ctx: &Context) -> Id;
     pub fn with_user<'a, T: Any>(
         ctx: &Context,
         name: impl IntoName<'a>,
-        payload: T,
+        user: &IdUser<T>,
     ) -> Id;
-    pub fn anonymous_with_user<T: Any>(ctx: &Context, payload: T) -> Id;
+    pub fn anonymous_with_user<T: Any>(ctx: &Context, user: &IdUser<T>) -> Id;
     pub fn ctx(&self) -> &Context;
     pub fn name(&self) -> Option<&str>;
     pub fn user<T: Any>(&self) -> Option<&T>;
+    pub fn hash32(&self) -> u32;
 }
 impl PartialEq/Eq/Hash for Id { /* interned pointer identity */ }
 
@@ -1106,10 +1115,12 @@ contexts panics rather than silently re-interning by spelling. Associated functi
 receiver accept `Id` only or take an explicit `&Context`.
 
 Exact identity is `(Context, name, user-allocation)`, observed as pointer equality. Within one
-context, repeated null-payload `Id::new(ctx, "S")` returns the same identity. Each Rust
-`with_user` call allocates a fresh hidden payload box and therefore creates a distinct identity;
-clone that `Id` to reuse it. C itself interns repeated calls with the same raw `(name, user pointer)`.
-`Drop` replaces `free_user`, and `Any` downcast replaces the C++ `std::any` sentinel.
+context, repeated null-payload `Id::new(ctx, "S")` and `Id::anonymous(ctx)` return the same
+respective identities. `IdUser<T>` is the safe typed equivalent of a stable C user pointer:
+reusing one token with `with_user` or `anonymous_with_user` returns the same interned ID, while
+distinct tokens remain distinct even when their payload values compare equal. The ID retains the
+token payload; `Any` downcast replaces untyped pointer access. Display/dump include C's `@pointer`
+suffix for payload IDs, and `hash32` returns the exact `isl_id_get_hash` value.
 
 `Id` does not implement `Ord` or `Borrow<str>`: spelling is not equality when contexts or payloads
 differ. `HashMap<Id, T>` is an inert dictionary and may temporarily contain mixed-context values;
@@ -1129,8 +1140,9 @@ println!("{m}");                                               // Display = isl 
   procedural macro is explicitly deferred until runtime parser compatibility is stable; v1 makes
   no commitment about interpolation or whether a future macro expands to parsing or an embedded
   plan.
-- `Display` = ISL format for all types; `Debug` = `Set({ … })` (type + text — replacing
-  `isl_X_dump`). AST: `AstNode::to_c_string()`, `Display for AstExpr` = C expression syntax.
+- `Display` = ISL format for all types; `Debug` = `Set({ … })` (type + text) as a Rust-only
+  diagnostic convenience. `x.dump()` preserves the mapped `isl_X_dump` stderr bytes and trailing
+  newline. AST: `AstNode::to_c_string()`, `Display for AstExpr` = C expression syntax.
 - The `Printer` survives as the multi-format/streaming surface. String targets return
   `Result<String, PrintError<Infallible>>` for unsupported formats; file/pipe targets are generic
   over `io::Write` and propagate `io::Error`:
@@ -1576,9 +1588,9 @@ The API above is shaped so a port can keep every performance property the C libr
 
 | C | Rust | why |
 |---|---|---|
-| `isl_X_read_from_str` | `X::parse` | Rust convention |
+| `isl_X_read_from_str` | `X::parse_prefix` | preserves C's one-object parse and ignored trailing input |
 | `isl_X_to_str` / `printer` default | `Display` | std trait |
-| `isl_X_dump` | `Debug` | std trait |
+| `isl_X_dump` | `x.dump()` | preserves the C stderr representation and trailing newline |
 | `isl_X_copy` / `isl_X_free` | `Clone` / `Drop` | std traits |
 | `isl_val_mod` | `mod_floor` | `mod` is a keyword; semantics are floored (`isl_int_fdiv_r`) |
 | `isl_X_list_*` | `Vec<X>` / iterators; retain explicit shape/context for empty input | std containers |
@@ -1587,7 +1599,7 @@ The API above is shaped so a port can keep every performance property the C libr
 | `isl_dim_all` / `isl_dim_cst` | `total_dim()` / `constant()` or validated matrix order | semantic APIs |
 | `isl_X_n_Y(x)` | `x.ys().len()` | iterator idiom |
 | `isl_val_2exp` | `pow2` (already the C canonical name) | — |
-| `isl_id_alloc` | `Id::new` / `Id::with_user` with explicit context | Rust convention |
+| `isl_id_alloc` | `Id::new` / `Id::anonymous` / reusable `IdUser` constructors | preserves nullable name and user identity without raw pointers |
 | ID/name overload pair | `impl IntoIdArg<'_>` resolved in receiver/explicit context | context-aware conversion |
 
 - **Kept despite temptation:** `unwrap` (`Set::unwrap() -> Map`) — it is the domain term for
@@ -1617,8 +1629,9 @@ The focused design reviews resolved all API and v1 implementation choices:
 
 1. No broad `try_` twins for binary algebra in v1; named methods and operators share one
    contract-panic policy, while genuinely recoverable algorithms have focused `Result` returns.
-2. Recoverable quota/cancellation is unwind-only in v1. `panic = "abort"` builds support ordinary
-   computation but not the scoped recovery methods; a checked flavor waits for a real embedder.
+2. Recoverable token cancellation is unwind-only in v1. `panic = "abort"` builds support ordinary
+   computation but not scoped recovery. The former lexical checkpoint quota is not the C
+   persistent operation limit and is not public.
 3. AST build/print callbacks use explicit lifetime-bearing sidecars in v1, not callback-bearing
    core handles or `'static`-only setters.
 4. `Space: PartialEq + Eq` means exactly `isl_space_is_equal`; alignment and every broader
@@ -1635,8 +1648,14 @@ The focused design reviews resolved all API and v1 implementation choices:
    strategy of a future procedural macro are deliberately deferred until parser compatibility is
    stable.
 
-No architecture or v1 implementation question remains open. Two later evaluations are explicitly
-non-blocking:
+Two Phase 0–2 API dispositions remain blocking and require explicit user approval:
+
+- exclude `isl_ctx_set_max_operations` until its persistent allocation/pivot counter is ported
+  exactly, or separately approve a distinctly named Rust checkpoint-budget extension; and
+- exclude `isl_basic_map_get_div`, whose C path rejects map-shaped local spaces, or approve a
+  different explicit Rust return contract.
+
+Two later evaluations are non-blocking:
 
 - benchmark alternative integer backends against the working Rug/GMP baseline; and
 - revisit a compile-time literal macro after the runtime parser and textual compatibility suite are
@@ -1660,7 +1679,9 @@ non-blocking:
 | NULL object / NULL propagation | does not exist; focused `Result` or contract panic per §2.4 |
 | structural `isl_bool` / `isl_size` / `isl_stat` | `bool` / `usize` / `()` |
 | scheduler, parser, explicit printer, callback error | focused `Result` boundary |
-| `isl_error_quota` / `isl_ctx_abort` | unwind-only `with_max_operations` / `CancelToken` scope |
+| `isl_ctx_abort` / `isl_ctx_aborted` | `Context::abort` / `Context::is_aborted` |
+| Rust-only token cancellation | unwind-only `CancelToken` scope |
+| `isl_ctx_set_max_operations` | absent pending exact implementation or approved redesign |
 | `isl_die(..., isl_error_invalid, …)` | contract panic (`#[track_caller]`) |
 | `isl_error_internal` | internal-bug panic |
 | `isl_dim_set` on a set | `SetDim::Set` |
@@ -1677,10 +1698,10 @@ non-blocking:
 | out-parameters | tuple / struct returns |
 | `_si` / `_ui` / `_val` variants | one method, `impl IntoVal` |
 | ID/name overload pair | `impl IntoIdArg<'_>` resolved in receiver/explicit context |
-| `isl_X_read_from_str` | `X::parse(&ctx, s)?` / `ctx.parse::<X>(s)?` |
+| `isl_X_read_from_str` | `X::parse_prefix(&ctx, s)?` |
 | `isl_X_to_str` / default printer | `Display` (`format!("{x}")`) |
 | explicit file/format printer | `Printer` / `write_to` returning `PrintError` |
-| `isl_X_dump` | `dbg!(&x)` / `Debug` |
+| `isl_X_dump` | `x.dump()` |
 | `isl_X_get_ctx` | `x.ctx()` (borrow) |
 | `isl_X_get_space` | borrow only if stored stably; otherwise owned handle |
 | dynamically known tuple/space | default `Dyn` tuple specification plus runtime `Space` checks |
@@ -1688,6 +1709,10 @@ non-blocking:
 | known semantic role and arity | `Fixed<R, N>` using stable const generics |
 | exact tuple schema | `Exact<S>` validated by `TupleSchema` at parse/refinement boundaries |
 | wrapped/nested tuple | `Pair<A, B>`; never collapse structure to only a total arity |
+
+The generic `Parse::parse` / `Context::parse` surface is an additional strict
+Rust parser that requires complete input. It is not the mapped implementation
+of C's prefix-accepting `isl_X_read_from_str`.
 | `get_type` + kind-gated query | `view()` / `as_*()` borrowed typed view |
 | `get_type` + consuming kind op | `into_kind()` / non-lossy `try_into_*()` owned refinement |
 | structural subclass conversions | explicit `From`/`Into` |
@@ -1864,7 +1889,8 @@ aff = isl_aff_set_tuple_id(aff, isl_dim_in, id);
 ... if (isl_id_get_user(id2) == stmt_ptr) ...
 ```
 ```rust
-let id = Id::with_user(&ctx, "S", stmt);         // fresh payload identity
+let user = IdUser::new(stmt);
+let id = Id::with_user(&ctx, "S", &user);        // same token => same interned ID
 let aff = aff.set_domain_tuple_id(&id);          // O(1) handle clone
 let map = map.set_range_tuple_id("A");           // interns in map.ctx()
 ... if let Some(stmt) = id2.user::<Stmt>() { ... }
@@ -1872,7 +1898,7 @@ let map = map.set_range_tuple_id("A");           // interns in map.ctx()
 // Passing an Id from another Context panics; it is never silently re-interned.
 ```
 
-**Options, budget, and cancellation**
+**Options, operation limits, and cancellation**
 
 ```c
 isl_options_set_ast_build_detect_min_max(ctx, 1);
@@ -1883,17 +1909,17 @@ if (isl_ctx_last_error(ctx) == isl_error_quota) ...
 ```rust
 ctx.set_ast_build_detect_min_max(true);
 
-let result = ctx.with_max_operations(100_000_000, |_scope| {
-    heavy_computation(&ctx)                    // eager ops observe the active scope
-})?;
-
-let parsed_schedule = ctx.try_with_max_operations(100_000_000, |_scope| {
-    parse_and_schedule(&ctx)                   // Result<T, E> is flattened to ScopeError<E>
+let token = ctx.cancel_token();
+let result = ctx.with_cancellation(&token, |_scope| {
+    heavy_computation(&ctx)
 })?;
 ```
 
-Lazy work accepts `scope` explicitly so it cannot escape. Recoverable scopes are available only
-with `panic = "unwind"`; ordinary computation remains available in abort builds.
+Lazy cancellable work accepts `scope` explicitly so it cannot escape. Recoverable scopes are
+available only with `panic = "unwind"`; ordinary computation remains available in abort builds.
+There is intentionally no Rust line corresponding to `isl_ctx_set_max_operations` yet. C counts
+allocation and simplex-pivot events; the former lexical checkpoint budget counted different
+events and is now private pending explicit disposition.
 
 **Printing**
 

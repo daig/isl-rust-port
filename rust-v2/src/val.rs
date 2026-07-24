@@ -85,23 +85,35 @@ impl Val {
         Self::integer(ctx, Integer::from(value))
     }
 
-    /// Reconstructs a non-negative integer from little-endian fixed-size chunks.
+    /// Reconstructs a non-negative integer from fixed-size native-endian chunks.
     ///
-    /// `chunks_le` is the concatenation of the chunks from least to most
-    /// significant. Its length must be a multiple of `chunk_bytes`.
-    pub fn from_chunks(ctx: &Context, chunk_bytes: usize, chunks_le: &[u8]) -> Val {
+    /// `chunks` stores the least-significant chunk first and uses native byte
+    /// order within each chunk, exactly like `isl_val_int_from_chunks`. Its
+    /// length must be a multiple of `chunk_bytes`.
+    pub fn from_chunks(ctx: &Context, chunk_bytes: usize, chunks: &[u8]) -> Val {
         assert!(chunk_bytes != 0, "chunk size must be non-zero");
         assert!(
-            chunks_le.len() % chunk_bytes == 0,
+            chunks.len() % chunk_bytes == 0,
             "chunk byte length must be a multiple of the chunk size"
         );
-        Self::integer(ctx, Integer::from_unsigned_bytes_le(chunks_le))
+        let mut bytes = chunks.to_vec();
+        if cfg!(target_endian = "big") {
+            for chunk in bytes.chunks_exact_mut(chunk_bytes) {
+                chunk.reverse();
+            }
+        }
+        Self::integer(ctx, Integer::from_unsigned_bytes_le(&bytes))
     }
 
     /// Parses a complete exact value under `ctx`.
     #[inline]
     pub fn parse(ctx: &Context, text: &str) -> Result<Val, ParseError> {
         <Self as Parse>::parse(ctx, text)
+    }
+
+    /// Parses the first exact value and ignores trailing input, as C does.
+    pub fn parse_prefix(ctx: &Context, text: &str) -> Result<Val, ParseError> {
+        private::syntax::parse_prefix(text, "value", |parser| Self::parse_from_parser(ctx, parser))
     }
 
     pub(crate) fn parse_from_parser(
@@ -154,6 +166,11 @@ impl Val {
         &self.handle.get().context
     }
 
+    /// Writes the C `isl_val_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
+    }
+
     /// Returns the numerator as `i64` when this is finite and representable.
     pub fn num_i64(&self) -> Option<i64> {
         let ExactValue::Rational { numerator, .. } = self.value() else {
@@ -178,7 +195,7 @@ impl Val {
         Some(Self::integer(self.ctx(), denominator.clone()))
     }
 
-    /// Returns the canonical little-endian magnitude chunks of the numerator.
+    /// Returns native-endian magnitude chunks with the least-significant chunk first.
     pub fn abs_num_chunks(&self, chunk_bytes: usize) -> Option<Vec<u8>> {
         assert!(chunk_bytes != 0, "chunk size must be non-zero");
         let ExactValue::Rational { numerator, .. } = self.value() else {
@@ -191,20 +208,27 @@ impl Val {
             .checked_mul(chunk_bytes)
             .expect("chunk representation is too large");
         bytes.resize(output_bytes, 0);
+        if cfg!(target_endian = "big") {
+            for chunk in bytes.chunks_exact_mut(chunk_bytes) {
+                chunk.reverse();
+            }
+        }
         Some(bytes)
     }
 
-    /// Returns an approximate floating-point value, including infinities and NaN.
+    /// Returns the C-compatible floating-point approximation of a rational value.
+    ///
+    /// Panics for NaN or infinity, matching `isl_val_get_d`'s invalid-domain
+    /// error under the crate's contract-panic error mapping.
     pub fn to_f64(&self) -> f64 {
-        match self.value() {
-            ExactValue::Rational {
-                numerator,
-                denominator,
-            } => numerator.to_f64() / denominator.to_f64(),
-            ExactValue::PositiveInfinity => f64::INFINITY,
-            ExactValue::NegativeInfinity => f64::NEG_INFINITY,
-            ExactValue::NaN => f64::NAN,
-        }
+        let ExactValue::Rational {
+            numerator,
+            denominator,
+        } = self.value()
+        else {
+            panic!("expecting rational value")
+        };
+        numerator.to_f64() / denominator.to_f64()
     }
 
     /// Returns whether this value is finite with denominator one.
@@ -433,16 +457,16 @@ impl Val {
         if negative {
             numerator.neg_assign();
         }
-        let exponent: u32 = numerator
+        let exponent: std::os::raw::c_ulong = numerator
             .to_u64()
             .and_then(|value| value.try_into().ok())
             .expect("exponent too large");
         numerator.assign(&one);
         denominator.assign(&one);
         if negative {
-            denominator.mul_pow2_assign(exponent);
+            denominator.mul_pow2_assign(exponent as usize);
         } else {
-            numerator.mul_pow2_assign(exponent);
+            numerator.mul_pow2_assign(exponent as usize);
         }
         self
     }
@@ -900,6 +924,15 @@ impl PartialEq for Val {
             _ => false,
         }
     }
+
+    fn ne(&self, other: &Self) -> bool {
+        match (self.value(), other.value()) {
+            // isl_val_ne deliberately returns false when either operand is
+            // NaN; it is not the logical negation of isl_val_eq.
+            (ExactValue::NaN, _) | (_, ExactValue::NaN) => false,
+            _ => !self.eq(other),
+        }
+    }
 }
 
 impl PartialOrd for Val {
@@ -1110,11 +1143,14 @@ mod tests {
         let huge = val(&context, "184467440737095516160/3");
         assert_eq!(huge.num_i64(), None);
         assert_eq!(huge.den_i64(), Some(3));
-        assert!(Val::infty(&context).to_f64().is_infinite());
-        assert!(Val::nan(&context).to_f64().is_nan());
+        assert!(catch_unwind(AssertUnwindSafe(|| Val::infty(&context).to_f64())).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| Val::nan(&context).to_f64())).is_err());
         assert!(!Val::nan(&context).is_non_negative());
         assert!(!Val::nan(&context).is_non_positive());
         assert_eq!(Val::nan(&context).sign(), None);
+        assert!(!(Val::nan(&context) != Val::zero(&context)));
+        assert!(!(Val::zero(&context) != Val::nan(&context)));
+        assert!(!(Val::nan(&context) != Val::nan(&context)));
     }
 
     #[test]
@@ -1306,7 +1342,11 @@ mod tests {
     #[test]
     fn chunks_round_trip_with_padding_and_zero_chunk() {
         let context = Context::new();
-        let source = [0x78, 0x56, 0x34, 0x12, 0xab, 0xcd];
+        let source = if cfg!(target_endian = "little") {
+            [0x78, 0x56, 0x34, 0x12, 0xab, 0xcd]
+        } else {
+            [0x56, 0x78, 0x12, 0x34, 0xcd, 0xab]
+        };
         let value = Val::from_chunks(&context, 2, &source);
         assert_eq!(value.abs_num_chunks(2), Some(source.to_vec()));
         assert_eq!(Val::zero(&context).abs_num_chunks(4), Some(vec![0; 4]));

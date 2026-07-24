@@ -181,7 +181,7 @@ impl Integer {
 
     /// Multiplies by a power of two in place.
     #[inline]
-    pub(crate) fn mul_pow2_assign(&mut self, exponent: u32) {
+    pub(crate) fn mul_pow2_assign(&mut self, exponent: usize) {
         self.0 <<= exponent;
     }
 

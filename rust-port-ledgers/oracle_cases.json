@@ -3945,7 +3945,7 @@
       "profiles": {
         "allocation_cow": "representation-profile-v1",
         "tuple_compile": "tuple-profile-v1",
-        "callback_panic": "callback-lifetime-profile-v1",
+        "callback_panic": "bounded-callback-free-v1",
         "cancellation": "checkpoint-profile-v1",
         "error": "focused-class-and-boundary-v1"
       }

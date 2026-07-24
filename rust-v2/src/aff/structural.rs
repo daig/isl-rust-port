@@ -19,7 +19,7 @@ impl<S: TupleSpec> DefaultFormat for Aff<S> {
             &self.local_space_ref().space(),
             self.dim(crate::AffCoeffDim::Div),
             sink,
-            |sink, names| write_affine_expression_with_names(self, names, sink),
+            |sink, names| write_aff_body_with_names(self, names, sink),
         )
     }
 }
@@ -265,11 +265,39 @@ pub(crate) fn write_affine_expression<S: TupleSpec, W: fmt::Write + ?Sized>(
     with_printed_dim_names(
         &aff.local_space_ref().space(),
         aff.dim(crate::AffCoeffDim::Div),
-        |names| write_affine_expression_with_names(aff, names, sink),
+        |names| write_aff_num(aff, names, sink),
     )
 }
 
-fn write_affine_expression_with_names<S: TupleSpec, W: fmt::Write + ?Sized>(
+/// Writes an affine numerator without the modulo rewrite used by standalone
+/// affine-object formatting.
+///
+/// C relation printing calls `print_affine` for constraint sides and division
+/// definitions.  Only its dedicated equality branch rewrites a divisible
+/// local-division term as a modulo expression.
+pub(crate) fn write_linear_affine_expression<S: TupleSpec, W: fmt::Write + ?Sized>(
+    aff: &Aff<S>,
+    available_divs: usize,
+    sink: &mut FormatSink<'_, W>,
+) -> fmt::Result {
+    with_printed_dim_names(
+        &aff.local_space_ref().space(),
+        aff.dim(crate::AffCoeffDim::Div),
+        |names| {
+            let mut active = vec![false; names.divisions.len()];
+            write_linear(
+                sink,
+                aff,
+                names,
+                &aff.coefficient_row()[1..],
+                available_divs,
+                &mut active,
+            )
+        },
+    )
+}
+
+fn write_aff_body_with_names<S: TupleSpec, W: fmt::Write + ?Sized>(
     aff: &Aff<S>,
     names: &PrintedDimNames,
     sink: &mut FormatSink<'_, W>,
@@ -279,22 +307,96 @@ fn write_affine_expression_with_names<S: TupleSpec, W: fmt::Write + ?Sized>(
     }
     let row = aff.coefficient_row();
     let denominator = &row[0];
-    let needs_division = !denominator.is_one();
-    if needs_division {
-        sink.write_str("(")?;
-    }
-    let mut active = vec![false; names.divisions.len()];
-    write_linear(
-        sink,
-        aff,
-        names,
-        &row[1..],
-        names.divisions.len(),
-        &mut active,
-    )?;
-    if needs_division {
+    sink.write_str("(")?;
+    write_aff_num(aff, names, sink)?;
+    if denominator.is_one() {
+        sink.write_str(")")
+    } else {
         sink.write_str(")/")?;
-        sink.write_display(denominator)?;
+        sink.write_display(denominator)
+    }
+}
+
+fn write_aff_num<S: TupleSpec, W: fmt::Write + ?Sized>(
+    aff: &Aff<S>,
+    names: &PrintedDimNames,
+    sink: &mut FormatSink<'_, W>,
+) -> fmt::Result {
+    let ordinary = names.params.len() + names.input.len();
+    let last_modulo = (0..names.divisions.len()).rev().find(|&division| {
+        let coefficient = &aff.coefficient_row()[2 + ordinary + division];
+        !coefficient.is_zero()
+            && coefficient
+                .is_divisible_by(aff.local_space_ref().division_table().element(division, 0))
+    });
+    let Some(last) = last_modulo else {
+        let mut active = vec![false; names.divisions.len()];
+        return write_linear(
+            sink,
+            aff,
+            names,
+            &aff.coefficient_row()[1..],
+            names.divisions.len(),
+            &mut active,
+        );
+    };
+
+    let denominator = aff.coefficient_row()[0].clone();
+    let mut rest = aff.clone();
+    rest.scale_integer(&denominator);
+    let column = 2 + ordinary + last;
+    let coefficient = rest.coefficient_row()[column].clone();
+    rest.row_mut()[column].assign_i64(0);
+
+    let mut division = aff.local_div(last);
+    let modulus = division.coefficient_row()[0].clone();
+    let mut multiplier = coefficient;
+    multiplier.div_exact_assign(&modulus);
+    division.scale_integer(&modulus);
+    let mut term = division.clone();
+    term.scale_integer(&multiplier);
+    rest = rest.add(term);
+
+    let first = rest.plain_is_zero();
+    if !first {
+        with_printed_dim_names(
+            &rest.local_space_ref().space(),
+            rest.dim(crate::AffCoeffDim::Div),
+            |rest_names| write_aff_num(&rest, rest_names, sink),
+        )?;
+    }
+    multiplier.neg_assign();
+    write_modulo_term(sink, &division, names, first, multiplier, &modulus)
+}
+
+fn write_modulo_term<S: TupleSpec, W: fmt::Write + ?Sized>(
+    sink: &mut FormatSink<'_, W>,
+    division: &Aff<S>,
+    names: &PrintedDimNames,
+    first: bool,
+    mut multiplier: Integer,
+    modulus: &Integer,
+) -> fmt::Result {
+    let negative = multiplier.sign() == std::cmp::Ordering::Less;
+    if !first {
+        if negative {
+            multiplier.neg_assign();
+            sink.write_str(" - ")?;
+        } else {
+            sink.write_str(" + ")?;
+        }
+    }
+    let unit = multiplier.is_one();
+    if !unit {
+        sink.write_display(&multiplier)?;
+        sink.write_str("*(")?;
+    }
+    sink.write_str("(")?;
+    write_aff_num(division, names, sink)?;
+    sink.write_str(") mod ")?;
+    sink.write_display(modulus)?;
+    if !unit {
+        sink.write_str(")")?;
     }
     Ok(())
 }

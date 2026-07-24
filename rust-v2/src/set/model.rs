@@ -5,7 +5,7 @@ use std::ops::{Bound, Range, RangeBounds};
 
 use crate::aff::{Aff, MultiAff};
 use crate::low_level::{Constraint, IntMat, SetMatrixOrder};
-use crate::private::coeff::{CoefficientLayout, DenseMatrix};
+use crate::private::coeff::CoefficientLayout;
 use crate::private::composite::StoredResult2;
 use crate::private::int::Integer;
 use crate::private::relation::{BasicRelationData, RelationData, RelationDim};
@@ -58,6 +58,9 @@ impl<S: TupleSpec> BasicSet<S> {
     /// Constructs the nonnegative orthant in `space`.
     pub fn nat_universe(space: SetSpace<S>) -> BasicSet<S> {
         let mut result = Self::universe(space);
+        for pos in 0..result.dim(BasicSetDim::Param) {
+            result = result.lower_bound(BasicSetDim::Param, pos, 0);
+        }
         for pos in 0..result.dim(BasicSetDim::Set) {
             result = result.lower_bound(BasicSetDim::Set, pos, 0);
         }
@@ -126,6 +129,17 @@ impl<S: TupleSpec> BasicSet<S> {
         self.space().as_space().ctx()
     }
 
+    /// Writes the C `isl_basic_set_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!(
+            "{}",
+            crate::set::structural::format_basic_relation_dump(
+                self.space().as_space(),
+                self.payload(),
+            )
+        );
+    }
+
     /// Returns the stable typed set space.
     pub fn space(&self) -> &SetSpace<S> {
         self.handle.space()
@@ -167,8 +181,11 @@ impl<S: TupleSpec> BasicSet<S> {
 
     /// Compares exact ordered rows and local divisions.
     pub fn plain_is_equal(&self, other: &BasicSet<S>) -> bool {
-        assert_compatible_set_spaces(self.space(), other.space());
-        self.payload().plain_is_equal(other.payload())
+        self.space()
+            .as_space()
+            .structural_cmp(other.space().as_space())
+            .then_with(|| self.payload().structural_cmp(other.payload()))
+            == Ordering::Equal
     }
 
     /// Returns one dimension identifier.
@@ -211,6 +228,14 @@ impl<S: TupleSpec> BasicSet<S> {
 
     /// Returns one local division expression.
     pub fn local_div(&self, pos: usize) -> Aff<S> {
+        assert!(
+            (0..self.payload().layout().division_count()).all(|div| !self
+                .payload()
+                .divisions()
+                .element(div, 0)
+                .is_zero()),
+            "some local division expressions are unknown"
+        );
         self.local_space().div(pos).retag()
     }
 
@@ -225,7 +250,7 @@ impl<S: TupleSpec> BasicSet<S> {
                     crate::low_level::constraint::ConstraintKind::Inequality
                 },
                 local.clone(),
-                row,
+                &row,
             )
         })
     }
@@ -276,11 +301,10 @@ impl<S: TupleSpec> BasicSet<S> {
         pos: usize,
     ) -> Option<(Constraint, Constraint)> {
         let column = relation_column(self.payload().layout(), basic_set_relation_dim(dim), pos);
-        let rows = self
-            .payload()
-            .inequalities()
+        let inequality_table = self.payload().inequalities();
+        let rows = inequality_table
             .data()
-            .chunks(self.payload().inequalities().cols())
+            .chunks(inequality_table.cols())
             .collect::<Vec<_>>();
         for (index, first) in rows.iter().enumerate() {
             if first[column].is_zero()
@@ -533,7 +557,17 @@ impl<S: TupleSpec> BasicSet<S> {
 
     /// Forms a set union without coalescing.
     pub fn union(self, other: BasicSet<S>) -> Set<S> {
-        Set::from(self).union(Set::from(other))
+        assert!(
+            self.ctx().same_context(other.ctx()) && self.space() == other.space(),
+            "basic set union operands have incompatible spaces"
+        );
+        let (space, left) = self.handle.into_parts();
+        let (_, right) = other.handle.into_parts();
+        let pieces = [left, right]
+            .into_iter()
+            .filter(|piece| !piece.get().plain_is_empty())
+            .collect();
+        Set::new(space, RelationData::from_pieces(pieces, false))
     }
 
     fn filter_constraints(
@@ -666,20 +700,13 @@ impl TryFrom<Constraint> for BasicSet<Dyn> {
         let local = value.local_space();
         let space = SetSpace::<Dyn>::from_valid_space(local.space());
         let layout = set_layout(&space, local.dim(crate::LocalSpaceDim::Div));
-        let empty = DenseMatrix::zero(0, layout.constraint_cols());
-        let row = DenseMatrix::from_data(1, layout.constraint_cols(), value.row().to_vec());
-        let (equalities, inequalities) = if value.is_equality() {
-            (row, empty)
-        } else {
-            (empty, row)
-        };
         Ok(BasicSet::new(
             space,
-            BasicRelationData::from_tables(
+            BasicRelationData::from_constraint(
                 layout,
                 local.division_table().clone(),
-                equalities,
-                inequalities,
+                value.is_equality(),
+                value.row(),
             ),
         ))
     }
@@ -793,6 +820,17 @@ impl<S: TupleSpec> Set<S> {
         self.space().as_space().ctx()
     }
 
+    /// Writes the C `isl_set_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!(
+            "{}",
+            crate::set::structural::format_relation_dump(
+                self.space().as_space(),
+                self.handle.payload(),
+            )
+        );
+    }
+
     /// Returns the stable typed set space.
     pub fn space(&self) -> &SetSpace<S> {
         self.handle.space()
@@ -869,11 +907,6 @@ impl<S: TupleSpec> Set<S> {
         self.space() == other.space()
     }
 
-    /// Returns whether this is a zero-tuple parameter domain.
-    pub fn is_params(&self) -> bool {
-        self.dim(SetDim::Set) == 0
-    }
-
     /// Returns whether the set tuple wraps a map.
     pub fn is_wrapping(&self) -> bool {
         self.space().as_space().is_wrapping()
@@ -931,8 +964,11 @@ impl<S: TupleSpec> Set<S> {
 
     /// Compares ordered structural pieces.
     pub fn structural_cmp(&self, other: &Set<S>) -> Ordering {
-        assert_compatible_set_spaces(self.space(), other.space());
-        self.handle.payload().structural_cmp(other.handle.payload())
+        self.handle.payload().structural_cmp(
+            self.space().as_space(),
+            other.handle.payload(),
+            other.space().as_space(),
+        )
     }
 
     /// Returns whether selected dimensions occur in any basic piece.
@@ -969,8 +1005,10 @@ impl<S: TupleSpec> Set<S> {
 
     /// Returns fixed set coordinates, using NaN for non-fixed coordinates.
     pub fn plain_fixed_values(&self) -> MultiVal<S> {
+        let space =
+            SetSpace::from_valid_space(self.space().as_space().clone().project_out_all_params());
         MultiVal::from_iter(
-            self.space().clone(),
+            space,
             (0..self.dim(SetDim::Set)).map(|pos| {
                 self.plain_fixed_value(SetDim::Set, pos)
                     .unwrap_or_else(|| Val::nan(self.ctx()))
@@ -1495,7 +1533,12 @@ impl<A: TupleSpec, B: TupleSpec> Set<Pair<A, B>> {
 impl<S: TupleSpec> From<BasicSet<S>> for Set<S> {
     fn from(value: BasicSet<S>) -> Self {
         let (space, payload) = value.handle.into_parts();
-        Set::new(space, RelationData::from_pieces(vec![payload], true))
+        let data = if payload.get().plain_is_empty() {
+            RelationData::empty()
+        } else {
+            RelationData::from_pieces(vec![payload], true)
+        };
+        Set::new(space, data)
     }
 }
 
@@ -1665,21 +1708,32 @@ fn plain_fixed_value(
     pos: usize,
 ) -> Option<Val> {
     let column = relation_column(data.layout(), dim, pos);
-    let row = data
-        .equalities()
-        .data()
-        .chunks(data.equalities().cols())
-        .find(|row| {
-            !row[column].is_zero()
-                && row[1..column].iter().all(Integer::is_zero)
-                && row[column + 1..].iter().all(Integer::is_zero)
-        })?;
-    let mut numerator = row[0].clone();
-    numerator.neg_assign();
-    Some(
-        crate::low_level::vec::integer_to_val(context, &numerator)
-            / crate::low_level::vec::integer_to_val(context, &row[column]),
-    )
+    let dimension = column - 1;
+    let total = data.equalities().cols() - 1;
+    let mut last = total as isize - 1;
+    for row in data.equalities().data().chunks(data.equalities().cols()) {
+        if last + 1 <= dimension as isize {
+            break;
+        }
+        while last + 1 > dimension as isize && row[1 + last as usize].is_zero() {
+            last -= 1;
+        }
+        if last != dimension as isize {
+            continue;
+        }
+        if row[1..1 + dimension].iter().any(|value| !value.is_zero())
+            || row[2 + dimension..1 + total]
+                .iter()
+                .any(|value| !value.is_zero())
+            || !row[column].is_one()
+        {
+            return None;
+        }
+        let mut value = row[0].clone();
+        value.neg_assign();
+        return Some(crate::low_level::vec::integer_to_val(context, &value));
+    }
+    None
 }
 
 fn basic_plain_is_disjoint(
@@ -1757,14 +1811,12 @@ fn basic_residue_class(
 
 fn basic_has_bound(data: &BasicRelationData, dim: RelationDim, pos: usize, sign: Ordering) -> bool {
     let column = relation_column(data.layout(), dim, pos);
-    if (0..data.layout().division_count()).any(|div| {
-        division_involves_column(
-            data,
-            div,
-            column,
-            &mut vec![false; data.layout().division_count()],
-        )
-    }) {
+    if data
+        .divisions()
+        .data()
+        .chunks(data.divisions().cols())
+        .any(|row| !row[0].is_zero() && !row[column + 1].is_zero())
+    {
         return true;
     }
     if data
@@ -1779,35 +1831,6 @@ fn basic_has_bound(data: &BasicRelationData, dim: RelationDim, pos: usize, sign:
         .data()
         .chunks(data.inequalities().cols())
         .any(|row| row[column].sign() == sign)
-}
-
-fn division_involves_column(
-    data: &BasicRelationData,
-    div: usize,
-    constraint_column: usize,
-    active: &mut [bool],
-) -> bool {
-    if active[div] {
-        return true;
-    }
-    let row = data.divisions().row(div);
-    if row[0].is_zero() {
-        return true;
-    }
-    if !row[constraint_column + 1].is_zero() {
-        return true;
-    }
-    active[div] = true;
-    let dependencies = data.layout().divisions().start + 1..data.layout().divisions().end + 1;
-    let result = row[dependencies]
-        .iter()
-        .enumerate()
-        .any(|(dependency, coefficient)| {
-            !coefficient.is_zero()
-                && division_involves_column(data, dependency, constraint_column, active)
-        });
-    active[div] = false;
-    result
 }
 
 fn direct_dimension_sign(
@@ -2000,5 +2023,25 @@ mod tests {
         assert_eq!(union.dim_name(SetDim::Param, 0), Some("m"));
         assert_eq!(union.dim_name(SetDim::Param, 1), Some("n"));
         assert_eq!(union.to_string().matches("A[").count(), 2);
+    }
+
+    #[test]
+    fn plain_fixed_and_basic_conversion_follow_c_syntactic_rules() {
+        let context = Context::new();
+        let non_integral =
+            BasicSet::parse(&context, "{ [i] : 2i = 1 }").expect("valid basic set syntax");
+        assert!(
+            non_integral
+                .plain_fixed_value(BasicSetDim::Set, 0)
+                .is_none()
+        );
+
+        let empty_basic = BasicSet::empty(non_integral.space().clone());
+        let empty: Set = empty_basic.into();
+        assert!(empty.handle.payload().pieces().is_empty());
+        assert!(empty.plain_is_empty());
+        assert!(empty.dim_has_lower_bound(SetDim::Set, 0));
+        assert!(empty.dim_has_upper_bound(SetDim::Set, 0));
+        assert!(empty.dim_is_bounded(SetDim::Set, 0));
     }
 }

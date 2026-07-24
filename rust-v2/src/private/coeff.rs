@@ -196,6 +196,23 @@ impl DenseMatrix {
         self.validate();
     }
 
+    pub(crate) fn sort_rows_by(
+        &mut self,
+        mut compare: impl FnMut(&[Integer], &[Integer]) -> std::cmp::Ordering,
+    ) {
+        let mut order = (0..self.rows).collect::<Vec<_>>();
+        order.sort_by(|&left, &right| compare(self.row(left), self.row(right)));
+        if order.iter().copied().eq(0..self.rows) {
+            return;
+        }
+        let mut data = Vec::with_capacity(self.data.len());
+        for row in order {
+            data.extend_from_slice(self.row(row));
+        }
+        self.data = data;
+        self.validate();
+    }
+
     pub(crate) fn move_cols(&mut self, dst: usize, src: Range<usize>) {
         assert!(
             src.start <= src.end && src.end <= self.cols,

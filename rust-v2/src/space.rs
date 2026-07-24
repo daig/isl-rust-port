@@ -1,5 +1,6 @@
 //! Dynamic and statically checked tuple spaces.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 use std::fmt::Write as _;
@@ -269,6 +270,11 @@ impl TupleData {
 }
 
 impl Space {
+    /// Parses the first dynamic space and ignores trailing input, as C does.
+    pub fn parse_prefix(ctx: &Context, text: &str) -> Result<Space, ParseError> {
+        private::syntax::parse_prefix(text, "space", |parser| parse_space(ctx, parser))
+    }
+
     fn new(context: &Context, params: Vec<Option<Id>>, kind: SpaceKind) -> Self {
         Self {
             handle: CowHandle::new(SpaceData {
@@ -292,6 +298,11 @@ impl Space {
     /// Returns the Context that owns this space.
     pub fn ctx(&self) -> &Context {
         &self.handle.get().context
+    }
+
+    /// Writes the C `isl_space_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
     }
 
     /// Returns whether this is a parameter space.
@@ -538,6 +549,16 @@ impl Space {
         self.set_dim_id(dim, pos, id)
     }
 
+    pub(crate) fn reset_dim_id(mut self, dim: SpaceDim, pos: usize) -> Self {
+        let slots = self.dim_slice_mut(dim);
+        assert!(
+            pos < slots.len(),
+            "dimension position {pos} is out of bounds"
+        );
+        slots[pos] = None;
+        self
+    }
+
     /// Replaces a tuple identifier.
     pub fn set_tuple_id<'a>(mut self, tuple: SpaceTuple, id: impl IntoIdArg<'a>) -> Self {
         let id = id.into_id_arg().resolve(self.ctx());
@@ -592,28 +613,36 @@ impl Space {
     /// Appends dimensions of the selected kind.
     pub fn add_dims(mut self, dim: SpaceDim, n: usize) -> Self {
         self.prepare_dim_mutation(dim);
+        if n == 0 {
+            return self;
+        }
         self.dim_slice_mut(dim).extend(std::iter::repeat_n(None, n));
         self
     }
 
     /// Inserts zero or more dimensions at `pos`.
     pub fn insert_dims(mut self, dim: SpaceDim, pos: usize, n: usize) -> Self {
+        if n == 0 {
+            self.prepare_dim_mutation(dim);
+            return self;
+        }
+        let len = self.dim(dim);
+        assert!(pos <= len, "dimension position {pos} is out of bounds");
         self.prepare_dim_mutation(dim);
         let slots = self.dim_slice_mut(dim);
-        assert!(
-            pos <= slots.len(),
-            "dimension position {pos} is out of bounds"
-        );
         slots.splice(pos..pos, std::iter::repeat_n(None, n));
         self
     }
 
     /// Removes a contiguous range of dimensions.
     pub fn drop_dims(mut self, dim: SpaceDim, range: impl RangeBounds<usize>) -> Self {
-        let normalized = normalize_range(range, self.dim(dim));
+        let len = self.dim(dim);
+        let normalized = range_bounds(range, len);
         if normalized.start == normalized.end {
+            self.prepare_dim_mutation(dim);
             return self;
         }
+        assert!(normalized.end <= len, "dimension range is out of bounds");
         self.prepare_dim_mutation(dim);
         self.dim_slice_mut(dim).drain(normalized);
         self
@@ -621,24 +650,25 @@ impl Space {
 
     /// Moves dimensions between distinct kinds.
     pub fn move_dims(mut self, dst: (SpaceDim, usize), src: (SpaceDim, usize), n: usize) -> Self {
+        self.prepare_dim_mutation(src.0);
+        self.prepare_dim_mutation(dst.0);
+        if n == 0 {
+            return self;
+        }
         let src_len = self.dim(src.0);
         assert!(
             src.1.checked_add(n).is_some_and(|end| end <= src_len),
             "source dimension range is out of bounds"
         );
-        let dst_len = self.dim(dst.0);
-        assert!(dst.1 <= dst_len, "destination position is out of bounds");
-        self.prepare_dim_mutation(src.0);
-        if dst.0 != src.0 {
-            self.prepare_dim_mutation(dst.0);
-        }
-        if n == 0 || (dst.0 == src.0 && dst.1 == src.1) {
+        if dst.0 == src.0 && dst.1 == src.1 {
             return self;
         }
         assert!(
             dst.0 != src.0,
             "moving within one dimension kind is not supported; use a family reorder operation"
         );
+        let dst_len = self.dim(dst.0);
+        assert!(dst.1 <= dst_len, "destination position is out of bounds");
         let moved: Vec<_> = self.dim_slice_mut(src.0).drain(src.1..src.1 + n).collect();
         self.dim_slice_mut(dst.0).splice(dst.1..dst.1, moved);
         self
@@ -982,6 +1012,37 @@ impl Space {
         self.handle.ptr_eq(&other.handle)
     }
 
+    pub(crate) fn structural_cmp(&self, other: &Self) -> Ordering {
+        if self.same_allocation(other) {
+            return Ordering::Equal;
+        }
+        self.handle
+            .get()
+            .params
+            .len()
+            .cmp(&other.handle.get().params.len())
+            .then_with(|| compare_optional_tuple(self.input_tuple(), other.input_tuple()))
+            .then_with(|| {
+                compare_optional_tuple(self.output_tuple_data(), other.output_tuple_data())
+            })
+            .then_with(|| compare_ids(&self.handle.get().params, &other.handle.get().params))
+    }
+
+    fn input_tuple(&self) -> Option<&TupleData> {
+        match &self.handle.get().kind {
+            SpaceKind::Map { domain, .. } => Some(domain),
+            SpaceKind::Params | SpaceKind::Set(_) => None,
+        }
+    }
+
+    fn output_tuple_data(&self) -> Option<&TupleData> {
+        match &self.handle.get().kind {
+            SpaceKind::Set(tuple) => Some(tuple),
+            SpaceKind::Map { range, .. } => Some(range),
+            SpaceKind::Params => None,
+        }
+    }
+
     fn tuple(&self, tuple: SpaceTuple) -> &TupleData {
         match (&self.handle.get().kind, tuple) {
             (SpaceKind::Set(data), SpaceTuple::Set) => data,
@@ -1049,9 +1110,27 @@ impl Space {
     fn prepare_dim_mutation(&mut self, dim: SpaceDim) {
         match dim {
             SpaceDim::Param => {}
-            SpaceDim::Set if self.is_set() => self.tuple_mut(SpaceTuple::Set).reset_shape(),
-            SpaceDim::In if self.is_map() => self.tuple_mut(SpaceTuple::In).reset_shape(),
-            SpaceDim::Out if self.is_map() => self.tuple_mut(SpaceTuple::Out).reset_shape(),
+            SpaceDim::Set if self.is_set() => {
+                if self.tuple(SpaceTuple::Set).id.is_some()
+                    || self.tuple(SpaceTuple::Set).nested.is_some()
+                {
+                    self.tuple_mut(SpaceTuple::Set).reset_shape();
+                }
+            }
+            SpaceDim::In if self.is_map() => {
+                if self.tuple(SpaceTuple::In).id.is_some()
+                    || self.tuple(SpaceTuple::In).nested.is_some()
+                {
+                    self.tuple_mut(SpaceTuple::In).reset_shape();
+                }
+            }
+            SpaceDim::Out if self.is_map() => {
+                if self.tuple(SpaceTuple::Out).id.is_some()
+                    || self.tuple(SpaceTuple::Out).nested.is_some()
+                {
+                    self.tuple_mut(SpaceTuple::Out).reset_shape();
+                }
+            }
             SpaceDim::Set | SpaceDim::In | SpaceDim::Out if self.is_params() => {}
             _ => {
                 let _ = self.dim(dim);
@@ -1094,6 +1173,52 @@ impl Space {
         let right = right.align_params(&left);
         (left, right)
     }
+}
+
+fn compare_optional_id(left: Option<&Id>, right: Option<&Id>) -> Ordering {
+    match (left, right) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(left), Some(right)) => left.structural_cmp(right),
+    }
+}
+
+fn compare_ids(left: &[Option<Id>], right: &[Option<Id>]) -> Ordering {
+    left.iter()
+        .zip(right)
+        .map(|(left, right)| compare_optional_id(left.as_ref(), right.as_ref()))
+        .find(|ordering| *ordering != Ordering::Equal)
+        .unwrap_or_else(|| left.len().cmp(&right.len()))
+}
+
+fn compare_optional_tuple(left: Option<&TupleData>, right: Option<&TupleData>) -> Ordering {
+    let left_arity = left.map_or(0, TupleData::arity);
+    let right_arity = right.map_or(0, TupleData::arity);
+    left_arity
+        .cmp(&right_arity)
+        .then_with(|| {
+            compare_optional_id(
+                left.and_then(|tuple| tuple.id.as_ref()),
+                right.and_then(|tuple| tuple.id.as_ref()),
+            )
+        })
+        .then_with(|| {
+            match (
+                left.and_then(|tuple| tuple.nested.as_deref()),
+                right.and_then(|tuple| tuple.nested.as_deref()),
+            ) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(left), Some(right)) => compare_nested_map(left, right),
+            }
+        })
+}
+
+fn compare_nested_map(left: &NestedMap, right: &NestedMap) -> Ordering {
+    compare_optional_tuple(Some(&left.domain), Some(&right.domain))
+        .then_with(|| compare_optional_tuple(Some(&left.range), Some(&right.range)))
 }
 
 impl Clone for Space {
@@ -1979,6 +2104,12 @@ impl<D: TupleSpec, R: TupleSpec> fmt::Debug for MapSpace<D, R> {
 }
 
 fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> std::ops::Range<usize> {
+    let normalized = range_bounds(range, len);
+    assert!(normalized.end <= len, "dimension range is out of bounds");
+    normalized
+}
+
+fn range_bounds(range: impl RangeBounds<usize>, len: usize) -> std::ops::Range<usize> {
     let start = match range.start_bound() {
         Bound::Unbounded => 0,
         Bound::Included(&value) => value,
@@ -1992,7 +2123,6 @@ fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> std::ops::Rang
             .expect("inclusive range end overflows usize"),
     };
     assert!(start <= end, "range start exceeds range end");
-    assert!(end <= len, "dimension range is out of bounds");
     start..end
 }
 
@@ -2366,6 +2496,47 @@ pub(crate) fn write_local_space<W: fmt::Write + ?Sized>(
     sink.write_str(" }")
 }
 
+pub(crate) fn write_constraint_space<W: fmt::Write + ?Sized>(
+    space: &Space,
+    n_div: usize,
+    unknown_divisions: &[usize],
+    sink: &mut FormatSink<'_, W>,
+    write_constraint: impl FnOnce(&mut FormatSink<'_, W>) -> fmt::Result,
+) -> fmt::Result {
+    let data = space.handle.get();
+    let names = PrintedDimNames::new(data, n_div);
+    if !data.params.is_empty() {
+        write_flat_dims(sink, &names.params)?;
+        sink.write_str(" -> ")?;
+    }
+    sink.write_str("{ ")?;
+    match &data.kind {
+        SpaceKind::Params => {}
+        SpaceKind::Set(tuple) => write_tuple(sink, tuple, &names.input, 0)?,
+        SpaceKind::Map { domain, range } => {
+            write_tuple(sink, domain, &names.input, 0)?;
+            sink.write_str(" -> ")?;
+            write_tuple(sink, range, &names.output, 0)?;
+        }
+    }
+    sink.write_str(" : ")?;
+    if !unknown_divisions.is_empty() {
+        sink.write_str("exists (")?;
+        for (index, &div) in unknown_divisions.iter().enumerate() {
+            if index != 0 {
+                sink.write_str(", ")?;
+            }
+            sink.write_str(&names.divisions[div])?;
+        }
+        sink.write_str(": ")?;
+        write_constraint(sink)?;
+        sink.write_str(")")?;
+    } else {
+        write_constraint(sink)?;
+    }
+    sink.write_str(" }")
+}
+
 pub(crate) fn write_aff_space<W: fmt::Write + ?Sized>(
     domain: &Space,
     n_div: usize,
@@ -2383,9 +2554,9 @@ pub(crate) fn write_aff_space<W: fmt::Write + ?Sized>(
     }
     sink.write_str("{ ")?;
     write_tuple(sink, tuple, &names.input, 0)?;
-    sink.write_str(" -> [(")?;
+    sink.write_str(" -> [")?;
     write_expression(sink, &names)?;
-    sink.write_str(")] }")
+    sink.write_str("] }")
 }
 
 pub(crate) fn write_point_space<W: fmt::Write + ?Sized>(
@@ -2420,6 +2591,7 @@ pub(crate) fn write_relation_space<W: fmt::Write + ?Sized>(
     space: &Space,
     n_pieces: usize,
     n_divs: impl Fn(usize) -> usize,
+    is_rational: impl Fn(usize) -> bool,
     sink: &mut FormatSink<'_, W>,
     mut write_piece: impl FnMut(&mut FormatSink<'_, W>, usize, &PrintedDimNames) -> fmt::Result,
 ) -> fmt::Result {
@@ -2440,6 +2612,9 @@ pub(crate) fn write_relation_space<W: fmt::Write + ?Sized>(
             sink.write_str("; ")?;
         }
         let names = PrintedDimNames::new(data, n_divs(piece.min(n_pieces.saturating_sub(1))));
+        if is_rational(piece.min(n_pieces.saturating_sub(1))) {
+            sink.write_str("rat: ")?;
+        }
         match &data.kind {
             SpaceKind::Params => unreachable!(),
             SpaceKind::Set(tuple) => write_tuple(sink, tuple, &names.input, 0)?,
@@ -2451,6 +2626,43 @@ pub(crate) fn write_relation_space<W: fmt::Write + ?Sized>(
         }
         sink.write_str(" : ")?;
         write_piece(sink, piece, &names)?;
+    }
+    sink.write_str(" }")
+}
+
+pub(crate) fn write_relation_disjunction_space<W: fmt::Write + ?Sized>(
+    space: &Space,
+    rational: bool,
+    constrained: bool,
+    sink: &mut FormatSink<'_, W>,
+    write_disjunction: impl FnOnce(&mut FormatSink<'_, W>) -> fmt::Result,
+) -> fmt::Result {
+    let data = space.handle.get();
+    assert!(
+        !matches!(data.kind, SpaceKind::Params),
+        "relations require a set- or map-shaped space"
+    );
+    let names = PrintedDimNames::new(data, 0);
+    if !data.params.is_empty() {
+        write_flat_dims(sink, &names.params)?;
+        sink.write_str(" -> ")?;
+    }
+    sink.write_str("{ ")?;
+    if rational {
+        sink.write_str("rat: ")?;
+    }
+    match &data.kind {
+        SpaceKind::Params => unreachable!(),
+        SpaceKind::Set(tuple) => write_tuple(sink, tuple, &names.input, 0)?,
+        SpaceKind::Map { domain, range } => {
+            write_tuple(sink, domain, &names.input, 0)?;
+            sink.write_str(" -> ")?;
+            write_tuple(sink, range, &names.output, 0)?;
+        }
+    }
+    if constrained {
+        sink.write_str(" : ")?;
+        write_disjunction(sink)?;
     }
     sink.write_str(" }")
 }
@@ -2817,7 +3029,7 @@ mod tests {
         let source_before = source.clone();
         let model_before = model.clone();
 
-        let result = context.with_max_operations(0, |_| source.clone().align_params(&model));
+        let result = context.with_checkpoint_budget(0, |_| source.clone().align_params(&model));
 
         assert!(result.is_err());
         assert_eq!(source, source_before);
@@ -2922,7 +3134,7 @@ mod tests {
     fn remaining_builders_and_algebraic_projections_preserve_expected_shapes() {
         let context = Context::new();
         let parameter = Id::new(&context, "N");
-        let payload = Id::with_user(&context, "P", 7_u8);
+        let payload = Id::with_fresh_user(&context, "P", 7_u8);
         let params = Space::unit(&context)
             .add_param(&parameter)
             .add_param(&parameter)
@@ -3145,11 +3357,40 @@ mod tests {
     }
 
     #[test]
-    fn empty_range_is_a_true_no_op_but_other_contract_errors_panic() {
+    fn zero_length_dimension_surgery_matches_c_tuple_reset_rules() {
+        let context = Context::new();
+        let anonymous = SetSpace::anonymous(&context, 0, 2).into_space();
+        let unchanged = anonymous.clone().drop_dims(SpaceDim::Set, 99..99);
+        assert!(anonymous.same_allocation(&unchanged));
+
+        let named = anonymous.clone().set_tuple_name(SpaceTuple::Set, "S");
+        let dropped = named.clone().drop_dims(SpaceDim::Set, 99..99);
+        assert!(!dropped.has_tuple_id(SpaceTuple::Set));
+        assert!(!named.same_allocation(&dropped));
+
+        let inserted = named.clone().insert_dims(SpaceDim::Set, usize::MAX, 0);
+        assert!(!inserted.has_tuple_id(SpaceTuple::Set));
+
+        let added = named.clone().add_dims(SpaceDim::Set, 0);
+        assert!(!added.has_tuple_id(SpaceTuple::Set));
+
+        let map = MapSpace::anonymous(&context, 0, 1, 1)
+            .into_space()
+            .set_tuple_name(SpaceTuple::In, "D")
+            .set_tuple_name(SpaceTuple::Out, "R");
+        let moved = map.move_dims((SpaceDim::Out, usize::MAX), (SpaceDim::In, usize::MAX), 0);
+        assert!(!moved.has_domain_tuple_id());
+        assert!(!moved.has_range_tuple_id());
+
+        let same = named.move_dims((SpaceDim::Set, 0), (SpaceDim::Set, 0), 1);
+        assert!(!same.has_tuple_id(SpaceTuple::Set));
+        assert_eq!(same.dim(SpaceDim::Set), 2);
+    }
+
+    #[test]
+    fn dimension_surgery_contract_errors_panic() {
         let context = Context::new();
         let original = SetSpace::anonymous(&context, 0, 2).into_space();
-        let unchanged = original.clone().drop_dims(SpaceDim::Set, 1..1);
-        assert!(original.same_allocation(&unchanged));
         assert!(
             catch_unwind(AssertUnwindSafe(|| { original.clone().dim(SpaceDim::Out) })).is_err()
         );

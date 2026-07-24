@@ -211,6 +211,23 @@ ENTRIES = [
         rationale="Stable Rc storage permits borrowed typed Any downcasts and faithfully distinguishes interned names from fresh user payload identities.",
     ),
     entry(
+        "IdUser<T>",
+        "id",
+        "allocation identity of the reusable typed user token; each identity corresponds to C's stable void *user key",
+        "Rc<T> where T: Any; Id erases cloned ownership to Rc<dyn Any> only after interning",
+        public_generics="T: Any",
+        cow_clone_for_write="not a COW handle; the token is borrowed for construction and its Rc<T> payload is immutable",
+        mutation_validity="construction allocates one stable identity; get only borrows T; interning clones the same Rc allocation and never substitutes value equality for pointer identity",
+        send_sync="!Send + !Sync through Rc regardless of T",
+        variance="covariant in T",
+        equality="no public value equality; identity is observed only through Id interning",
+        hashing="no public Hash; the private pointer identity keys the Context user interner",
+        iterator_lifetimes="get returns a borrow tied to &self",
+        parse_owner="not parseable",
+        format_owner="not formatted; Id formatting emits only the C-compatible payload identity suffix",
+        rationale="The explicit token preserves C user-pointer identity without manufacturing a fresh payload identity on every Id construction.",
+    ),
+    entry(
         "IdArg<'a> / IntoIdArg<'a> / IntoName<'a>",
         "id",
         "sealed context-resolved argument vocabulary, not an isl semantic handle",
@@ -330,6 +347,8 @@ def validate(entries: list[dict[str, str]]) -> list[str]:
         errors.append("Id: pointer-identity equality is missing")
     if "CowHandle<IdData>" not in by_type["Id"]["private_payload"] or "dyn Any" not in by_type["Id"]["private_payload"]:
         errors.append("Id: universal handle and typed Any payload storage are required")
+    if "Rc<T>" not in by_type["IdUser<T>"]["private_payload"] or "pointer identity" not in by_type["IdUser<T>"]["hashing"]:
+        errors.append("IdUser<T>: reusable typed pointer-identity storage is required")
     if "invariant" not in by_type["CancelScope<'scope>"]["variance"]:
         errors.append("CancelScope: invariant lifetime is missing")
     context_payload = by_type["Context"]["private_payload"]

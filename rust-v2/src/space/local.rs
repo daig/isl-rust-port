@@ -12,7 +12,7 @@ use crate::{
     Context, Id, IntoIdArg, IntoName, LocalSpaceDim, MapSpace, Space, SpaceDim, SpaceTuple,
 };
 
-use super::{PrintedDimNames, write_local_space};
+use super::{PrintedDimNames, write_constraint_space, write_local_space};
 
 /// A dynamic parameter, set, or map space with ordered local-division definitions.
 #[must_use]
@@ -38,6 +38,11 @@ impl LocalSpace {
     /// Returns the Context retained by the underlying dynamic space.
     pub fn ctx(&self) -> &Context {
         self.data().space.ctx()
+    }
+
+    /// Writes the C `isl_local_space_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
     }
 
     /// Returns an owned clone of the underlying dynamic space.
@@ -136,13 +141,13 @@ impl LocalSpace {
     /// Inserts zero-initialized dimensions before `pos`.
     pub fn insert_dims(mut self, dim: LocalSpaceDim, pos: usize, n: usize) -> LocalSpace {
         let len = self.dim(dim);
+        if n == 0 && !self.is_named_or_nested(dim) {
+            return self;
+        }
         assert!(
             pos <= len,
             "local-space dimension position is out of bounds"
         );
-        if n == 0 && !self.is_named_or_nested(dim) {
-            return self;
-        }
 
         let column = self.division_column(dim, pos);
         let space = if dim == LocalSpaceDim::Div {
@@ -171,10 +176,15 @@ impl LocalSpace {
 
     /// Removes the selected contiguous dimension range.
     pub fn drop_dims(mut self, dim: LocalSpaceDim, range: impl RangeBounds<usize>) -> LocalSpace {
-        let range = normalize_range(range, self.dim(dim));
+        let len = self.dim(dim);
+        let range = range_bounds(range, len);
         if range.is_empty() && !self.is_named_or_nested(dim) {
             return self;
         }
+        assert!(
+            range.end <= len,
+            "local-space dimension range is out of bounds"
+        );
 
         let columns = self.division_column(dim, range.start)..self.division_column(dim, range.end);
         let space = if dim == LocalSpaceDim::Div {
@@ -292,9 +302,6 @@ impl LocalSpace {
             self.data().space == other.data().space,
             "local-space ambient spaces do not match"
         );
-        if self.has_same_structure(&other) {
-            return self;
-        }
         if other.data().divisions.rows() == 0 {
             return self;
         }
@@ -330,6 +337,19 @@ impl LocalSpace {
         )
     }
 
+    /// Merges local divisions for internal objects that already share the
+    /// same division-variable scope.
+    ///
+    /// Unlike public `intersect`, structurally identical unknown rows here
+    /// denote the same parser/component variables and must be reused.
+    pub(crate) fn merge_scoped(self, other: LocalSpace) -> LocalSpace {
+        if self.has_same_structure(&other) {
+            self
+        } else {
+            self.intersect(other)
+        }
+    }
+
     /// Compares the complete space and all explicit ordered division definitions.
     pub fn is_equal(&self, other: &LocalSpace) -> bool {
         self.data().space == other.data().space
@@ -354,6 +374,23 @@ impl LocalSpace {
         layout_for(&self.data().space, self.data().divisions.rows())
     }
 
+    pub(crate) fn write_constraint<W: fmt::Write + ?Sized>(
+        &self,
+        sink: &mut FormatSink<'_, W>,
+        write_constraint: impl FnOnce(&mut FormatSink<'_, W>) -> fmt::Result,
+    ) -> fmt::Result {
+        let unknowns = (0..self.data().divisions.rows())
+            .filter(|&div| self.division_is_marked_unknown(div))
+            .collect::<Vec<_>>();
+        write_constraint_space(
+            &self.data().space,
+            self.data().divisions.rows(),
+            &unknowns,
+            sink,
+            write_constraint,
+        )
+    }
+
     pub(crate) fn division_is_marked_unknown(&self, pos: usize) -> bool {
         assert!(
             pos < self.data().divisions.rows(),
@@ -368,6 +405,39 @@ impl LocalSpace {
 
     pub(crate) fn has_same_structure(&self, other: &LocalSpace) -> bool {
         self.data().space == other.data().space && self.data().divisions == other.data().divisions
+    }
+
+    pub(crate) fn structural_cmp(&self, other: &LocalSpace) -> Ordering {
+        self.data()
+            .space
+            .structural_cmp(&other.data().space)
+            .then_with(|| {
+                self.data()
+                    .divisions
+                    .rows()
+                    .cmp(&other.data().divisions.rows())
+            })
+            .then_with(|| {
+                for row in 0..self.data().divisions.rows() {
+                    let left = self.data().divisions.row(row);
+                    let right = other.data().divisions.row(row);
+                    let left_unknown = left[0].is_zero();
+                    let right_unknown = right[0].is_zero();
+                    match (left_unknown, right_unknown) {
+                        (true, true) => continue,
+                        (true, false) => return Ordering::Greater,
+                        (false, true) => return Ordering::Less,
+                        (false, false) => {}
+                    }
+                    let left_last = left[1..].iter().rposition(|value| !value.is_zero());
+                    let right_last = right[1..].iter().rposition(|value| !value.is_zero());
+                    let ordering = left_last.cmp(&right_last).then_with(|| left.cmp(right));
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                }
+                Ordering::Equal
+            })
     }
 
     fn data(&self) -> &LocalSpaceData {
@@ -733,7 +803,7 @@ fn write_affine<W: fmt::Write + ?Sized>(
     Ok(())
 }
 
-fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {
+fn range_bounds(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {
     let start = match range.start_bound() {
         Bound::Unbounded => 0,
         Bound::Included(&value) => value,
@@ -747,7 +817,6 @@ fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {
             .expect("inclusive range end overflows usize"),
     };
     assert!(start <= end, "range start exceeds range end");
-    assert!(end <= len, "local-space dimension range is out of bounds");
     start..end
 }
 
@@ -867,6 +936,8 @@ mod tests {
         let space = Space::parse(&context, "{ A[i] }").unwrap();
         let unknown = LocalSpace::from(space.clone()).add_dims(LocalSpaceDim::Div, 1);
         assert!(!unknown.is_equal(&unknown));
+        let duplicated_unknown = unknown.clone().intersect(unknown);
+        assert_eq!(duplicated_unknown.dim(LocalSpaceDim::Div), 2);
 
         let first = LocalSpace::from_divisions(
             space.clone(),
@@ -924,8 +995,8 @@ mod tests {
         assert_eq!(local.dim_name(LocalSpaceDim::Set, 0), Some("i"));
         assert_eq!(edited.dim_name(LocalSpaceDim::Set, 0), Some("x"));
 
-        let result =
-            context.with_max_operations(1, |_| local.clone().insert_dims(LocalSpaceDim::Set, 1, 3));
+        let result = context
+            .with_checkpoint_budget(1, |_| local.clone().insert_dims(LocalSpaceDim::Set, 1, 3));
         assert!(result.is_err());
         assert_eq!(local.space().to_string(), "{ A[i, j] }");
         assert_eq!(local.dim(LocalSpaceDim::Div), 2);

@@ -8,7 +8,7 @@ use crate::{
 
 impl LocalSpace {
     /// Returns one known local division as an affine expression.
-    pub fn div(&self, pos: usize) -> Aff<Dyn> {
+    pub(crate) fn div(&self, pos: usize) -> Aff<Dyn> {
         assert!(
             self.is_set(),
             "local divisions of a map space cannot be represented as Aff"
@@ -37,7 +37,7 @@ impl LocalSpace {
     }
 
     /// Maps a set into the corresponding tuple extended by its local divisions.
-    pub fn lifting(self) -> BasicMap<Dyn, Dyn> {
+    pub(crate) fn lifting(self) -> BasicMap<Dyn, Dyn> {
         assert!(self.is_set(), "lifting requires a set-shaped local space");
         let domain = SetSpace::<Dyn>::from_valid_space(self.space());
         let params = domain
@@ -197,7 +197,7 @@ mod tests {
             space,
             DenseMatrix::from_data(1, 4, integers(&[2, 1, 1, 0])),
         );
-        assert_eq!(local.div(0).to_string(), "{ [i] -> [((1 + i)/2)] }");
+        assert_eq!(local.div(0).to_string(), "{ [i] -> [(1 + i)/2] }");
         let lifting = local.lifting();
         assert_eq!(lifting.dim(crate::BasicMapDim::In), 1);
         assert_eq!(lifting.dim(crate::BasicMapDim::Out), 2);

@@ -33,12 +33,7 @@ impl Tarjan {
         }
     }
 
-    fn visit<T, E, F>(
-        &mut self,
-        item: usize,
-        items: &[T],
-        follows: &mut F,
-    ) -> Result<(), E>
+    fn visit<T, E, F>(&mut self, item: usize, items: &[T], follows: &mut F) -> Result<(), E>
     where
         F: FnMut(&T, &T) -> Result<bool, E>,
     {
@@ -56,9 +51,7 @@ impl Tarjan {
                 continue;
             }
             if let Some(candidate_index) = self.nodes[candidate].index {
-                if !self.nodes[candidate].on_stack
-                    || candidate_index > self.nodes[item].low_link
-                {
+                if !self.nodes[candidate].on_stack || candidate_index > self.nodes[item].low_link {
                     continue;
                 }
             }
@@ -152,9 +145,7 @@ pub fn sccs_by<T>(
     items: impl IntoIterator<Item = T>,
     mut follows: impl FnMut(&T, &T) -> bool,
 ) -> Vec<Vec<T>> {
-    match try_sccs_by(items, |lhs, rhs| {
-        Ok::<bool, Infallible>(follows(lhs, rhs))
-    }) {
+    match try_sccs_by(items, |lhs, rhs| Ok::<bool, Infallible>(follows(lhs, rhs))) {
         Ok(components) => components,
         Err(never) => match never {},
     }
@@ -187,10 +178,7 @@ mod tests {
             pairs.push((*lhs, *rhs));
             false
         });
-        assert_eq!(
-            disconnected,
-            vec![vec![3], vec![2], vec![1], vec![0]]
-        );
+        assert_eq!(disconnected, vec![vec![3], vec![2], vec![1], vec![0]]);
         assert!(pairs.iter().all(|(lhs, rhs)| lhs != rhs));
 
         let dag = sccs_by(0..4, |lhs, rhs| lhs > rhs);
@@ -199,18 +187,11 @@ mod tests {
 
     #[test]
     fn cycles_have_deterministic_component_and_member_order() {
-        let cycle = |lhs: &usize, rhs: &usize| {
-            matches!((*lhs, *rhs), (2, 0) | (0, 1) | (1, 2))
-        };
+        let cycle = |lhs: &usize, rhs: &usize| matches!((*lhs, *rhs), (2, 0) | (0, 1) | (1, 2));
         assert_eq!(sccs_by(0..3, cycle), vec![vec![0, 1, 2]]);
 
-        let follows = |lhs: &usize, rhs: &usize| {
-            matches!((*lhs, *rhs), (0, 1) | (1, 0) | (2, 1))
-        };
-        assert_eq!(
-            sccs_by(0..4, follows),
-            vec![vec![3], vec![0, 1], vec![2]]
-        );
+        let follows = |lhs: &usize, rhs: &usize| matches!((*lhs, *rhs), (0, 1) | (1, 0) | (2, 1));
+        assert_eq!(sccs_by(0..4, follows), vec![vec![3], vec![0, 1], vec![2]]);
     }
 
     #[derive(Debug, Eq, PartialEq)]
@@ -267,10 +248,8 @@ mod tests {
                 lhs != rhs && mask & (1 << bit) != 0
             };
             let infallible = sccs_by(0..3, follows);
-            let fallible = try_sccs_by(0..3, |lhs, rhs| {
-                Ok::<_, CallbackError>(follows(lhs, rhs))
-            })
-            .unwrap();
+            let fallible =
+                try_sccs_by(0..3, |lhs, rhs| Ok::<_, CallbackError>(follows(lhs, rhs))).unwrap();
             assert_eq!(infallible, fallible);
         }
     }
@@ -290,8 +269,7 @@ mod tests {
             for (bit, &(lhs, rhs)) in pairs.iter().enumerate() {
                 follows[lhs][rhs] = mask & (1 << bit) != 0;
             }
-            let components =
-                sccs_by(0..4, |lhs, rhs| follows[*lhs][*rhs]);
+            let components = sccs_by(0..4, |lhs, rhs| follows[*lhs][*rhs]);
 
             let mut component_of = [usize::MAX; 4];
             for (component, members) in components.iter().enumerate() {
@@ -314,8 +292,7 @@ mod tests {
             for middle in 0..4 {
                 for from in 0..4 {
                     for to in 0..4 {
-                        reachable[from][to] |=
-                            reachable[from][middle] && reachable[middle][to];
+                        reachable[from][to] |= reachable[from][middle] && reachable[middle][to];
                     }
                 }
             }
@@ -327,9 +304,7 @@ mod tests {
                         reachable[lhs][rhs] && reachable[rhs][lhs],
                         "mask={mask:#05x}, lhs={lhs}, rhs={rhs}, components={components:?}"
                     );
-                    if follows[lhs][rhs]
-                        && component_of[lhs] != component_of[rhs]
-                    {
+                    if follows[lhs][rhs] && component_of[lhs] != component_of[rhs] {
                         assert!(component_of[rhs] < component_of[lhs]);
                     }
                 }

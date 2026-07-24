@@ -218,6 +218,11 @@ impl<S: TupleSpec> MultiVal<S> {
         self.data().space.ctx()
     }
 
+    /// Writes the C `isl_multi_val_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
+    }
+
     /// Returns the parameter domain for a set-shaped tuple or the map domain otherwise.
     pub fn domain_space(&self) -> Space {
         if self.data().space.is_set() {
@@ -311,25 +316,24 @@ impl<S: TupleSpec> MultiVal<S> {
 
     /// Returns whether the result tuple wraps a map.
     pub fn range_is_wrapping(&self) -> bool {
-        if self.data().space.is_set() {
-            self.data().space.is_wrapping()
-        } else {
-            self.data().space.range_is_wrapping()
-        }
+        self.data().space.range_is_wrapping()
     }
 
     /// Validates the selected range and reports that scalar components involve no dimensions.
     pub fn involves_dims(&self, dim: SpaceDim, range: impl RangeBounds<usize>) -> bool {
-        let _ = normalize_range(range, self.data().space.dim(dim));
+        let range = range_bounds(range, self.data().space.dim(dim));
+        if range.is_empty() {
+            return false;
+        }
+        assert!(
+            range.end <= self.data().space.dim(dim),
+            "dimension range is out of bounds"
+        );
         false
     }
 
     /// Compares complete spaces and exact component values.
     pub fn plain_is_equal(&self, other: &MultiVal<S>) -> bool {
-        assert!(
-            self.ctx().same_context(other.ctx()),
-            "value tuples belong to different Contexts"
-        );
         self.data().space == other.data().space
             && self
                 .data()
@@ -525,6 +529,9 @@ impl<S: TupleSpec> MultiVal<S> {
 
     /// Inserts anonymous parameters.
     pub fn insert_params(mut self, pos: usize, n: usize) -> MultiVal<S> {
+        if n == 0 {
+            return self;
+        }
         let space = self
             .data()
             .space
@@ -536,6 +543,12 @@ impl<S: TupleSpec> MultiVal<S> {
 
     /// Inserts anonymous internal-domain dimensions.
     pub fn insert_domain_dims(mut self, pos: usize, n: usize) -> MultiVal<S> {
+        if n == 0
+            && (!self.data().space.is_map()
+                || !self.data().space.dim_is_named_or_nested(SpaceDim::In))
+        {
+            return self;
+        }
         let space = self.data().space.clone().insert_domain_dims(pos, n);
         self.handle.make_mut().space = space;
         self
@@ -543,14 +556,24 @@ impl<S: TupleSpec> MultiVal<S> {
 
     /// Removes a parameter range.
     pub fn project_out_params(mut self, range: impl RangeBounds<usize>) -> MultiVal<S> {
-        let space = self.data().space.clone().drop_dims(SpaceDim::Param, range);
+        let range = normalize_range(range, self.data().space.dim(SpaceDim::Param));
+        let original = self.data().space.clone();
+        let space = original.clone().drop_dims(SpaceDim::Param, range);
+        if original.same_allocation(&space) {
+            return self;
+        }
         self.handle.make_mut().space = space;
         self
     }
 
     /// Removes an internal-domain range.
     pub fn project_out_domain(mut self, range: impl RangeBounds<usize>) -> MultiVal<S> {
-        let space = self.data().space.clone().drop_domain_dims(range);
+        let range = normalize_range(range, self.data().space.domain_dim());
+        let original = self.data().space.clone();
+        let space = original.clone().drop_domain_dims(range);
+        if original.same_allocation(&space) {
+            return self;
+        }
         self.handle.make_mut().space = space;
         self
     }
@@ -607,6 +630,14 @@ impl MultiVal<Dyn> {
     /// Parses a complete dynamic value tuple.
     pub fn parse(ctx: &Context, text: &str) -> Result<MultiVal<Dyn>, ParseError> {
         <Self as Parse>::parse(ctx, text)
+    }
+
+    /// Parses the first dynamic value tuple and ignores trailing input, as C does.
+    pub fn parse_prefix(ctx: &Context, text: &str) -> Result<MultiVal<Dyn>, ParseError> {
+        private::syntax::parse_prefix(text, "multi value", |parser| {
+            let (space, values) = parse_multi_space(ctx, parser, Val::parse_from_parser)?;
+            Ok(Self::new(space, values))
+        })
     }
 
     /// Replaces the result tuple identifier.
@@ -824,6 +855,11 @@ impl<S: TupleSpec> MultiId<S> {
         self.data().space.ctx()
     }
 
+    /// Writes the C `isl_multi_id_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
+    }
+
     /// Returns the parameter domain for a set-shaped tuple or the map domain otherwise.
     pub fn domain_space(&self) -> Space {
         if self.data().space.is_set() {
@@ -855,20 +891,12 @@ impl<S: TupleSpec> MultiId<S> {
 
     /// Compares complete spaces and component identifier identity.
     pub fn plain_is_equal(&self, other: &MultiId<S>) -> bool {
-        assert!(
-            self.ctx().same_context(other.ctx()),
-            "identifier tuples belong to different Contexts"
-        );
         self.data().space == other.data().space && self.data().ids == other.data().ids
     }
 
     /// Returns whether the result tuple wraps a map.
     pub fn range_is_wrapping(&self) -> bool {
-        if self.data().space.is_set() {
-            self.data().space.is_wrapping()
-        } else {
-            self.data().space.range_is_wrapping()
-        }
+        self.data().space.range_is_wrapping()
     }
 
     /// Forms a wrapped product of two result tuples that have equal domains.
@@ -935,6 +963,14 @@ impl MultiId<Dyn> {
     /// Parses a complete dynamic identifier tuple.
     pub fn parse(ctx: &Context, text: &str) -> Result<MultiId<Dyn>, ParseError> {
         <Self as Parse>::parse(ctx, text)
+    }
+
+    /// Parses the first dynamic identifier tuple and ignores trailing input, as C does.
+    pub fn parse_prefix(ctx: &Context, text: &str) -> Result<MultiId<Dyn>, ParseError> {
+        private::syntax::parse_prefix(text, "multi identifier", |parser| {
+            let (space, ids) = parse_multi_space(ctx, parser, Id::parse_from_parser)?;
+            Ok(Self::new(space, ids))
+        })
     }
 
     /// Replaces payload-bearing space identifiers by plain identifiers with the same names.
@@ -1105,6 +1141,12 @@ fn assert_equal_domains(left: &Space, right: &Space) {
 }
 
 fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> std::ops::Range<usize> {
+    let range = range_bounds(range, len);
+    assert!(range.end <= len, "dimension range is out of bounds");
+    range
+}
+
+fn range_bounds(range: impl RangeBounds<usize>, len: usize) -> std::ops::Range<usize> {
     let start = match range.start_bound() {
         Bound::Unbounded => 0,
         Bound::Included(&value) => value,
@@ -1118,7 +1160,6 @@ fn normalize_range(range: impl RangeBounds<usize>, len: usize) -> std::ops::Rang
             .expect("inclusive range end overflows usize"),
     };
     assert!(start <= end, "range start exceeds range end");
-    assert!(end <= len, "dimension range is out of bounds");
     start..end
 }
 
@@ -1188,13 +1229,24 @@ mod tests {
         let space = SetSpace::anonymous(&context, 0, 1);
         let first = MultiId::from_iter(
             space.clone(),
-            [Id::with_user(&context, "x", String::from("first"))],
+            [Id::with_fresh_user(&context, "x", String::from("first"))],
         );
         let second = MultiId::from_iter(
             space,
-            [Id::with_user(&context, "x", String::from("second"))],
+            [Id::with_fresh_user(&context, "x", String::from("second"))],
         );
         assert!(!first.plain_is_equal(&second));
+    }
+
+    #[test]
+    fn plain_equality_compares_cross_context_values_instead_of_panicking() {
+        let left_context = Context::new();
+        let right_context = Context::new();
+
+        assert!(values(&left_context, &[1, -2]).plain_is_equal(&values(&right_context, &[1, -2])));
+        assert!(!values(&left_context, &[1]).plain_is_equal(&values(&right_context, &[2])));
+        assert!(ids(&left_context, &[]).plain_is_equal(&ids(&right_context, &[])));
+        assert!(!ids(&left_context, &["x"]).plain_is_equal(&ids(&right_context, &["x"])));
     }
 
     #[test]
@@ -1261,8 +1313,8 @@ mod tests {
     #[test]
     fn products_and_splices_disambiguate_duplicate_dimension_names() {
         let context = Context::new();
-        let left_name = Id::with_user(&context, "d0", 1_u8);
-        let right_name = Id::with_user(&context, "d0", 2_u8);
+        let left_name = Id::with_fresh_user(&context, "d0", 1_u8);
+        let right_name = Id::with_fresh_user(&context, "d0", 2_u8);
         let left = values(&context, &[1, 2])
             .from_range()
             .add_domain_dims(1)
@@ -1406,12 +1458,12 @@ mod tests {
     fn bounded_operations_cancel_without_publishing_partial_updates() {
         let context = Context::new();
         let original = values(&context, &[1, 2, 3]);
-        let result = context.with_max_operations(1, |_| original.clone().neg());
+        let result = context.with_checkpoint_budget(1, |_| original.clone().neg());
         assert!(result.is_err());
         assert_eq!(original.to_string(), "{ [1, 2, 3] }");
 
         let successful = context
-            .with_max_operations(3, |_| original.clone().add_constant(1))
+            .with_checkpoint_budget(3, |_| original.clone().add_constant(1))
             .unwrap();
         assert_eq!(successful.to_string(), "{ [2, 3, 4] }");
         assert_eq!(original.to_string(), "{ [1, 2, 3] }");

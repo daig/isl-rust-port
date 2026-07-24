@@ -91,7 +91,7 @@ MODULES = [
     module(
         "id", "src/id.rs", "runtime-scalars", "public-structural",
         "Interned identifiers, typed payload ownership, and context-aware identifier/name conversion.",
-        exports=("Id", "IdArg", "IntoIdArg", "IntoName"),
+        exports=("Id", "IdUser", "IdArg", "IntoIdArg", "IntoName"),
     ),
     module(
         "val", "src/val.rs", "runtime-scalars", "public-structural",
@@ -653,7 +653,7 @@ REQUIRED_FACADES = {
 REQUIRED_EXPORTS = {
     "Context", "CancelToken", "CancelScope", "Cancelled", "CancelKind", "ScopeError",
     "ScheduleAlgorithm", "BoundAlgorithm", "Parse", "ParseError", "ParseErrorKind", "UnsupportedError",
-    "Id", "IdArg", "IntoIdArg", "Val", "IntoVal", "Dyn", "Role", "Fixed", "Exact", "Pair",
+    "Id", "IdUser", "IdArg", "IntoIdArg", "Val", "IntoVal", "Dyn", "Role", "Fixed", "Exact", "Pair",
     "Anonymous", "TupleSpec", "TupleSchema", "TupleMismatch", "Space", "SetSpace", "MapSpace", "LocalSpace",
     "IntVec", "IntMat", "MatrixError", "Constraint", "MultiVal", "MultiId", "Aff", "MultiAff",
     "BasicSet", "Set", "Point", "FixedBox", "StrideInfo", "BasicMap", "Map", "UnionSet",

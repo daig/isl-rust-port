@@ -371,14 +371,14 @@ ENTRIES = [
         context_ownership="matching typed Space retains Context; every cached IntVec is checked against it",
         coefficient_ordering=CANONICAL_CONSTRAINT_ORDER + "; equality rows precede inequality rows only as separate dense tables, never by pointer aliasing",
         div_ordering=CANONICAL_DIV_ORDER,
-        cow_clone_for_write="clone_for_write copies exact rows, semantic facts, and SampleCache like isl_basic_map_dup, then opens a private unfinalized edit transaction; public Clone remains O(1)",
-        semantic_flags="Finalized publication; Empty through SampleCache::Empty; NoImplicit; NoRedundant; Rational mode; Sorted; NormalizedDivs; AllEqualities; ReducedCoefficients; every proof flag is known-true or unknown, never guessed false",
+        cow_clone_for_write="clone_for_write copies exact rows, semantic proof facts, and SampleCache like isl_basic_map_dup; CowHandle supplies COW isolation and public Clone remains O(1)",
+        semantic_flags="Published is a Rust ownership/visibility invariant, not C ISL_BASIC_MAP_FINAL and not evidence that isl_basic_map_finalize ran; Empty is represented through SampleCache::Empty; NoImplicit; NoRedundant; Rational mode; Sorted; NormalizedDivs; AllEqualities; ReducedCoefficients; every proof flag is known-true or unknown, never guessed false",
         caches="SampleCache::{Unknown, Empty, Witness(IntVec)}; witness order is [denominator, parameters, input/set, output, local divisions] and is retained only while it satisfies all rows",
-        mutation_validity="metadata-only relabel preserves facts/sample; bijective coefficient permutation transforms the witness; adding constraints invalidates Empty/Witness unless revalidated; deleting constraints invalidates Empty but preserves a valid Witness; div or coefficient edits clear affected NoImplicit/NoRedundant/Sorted/NormalizedDivs/AllEqualities/ReducedCoefficients proofs; explicit algorithms set proofs only after successful completion",
+        mutation_validity="metadata-only relabel preserves facts/sample; adding a constraint preserves Empty, invalidates Witness, and applies the distinct C equality or inequality proof-bit mask; deleting at least one constraint invalidates Empty but preserves a valid Witness; semantics-preserving div or coefficient edits preserve Empty, invalidate an untransformed Witness, and clear affected NoImplicit/NoRedundant/Sorted/NormalizedDivs/AllEqualities/ReducedCoefficients proofs; explicit algorithms set proofs only after successful completion",
         send_sync="private payload is !Sync through Cell/RefCell and reachable only from !Send + !Sync handles",
         equality="private plain structural comparison follows ordered rows/flags only where the named public method requires it",
         hashing="private representation hash may index algorithms but is never a Rust Hash contract",
-        rationale="All nine C basic-relation states and the sample cache are present before solver code, with one transactional invalidation table.",
+        rationale="C semantic proof states and the sample cache are explicit; Rust publication is kept separate from C finalization so Phase-4 code cannot mistake ownership state for completed redundant-div removal.",
     ),
     entry(
         "BasicSet<S>",
@@ -392,7 +392,7 @@ ENTRIES = [
         cow_clone_for_write=TYPED_HANDLE_CLONE + "; BasicRelationData applies its frozen fact/sample transition table",
         semantic_flags="delegates to BasicRelationData; set kind is guaranteed by TypedSetHandle",
         caches="delegates SampleCache to BasicRelationData",
-        mutation_validity="all public results are Finalized; tuple facts and checked Space/layout remain coherent after every structural operation",
+        mutation_validity="all public results are Published, which is not evidence that C isl_basic_map_finalize ran; tuple facts and checked Space/layout remain coherent after every structural operation",
         send_sync=SEMANTIC_HANDLE_TRAITS,
         variance="invariant in S",
         equality="named plain/semantic equality only; no PartialEq trait",
@@ -414,7 +414,7 @@ ENTRIES = [
         cow_clone_for_write=TYPED_HANDLE_CLONE + "; BasicRelationData applies its frozen fact/sample transition table",
         semantic_flags="delegates to BasicRelationData; map kind is guaranteed by TypedMapHandle",
         caches="delegates SampleCache to BasicRelationData",
-        mutation_validity="all public results are Finalized; endpoint-specific surgery transforms only the matching blocks and tuple facts",
+        mutation_validity="all public results are Published, which is not evidence that C isl_basic_map_finalize ran; endpoint-specific surgery transforms only the matching blocks and tuple facts",
         send_sync=SEMANTIC_HANDLE_TRAITS,
         variance="invariant in D and R",
         equality="named plain/semantic equality only; no PartialEq trait",
@@ -919,14 +919,15 @@ def validate(entries: list[dict[str, str]]) -> list[str]:
 
     basic = indexed["BasicRelationData"]
     for flag in (
-        "Finalized", "Empty", "NoImplicit", "NoRedundant", "Rational", "Sorted",
+        "Published", "Empty", "NoImplicit", "NoRedundant", "Rational", "Sorted",
         "NormalizedDivs", "AllEqualities", "ReducedCoefficients",
     ):
         if flag not in basic["semantic_flags"]:
             errors.append(f"BasicRelationData: missing semantic state {flag}")
     require_fragments(errors, basic, "caches", ("SampleCache::{Unknown, Empty, Witness(IntVec)}", "local divisions"))
-    require_fragments(errors, basic, "cow_clone_for_write", ("copies exact rows", "SampleCache", "unfinalized edit transaction"))
-    require_fragments(errors, basic, "mutation_validity", ("adding constraints", "deleting constraints", "div or coefficient edits", "only after successful completion"))
+    require_fragments(errors, basic, "cow_clone_for_write", ("copies exact rows", "SampleCache", "COW isolation"))
+    require_fragments(errors, basic, "semantic_flags", ("not C ISL_BASIC_MAP_FINAL", "not evidence that isl_basic_map_finalize ran"))
+    require_fragments(errors, basic, "mutation_validity", ("adding a constraint preserves Empty", "distinct C equality or inequality proof-bit mask", "deleting at least one constraint", "semantics-preserving div or coefficient edits preserve Empty", "only after successful completion"))
 
     relation = indexed["RelationData"]
     require_fragments(errors, relation, "private_payload", ("[OnceCell<CowHandle<BasicRelationData>>; 2]",))
