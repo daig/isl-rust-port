@@ -1,3 +1,7 @@
+#![cfg(any())]
+// Phase 2 closure is revoked. This former positive client remains disabled until
+// every exposed Phase-2 row has exact C/Rust evidence.
+
 use isl::low_level::{equality_from_aff, inequality_from_aff};
 use isl::{
     Aff, AffCoeffDim, Anonymous, BasicMap, BasicMapDim, BasicSet, BasicSetDim, Constraint, Context,

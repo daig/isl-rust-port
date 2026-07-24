@@ -19,6 +19,7 @@ import extract_api
 import review_rust_api
 import oracle_generators
 import review_oracles
+import review_phase012_exactness
 
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
@@ -44,7 +45,7 @@ PRODUCTION_FORBIDDEN_PATTERNS = {
     "dynamic library loading": re.compile(r"\b(?:libloading|dlopen|dlsym)\b"),
     "C isl library": re.compile(r"\b(?:libisl|isl[_-]sys)\b", re.I),
     "reference executable": re.compile(r"isl_port_reference_oracle|\.rust-port-completion"),
-    "old Rust tree path": re.compile(r"(?:\.\./)+rust(?:/|\b)|/rust/"),
+    "old Rust tree path": re.compile(r"(?:\.\./)+rust(?:/|(?=[\"'\\s]))|/rust/"),
     "unimplemented macro": re.compile(r"\bunimplemented!\s*\("),
     "todo macro": re.compile(r"\btodo!\s*\("),
 }
@@ -301,7 +302,6 @@ def validate_api(
     banned_compatibility_items = {
         "alloc",
         "copy",
-        "dump",
         "free",
         "get_ctx",
         "get_space",
@@ -1326,6 +1326,11 @@ def main() -> int:
         action="store_true",
         help="also prove that representative cross-ledger and isolation mutations are rejected",
     )
+    parser.add_argument(
+        "--phase012-closure",
+        action="store_true",
+        help="require every Phase 0-2 exact row verified, every rephased row absent, and every redesign resolved",
+    )
     arguments = parser.parse_args()
 
     try:
@@ -1384,6 +1389,11 @@ def main() -> int:
             allow_incomplete=arguments.allow_unclassified,
         )
         errors.extend(oracle_errors)
+        errors.extend(
+            review_phase012_exactness.review(
+                allow_incomplete=not arguments.phase012_closure
+            )
+        )
         production_errors, direct_dependencies = validate_production_isolation()
         errors.extend(production_errors)
         reference_errors, reference_files, _ = immutable_reference_fingerprint(
@@ -1428,6 +1438,7 @@ def main() -> int:
         f"public_export_owners={public_export_owners}, "
         f"public_export_names={public_export_names}, target_handles={target_handle_names}, "
         f"linked_exclusions={sum(row['status'] == 'EXCLUDED' and bool(row['replacement_ids']) for row in api_rows)}, "
+        f"phase012_exactness={'closed' if arguments.phase012_closure else 'open'}, "
         f"immutable_reference_files={reference_files}, direct_dependencies={direct_dependencies}, "
         f"integration_mutations={mutation_count})"
     )

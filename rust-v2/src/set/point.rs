@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::fmt::Write as _;
 
 use crate::low_level::IntVec;
 use crate::private::coeff::DenseMatrix;
@@ -69,6 +70,11 @@ impl<S: TupleSpec> Point<S> {
     /// Returns the retaining context.
     pub fn ctx(&self) -> &Context {
         self.space().as_space().ctx()
+    }
+
+    /// Writes the C `isl_point_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
     }
 
     /// Returns the stable checked set space.
@@ -154,11 +160,21 @@ impl<S: TupleSpec> Clone for Point<S> {
 
 impl<S: TupleSpec> DefaultFormat for Point<S> {
     fn write_isl<W: fmt::Write + ?Sized>(&self, sink: &mut FormatSink<'_, W>) -> fmt::Result {
+        let parameter_count = self.space().as_space().dim(SpaceDim::Param);
+        let denominator = &self.row()[0];
+        let write_coordinate = |sink: &mut FormatSink<'_, W>, column: usize| -> fmt::Result {
+            sink.write_display(&self.row()[column])?;
+            if !denominator.is_one() {
+                sink.write_str("/")?;
+                sink.write_display(denominator)?;
+            }
+            Ok(())
+        };
         write_point_space(
             self.space().as_space(),
             sink,
-            |sink, pos| sink.write_display(&self.coordinate(SetDim::Param, pos)),
-            |sink, pos| sink.write_display(&self.coordinate(SetDim::Set, pos)),
+            |sink, pos| write_coordinate(sink, 1 + pos),
+            |sink, pos| write_coordinate(sink, 1 + parameter_count + pos),
         )
     }
 }
@@ -256,6 +272,6 @@ mod tests {
             branch.coordinate(SetDim::Set, 1),
             Val::from_i64(&context, 7)
         );
-        assert!(point.to_string().contains("n = 1/2"));
+        assert_eq!(point.to_string(), "[n = 3/6] -> { A[4/6, -30/6] }");
     }
 }

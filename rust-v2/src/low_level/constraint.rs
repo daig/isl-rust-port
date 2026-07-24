@@ -81,9 +81,26 @@ impl Constraint {
         self.data().coefficients.row(0)
     }
 
+    pub(crate) fn write_expression<W: fmt::Write + ?Sized>(
+        &self,
+        sink: &mut FormatSink<'_, W>,
+    ) -> fmt::Result {
+        crate::aff::structural::write_linear_affine_expression(
+            &self.aff(),
+            self.dim(ConstraintDim::Div),
+            sink,
+        )?;
+        sink.write_str(if self.is_equality() { " = 0" } else { " >= 0" })
+    }
+
     /// Returns the retaining context.
     pub fn ctx(&self) -> &Context {
         self.data().local_space.ctx()
+    }
+
+    /// Writes the C `isl_constraint_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
     }
 
     /// Returns whether this is an equality.
@@ -234,7 +251,7 @@ impl Constraint {
             }));
         }
         row[column + 1].assign_i64(0);
-        Aff::from_local_row(self.data().local_space.clone(), row)
+        Aff::from_local_row_normalized(self.data().local_space.clone(), row)
     }
 
     /// Returns one local division as an affine expression.
@@ -328,25 +345,40 @@ impl Constraint {
         self
     }
 
-    /// Compares kind and complete normalized structural rows.
+    /// Compares local spaces, last involved dimensions, and complete rows.
     pub fn plain_cmp(&self, other: &Constraint) -> Ordering {
-        self.assert_compatible(other);
-        self.is_equality()
-            .cmp(&other.is_equality())
+        self.data()
+            .local_space
+            .structural_cmp(&other.data().local_space)
+            .then_with(|| {
+                self.row()[1..]
+                    .iter()
+                    .rposition(|value| !value.is_zero())
+                    .cmp(&other.row()[1..].iter().rposition(|value| !value.is_zero()))
+            })
             .then_with(|| self.row().cmp(other.row()))
     }
 
-    /// Compares the last nonzero positions and then the complete rows.
+    /// Compares local spaces and absolute final nonzero coefficients.
     pub fn cmp_last_non_zero(&self, other: &Constraint) -> Ordering {
-        self.assert_compatible(other);
-        let left = self.row().iter().rposition(|value| !value.is_zero());
-        let right = other.row().iter().rposition(|value| !value.is_zero());
-        left.cmp(&right).then_with(|| self.row().cmp(other.row()))
+        self.data()
+            .local_space
+            .structural_cmp(&other.data().local_space)
+            .then_with(|| {
+                let left = self.row()[1..].iter().rposition(|value| !value.is_zero());
+                let right = other.row()[1..].iter().rposition(|value| !value.is_zero());
+                left.cmp(&right).then_with(|| match (left, right) {
+                    (None, None) => Ordering::Equal,
+                    (Some(left), Some(right)) => {
+                        self.row()[1 + left].cmp_abs(&other.row()[1 + right])
+                    }
+                    _ => unreachable!(),
+                })
+            })
     }
 
-    /// Compares kind, local space, and exact coefficient row.
+    /// Tests equality kind, local space, and exact coefficient row.
     pub fn is_equal(&self, other: &Constraint) -> bool {
-        self.assert_compatible(other);
         self.data().kind == other.data().kind
             && self.data().local_space.is_equal(&other.data().local_space)
             && self.row() == other.row()
@@ -398,17 +430,6 @@ impl Constraint {
             ConstraintDim::Div => LocalSpaceDim::Div,
         }
     }
-
-    fn assert_compatible(&self, other: &Constraint) {
-        assert!(
-            self.ctx().same_context(other.ctx()),
-            "constraints belong to different Contexts"
-        );
-        assert!(
-            self.data().local_space.is_equal(&other.data().local_space),
-            "constraints have different local spaces"
-        );
-    }
 }
 
 impl Clone for Constraint {
@@ -421,8 +442,9 @@ impl Clone for Constraint {
 
 impl DefaultFormat for Constraint {
     fn write_isl<W: fmt::Write + ?Sized>(&self, sink: &mut FormatSink<'_, W>) -> fmt::Result {
-        crate::aff::structural::write_affine_expression(&self.aff(), sink)?;
-        sink.write_str(if self.is_equality() { " = 0" } else { " >= 0" })
+        self.data()
+            .local_space
+            .write_constraint(sink, |sink| self.write_expression(sink))
     }
 }
 
@@ -540,5 +562,36 @@ mod tests {
             lower.clone().negate().constant(),
             Val::from_i64(&context, -2)
         );
+    }
+
+    #[test]
+    fn comparison_predicates_match_the_c_rows_exactly() {
+        let context = Context::new();
+        let local = LocalSpace::from(Space::parse(&context, "{ [i] }").unwrap());
+        let equality = Constraint::equality(local.clone())
+            .set_constant(3)
+            .set_coefficient(ConstraintDim::In, 0, -2);
+        let inequality = Constraint::inequality(local.clone())
+            .set_constant(3)
+            .set_coefficient(ConstraintDim::In, 0, -2);
+        assert_eq!(equality.plain_cmp(&inequality), Ordering::Equal);
+        assert!(!equality.is_equal(&inequality));
+
+        let first_constant = Constraint::equality(local.clone()).set_constant(1);
+        let second_constant = Constraint::equality(local.clone()).set_constant(5);
+        assert_eq!(
+            first_constant.cmp_last_non_zero(&second_constant),
+            Ordering::Equal
+        );
+        assert_eq!(first_constant.plain_cmp(&second_constant), Ordering::Less);
+
+        let unit = Constraint::equality(local.clone()).set_coefficient(ConstraintDim::In, 0, 1);
+        assert_eq!(equality.cmp_last_non_zero(&unit), Ordering::Greater);
+
+        let wider = Constraint::equality(LocalSpace::from(
+            Space::parse(&context, "{ [i, j] }").unwrap(),
+        ));
+        assert_eq!(first_constant.plain_cmp(&wider), Ordering::Less);
+        assert!(!first_constant.is_equal(&wider));
     }
 }

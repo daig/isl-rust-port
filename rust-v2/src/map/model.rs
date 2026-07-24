@@ -1,5 +1,6 @@
 //! Final basic-map and map representations.
 
+use std::cmp::Ordering;
 use std::ops::{Bound, Range, RangeBounds};
 
 use crate::aff::Aff;
@@ -43,6 +44,9 @@ impl<D: TupleSpec, R: TupleSpec> BasicMap<D, R> {
     /// Constructs a nonnegative orthant over both map endpoints.
     pub fn nat_universe(space: MapSpace<D, R>) -> BasicMap<D, R> {
         let mut result = Self::universe(space);
+        for pos in 0..result.dim(BasicMapDim::Param) {
+            result = result.lower_bound(BasicMapDim::Param, pos, 0);
+        }
         for pos in 0..result.dim(BasicMapDim::In) {
             result = result.lower_bound(BasicMapDim::In, pos, 0);
         }
@@ -157,6 +161,17 @@ impl<D: TupleSpec, R: TupleSpec> BasicMap<D, R> {
         self.space().as_space().ctx()
     }
 
+    /// Writes the C `isl_basic_map_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!(
+            "{}",
+            crate::set::structural::format_basic_relation_dump(
+                self.space().as_space(),
+                self.payload(),
+            )
+        );
+    }
+
     /// Returns the stable typed map space.
     pub fn space(&self) -> &MapSpace<D, R> {
         self.handle.space()
@@ -232,11 +247,6 @@ impl<D: TupleSpec, R: TupleSpec> BasicMap<D, R> {
         self.space().as_space().tuple_name(tuple)
     }
 
-    /// Returns one local division as an affine expression.
-    pub fn local_div(&self, pos: usize) -> Aff<Dyn> {
-        self.local_space().wrap().div(pos)
-    }
-
     /// Iterates through equality rows followed by inequality rows.
     pub fn constraints(&self) -> impl ExactSizeIterator<Item = Constraint> + '_ {
         let local = self.local_space();
@@ -248,7 +258,7 @@ impl<D: TupleSpec, R: TupleSpec> BasicMap<D, R> {
                     crate::low_level::constraint::ConstraintKind::Inequality
                 },
                 local.clone(),
-                row,
+                &row,
             )
         })
     }
@@ -601,7 +611,17 @@ impl<D: TupleSpec, R: TupleSpec> BasicMap<D, R> {
 
     /// Forms the union of two basic maps.
     pub fn union(self, other: BasicMap<D, R>) -> Map<D, R> {
-        Map::from(self).union(Map::from(other))
+        assert!(
+            self.ctx().same_context(other.ctx()) && self.space() == other.space(),
+            "basic map union operands have incompatible spaces"
+        );
+        let (space, left) = self.handle.into_parts();
+        let (_, right) = other.handle.into_parts();
+        let pieces = [left, right]
+            .into_iter()
+            .filter(|piece| !piece.get().plain_is_empty())
+            .collect();
+        Map::new(space, RelationData::from_pieces(pieces, false))
     }
 
     /// Returns whether the domain is wrapped and can be curried.
@@ -712,7 +732,7 @@ impl<D: TupleSpec, R: TupleSpec> BasicMap<D, R> {
         }
         let mut local = LocalSpace::from(domain.clone().into_space());
         for value in &values {
-            local = local.intersect(value.domain_local_space());
+            local = local.merge_scoped(value.domain_local_space());
         }
         let values = values
             .into_iter()
@@ -820,20 +840,13 @@ impl TryFrom<Constraint> for BasicMap<Dyn, Dyn> {
         let local = value.local_space();
         let space = MapSpace::<Dyn, Dyn>::from_valid_space(local.space());
         let layout = map_layout(&space, local.dim(crate::LocalSpaceDim::Div));
-        let empty = DenseMatrix::zero(0, layout.constraint_cols());
-        let row = DenseMatrix::from_data(1, layout.constraint_cols(), value.row().to_vec());
-        let (equalities, inequalities) = if value.is_equality() {
-            (row, empty)
-        } else {
-            (empty, row)
-        };
         Ok(BasicMap::new(
             space,
-            BasicRelationData::from_tables(
+            BasicRelationData::from_constraint(
                 layout,
                 local.division_table().clone(),
-                equalities,
-                inequalities,
+                value.is_equality(),
+                value.row(),
             ),
         ))
     }
@@ -1025,6 +1038,17 @@ impl<D: TupleSpec, R: TupleSpec> Map<D, R> {
     /// Returns the retaining context.
     pub fn ctx(&self) -> &Context {
         self.space().as_space().ctx()
+    }
+
+    /// Writes the C `isl_map_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!(
+            "{}",
+            crate::set::structural::format_relation_dump(
+                self.space().as_space(),
+                self.handle.payload(),
+            )
+        );
     }
 
     /// Returns the stable typed map space.
@@ -1713,7 +1737,12 @@ impl<D: TupleSpec, R: TupleSpec> Map<D, R> {
 impl<D: TupleSpec, R: TupleSpec> From<BasicMap<D, R>> for Map<D, R> {
     fn from(value: BasicMap<D, R>) -> Self {
         let (space, payload) = value.handle.into_parts();
-        Map::new(space, RelationData::from_pieces(vec![payload], true))
+        let data = if payload.get().plain_is_empty() {
+            RelationData::empty()
+        } else {
+            RelationData::from_pieces(vec![payload], true)
+        };
+        Map::new(space, data)
     }
 }
 
@@ -2197,45 +2226,121 @@ fn plain_fixed_value(
     pos: usize,
 ) -> Option<Val> {
     let column = relation_column(data.layout(), dim, pos);
-    let row = data
-        .equalities()
-        .data()
-        .chunks(data.equalities().cols())
-        .find(|row| {
-            !row[column].is_zero()
-                && row[1..column].iter().all(Integer::is_zero)
-                && row[column + 1..].iter().all(Integer::is_zero)
-        })?;
-    let mut numerator = row[0].clone();
-    numerator.neg_assign();
-    Some(
-        crate::low_level::vec::integer_to_val(context, &numerator)
-            / crate::low_level::vec::integer_to_val(context, &row[column]),
-    )
+    let dimension = column - 1;
+    let total = data.equalities().cols() - 1;
+    let mut last = total as isize - 1;
+    for row in data.equalities().data().chunks(data.equalities().cols()) {
+        if last + 1 <= dimension as isize {
+            break;
+        }
+        while last + 1 > dimension as isize && row[1 + last as usize].is_zero() {
+            last -= 1;
+        }
+        if last != dimension as isize {
+            continue;
+        }
+        if row[1..1 + dimension].iter().any(|value| !value.is_zero())
+            || row[2 + dimension..1 + total]
+                .iter()
+                .any(|value| !value.is_zero())
+            || !row[column].is_one()
+        {
+            return None;
+        }
+        let mut value = row[0].clone();
+        value.neg_assign();
+        return Some(crate::low_level::vec::integer_to_val(context, &value));
+    }
+    None
 }
 
 fn basic_plain_is_single_valued(data: &BasicRelationData) -> bool {
     let output = data.layout().output();
-    (0..output.len()).all(|pos| {
-        let column = output.start + pos;
-        data.equalities()
-            .data()
-            .chunks(data.equalities().cols())
-            .any(|row| {
-                !row[column].is_zero()
-                    && row[column + 1..output.end].iter().all(Integer::is_zero)
-                    && row[data.layout().divisions()].iter().enumerate().all(
-                        |(div, coefficient)| {
-                            coefficient.is_zero()
-                                || !division_may_involve_output(
-                                    data,
-                                    div,
-                                    &mut vec![false; data.layout().division_count()],
-                                )
-                        },
+    (0..output.len()).all(|pos| output_defining_equality_exists(data, pos))
+}
+
+fn output_defining_equality_exists(data: &BasicRelationData, pos: usize) -> bool {
+    let output = data.layout().output();
+    let column = output.start + pos;
+    for row in data.equalities().data().chunks(data.equalities().cols()) {
+        if row[column].is_zero()
+            || row[column + 1..output.end]
+                .iter()
+                .any(|coefficient| !coefficient.is_zero())
+        {
+            continue;
+        }
+        let involving = row[data.layout().divisions()]
+            .iter()
+            .enumerate()
+            .filter(|(div, coefficient)| {
+                !coefficient.is_zero()
+                    && division_may_involve_output(
+                        data,
+                        *div,
+                        &mut vec![false; data.layout().division_count()],
                     )
             })
-    })
+            .collect::<Vec<_>>();
+        if involving.is_empty() {
+            return true;
+        }
+        if row[column].cmp_abs(&Integer::one()) != Ordering::Equal || involving.len() != 1 {
+            continue;
+        }
+        let (_, modulus) = involving[0];
+        if find_modulo_constraint_pair(data, pos, modulus) {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_modulo_constraint_pair(data: &BasicRelationData, pos: usize, modulus: &Integer) -> bool {
+    let output = data.layout().output();
+    let column = output.start + pos;
+    let inequality_table = data.inequalities();
+    let rows = inequality_table
+        .data()
+        .chunks(inequality_table.cols())
+        .collect::<Vec<_>>();
+    for (index, first) in rows.iter().enumerate() {
+        if first[column].cmp_abs(&Integer::one()) != Ordering::Equal
+            || first[column + 1..output.end]
+                .iter()
+                .any(|coefficient| !coefficient.is_zero())
+            || first[data.layout().divisions()]
+                .iter()
+                .enumerate()
+                .any(|(div, coefficient)| {
+                    !coefficient.is_zero()
+                        && division_may_involve_output(
+                            data,
+                            div,
+                            &mut vec![false; data.layout().division_count()],
+                        )
+                })
+        {
+            continue;
+        }
+        for second in &rows[index + 1..] {
+            if second[column].cmp_abs(&Integer::one()) != Ordering::Equal
+                || !first[1..].iter().zip(&second[1..]).all(|(left, right)| {
+                    let mut sum = left.clone();
+                    sum.add_assign(right);
+                    sum.is_zero()
+                })
+            {
+                continue;
+            }
+            let mut constant_sum = first[0].clone();
+            constant_sum.add_assign(&second[0]);
+            if constant_sum.cmp_abs(modulus) == Ordering::Less {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn division_may_involve_output(data: &BasicRelationData, div: usize, active: &mut [bool]) -> bool {
@@ -2431,6 +2536,11 @@ mod tests {
         assert!(identity.plain_is_single_valued());
         assert!(identity.plain_is_injective());
         assert!(Map::empty(identity.space().clone()).plain_is_single_valued());
+        assert!(
+            Map::parse(&context, "{ [i] -> [o] : o mod 3 = i and 0 <= o <= 2 }")
+                .unwrap()
+                .plain_is_single_valued()
+        );
         let two_pieces = identity
             .clone()
             .union(Map::parse(&context, "{ A[i] -> A[j] : j = i + 1 }").unwrap());
@@ -2458,5 +2568,23 @@ mod tests {
         assert_eq!(union.dim(MapDim::Param), 2);
         assert_eq!(union.dim_name(MapDim::Param, 0), Some("m"));
         assert_eq!(union.dim_name(MapDim::Param, 1), Some("n"));
+    }
+
+    #[test]
+    fn plain_fixed_and_basic_conversion_follow_c_syntactic_rules() {
+        let context = Context::new();
+        let non_integral =
+            BasicMap::parse(&context, "{ [i] -> [o] : 2o = 1 }").expect("valid basic map syntax");
+        assert!(
+            non_integral
+                .plain_fixed_value(BasicMapDim::Out, 0)
+                .is_none()
+        );
+
+        let empty_basic = BasicMap::empty(non_integral.space().clone());
+        let empty: Map = empty_basic.into();
+        assert!(empty.handle.payload().pieces().is_empty());
+        assert!(empty.plain_is_empty());
+        assert!(empty.plain_is_single_valued());
     }
 }

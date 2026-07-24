@@ -151,30 +151,26 @@ ctx(
 )
 ctx(
     "isl_ctx_abort",
-    "cancel_token; with_cancellation; try_with_cancellation; CancelToken::cancel",
-    "pub fn cancel_token(&self) -> CancelToken; #[cfg(panic = \"unwind\")] pub fn with_cancellation<T>(&self, token: &CancelToken, f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> T) -> Result<T, Cancelled>; #[cfg(panic = \"unwind\")] pub fn try_with_cancellation<T, E>(&self, token: &CancelToken, f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> Result<T, E>) -> Result<T, ScopeError<E>>; pub fn cancel(&self)",
-    ownership="borrows Context/token; token clones share a sticky atomic flag",
-    fallibility="lexical cancellation scope and optional typed user callback error; cancel signal is infallible",
-    error_type="Cancelled / ScopeError<E>",
-    callback_behavior="immediate callback inside an unwind-only lexical CancelScope; never stored",
-    user_error_behavior="try variant returns E through ScopeError::User; panics resume after scope cleanup",
-    rationale="Raw context abort becomes explicit cross-thread cancellation through a token.",
+    "abort",
+    "pub fn abort(&self)",
+    ownership="borrows the Context and mutates its retained abort flag through interior mutability",
+    rationale="Sets the persistent Context abort flag exactly like isl_ctx_abort; token-based cancellation remains a separate Rust-only convenience.",
 )
 ctx(
     "isl_ctx_aborted",
-    "CancelToken::is_cancelled",
-    "pub fn is_cancelled(&self) -> bool",
-    receiver="&self (CancelToken)",
-    ownership="borrows the token",
-    rationale="Expose observation on the sticky cancellation token, not mutable context abort state.",
+    "is_aborted",
+    "pub fn is_aborted(&self) -> bool",
+    ownership="borrows the Context",
+    rationale="Reads the persistent Context abort flag exactly like isl_ctx_aborted.",
 )
 ctx(
     "isl_ctx_set_max_operations",
-    "with_max_operations; try_with_max_operations",
-    "#[cfg(panic = \"unwind\")] pub fn with_max_operations<T>(&self, limit: u64, f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> T) -> Result<T, Cancelled>; #[cfg(panic = \"unwind\")] pub fn try_with_max_operations<T, E>(&self, limit: u64, f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> Result<T, E>) -> Result<T, ScopeError<E>>",
-    fallibility="quota scope",
-    error_type="Cancelled / ScopeError<E>",
-    rationale="The global mutable counter API is replaced by nested unwind-safe lexical quota scopes.",
+    "set_max_operations",
+    "pub fn set_max_operations(&self, max_operations: u64)",
+    ownership="borrows the Context; this provisional exact target remains absent pending explicit API disposition",
+    fallibility="not callable",
+    error_type="not applicable",
+    rationale="This is only the syntactic target for an exact port. C mutates a persistent allocation/pivot counter; the former lexical Rust checkpoint budget counted different events and is private. No method is callable until exact implementation or explicit exclusion approval.",
 )
 for symbol, reason in {
     "isl_bool_not": "Rust bool negation replaces the C tri-state helper.",
@@ -187,7 +183,7 @@ for symbol, reason in {
     "isl_ctx_alloc_with_options": "The isl_arg/raw-options constructor is replaced by Context::new plus typed accessors.",
     "isl_ctx_deref": "Clone and Drop replace manual context reference counting.",
     "isl_ctx_free": "Clone and Drop replace manual context reference counting.",
-    "isl_ctx_get_max_operations": "Lexical quota scopes deliberately expose no mutable global maximum to inspect.",
+    "isl_ctx_get_max_operations": "This getter is explicitly excluded and absent from the public API; no operation-limit substitute is exposed.",
     "isl_ctx_ref": "Clone and Drop replace manual context reference counting.",
     "isl_ctx_last_error": "The mutable context error slot is deliberately not ported; focused errors cross API boundaries.",
     "isl_ctx_last_error_file": "The mutable context error slot is deliberately not ported; focused errors cross API boundaries.",
@@ -199,7 +195,7 @@ for symbol, reason in {
     "isl_ctx_options": "Opaque typed Context option accessors replace the raw options struct.",
     "isl_ctx_parse_options": "isl_arg command-line parsing is deliberately replaced by Rust CLI tooling.",
     "isl_ctx_peek_options": "Opaque typed Context option accessors replace raw isl_args lookup.",
-    "isl_ctx_reset_operations": "Lexical quota scopes restore counters automatically on every exit path.",
+    "isl_ctx_reset_operations": "No operation-limit API is callable pending exact implementation or explicit disposition.",
     "isl_ctx_resume": "CancelToken cancellation is intentionally sticky; lexical scopes replace resume.",
     "isl_map_align_divs": "Deprecated C entry point is explicitly excluded by API design section 2.19.",
     "isl_set_align_divs": "Deprecated C entry point is explicitly excluded by API design section 2.19.",
@@ -217,6 +213,7 @@ def space(
     signature: str,
     *,
     receiver: str,
+    ownership: str | None = None,
     tuple_equation: str = "dynamic Space shape",
     weakening: str = "none",
     fallibility: str = "infallible",
@@ -232,6 +229,7 @@ def space(
             item,
             signature,
             receiver=receiver,
+            ownership=ownership,
             tuple_equation=tuple_equation,
             weakening=weakening,
             fallibility=fallibility,
@@ -663,13 +661,13 @@ space(
 )
 space(
     "isl_space_read_from_str",
-    "Parse::parse",
-    "impl Parse for Space; pub fn parse(ctx: &Context, text: &str) -> Result<Space, ParseError>",
+    "parse_prefix",
+    "pub fn parse_prefix(ctx: &Context, text: &str) -> Result<Space, ParseError>",
     receiver="associated(&Context)",
     tuple_equation="runtime text -> dynamic Space",
     fallibility="recoverable parsing",
     error_type="ParseError",
-    rationale="Runtime parsing is the only v1 literal interface; FromStr and compile-time macros are excluded.",
+    rationale="The C-mapped method parses one dynamic space and ignores trailing input; strict Parse::parse remains an explicitly Rust-only convenience.",
 )
 space(
     "isl_space_to_str",
@@ -680,10 +678,11 @@ space(
 )
 space(
     "isl_space_dump",
-    "Debug::fmt",
-    "impl Debug for Space",
-    receiver="trait impl",
-    rationale="Typed diagnostic formatting replaces stderr dump functions.",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the space",
+    rationale="Writes the exact isl_space_dump representation and trailing newline to standard error.",
 )
 
 for symbol, reason in {
@@ -739,6 +738,7 @@ def id_method(
     signature: str,
     *,
     receiver: str,
+    ownership: str | None = None,
     fallibility: str = "infallible",
     error_type: str = "Never",
     rationale: str,
@@ -750,6 +750,7 @@ def id_method(
             item,
             signature,
             receiver=receiver,
+            ownership=ownership,
             fallibility=fallibility,
             error_type=error_type,
             component="runtime-scalars",
@@ -762,10 +763,11 @@ def id_method(
 
 id_method(
     "isl_id_alloc",
-    "new; with_user; anonymous_with_user; IdArg/IntoIdArg/IntoName",
-    "pub enum IdArg<'a> { Id(Id), Name(Cow<'a, str>) }; pub trait IntoIdArg<'a>: private::Sealed; pub trait IntoName<'a>: private::Sealed; impl<'a> IntoIdArg<'a> for Id, &'a Id, &'a str, &'a String, String, Cow<'a, str>; impl<'a> IntoName<'a> for &'a str, &'a String, String, Cow<'a, str>; pub fn new<'a>(ctx: &Context, name: impl IntoName<'a>) -> Id; pub fn with_user<'a, T: Any>(ctx: &Context, name: impl IntoName<'a>, payload: T) -> Id; pub fn anonymous_with_user<T: Any>(ctx: &Context, payload: T) -> Id",
+    "new; anonymous; with_user; anonymous_with_user; IdUser; IdArg/IntoIdArg/IntoName",
+    "pub struct IdUser<T: Any>; pub fn new<'a>(ctx: &Context, name: impl IntoName<'a>) -> Id; pub fn anonymous(ctx: &Context) -> Id; pub fn with_user<'a, T: Any>(ctx: &Context, name: impl IntoName<'a>, user: &IdUser<T>) -> Id; pub fn anonymous_with_user<T: Any>(ctx: &Context, user: &IdUser<T>) -> Id",
     receiver="associated(&Context)",
-    rationale="Split the unsafe void-pointer constructor into interned names and typed owned payload constructors.",
+    ownership="borrows Context and a reusable typed payload-identity token; returned handle is owned",
+    rationale="Preserves exact (context, nullable name, user identity) interning with a reusable typed IdUser token instead of a raw void pointer.",
 )
 id_method(
     "isl_id_get_ctx",
@@ -776,10 +778,11 @@ id_method(
 )
 id_method(
     "isl_id_get_hash",
-    "PartialEq::eq; Eq; Hash::hash",
-    "impl PartialEq for Id; impl Eq for Id; impl Hash for Id",
-    receiver="trait impl",
-    rationale="Equality and hashing use interned (Context, name, payload-allocation) identity; cross-context equality is false rather than a panic.",
+    "hash32",
+    "pub fn hash32(&self) -> u32",
+    receiver="&self",
+    ownership="borrows the identifier",
+    rationale="Returns C's exact 32-bit FNV-derived identifier hash; std::hash::Hash remains a separate Rust container integration.",
 )
 id_method(
     "isl_id_get_name",
@@ -793,30 +796,32 @@ id_method(
     "user",
     "pub fn user<T: Any>(&self) -> Option<&T>",
     receiver="&self",
-    rationale="Typed Any downcast replaces untyped void-pointer access.",
+    ownership="borrows the identifier and its retained typed payload identity",
+    rationale="Returns a borrow of the same payload identity after a checked Any downcast instead of exposing its raw pointer.",
 )
 id_method(
     "isl_id_read_from_str",
-    "Parse::parse; Context::parse",
-    "pub trait Parse: Sized { fn parse(ctx: &Context, text: &str) -> Result<Self, ParseError>; } impl Parse for Id; impl Context { pub fn parse<T: Parse>(&self, text: &str) -> Result<T, ParseError>; }",
+    "parse_prefix",
+    "pub fn parse_prefix(ctx: &Context, text: &str) -> Result<Id, ParseError>",
     receiver="associated(&Context)",
     fallibility="recoverable parsing",
     error_type="ParseError",
-    rationale="V1 has runtime parsing only; no literal macro or FromStr without a Context.",
+    rationale="The C-mapped method parses one identifier and ignores trailing input; strict Parse::parse and Context::parse remain explicitly Rust-only conveniences.",
 )
 id_method(
     "isl_id_to_str",
     "Display::fmt",
     "impl Display for Id",
     receiver="trait impl",
-    rationale="Canonical ISL text uses Display.",
+    rationale="Display preserves the exact name plus @pointer payload-identity representation.",
 )
 id_method(
     "isl_id_dump",
-    "Debug::fmt",
-    "impl Debug for Id",
-    receiver="trait impl",
-    rationale="Typed diagnostic formatting replaces stderr dump functions.",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the identifier",
+    rationale="Writes the exact isl_id_dump representation and trailing newline to standard error.",
 )
 
 for symbol, reason in {
@@ -913,6 +918,7 @@ def multi_id(
     signature: str,
     *,
     receiver: str,
+    ownership: str | None = None,
     tuple_equation: str,
     weakening: str = "none",
     fallibility: str = "infallible",
@@ -927,6 +933,7 @@ def multi_id(
             item,
             signature,
             receiver=receiver,
+            ownership=ownership,
             tuple_equation=tuple_equation,
             weakening=weakening,
             fallibility=fallibility,
@@ -1023,13 +1030,13 @@ multi_id(
 )
 multi_id(
     "isl_multi_id_read_from_str",
-    "Parse::parse",
-    "impl Parse for MultiId<Dyn>; pub fn parse(ctx: &Context, text: &str) -> Result<MultiId<Dyn>, ParseError>",
+    "parse_prefix",
+    "pub fn parse_prefix(ctx: &Context, text: &str) -> Result<MultiId<Dyn>, ParseError>",
     receiver="associated(&Context)",
     tuple_equation="runtime text -> Dyn",
     fallibility="recoverable parsing",
     error_type="ParseError",
-    rationale="V1 exposes runtime parsing only; typed callers explicitly refine the dynamic result.",
+    rationale="The C-mapped method parses one dynamic identifier tuple and ignores trailing input; strict Parse::parse remains an explicitly Rust-only convenience.",
 )
 multi_id(
     "isl_multi_id_reset_user",
@@ -1067,11 +1074,12 @@ multi_id(
 )
 multi_id(
     "isl_multi_id_dump",
-    "Debug::fmt",
-    "impl<S: TupleSpec> Debug for MultiId<S>",
-    receiver="trait impl",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the identifier tuple",
     tuple_equation="preserves S",
-    rationale="Typed diagnostic formatting replaces stderr dump functions.",
+    rationale="Writes the exact isl_multi_id_dump representation and trailing newline to standard error.",
 )
 
 for symbol, item, signature, equation, rationale in (
@@ -1182,6 +1190,7 @@ def local_space(
     signature: str,
     *,
     receiver: str,
+    ownership: str | None = None,
     fallibility: str = "infallible",
     error_type: str = "Never",
     component: str = "space-coefficients",
@@ -1195,6 +1204,7 @@ def local_space(
             item,
             signature,
             receiver=receiver,
+            ownership=ownership,
             tuple_equation="dynamic LocalSpace shape",
             fallibility=fallibility,
             error_type=error_type,
@@ -1365,10 +1375,11 @@ local_space(
 )
 local_space(
     "isl_local_space_dump",
-    "Debug::fmt",
-    "impl Debug for LocalSpace",
-    receiver="trait impl",
-    rationale="Typed diagnostic formatting replaces stderr dump functions.",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the local space",
+    rationale="Writes the exact isl_local_space_dump representation and trailing newline to standard error.",
 )
 local_space(
     "isl_printer_print_local_space",
@@ -1391,6 +1402,7 @@ def val(
     signature: str,
     *,
     receiver: str,
+    ownership: str | None = None,
     fallibility: str = "infallible",
     error_type: str = "Never",
     rationale: str,
@@ -1403,6 +1415,7 @@ def val(
             item,
             signature,
             receiver=receiver,
+            ownership=ownership,
             fallibility=fallibility,
             error_type=error_type,
             component="runtime-scalars",
@@ -1442,11 +1455,11 @@ add(
 val(
     "isl_val_int_from_chunks",
     "from_chunks",
-    "pub fn from_chunks(ctx: &Context, chunk_bytes: usize, chunks_le: &[u8]) -> Val",
+    "pub fn from_chunks(ctx: &Context, chunk_bytes: usize, chunks: &[u8]) -> Val",
     receiver="associated(&Context)",
     fallibility="contract panic",
     error_type="panic(contract)",
-    rationale="Port-owned least-significant-chunk-first bytes preserve the C conversion without exposing Rug/GMP; chunk_bytes must be positive and divide the slice length.",
+    rationale="Port-owned bytes preserve C's least-significant-chunk-first, native-endian-within-chunk conversion without exposing Rug/GMP; chunk_bytes must be positive and divide the slice length.",
 )
 val(
     "isl_val_get_abs_num_chunks",
@@ -1455,7 +1468,7 @@ val(
     receiver="&self",
     fallibility="contract panic plus semantic Option",
     error_type="panic(contract); None for non-finite values",
-    rationale="Return an owned exact-size little-endian chunk buffer; non-finite values are semantic absence and chunk_bytes must be positive.",
+    rationale="Return an owned exact-size buffer in C's least-significant-chunk-first, native-endian-within-chunk order; non-finite values are semantic absence and chunk_bytes must be positive.",
 )
 val(
     "isl_val_get_ctx",
@@ -1490,7 +1503,9 @@ val(
     "to_f64",
     "pub fn to_f64(&self) -> f64",
     receiver="&self",
-    rationale="Use Rust numeric naming while preserving infinity and NaN conversion.",
+    fallibility="contract panic",
+    error_type="panic(contract) for a non-rational value",
+    rationale="Use Rust numeric naming while preserving C's rational-only operation domain.",
 )
 
 for symbol, item, signature in (
@@ -1614,12 +1629,12 @@ for symbol, item, signature in (
 
 val(
     "isl_val_read_from_str",
-    "Parse::parse",
-    "impl Parse for Val; pub fn parse(ctx: &Context, text: &str) -> Result<Val, ParseError>",
+    "parse_prefix",
+    "pub fn parse_prefix(ctx: &Context, text: &str) -> Result<Val, ParseError>",
     receiver="associated(&Context)",
     fallibility="recoverable parsing",
     error_type="ParseError",
-    rationale="Runtime parsing is the only v1 literal interface; no FromStr, procedural macro, or backend value leaks into the API.",
+    rationale="The C-mapped method parses one value and ignores trailing input; strict Parse::parse and Context::parse remain explicitly Rust-only conveniences.",
 )
 val(
     "isl_val_to_str",
@@ -1630,10 +1645,11 @@ val(
 )
 val(
     "isl_val_dump",
-    "Debug::fmt",
-    "impl Debug for Val",
-    receiver="trait impl",
-    rationale="Typed diagnostic formatting replaces stderr dump functions.",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the value",
+    rationale="Writes the exact isl_val_dump representation and trailing newline to standard error.",
 )
 
 for symbol, reason in {
@@ -1708,6 +1724,7 @@ def multi_val(
     signature: str,
     *,
     receiver: str,
+    ownership: str | None = None,
     tuple_equation: str,
     weakening: str = "none",
     fallibility: str = "infallible",
@@ -1722,6 +1739,7 @@ def multi_val(
             item,
             signature,
             receiver=receiver,
+            ownership=ownership,
             tuple_equation=tuple_equation,
             weakening=weakening,
             fallibility=fallibility,
@@ -2186,13 +2204,13 @@ multi_val(
 
 multi_val(
     "isl_multi_val_read_from_str",
-    "Parse::parse",
-    "impl Parse for MultiVal<Dyn>; pub fn parse(ctx: &Context, text: &str) -> Result<MultiVal<Dyn>, ParseError>",
+    "parse_prefix",
+    "pub fn parse_prefix(ctx: &Context, text: &str) -> Result<MultiVal<Dyn>, ParseError>",
     receiver="associated(&Context)",
     tuple_equation="runtime text -> Dyn",
     fallibility="recoverable parsing",
     error_type="ParseError",
-    rationale="Runtime parsing is the only v1 literal interface; typed callers explicitly refine the dynamic result.",
+    rationale="The C-mapped method parses one dynamic value tuple and ignores trailing input; strict Parse::parse remains an explicitly Rust-only convenience.",
 )
 multi_val(
     "isl_multi_val_to_str",
@@ -2204,11 +2222,12 @@ multi_val(
 )
 multi_val(
     "isl_multi_val_dump",
-    "Debug::fmt",
-    "impl<S: TupleSpec> Debug for MultiVal<S>",
-    receiver="trait impl",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the value tuple",
     tuple_equation="preserves S",
-    rationale="Typed diagnostic formatting replaces stderr dump functions.",
+    rationale="Writes the exact isl_multi_val_dump representation and trailing newline to standard error.",
 )
 
 for symbol, reason in {

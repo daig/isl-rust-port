@@ -258,6 +258,11 @@ impl IntMat {
         &self.handle.get().context
     }
 
+    /// Writes the C `isl_mat_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
+    }
+
     /// Returns the row count.
     pub fn rows(&self) -> usize {
         self.matrix().rows()
@@ -290,6 +295,9 @@ impl IntMat {
     /// Inserts zero rows before `pos`.
     pub fn insert_zero_rows(mut self, pos: usize, n: usize) -> Self {
         assert!(pos <= self.rows(), "matrix row position is out of bounds");
+        if n == 0 {
+            return self;
+        }
         let operation = self.ctx().operation();
         for _ in 0..n.saturating_mul(self.cols()) {
             operation.checkpoint();
@@ -310,6 +318,9 @@ impl IntMat {
             pos <= self.cols(),
             "matrix column position is out of bounds"
         );
+        if n == 0 {
+            return self;
+        }
         let operation = self.ctx().operation();
         for _ in 0..n.saturating_mul(self.rows()) {
             operation.checkpoint();
@@ -327,34 +338,39 @@ impl IntMat {
     /// Removes a normalized row range.
     pub fn drop_rows(mut self, range: impl RangeBounds<usize>) -> Self {
         let range = normalize_range(range, self.rows(), "row");
-        if range.is_empty() {
-            return self;
-        }
         self.handle.make_mut().matrix.drop_rows(range);
         self
     }
 
     /// Removes a normalized column range.
     pub fn drop_cols(mut self, range: impl RangeBounds<usize>) -> Self {
-        let range = normalize_range(range, self.cols(), "column");
+        let range = range_bounds(range, self.cols(), "column");
         if range.is_empty() {
             return self;
         }
+        assert!(
+            range.end <= self.cols(),
+            "matrix column range is out of bounds"
+        );
         self.handle.make_mut().matrix.drop_cols(range);
         self
     }
 
     /// Moves a source column range to the destination range beginning at `dst`.
     pub fn move_cols(mut self, dst: usize, src: impl RangeBounds<usize>) -> Self {
-        let src = normalize_range(src, self.cols(), "column");
+        let src = range_bounds(src, self.cols(), "column");
+        if src.is_empty() || dst == src.start {
+            return self;
+        }
+        assert!(
+            src.end <= self.cols(),
+            "matrix column range is out of bounds"
+        );
         assert!(
             dst.checked_add(src.len())
                 .is_some_and(|end| end <= self.cols()),
             "destination column range is out of bounds"
         );
-        if src.is_empty() || dst == src.start {
-            return self;
-        }
         self.handle.make_mut().matrix.move_cols(dst, src);
         self
     }
@@ -740,20 +756,19 @@ impl IntMat {
         })
     }
 
-    /// Computes a full-row-rank common-denominator right inverse.
+    /// Computes the full square column transform returned by
+    /// `isl_mat_right_inverse`.
+    ///
+    /// For a full-row-rank `m x n` matrix `M`, the returned `n x n` matrix
+    /// `R` satisfies `M * R = [d I_m | 0]` for a common integer denominator
+    /// `d`.
     pub fn right_inverse(self) -> Result<Self, MatrixError> {
         assert!(
             self.rows() <= self.cols(),
             "right inverse requires no more rows than columns"
         );
-        let rows = self.rows();
         let (context, matrix) = self.into_candidate_matrix();
-        right_inverse(matrix, &context)
-            .map(|mut inverse| {
-                inverse.drop_cols(rows..inverse.cols());
-                inverse
-            })
-            .map(|matrix| Self::from_matrix(&context, matrix))
+        right_inverse(matrix, &context).map(|matrix| Self::from_matrix(&context, matrix))
     }
 
     /// Returns an exact-arithmetic basis for the original row space.
@@ -846,6 +861,29 @@ impl Clone for IntMat {
         Self {
             handle: self.handle.clone(),
         }
+    }
+}
+
+impl fmt::Display for IntMat {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.rows() == 0 {
+            return formatter.write_str("[]");
+        }
+        for row in 0..self.rows() {
+            if row == 0 {
+                formatter.write_str("[[")?;
+            } else {
+                formatter.write_str("\n [")?;
+            }
+            for col in 0..self.cols() {
+                if col != 0 {
+                    formatter.write_str(",")?;
+                }
+                fmt::Display::fmt(self.matrix().element(row, col), formatter)?;
+            }
+            formatter.write_str("]")?;
+        }
+        formatter.write_str("]")
     }
 }
 
@@ -1363,6 +1401,12 @@ fn eliminate_row(
 }
 
 fn normalize_range(range: impl RangeBounds<usize>, len: usize, axis: &str) -> Range<usize> {
+    let range = range_bounds(range, len, axis);
+    assert!(range.end <= len, "matrix {axis} range is out of bounds");
+    range
+}
+
+fn range_bounds(range: impl RangeBounds<usize>, len: usize, axis: &str) -> Range<usize> {
     let start = match range.start_bound() {
         Bound::Included(&start) => start,
         Bound::Excluded(&start) => start
@@ -1377,10 +1421,7 @@ fn normalize_range(range: impl RangeBounds<usize>, len: usize, axis: &str) -> Ra
         Bound::Excluded(&end) => end,
         Bound::Unbounded => len,
     };
-    assert!(
-        start <= end && end <= len,
-        "matrix {axis} range is out of bounds"
-    );
+    assert!(start <= end, "matrix {axis} range is out of bounds");
     start..end
 }
 
@@ -1518,11 +1559,14 @@ mod tests {
 
         let wide = matrix(&context, &[&[1, 2, 0], &[0, 1, 1]]);
         let inverse = wide.clone().right_inverse().unwrap();
-        assert_eq!((inverse.rows(), inverse.cols()), (3, 2));
+        assert_eq!((inverse.rows(), inverse.cols()), (3, 3));
         let product = wide.product(inverse);
+        assert_eq!((product.rows(), product.cols()), (2, 3));
         assert_eq!(product.element(0, 1).num_i64(), Some(0));
         assert_eq!(product.element(1, 0).num_i64(), Some(0));
         assert_eq!(product.element(0, 0), product.element(1, 1));
+        assert_eq!(product.element(0, 2).num_i64(), Some(0));
+        assert_eq!(product.element(1, 2).num_i64(), Some(0));
 
         assert_eq!(
             matrix(&context, &[&[1, 2], &[2, 4]])
@@ -1573,7 +1617,7 @@ mod tests {
         let original = changed.clone();
         let branch = changed;
         let result =
-            context.with_max_operations(1, |_| branch.product(IntMat::identity(&context, 2)));
+            context.with_checkpoint_budget(1, |_| branch.product(IntMat::identity(&context, 2)));
         assert!(result.is_err());
         assert_eq!(original.element(0, 0).num_i64(), Some(1));
     }

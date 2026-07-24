@@ -740,7 +740,7 @@ for symbol, target_type, item, signature, equation, rationale in (
 for symbol, target_type, item, signature, equation, rationale in (
     ("isl_mat_vec_inverse_product", "IntMat", "solve_vector", "pub fn solve_vector(self, vector: IntVec) -> Result<IntVec, MatrixError>", "invertible square matrix and matching vector -> exact solution vector", "Singularity is a recoverable matrix-domain failure, not a null sentinel."),
     ("isl_mat_inverse_product", "IntMat", "solve_matrix", "pub fn solve_matrix(self, right: IntMat) -> Result<IntMat, MatrixError>", "invertible square left matrix and matching right rows -> exact solution matrix", "Expose inverse-product as solving without materializing a rational inverse."),
-    ("isl_mat_right_inverse", "IntMat", "right_inverse", "pub fn right_inverse(self) -> Result<IntMat, MatrixError>", "full-row-rank (m x n) -> right inverse (n x m)", "Rank deficiency is ordinary data-dependent failure."),
+    ("isl_mat_right_inverse", "IntMat", "right_inverse", "pub fn right_inverse(self) -> Result<IntMat, MatrixError>", "full-row-rank (m x n) -> square transform (n x n), with M*R = [d I_m | 0]", "Preserve the C function's full square column transform; rank deficiency is ordinary data-dependent failure."),
 ):
     low(
         symbol,
@@ -888,14 +888,14 @@ for suffix, item, label in (("rank", "rank", "exact rank"), ("initial_non_zero_c
 low(
     "isl_mat_dump",
     "IntMat",
-    "Debug::fmt",
-    "impl Debug for IntMat",
-    receiver="trait impl",
-    ownership="formatting borrows the matrix",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the matrix",
     tuple_equation="preserves matrix shape",
     component=MATRIX_COMPONENT,
     phase=MATRIX_PHASE,
-    rationale="Typed diagnostic formatting replaces stderr dumping.",
+    rationale="Writes the exact isl_mat_dump multiline representation and trailing newline to standard error.",
 )
 
 
@@ -1006,14 +1006,14 @@ low(
 low(
     "isl_vec_dump",
     "IntVec",
-    "Debug::fmt",
-    "impl Debug for IntVec",
-    receiver="trait impl",
-    ownership="formatting borrows the vector",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows the vector",
     tuple_equation="preserves vector shape",
     component=MATRIX_COMPONENT,
     phase=MATRIX_PHASE,
-    rationale="Typed diagnostic formatting replaces stderr dumping.",
+    rationale="Writes the exact isl_vec_dump representation and trailing newline to standard error.",
 )
 low(
     "isl_printer_print_vec",

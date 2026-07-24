@@ -10,20 +10,25 @@ proof; it does not redefine architecture. Update it in the same work packet that
 | Last updated | 2026-07-23 |
 | Implementation root | `rust-v2/` |
 | Immutable reference | `rust/` — read-only; never edit, move, or import as production code |
-| Current gate | Phase 3 — concrete composite type lattice |
-| In progress | none |
-| Next ready packet | `P3-00` |
-| Last completed packet | `P2-01` |
-| Blockers | none |
-| Closed implementation phases | 3 of 10 |
+| Current gate | `PA-02` — Phase 0–2 exactness closure |
+| In progress | Two explicit API dispositions; strict closure is otherwise clean |
+| Next ready packet | none |
+| Last completed packet | `P1-04`; the former `P2-00`/`P2-01` completion is revoked |
+| Blockers | Explicit disposition of `isl_ctx_set_max_operations` and `isl_basic_map_get_div`; Phase 3 remains frozen |
+| Closed implementation phases | 2 of 10; Phase 0–1 re-audit complete, Phase 2 revoked |
 
 Gate A is closed on the repaired artifacts. The repeat independent audit returned `PASS`: all 3,433
 C candidates remain reconciled into 2,324 supported and 1,109 excluded rows; 33 Rust-only/external
-definitions, 97 final representations, 118 permanent modules, and 82 executable oracle templates
-cover the final surface. The corrected graph has 154 namespace-qualified public definition owners,
-152 distinct public names, 72 API target-handle names, and 982 replacement-backed exclusions.
-Phases 0 through 2 are closed. The validated atomic Phase-3 semantic packet `P3-00` is the first
-dependency-ready production packet; no Phase-3 implementation was started during Phase-2 closure.
+definitions, 98 final representations, 118 permanent modules, and 82 executable oracle templates
+cover the final surface. The corrected graph has 155 namespace-qualified public definition owners,
+153 distinct public names, 72 API target-handle names, and 982 replacement-backed exclusions.
+Phase 2 is not closed. The row-complete re-audit now classifies all 783 supported Phase 0–2 rows:
+596 are verified `exact-now`, 185 are rephased and absent with their real Phase-4 dependency, and
+two API-redesign candidates are absent pending explicit approval. The durable C/Rust differential
+passes, all 141 library tests pass, and the quarantine checker prevents the known substitute
+surfaces from becoming public. Phase 3 remains frozen until the two pending API dispositions and
+the final closure matrix are resolved. The detailed defect and proof record is
+`rust-port-audits/phase012-regressions/README.md`.
 
 ## Authority and conflict order
 
@@ -187,7 +192,7 @@ closure claim rather than erasing that evidence. The following packets own the c
 
 | Packet | Owner | Worktree mode | Exact durable ownership |
 |---|---|---|---|
-| none | — | — | `P3-00` is ready; no Phase-3 implementation started during Phase-2 closure |
+| `PA-00` | primary | main worktree | Revoke Phase-2 closure, freeze Phase 3, classify all Phase 0–2 rows against C, and enforce every classification in production and validation |
 
 ### Gate A parallel schedule
 
@@ -280,7 +285,8 @@ prerequisites are `DONE`.
 - `P1-04` is serial integration and phase closure.
 
 ## Phase 2 — core representation universe
-**Status:** `CLOSED`; `P2-00` and `P2-01` are complete and all closure gates passed.
+**Status:** `REVOKED`; `P2-00` and `P2-01` did not establish exact C behavior and must not be used as
+prerequisites for later work.
 
 **Gate:** the Phase-2 requirements in `rust-port-migration-plan.md` §6: final distinct affine,
 basic-relation, relation, constraint, and point payloads with all structural behavior, frozen flags
@@ -310,18 +316,22 @@ rules, so Phase 2 uses one atomic semantic packet followed by serial closure.
 
 | ID | Status | Depends on | Lane | Exact ownership, deliverable, and acceptance |
 |---|---|---|---|---|
-| `P2-00` | `DONE` | `P1-04` | core-representations | Own `src/private/relation.rs`, `src/private/composite.rs`, `src/private/composite/multi.rs`, `src/aff/model.rs`, `src/aff/structural.rs`, `src/set/model.rs`, `src/set/point.rs`, `src/set/structural.rs`, `src/map/model.rs`, `src/map/structural.rs`, `src/low_level/constraint.rs`, `src/space/local_relation.rs`, their real parent declarations/exports, all 436 supported Phase-2 rows, all 13 representations, all 10 public definitions, full `scc-0040`, and the Phase-2 family-lowering side of `scc-1843`. Implement final `Aff`, `MultiAff`, `Constraint`, `BasicSet`, `BasicMap`, `Set`, `Map`, `Point`, `FixedBox`, and `StrideInfo` payloads; exact structural operations and typed equations; every frozen flag/cache validity transition; parser lowering and canonical formatting; and real `LocalSpace::div`/`lifting`. Do not expose solver-backed Phase-4/5 behavior. Prove representation invariants, COW/cache invalidation, coefficient/division ordering, tuple refinement, family parse corpora, and all assigned C-differential/property contracts. |
-| `P2-01` | `DONE` | `P2-00` | integration | Wire only completed Phase-2 root exports; run the external core-representation smoke, full Rust/property/C-differential and parse-round-trip suites, tuple/set-map-separation/privacy/auto-trait probes, Rust 1.88 feature matrix, all ledger/module/dependency/isolation/link gates, and cache-validity audit. Record evidence, derive and validate Phase 3 packets, then close Phase 2. |
+| `P2-00` | `REVOKED` | `P1-04` | core-representations | The implementation exists but its former completion claim is invalid. It remains remediation scope, not an accepted prerequisite. |
+| `P2-01` | `REVOKED` | `P2-00` | integration | The integration gate proved compilation and selected cases, not all mapped C semantics. |
+| `PA-00` | `DONE` | revoked `P2-01` | exactness audit | All 783 supported Phase 0–2 rows are classified from their C bodies and real dependencies. |
+| `PA-01` | `DONE` | `PA-00` | remediation | Every retained row has exact C/Rust proof; rephased and approval-pending substitutes are non-public. |
+| `PA-02` | `IN PROGRESS` | `PA-01` | integration | Resolve the two explicit API dispositions, then run the complete closure, public-surface, differential, cache, parser/formatter, feature, and ordinary Rust gates. Only this packet may re-close Phase 2 and unfreeze Phase 3. |
 
 ### Phase 2 schedule
 
-- Use one semantic code lane because every row, representation, and destination belongs to the same
-  component and shares the relation/coefficient/cache contracts.
-- Oracle-corpus preparation may proceed independently but owns no production path or public API.
-- `P2-01` is serial integration and phase closure.
+- Historical `P2-00`/`P2-01` scheduling is superseded by `PA-00`–`PA-02`.
+- Keep one audit/remediation lane so classification, public-surface changes, and exact implementation
+  cannot race.
+- No row may regain `exact-now` status from a passing aggregate test; its ledger evidence must cover
+  the C behavior and relevant branches.
 
 ## Phase 3 — concrete composite type lattice
-**Status:** `READY`; `P3-00` is dependency-ready and unowned.
+**Status:** `FROZEN`; `P3-00` is not dependency-ready because Phase 2 closure was revoked.
 
 **Gate:** the Phase-3 requirements in `rust-port-migration-plan.md` §6: every curated concrete
 multi/piecewise/union affine type exactly once, final semantic COW union and piece storage,
@@ -356,15 +366,14 @@ semantic packet followed by serial integration.
 
 | ID | Status | Depends on | Lane | Exact ownership, deliverable, and acceptance |
 |---|---|---|---|---|
-| `P3-00` | `READY` | `P2-01` | composite-lattice | Own `src/private/composite/piecewise.rs`, `src/private/composite/union.rs`, `src/aff/composite.rs`, `src/union_map/model.rs`, `src/union_map/structural.rs`, their real parent declarations/exports, all 468 supported Phase-3 rows, all ten representations, all eight public definitions, full `scc-0063`/`scc-0075`/`scc-0139`/`scc-0175`/`scc-5424`, and the Phase-3 family-lowering side of `scc-1843`. Implement final `PwAff`, `PwMultiAff`, `MultiPwAff`, `UnionPwAff`, `UnionPwMultiAff`, `MultiUnionPwAff`, `UnionSet`, and `UnionMap` payloads; exact private piece/union storage; explicit zero-result domains; capability-enumerating macros; structural conversion, iteration, parameter alignment, tuple algebra, parsing, and canonical formatting. Do not expose solver-backed Phase-4/5 behavior or a public generic `Pw`/`Multi`/`Union` lattice. Prove COW and empty-witness invariants, piece disjointness/default elision, unordered union-key semantics, same-key merging, explicit-domain preservation, conversion/weakening equations, family parse corpora, and every assigned differential/property contract. |
+| `P3-00` | `FROZEN` | `PA-02` | composite-lattice | Former packet definition retained for history only. It must be rederived after the Phase 0–2 exactness audit because same-key merging, piece-domain evaluation, indicator construction, and related rows depend on Phase-4/5 semantics. |
 | `P3-01` | `BLOCKED` | `P3-00` | integration | Wire only completed Phase-3 root exports; run the external composite-lattice smoke, full Rust/property/C-differential and parse-round-trip suites, concrete-lattice/tuple/privacy/auto-trait compile probes, Rust 1.88 feature matrix, all ledger/module/dependency/isolation/link gates, and exact public-surface/rustdoc audit. Record evidence, derive and validate Phase 4 packets, then close Phase 3. |
 
 ### Phase 3 schedule
 
-- Use one semantic code lane because the frozen affine and relation-union types share one public
-  module boundary, mutual signature dependencies, private union storage, and cyclic closures.
-- Oracle-corpus preparation may proceed independently but owns no production path or public API.
-- `P3-01` is serial integration and phase closure.
+- Do not implement, scaffold, export, or prepare substitute Phase-3 behavior while the freeze holds.
+- After `PA-02`, rederive the packet by real algorithm dependency. Do not carry forward the old
+  assumption that all same-key merging and domain behavior is representation-only.
 
 ## Long-range gate roadmap
 
@@ -378,8 +387,8 @@ maintaining a speculative duplicate of the migration plan.
 | Gate A — design freeze | `DONE` | none | 5 inventory lanes after schema | Migration plan §3 |
 | Phase 0 — semantic substrate | `DONE` | Gate A `DONE`; repeat audit `PASS` | 1–2 | Migration plan phase 0 |
 | Phase 1 — spaces/coefficient model | `DONE` | Phase 0 | 2: tuple/space and vector/matrix, then LocalSpace integration | Migration plan phase 1 |
-| Phase 2 — core representations | `DONE` | Phase 1 | 1 code lane, optional oracle lane | Migration plan phase 2 |
-| Phase 3 — composite lattice | `READY` | Phase 2 | 1 atomic code lane, optional oracle lane | Migration plan phase 3 |
+| Phase 2 — core representations | `REVOKED` | Phase 1 + `PA-00`–`PA-02` | 1 audit/remediation lane | Migration plan phase 2 |
+| Phase 3 — composite lattice | `FROZEN` | reclosed Phase 2 | rederive after exactness audit | Migration plan phase 3 |
 | Phase 4 — feasibility/normalization | `BLOCKED` | Phase 3 | 1 atomic kernel lane | Migration plan phase 4 |
 | Phase 5 — Presburger completion | `BLOCKED` | Phase 4 | 3: PIP/ILP, closure, independent analyses | Migration plan phase 5 |
 | Phase 6 — high-level models | `BLOCKED` | Phase 5 | 2: polynomial and AST→schedule | Migration plan phase 6 |
@@ -533,6 +542,15 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | 2026-07-23 | `P2-01` | `cargo +1.88.0 test --manifest-path rust-v2/Cargo.toml --locked --offline --all-features --all-targets -- --test-threads=1`; all-feature doc tests; no-default, polynomial-only, stream-only, and all-feature checks; production `panic=abort` library check | The integrated suite passed 132 unit tests plus one external integration test, and doc tests passed. Every independent feature configuration and the all-feature production library with `-C panic=abort` compiled on Rust 1.88. |
 | 2026-07-23 | `P2-01` | Rebuilt Phase-2 Rust oracle driver and compared through the separate C reference process; all API/Rust-API/representation/module/oracle reviewers; generator and strict-validator self-tests; dependency, source-isolation, immutable-reference, formatting, whitespace, and Mach-O link gates | All 18 valid cases remained semantically equal and all three invalid cases failed on both sides. Reviewers retained 3,433 C rows, 33 Rust definitions, 97 representations, 118 modules, and 82 oracle templates; all 17 generators, four strategies, 17 comparators, and 21 validator mutations passed. The 65-file immutable `rust/` fingerprint remained `accbdeed0f8cd280fc819a13be248d04596115a6e97372779087810aea922d9e`; the production tree contains only Rug and its numeric support; no stub, unsafe block, C/FFI/reference path, `libisl` link, formatting defect, or whitespace error was found. |
 | 2026-07-23 | `P3-queue` | Joined Phase-3 API rows, representations, modules/exports, component prerequisites, target owners, and `symbol-nodes.tsv`; asserted exact membership, SCC resolution, cyclic closure, and file-disjointness | Validated 468 supported C rows with candidate-ID SHA-256 `bd08b2c4690b74a0b6f686678bd267d03e804ffb7adef7c8a475f9f8bc1541ae`, no Rust-only row, ten representations, five modules, eight public definitions, one component, and 463 referenced SCCs. The 381 affine and 87 relation-union rows are mutually coupled through frozen public modules, signatures, storage, and six touched cyclic SCCs, so one atomic semantic packet plus serial closure assigns every row and destination exactly once. |
+| 2026-07-23 | `Phase-2 revocation` | Adversarial C/Rust probes plus direct review of `isl_aff.c`, `isl_map.c`, `isl_constraint.c`, `isl_equalities.c`, `isl_local_space.c`, and `isl_point.c` | Revoked `P2-00`/`P2-01`. Confirmed that selected implementations substituted structural approximations for tableau, equality-lattice, normalization/finalization, local-division dependency, canonical union, NaN, comparison, and lifting behavior. The former 18-case and 22-line evidence does not support a 436-row exactness claim. Phase 3 is frozen pending `PA-00`–`PA-02`. |
+| 2026-07-23 | `PA-00` intermediate classification | `phase012_exactness.tsv` joined independently against `api.tsv`, `symbol-nodes.tsv`, and the filtered C call graph; ordinary and strict validators | This intermediate 600/182/1 snapshot was superseded by direct same-unit dependency review and row remediation in `D077`–`D079`. Its lasting result was rejection of the initial attempt to classify narrowed `add_constraint` and `move_dims` behavior as API redesign: both must follow C or be rephased, never silently narrowed. |
+| 2026-07-23 | `PA-00` quarantine | Private Phase-2 modules/root aliases, crate-private LocalSpace relation methods, disabled former positive client, all-target Rust tests, and exactness quarantine scan | All 436 Phase-2 C-mapped rows remain externally non-callable while closure is revoked: 250 now-verified intrinsic rows are quarantined, 185 later-kernel rows are absent, and `isl_basic_map_get_div` is absent pending disposition. The revoked external client runs zero tests and cannot mask a public closure claim. |
+| 2026-07-23 | `PA-00` Phase 0–1 replay | Rebuilt current Rust drivers and reran separate C/Rust Context, Id, Val, Space, coefficient, MultiVal/MultiId, and LocalSpace comparisons | Current outputs match byte-for-byte: Context 2 lines, Id 3 lines, Val 152 lines, Space 10 lines, coefficients 11,247 lines/179,086 bytes, value/ID tuples 706 lines/20,350 bytes, and the 16-line public LocalSpace surface. This is retained family evidence, not automatic row-level verification; the exactness ledger continues to require row-specific proof. |
+| 2026-07-23 | `PA-01` source re-audit | Direct line-by-line comparison of C `plain` predicates/comparators and Rust implementations | Expanded the disproved set from 37 to 43 rows after finding four `plain_is_empty` implementations that inferred mathematical emptiness instead of reading C's structural state, plus cross-context panics in `MultiVal`/`MultiId` plain equality. Corrected basic/set/affine comparator ordering and separated raw parser construction from C finalization semantics. All affected Phase-2 rows remain quarantined until row proof is complete. |
+| 2026-07-23 | `PA-01` scalar/cache re-audit | Direct comparison of `isl_val_ne`, `isl_val_get_d`, basic-map allocation/drop flag transitions, sample handling, COW publication, and finalization | Expanded the disproved exact-now set from 43 to 44 after finding that Rust inherited `PartialEq::ne = !eq`, contrary to C where both equality and inequality return false for NaN. Corrected `Val::ne`. Corrected the frozen basic-relation contract and implementation so added constraints preserve known emptiness, equality and inequality clear their distinct C proof-bit masks, actual constraint deletion alone invalidates emptiness, and coefficient edits do not erase a known-empty proof. Renamed the internal state to Rust `Published` and documented that it is neither C `ISL_BASIC_MAP_FINAL` nor evidence that redundant-div finalization ran. |
+| 2026-07-23 | `PA-01` complete retained-row proof | `python3 rust-port-audits/phase012-regressions/run.py` against the separate C build, including raw internal C fixtures | Passed byte-for-byte over every retained Phase 0–2 family. Added adversarial coverage for ID identity/hash/text, rational-only floating conversion, prefix parsing, zero-length space surgery, LocalSpace merge/div rules, Aff/Constraint/Point/MultiAff, complete BasicSet/BasicMap structural construction/text/dump behavior, and finite Set/Map metadata, fixed values, bounds, boxes, comparison, wrapping/product shapes, and conservative single-valued branches. |
+| 2026-07-23 | `PA-01` dependency and public-surface correction | Direct `print.c`/`isl_map.c` review plus `review_phase012_exactness.py` quarantine checks | Rephased finite `Set`/`Map` `to_str` because C reaches `split_aff`, finalization, and multi-piece hull code; rephased `isl_set_is_params` because the current set representation cannot carry a parameter-domain space. Removed the invented successful `BasicMap::local_div`, made the non-C checkpoint budget non-public, and added closure checks that reject any reappearance of those methods or LocalSpace lifting. |
+| 2026-07-23 | `PA-02` current gate | Rebuilt `phase012_exactness.tsv`; strict and incomplete reviewers; `cargo test --offline --lib` | The ledger is row-complete at 596 verified `exact-now`, 185 dependency-confirmed `rephased`, and two absent approval-pending redesigns. The incomplete reviewer passes, the library passes all 141 tests, and the strict reviewer rejects only `isl_ctx_set_max_operations` and `isl_basic_map_get_div` because explicit disposition has not yet been recorded. |
 
 ## Decision log
 
@@ -612,6 +630,14 @@ Append concise, exact proof. Never replace observed output with an expectation.
 | `D072` | 2026-07-23 | Close Phase 1 only after integrated Rust/C, feature/abort, public-surface, compile-fail, ledger/module, isolation, dependency, and production-link gates all pass; leave `P2-00` ready without starting Phase-2 production work. | The requested Phase-1 scope is complete, every packet has signed-off evidence, no future public type leaked, and the validated Phase-2 queue has one unambiguous ready packet. |
 | `D073` | 2026-07-23 | Close Phase 2 only after the integrated external client, 133-test/doc suite, feature/abort matrix, positive and six negative compile probes, rebuilt separate-process C oracle, full ledger/reviewer matrix, source isolation, immutable-reference, dependency, and production-link gates all pass. | Every Phase-2 closure path was rerun against the committed core representations plus the external integration test; no missing export, semantic mismatch, cache/layout regression, forbidden trait, future public type, unsafe/backend escape, runtime C dependency, or reachable placeholder remained. |
 | `D074` | 2026-07-23 | Derive Phase 3 as one atomic `composite-lattice` semantic packet plus serial closure, replacing the earlier speculative two-lane estimate. Keep all 468 rows, ten representations, five modules, eight public definitions, five intrinsic cycles, and the Phase-3 parser-family graph cut together. | Independent joins resolve every Phase-3 symbol and destination. The six affine composite types share one frozen module; affine unions and relation unions mutually occur in signatures; both require the same private union storage; and `scc-1843` remains safely cut at family lowering. A split would create partial public types, overlapping worktrees, or temporary storage rather than real parallelism. |
+| `D075` | 2026-07-23 | Revoke `D073` and the Phase-2 closure; freeze `D074`/`P3-00`; require a row-complete C-semantics ledger before any later implementation. | Direct C-body inspection and adversarial differential probes contradicted the claim that no semantic mismatch, cache regression, or placeholder remained. Passing inventory, symbol-resolution, compilation, and selected-oracle gates is not evidence for untested row semantics. A callable method must either match C exactly, be rephased and absent, or be an explicitly approved API redesign. |
+| `D076` | 2026-07-23 | Supersede `D037`'s basic-relation finalization/cache claim: Rust `Published` is only an ownership/visibility invariant and must never stand in for C `ISL_BASIC_MAP_FINAL` or `isl_basic_map_finalize`; added constraints preserve known emptiness and equality/inequality apply distinct C proof-bit invalidations. Keep `Val::to_f64` externally absent while its non-rational domain extension awaits explicit approval. | Direct C review showed that C finalization removes redundant divisions before marking final, that C allocation never clears the empty flag, and that equality versus inequality allocation clears different fact masks. It also showed `isl_val_get_d` reports an error for non-rational inputs, whereas the frozen Rust method returns IEEE special values. These distinctions affect Phase-4 correctness and cannot remain hidden behind a generic “finalized” state or an `exact-now` classification. |
+| `D077` | 2026-07-23 | Supersede `D056`: payload IDs intern by stable typed `IdUser` allocation identity, and anonymous/null-user IDs intern exactly like C. Preserve C hash and payload-pointer text. Supersede the `Val::to_f64` disposition in `D076`: retain it with C's rational-only domain and contract-panic translation for NaN/infinity. | Direct C/Rust probes now cover repeated `(name, user pointer)` allocation, anonymous identities, exact `isl_id_get_hash`, text/dump output, rational bit patterns, and the invalid non-rational branch. Both rows are verified `exact-now`; neither requires redesign approval. |
+| `D078` | 2026-07-23 | Freeze the Phase 0–2 row disposition at 596 verified `exact-now`, 185 `rephased` to their real Phase-4 dependencies, and two absent API-redesign candidates. No method may substitute a narrower structural operation for C normalization/finalization, even if its happy-path results agree. | The row-complete ledger joins all 783 supported rows to the C symbol graph and direct same-unit body review. The durable differential includes raw C representation fixtures so parser normalization cannot hide flag, ordering, division, or conservative-predicate differences. |
+| `D079` | 2026-07-23 | Keep `isl_ctx_set_max_operations` and `isl_basic_map_get_div` absent until the user explicitly approves exclusion or a distinct redesign. The lexical checkpoint budget is private; the invented successful map-local-div method is removed. | C's operation limit is persistent and counts allocation/pivot events, unlike lexical Rust checkpoints. C's basic-map div path rejects its map-shaped local space because `isl_aff` cannot represent it. Calling either Rust substitute an exact port would be false. |
+| `D080` | 2026-07-23 | Supersede `D046`'s representation/export totals: `IdUser<T>` is a real public type required by the exact payload-identity contract and must have both a module owner and representation entry. Freeze the corrected totals at 98 representations, 155 qualified public owners, and 153 public names. Remove the downstream-enableable `audit-internals` Cargo feature; the differential may access private state only through ignored `cfg(test)` crate-internal drivers. | The integrated validator exposed the missing `IdUser<T>` owner/representation and rejected the extra Cargo feature. After correction, the ordinary integrated validator passes; durable downstream compile-fail probes reject all ten Phase-2 root types, checkpoint-budget methods, LocalSpace relation methods, and the removed audit feature; the strict Phase 0–2 closure gate reports only the two pending API dispositions. |
+| `D081` | 2026-07-23 | A shared passing differential is insufficient row proof unless every `exact-now` C symbol is directly invoked and every mapped Rust target is exercised. Map exact dump rows to their real `dump()` methods, not `Debug::fmt`; do not certify `_val` setters or generic tuple-ID rows through neighboring `_si` or specialized helpers. | The strengthened reviewer initially exposed six missing exact C calls and six stale dump target mappings. The C/Rust fixtures now invoke `isl_constraint_set_{constant,coefficient}_val`, generic map/multi-aff tuple-ID access, and both multi-aff tuple-ID setters directly. All 596 exact rows pass the entry-point/target coverage check and the byte-identical differential. |
+| `D082` | 2026-07-23 | Rephasing evidence must be machine-checkable, not narrative: every graph-derived path must contain only recorded call edges and terminate in a Phase-4 kernel unit; same-translation-unit omissions require symbol-specific source-review evidence. | The independent reviewer verifies 181 complete graph paths and four manual same-unit cases. All 185 rephased rows target Phase 4 and remain absent; no row is rephased merely because its implementation looked difficult or incomplete. |
 
 ## Blocker log
 

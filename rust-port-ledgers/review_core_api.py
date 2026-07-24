@@ -197,12 +197,12 @@ point(
 )
 point(
     "isl_point_dump",
-    "Debug::fmt",
-    "impl<S: TupleSpec> Debug for Point<S>",
-    receiver="trait impl",
-    ownership="formatting borrows Point",
+    "dump",
+    "pub fn dump(&self)",
+    receiver="&self",
+    ownership="borrows Point",
     tuple_equation="preserves S",
-    rationale="Typed diagnostic formatting replaces the stderr dump function.",
+    rationale="Writes the exact isl_point_dump representation and trailing newline to standard error.",
 )
 
 for symbol, rationale in {
@@ -1101,15 +1101,35 @@ for stem, (target_type, dynamic_type, generics, typed_type, tuple_desc) in CORE_
         debug_symbol,
         supported(
             target_type,
-            "Debug::fmt",
-            f"impl{generics} Debug for {typed_type}",
-            receiver="trait impl",
-            ownership="formatting borrows the value",
+            (
+                "dump"
+                if stem in {"aff", "basic_map", "basic_set", "map", "set"}
+                else "Debug::fmt"
+            ),
+            (
+                "pub fn dump(&self)"
+                if stem in {"aff", "basic_map", "basic_set", "map", "set"}
+                else f"impl{generics} Debug for {typed_type}"
+            ),
+            receiver=(
+                "&self"
+                if stem in {"aff", "basic_map", "basic_set", "map", "set"}
+                else "trait impl"
+            ),
+            ownership=(
+                "borrows the value"
+                if stem in {"aff", "basic_map", "basic_set", "map", "set"}
+                else "formatting borrows the value"
+            ),
             tuple_equation=f"preserves {tuple_desc}",
             component=component,
             phase=phase,
             oracle_id="core.text",
-            rationale="Typed diagnostic formatting replaces the stderr dump function.",
+            rationale=(
+                f"Writes the exact {debug_symbol} representation and trailing newline to standard error."
+                if stem in {"aff", "basic_map", "basic_set", "map", "set"}
+                else "Typed diagnostic formatting replaces the stderr dump function."
+            ),
         ),
     )
 
@@ -4309,13 +4329,30 @@ for stem, target_type, selector, div_type, equation in (
     ("basic_set", "BasicSet<S = Dyn>", "BasicSetDim", "Aff<S>", "S"),
 ):
     rust_type = target_type.split("<", 1)[0]
+    div_signature = (
+        "pub fn local_div(&self, pos: usize) -> Result<Aff<Dyn>, UnsupportedError>"
+        if stem == "basic_map"
+        else f"pub fn local_div(&self, pos: usize) -> {div_type}"
+    )
+    div_ownership = (
+        "borrows self; this provisional always-error target remains absent pending explicit API disposition"
+        if stem == "basic_map"
+        else "borrows self and returns an owned O(1)-cloned affine division definition"
+    )
+    div_rationale = (
+        "C forwards the map-shaped local space to isl_local_space_get_div, "
+        "which rejects it because isl_aff cannot represent that domain; the "
+        "former successful wrapped-domain result was invented and is removed."
+        if stem == "basic_map"
+        else "A BasicSet division definition preserves its set descriptor S."
+    )
     for suffix, item, signature, ownership, rationale in (
         (
             "get_div",
             "local_div",
-            f"pub fn local_div(&self, pos: usize) -> {div_type}",
-            "borrows self and returns an owned O(1)-cloned affine division definition",
-            "BasicMap division definitions flatten both relation endpoints into a dynamic affine domain; BasicSet preserves its set descriptor S.",
+            div_signature,
+            div_ownership,
+            div_rationale,
         ),
         (
             "get_local_space",
@@ -4333,6 +4370,7 @@ for stem, target_type, selector, div_type, equation in (
         ),
     ):
         symbol = f"isl_{stem}_{suffix}"
+        absent_redesign = stem == "basic_map" and suffix == "get_div"
         CORE_LOCAL_INSPECTION_SYMBOLS.append(symbol)
         core_inspection(
             symbol,
@@ -4341,12 +4379,18 @@ for stem, target_type, selector, div_type, equation in (
             signature,
             receiver="&self",
             ownership=ownership,
-            tuple_equation=f"{equation} -> {div_type if suffix == 'get_div' else ('LocalSpace' if suffix == 'get_local_space' else 'bool')}",
+            tuple_equation=(
+                "not applicable"
+                if absent_redesign
+                else f"{equation} -> {div_type if suffix == 'get_div' else ('LocalSpace' if suffix == 'get_local_space' else 'bool')}"
+            ),
             component="core-representations",
             oracle_id="core.local_inspection",
             rationale=rationale,
             fallibility=(
-                "contract panic when any local division is unknown or the position is invalid"
+                "not callable; C always rejects the map-shaped local space"
+                if absent_redesign
+                else "contract panic when any local division is unknown or the position is invalid"
                 if suffix == "get_div"
                 else (
                     "contract panic for invalid bounds or an inapplicable dimension selector"
@@ -4354,7 +4398,13 @@ for stem, target_type, selector, div_type, equation in (
                     else "infallible"
                 )
             ),
-            error_type="Never" if suffix == "get_local_space" else "panic(contract)",
+            error_type=(
+                "UnsupportedError"
+                if absent_redesign
+                else "Never"
+                if suffix == "get_local_space"
+                else "panic(contract)"
+            ),
         )
 
 
@@ -8869,8 +8919,11 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             selector = "BasicMapDim" if "basic_map" in symbol else "BasicSetDim"
             if selector not in signature or "RangeBounds<usize>" not in signature:
                 errors.append(f"{symbol}: local dependency inspection needs {selector} and RangeBounds")
-    if "-> Aff<Dyn>" not in DECISIONS["isl_basic_map_get_div"]["target_signature"]:
-        errors.append("isl_basic_map_get_div: a relation-local division must flatten to dynamic Aff domain")
+    if (
+        DECISIONS["isl_basic_map_get_div"]["target_signature"]
+        != "pub fn local_div(&self, pos: usize) -> Result<Aff<Dyn>, UnsupportedError>"
+    ):
+        errors.append("isl_basic_map_get_div: only the provisional always-error signature is allowed")
     if "-> Aff<S>" not in DECISIONS["isl_basic_set_get_div"]["target_signature"]:
         errors.append("isl_basic_set_get_div: a set-local division must preserve S")
     component_aliases = {

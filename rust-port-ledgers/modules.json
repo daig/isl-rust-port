@@ -200,6 +200,11 @@
           "feature": "default"
         },
         {
+          "name": "IdUser",
+          "kind": "type",
+          "feature": "default"
+        },
+        {
           "name": "IdArg",
           "kind": "type",
           "feature": "default"

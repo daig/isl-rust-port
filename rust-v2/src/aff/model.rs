@@ -58,13 +58,17 @@ impl<S: TupleSpec> Aff<S> {
         );
         let coefficients =
             IntVec::from_matrix(local_space.ctx(), DenseMatrix::from_data(1, row.len(), row));
-        let mut result = Self {
+        Self {
             handle: CowHandle::new(AffData {
                 local_space,
                 coefficients,
             }),
             invariant: PhantomData,
-        };
+        }
+    }
+
+    pub(crate) fn from_local_row_normalized(local_space: LocalSpace, row: Vec<Integer>) -> Self {
+        let mut result = Self::from_local_row(local_space, row);
         result.normalize();
         result
     }
@@ -95,15 +99,16 @@ impl<S: TupleSpec> Aff<S> {
     pub(crate) fn structural_cmp(&self, other: &Aff<S>) -> Ordering {
         self.data()
             .local_space
-            .space()
-            .to_string()
-            .cmp(&other.data().local_space.space().to_string())
+            .structural_cmp(&other.data().local_space)
             .then_with(|| {
-                self.data()
-                    .local_space
-                    .division_table()
-                    .data()
-                    .cmp(other.data().local_space.division_table().data())
+                self.coefficient_row()[1..]
+                    .iter()
+                    .rposition(|value| !value.is_zero())
+                    .cmp(
+                        &other.coefficient_row()[1..]
+                            .iter()
+                            .rposition(|value| !value.is_zero()),
+                    )
             })
             .then_with(|| self.coefficient_row().cmp(other.coefficient_row()))
     }
@@ -128,6 +133,11 @@ impl<S: TupleSpec> Aff<S> {
     /// Returns the retaining context.
     pub fn ctx(&self) -> &Context {
         self.data().local_space.ctx()
+    }
+
+    /// Writes the C `isl_aff_dump` representation to standard error.
+    pub fn dump(&self) {
+        eprintln!("{self}");
     }
 
     /// Returns the selected coefficient dimension count.
@@ -160,19 +170,22 @@ impl<S: TupleSpec> Aff<S> {
         self.value_from_numerator(&self.coefficient_row()[1])
     }
 
-    /// Returns the positive homogeneous denominator, or zero for NaN.
+    /// Returns the positive homogeneous denominator, or NaN for a NaN expression.
     pub fn denominator(&self) -> Val {
+        if self.is_nan() {
+            return Val::nan(self.ctx());
+        }
         crate::low_level::vec::integer_to_val(self.ctx(), &self.coefficient_row()[0])
     }
 
     /// Returns whether this expression is NaN.
     pub fn is_nan(&self) -> bool {
-        self.coefficient_row()[0].is_zero()
+        self.coefficient_row()[0].is_zero() && self.coefficient_row()[1].is_zero()
     }
 
     /// Returns whether every nonconstant coefficient is zero.
     pub fn is_constant(&self) -> bool {
-        !self.is_nan() && self.coefficient_row()[2..].iter().all(Integer::is_zero)
+        self.coefficient_row()[2..].iter().all(Integer::is_zero)
     }
 
     /// Returns whether this is exactly zero.
@@ -182,7 +195,9 @@ impl<S: TupleSpec> Aff<S> {
 
     /// Compares local spaces and the normalized homogeneous row.
     pub fn plain_is_equal(&self, other: &Aff<S>) -> bool {
-        self.data().local_space.is_equal(&other.data().local_space)
+        !self.is_nan()
+            && !other.is_nan()
+            && self.data().local_space.is_equal(&other.data().local_space)
             && self.coefficient_row() == other.coefficient_row()
     }
 
@@ -257,21 +272,52 @@ impl<S: TupleSpec> Aff<S> {
     /// Returns whether any selected coefficient is nonzero.
     pub fn involves_dims(&self, dim: AffCoeffDim, range: impl RangeBounds<usize>) -> bool {
         let range = normalize_range(range, self.dim(dim));
-        let base = self.column_start(dim);
-        self.coefficient_row()[base + range.start..base + range.end]
+        if range.is_empty() {
+            return false;
+        }
+        let ordinary = self.dim(AffCoeffDim::Param) + self.dim(AffCoeffDim::In);
+        let divisions = self.dim(AffCoeffDim::Div);
+        let mut active = self.coefficient_row()[2..]
             .iter()
-            .any(|coefficient| !coefficient.is_zero())
+            .map(|coefficient| !coefficient.is_zero())
+            .collect::<Vec<_>>();
+        let table = self.data().local_space.division_table();
+        for division in (0..divisions).rev() {
+            if !active[ordinary + division] {
+                continue;
+            }
+            for variable in 0..ordinary + division {
+                if !table.element(division, 2 + variable).is_zero() {
+                    active[variable] = true;
+                }
+            }
+        }
+        let start = match dim {
+            AffCoeffDim::Param => 0,
+            AffCoeffDim::In => self.dim(AffCoeffDim::Param),
+            AffCoeffDim::Div => ordinary,
+        };
+        active[start + range.start..start + range.end]
+            .iter()
+            .any(|active| *active)
     }
 
     /// Returns whether this expression uses any local division.
     pub fn involves_locals(&self) -> bool {
-        self.involves_dims(AffCoeffDim::Div, ..)
+        self.dim(AffCoeffDim::Div) != 0
     }
 
     /// Replaces one rational coefficient.
     pub fn set_coefficient(mut self, dim: AffCoeffDim, pos: usize, value: impl IntoVal) -> Aff<S> {
         let column = self.column(dim, pos);
         let value = value.into_val(self.ctx());
+        if self.is_nan() {
+            return self;
+        }
+        assert!(
+            value.is_rational(),
+            "affine coefficients must be finite rational values"
+        );
         self.set_rational_column(column, value);
         self
     }
@@ -279,22 +325,53 @@ impl<S: TupleSpec> Aff<S> {
     /// Adds to one rational coefficient.
     pub fn add_coefficient(self, dim: AffCoeffDim, pos: usize, value: impl IntoVal) -> Aff<S> {
         let value = value.into_val(self.ctx());
-        let sum = self.coefficient(dim, pos) + value;
-        self.set_coefficient(dim, pos, sum)
+        if value.is_zero() {
+            return self;
+        }
+        let column = self.column(dim, pos);
+        if self.is_nan() {
+            return self;
+        }
+        assert!(
+            value.is_rational(),
+            "affine coefficients must be finite rational values"
+        );
+        let mut result = self;
+        result.add_rational_column(column, value);
+        result
     }
 
     /// Replaces the rational constant.
     pub fn set_constant(mut self, value: impl IntoVal) -> Aff<S> {
         let value = value.into_val(self.ctx());
-        self.set_constant_value(value);
+        if self.is_nan() {
+            return self;
+        }
+        assert!(
+            value.is_rational(),
+            "affine constants must be finite rational values"
+        );
+        self.set_rational_column(1, value);
         self
     }
 
     /// Adds to the rational constant.
     pub fn add_constant(self, value: impl IntoVal) -> Aff<S> {
         let value = value.into_val(self.ctx());
-        let sum = self.constant() + value;
-        self.set_constant(sum)
+        if self.is_nan() || value.is_zero() {
+            return self;
+        }
+        let mut result = self;
+        if value.is_nan() {
+            result.make_nan();
+            return result;
+        }
+        assert!(
+            value.is_rational(),
+            "affine constants must be finite rational values or NaN"
+        );
+        result.add_rational_column(1, value);
+        result
     }
 
     /// Adds another affine expression over the same domain.
@@ -320,66 +397,85 @@ impl<S: TupleSpec> Aff<S> {
     /// Multiplies by an exact rational scalar.
     pub fn scale(mut self, factor: impl IntoVal) -> Aff<S> {
         let factor = factor.into_val(self.ctx());
-        if self.is_nan() || factor.is_nan() {
-            self.make_nan();
+        if self.is_nan() {
             return self;
         }
+        assert!(
+            factor.is_rational(),
+            "affine scale factor must be a finite rational value"
+        );
         let (numerator, denominator) = rational_parts(self.ctx(), factor);
-        for value in &mut self.row_mut()[1..] {
-            value.mul_assign(&numerator);
-        }
-        self.row_mut()[0].mul_assign(&denominator);
-        self.normalize();
+        self.scale_integer(&numerator);
+        self.scale_down_integer(&denominator);
         self
     }
 
     /// Divides by an exact nonzero rational scalar.
     pub fn scale_down(mut self, divisor: impl IntoVal) -> Aff<S> {
         let divisor = divisor.into_val(self.ctx());
-        if self.is_nan() || divisor.is_nan() || divisor.is_zero() {
-            self.make_nan();
+        assert!(
+            divisor.is_rational() && divisor.is_positive(),
+            "affine scale-down factor must be a positive rational value"
+        );
+        if self.is_nan() || divisor.is_one() {
             return self;
         }
-        let (mut numerator, mut denominator) = rational_parts(self.ctx(), divisor);
-        if numerator.sign() == Ordering::Less {
-            numerator.neg_assign();
-            denominator.neg_assign();
-        }
-        for value in &mut self.row_mut()[1..] {
-            value.mul_assign(&denominator);
-        }
-        self.row_mut()[0].mul_assign(&numerator);
-        self.normalize();
+        let (numerator, denominator) = rational_parts(self.ctx(), divisor);
+        self.scale_integer(&denominator);
+        self.scale_down_integer(&numerator);
         self
     }
 
     /// Multiplies two affine expressions when at least one is constant.
     pub fn mul(self, other: Aff<S>) -> Aff<S> {
-        let (self_, other) = self.align_local_spaces(other);
-        if self_.is_nan() || other.is_nan() {
-            return self_.nan_like();
+        if self.is_nan() {
+            return self;
         }
-        if self_.is_constant() {
-            let scalar = self_.constant();
-            other.scale(scalar)
-        } else {
-            assert!(
-                other.is_constant(),
-                "affine multiplication requires one constant operand"
-            );
-            let scalar = other.constant();
-            self_.scale(scalar)
+        if other.is_nan() {
+            return other;
         }
+        if !other.is_constant() && self.is_constant() {
+            return other.mul(self);
+        }
+        assert!(
+            other.is_constant(),
+            "affine multiplication requires one constant operand"
+        );
+        let numerator = other.coefficient_row()[1].clone();
+        let denominator = other.coefficient_row()[0].clone();
+        let mut result = self;
+        result.scale_integer(&numerator);
+        result.scale_down_integer(&denominator);
+        result
     }
 
     /// Divides by a constant affine expression.
     pub fn div(self, divisor: Aff<S>) -> Aff<S> {
-        let (self_, divisor) = self.align_local_spaces(divisor);
+        if self.is_nan() {
+            return self;
+        }
+        if divisor.is_nan() {
+            return divisor;
+        }
         assert!(
-            divisor.is_constant() || divisor.is_nan(),
+            divisor.is_constant(),
             "affine division requires a constant divisor"
         );
-        self_.scale_down(divisor.constant())
+        if divisor.plain_is_zero() {
+            let mut result = self;
+            result.make_nan();
+            return result;
+        }
+        let mut numerator = divisor.coefficient_row()[1].clone();
+        let mut denominator = divisor.coefficient_row()[0].clone();
+        if numerator.sign() == Ordering::Less {
+            numerator.neg_assign();
+            denominator.neg_assign();
+        }
+        let mut result = self;
+        result.scale_integer(&denominator);
+        result.scale_down_integer(&numerator);
+        result
     }
 
     /// Replaces this expression by its exact floor.
@@ -387,7 +483,30 @@ impl<S: TupleSpec> Aff<S> {
         if self.is_nan() || self.coefficient_row()[0].is_one() {
             return self;
         }
-        let old_row = self.coefficient_row().to_vec();
+        if self.coefficient_row()[2..].iter().all(Integer::is_zero) {
+            let denominator = self.coefficient_row()[0].clone();
+            let constant = Integer::div_rem_floor(&self.coefficient_row()[1], &denominator).0;
+            let row = self.row_mut();
+            row[0].assign_i64(1);
+            row[1].assign(&constant);
+            return self;
+        }
+
+        let mut quotient = self.coefficient_row().to_vec();
+        let mut division = quotient.clone();
+        let denominator = division[0].clone();
+        let half = Integer::div_rem_floor(&denominator, &Integer::from(2)).0;
+        for column in 1..quotient.len() {
+            let (mut value, mut remainder) =
+                Integer::div_rem_floor(&quotient[column], &denominator);
+            if remainder > half {
+                remainder.sub_assign(&denominator);
+                value.add_i64_assign(1);
+            }
+            quotient[column] = value;
+            division[column] = remainder;
+        }
+
         let old_local = self.data().local_space.clone();
         let old_divisions = old_local.division_table();
         let old_rows = old_divisions.rows();
@@ -398,25 +517,32 @@ impl<S: TupleSpec> Aff<S> {
                 divisions.set_element(row, col, old_divisions.element(row, col));
             }
         }
-        for (col, value) in old_row.iter().enumerate() {
+        for (col, value) in division.iter().enumerate() {
             divisions.set_element(old_rows, col, value);
         }
         let local = LocalSpace::from_divisions(old_local.space(), divisions);
-        let mut row = vec![Integer::zero(); old_row.len() + 1];
-        row[0].assign_i64(1);
-        row[old_row.len()].assign_i64(1);
+        quotient.push(Integer::one());
+        quotient[0].assign_i64(1);
         let data = self.handle.make_mut();
         data.local_space = local;
         data.coefficients = IntVec::from_matrix(
             data.local_space.ctx(),
-            DenseMatrix::from_data(1, row.len(), row),
+            DenseMatrix::from_data(1, quotient.len(), quotient),
         );
+        self.normalize();
         self
     }
 
     /// Replaces this expression by its exact ceiling.
     pub fn ceil(self) -> Aff<S> {
-        self.neg().floor().neg()
+        if self.is_nan() || self.coefficient_row()[0].is_one() {
+            return self;
+        }
+        let mut result = self;
+        let denominator = result.coefficient_row()[0].clone();
+        result.row_mut()[1].add_assign(&denominator);
+        result.row_mut()[1].add_i64_assign(-1);
+        result.floor()
     }
 
     /// Computes the floored remainder for a positive integral modulus.
@@ -683,7 +809,7 @@ impl<S: TupleSpec> Aff<S> {
         self.handle.get()
     }
 
-    fn row_mut(&mut self) -> &mut [Integer] {
+    pub(super) fn row_mut(&mut self) -> &mut [Integer] {
         self.handle.make_mut().coefficients.matrix_mut().row_mut(0)
     }
 
@@ -733,35 +859,116 @@ impl<S: TupleSpec> Aff<S> {
             value.is_rational(),
             "affine coefficients must be finite rational values"
         );
-        if self.is_nan() {
-            let row = self.row_mut();
-            row.fill(Integer::zero());
-            row[0].assign_i64(1);
-        }
         let context = self.ctx().clone();
         let (numerator, denominator) = rational_parts(&context, value);
         let old_denominator = self.coefficient_row()[0].clone();
-        let mut common = Integer::zero();
-        common.set_lcm(&old_denominator, &denominator);
-        let mut old_scale = Integer::zero();
-        old_scale.set_div_exact(&common, &old_denominator);
-        let mut new_scale = Integer::zero();
-        new_scale.set_div_exact(&common, &denominator);
+
+        if old_denominator == denominator {
+            self.row_mut()[column].assign(&numerator);
+            return;
+        }
+        if denominator.is_one() {
+            self.row_mut()[column].set_mul(&old_denominator, &numerator);
+            return;
+        }
+
         let row = self.row_mut();
         for coefficient in &mut row[1..] {
-            coefficient.mul_assign(&old_scale);
+            coefficient.mul_assign(&denominator);
         }
-        row[0].assign(&common);
-        row[column].set_mul(&numerator, &new_scale);
-        self.normalize();
+        row[column].set_mul(&old_denominator, &numerator);
+        row[0].mul_assign(&denominator);
+        normalize_integer_row(row);
+    }
+
+    fn add_rational_column(&mut self, column: usize, value: Val) {
+        assert!(
+            value.is_rational(),
+            "affine coefficients must be finite rational values"
+        );
+        let context = self.ctx().clone();
+        let (numerator, denominator) = rational_parts(&context, value);
+        let old_denominator = self.coefficient_row()[0].clone();
+
+        if denominator.is_one() {
+            self.row_mut()[column].add_mul(&old_denominator, &numerator);
+            return;
+        }
+        if old_denominator == denominator {
+            self.row_mut()[column].add_assign(&numerator);
+            normalize_integer_row(self.row_mut());
+            return;
+        }
+
+        let row = self.row_mut();
+        for coefficient in &mut row[1..] {
+            coefficient.mul_assign(&denominator);
+        }
+        row[column].add_mul(&old_denominator, &numerator);
+        row[0].mul_assign(&denominator);
+        normalize_integer_row(row);
+    }
+
+    pub(super) fn scale_integer(&mut self, factor: &Integer) {
+        if self.is_nan() || factor.is_one() {
+            return;
+        }
+        let denominator = self.coefficient_row()[0].clone();
+        if factor.sign() == Ordering::Greater && denominator.is_divisible_by(factor) {
+            self.row_mut()[0].div_exact_assign(factor);
+            return;
+        }
+
+        let mut gcd = Integer::zero();
+        gcd.set_gcd(&denominator, factor);
+        let mut reduced_factor = factor.clone();
+        reduced_factor.div_exact_assign(&gcd);
+        let row = self.row_mut();
+        row[0].div_exact_assign(&gcd);
+        for value in &mut row[1..] {
+            value.mul_assign(&reduced_factor);
+        }
+    }
+
+    fn scale_down_integer(&mut self, factor: &Integer) {
+        if self.is_nan() || factor.is_one() {
+            return;
+        }
+        assert!(
+            !factor.is_zero(),
+            "cannot scale an affine expression down by zero"
+        );
+
+        let mut gcd = Integer::zero();
+        for value in &self.coefficient_row()[1..] {
+            gcd.gcd_assign(value);
+        }
+        gcd.gcd_assign(factor);
+        let mut reduced_factor = factor.clone();
+        reduced_factor.div_exact_assign(&gcd);
+        let row = self.row_mut();
+        for value in &mut row[1..] {
+            value.div_exact_assign(&gcd);
+        }
+        row[0].mul_assign(&reduced_factor);
     }
 
     fn binary_linear(self, other: Aff<S>, subtract: bool) -> Aff<S> {
-        let (mut self_, other) = self.align_local_spaces(other);
-        if self_.is_nan() || other.is_nan() {
-            self_.make_nan();
-            return self_;
+        assert!(
+            self.ctx().same_context(other.ctx()),
+            "affine expressions belong to different Contexts"
+        );
+        assert!(
+            self.data().local_space.space() == other.data().local_space.space(),
+            "affine expressions have incompatible domains"
+        );
+        if self.is_nan() {
+            return self;
         }
+        if other.is_nan() {
+            return other;
+        }
+        let (mut self_, other) = self.align_local_spaces(other);
         let left_denominator = self_.coefficient_row()[0].clone();
         let right_denominator = other.coefficient_row()[0].clone();
         let mut common = Integer::zero();
@@ -837,25 +1044,39 @@ impl<S: TupleSpec> Aff<S> {
     }
 
     fn normalize(&mut self) {
-        let row = self.row_mut();
+        let context = self.ctx().clone();
+        let space = self.data().local_space.space();
+        let ordinary = self.dim(AffCoeffDim::Param) + self.dim(AffCoeffDim::In);
+        let mut row = self.coefficient_row().to_vec();
+        let mut divisions = self.data().local_space.division_table().clone();
+
+        normalize_integer_row(&mut row);
         if row[0].is_zero() {
             row.fill(Integer::zero());
-            return;
+        } else {
+            plug_in_integral_divisions(&mut row, &mut divisions, ordinary);
+            plug_in_unit_divisions(&mut divisions, ordinary);
+            sort_and_merge_divisions(&mut row, &mut divisions, ordinary);
+            remove_unused_divisions(&mut row, &mut divisions, ordinary);
         }
-        if row[0].sign() == Ordering::Less {
-            for value in row.iter_mut() {
-                value.neg_assign();
-            }
-        }
-        let mut gcd = Integer::zero();
-        for value in row.iter() {
-            gcd.gcd_assign(value);
-        }
-        if !gcd.is_zero() && !gcd.is_one() {
-            for value in row.iter_mut() {
-                value.div_exact_assign(&gcd);
-            }
-        }
+
+        let data = self.handle.make_mut();
+        data.local_space = LocalSpace::from_divisions(space, divisions);
+        data.coefficients =
+            IntVec::from_matrix(&context, DenseMatrix::from_data(1, row.len(), row));
+    }
+
+    fn sort_division_order(&mut self) {
+        let context = self.ctx().clone();
+        let space = self.data().local_space.space();
+        let ordinary = self.dim(AffCoeffDim::Param) + self.dim(AffCoeffDim::In);
+        let mut row = self.coefficient_row().to_vec();
+        let mut divisions = self.data().local_space.division_table().clone();
+        sort_and_merge_divisions(&mut row, &mut divisions, ordinary);
+        let data = self.handle.make_mut();
+        data.local_space = LocalSpace::from_divisions(space, divisions);
+        data.coefficients =
+            IntVec::from_matrix(&context, DenseMatrix::from_data(1, row.len(), row));
     }
 
     fn insert_dimensions(&mut self, dim: LocalSpaceDim, pos: usize, n: usize) {
@@ -894,19 +1115,24 @@ impl<S: TupleSpec> Aff<S> {
         let dst_column = self.column_for_local(dst, dst_pos);
         let src_column = self.column_for_local(src, src_range.start);
         let n = src_range.len();
+        let storage_dst = if src_column < dst_column {
+            dst_column - n
+        } else {
+            dst_column
+        };
         let space = self.data().local_space.space().move_dims(
             (space_dim(dst), dst_pos),
             (space_dim(src), src_range.start),
             n,
         );
         let mut divisions = self.data().local_space.division_table().clone();
-        divisions.move_cols(dst_column, src_column..src_column + n);
+        divisions.move_cols(storage_dst, src_column..src_column + n);
         let local = LocalSpace::from_divisions(space, divisions);
         let row = self
             .data()
             .coefficients
             .clone()
-            .move_elements(dst_column, src_column..src_column + n);
+            .move_elements(storage_dst, src_column..src_column + n);
         let data = self.handle.make_mut();
         data.local_space = local;
         data.coefficients = row;
@@ -1059,11 +1285,24 @@ impl<A: TupleSpec, B: TupleSpec> Aff<Pair<A, B>> {
             }
         }
         let local = LocalSpace::from_divisions(old_space.wrapped_reverse(), table);
-        Aff::<Pair<B, A>>::from_local_row(local, row)
+        let mut result = Aff::<Pair<B, A>>::from_local_row(local, row);
+        result.sort_division_order();
+        result
     }
 }
 
 impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
+    pub(crate) fn retag<A: TupleSpec, B: TupleSpec>(self) -> MultiAff<A, B> {
+        let (space, payload) = self.handle.into_parts();
+        MultiAff {
+            handle: TypedMapHandle::from_parts(
+                MapSpace::from_valid_space(space.into_space()),
+                payload,
+                validate_multi_aff,
+            ),
+        }
+    }
+
     /// Constructs a tuple of affine expressions with the given complete map space.
     pub fn from_components(
         space: MapSpace<D, R>,
@@ -1088,7 +1327,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
         );
         let mut local = LocalSpace::from(domain.clone().into_space());
         for value in &values {
-            local = local.intersect(value.domain_local_space());
+            local = local.merge_scoped(value.domain_local_space());
         }
         let values = values
             .into_iter()
@@ -1174,14 +1413,16 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
 
     /// Returns the vector of component constants.
     pub fn constant(&self) -> MultiVal<R> {
-        MultiVal::from_map_values(
-            self.handle.space().clone(),
-            self.handle
-                .payload()
-                .elements()
-                .iter()
-                .map(Aff::constant)
-                .collect(),
+        let range = self
+            .handle
+            .space()
+            .clone()
+            .range()
+            .into_space()
+            .project_out_all_params();
+        MultiVal::from_iter(
+            SetSpace::from_valid_space(range),
+            self.handle.payload().elements().iter().map(Aff::constant),
         )
     }
 
@@ -1202,7 +1443,9 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
                 .elements()
                 .iter()
                 .any(|value| value.involves_dims(AffCoeffDim::In, range.clone())),
-            MapDim::Out => false,
+            MapDim::Out => {
+                panic!("multi-affine output dimensions cannot be involved dimensions")
+            }
         }
     }
 
@@ -1410,9 +1653,18 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
 
     /// Reorders parameters to the named model.
     pub fn align_params(self, model: Space) -> MultiAff<D, R> {
+        if self.handle.space().as_space().has_equal_params(&model) {
+            return self;
+        }
         self.transform_domain(
             |value| value.align_params(model.clone()),
-            |space| MapSpace::from_valid_space(space.as_space().clone().align_params(&model)),
+            |space| {
+                let mut target = space.as_space().clone().align_params(&model);
+                for pos in 0..target.dim(SpaceDim::Out) {
+                    target = target.reset_dim_id(SpaceDim::Out, pos);
+                }
+                MapSpace::from_valid_space(target)
+            },
         )
     }
 
@@ -1443,8 +1695,7 @@ impl<D: TupleSpec, R: TupleSpec> MultiAff<D, R> {
         self.handle
             .space()
             .as_space()
-            .to_string()
-            .cmp(&other.handle.space().as_space().to_string())
+            .structural_cmp(other.handle.space().as_space())
             .then_with(|| {
                 self.handle
                     .payload()
@@ -1616,11 +1867,15 @@ impl<S: TupleSpec> MultiAff<S, S::Weakened> {
         range: impl RangeBounds<usize>,
     ) -> MultiAff<S, S::Weakened> {
         let range = normalize_range(range, space.as_space().dim(SpaceDim::Set));
+        let output_arity = space.as_space().dim(SpaceDim::Set) - range.len();
         let output = SetSpace::from_valid_space(
             space
                 .as_space()
                 .clone()
-                .drop_dims(SpaceDim::Set, range.clone()),
+                .params()
+                .set_from_params()
+                .into_space()
+                .insert_dims(SpaceDim::Set, 0, output_arity),
         );
         let values = (0..space.as_space().dim(SpaceDim::Set))
             .filter(|pos| !range.contains(pos))
@@ -1641,7 +1896,11 @@ impl<A: TupleSpec, B: TupleSpec, R: TupleSpec> MultiAff<Pair<A, B>, R> {
     /// Reverses a wrapped domain tuple.
     pub fn domain_reverse(self) -> MultiAff<Pair<B, A>, R> {
         let (space, payload) = self.handle.into_parts();
-        let target = space.domain_reverse();
+        let mut target = space.domain_reverse().into_space();
+        for pos in 0..target.dim(SpaceDim::Out) {
+            target = target.reset_dim_id(SpaceDim::Out, pos);
+        }
+        let target = MapSpace::from_valid_space(target);
         let values = payload
             .get()
             .elements()
@@ -1765,6 +2024,193 @@ impl<D: TupleSpec, R: TupleSpec> Clone for MultiAff<D, R> {
     }
 }
 
+fn normalize_integer_row(row: &mut [Integer]) {
+    let mut gcd = Integer::zero();
+    for value in row.iter() {
+        gcd.gcd_assign(value);
+    }
+    if !gcd.is_zero() && !gcd.is_one() {
+        for value in row {
+            value.div_exact_assign(&gcd);
+        }
+    }
+}
+
+fn substitute_integer_expression(
+    row: &mut [Integer],
+    coefficient_column: usize,
+    substitute: &[Integer],
+) {
+    assert!(
+        coefficient_column > 0 && coefficient_column < row.len() && substitute.len() <= row.len(),
+        "integer-expression substitution layout mismatch"
+    );
+    let coefficient = row[coefficient_column].clone();
+    row[coefficient_column].assign_i64(0);
+    let denominator = substitute[0].clone();
+    for column in 1..substitute.len() {
+        let original = row[column].clone();
+        row[column].set_mul(&denominator, &original);
+        row[column].add_mul(&coefficient, &substitute[column]);
+    }
+    for value in &mut row[substitute.len()..] {
+        value.mul_assign(&denominator);
+    }
+    row[0].mul_assign(&denominator);
+}
+
+fn normalize_division_row(row: &mut [Integer]) {
+    let mut gcd = Integer::zero();
+    for value in &row[2..] {
+        gcd.gcd_assign(value);
+    }
+    gcd.gcd_assign(&row[0]);
+    if gcd.is_zero() || gcd.is_one() {
+        return;
+    }
+    for value in &mut row[2..] {
+        value.div_exact_assign(&gcd);
+    }
+    row[0].div_exact_assign(&gcd);
+    row[1] = Integer::div_rem_floor(&row[1], &gcd).0;
+}
+
+fn plug_in_integral_divisions(
+    expression: &mut [Integer],
+    divisions: &mut DenseMatrix,
+    ordinary: usize,
+) {
+    for division in 0..divisions.rows() {
+        if !divisions.element(division, 0).is_one() {
+            continue;
+        }
+        let substitute = divisions.row(division).to_vec();
+        let coefficient_column = 2 + ordinary + division;
+        for later in division + 1..divisions.rows() {
+            if divisions.element(later, coefficient_column).is_zero() {
+                continue;
+            }
+            substitute_integer_expression(
+                divisions.row_mut(later),
+                coefficient_column,
+                &substitute,
+            );
+            normalize_division_row(divisions.row_mut(later));
+        }
+        substitute_integer_expression(expression, coefficient_column, &substitute);
+    }
+}
+
+fn plug_in_unit_divisions(divisions: &mut DenseMatrix, ordinary: usize) {
+    for division in 1..divisions.rows() {
+        for earlier in 0..division {
+            let coefficient_column = 2 + ordinary + earlier;
+            if !divisions.element(division, coefficient_column).is_one() {
+                continue;
+            }
+            let substitute = divisions.row(earlier).to_vec();
+            substitute_integer_expression(
+                divisions.row_mut(division),
+                coefficient_column,
+                &substitute,
+            );
+            normalize_division_row(divisions.row_mut(division));
+        }
+    }
+}
+
+fn compare_division_rows(divisions: &DenseMatrix, left: usize, right: usize) -> Ordering {
+    let base = divisions.cols() - divisions.rows();
+    let left_row = divisions.row(left);
+    let right_row = divisions.row(right);
+    let left_last = if left_row[0].is_zero() {
+        base + left
+    } else {
+        left_row
+            .iter()
+            .rposition(|value| !value.is_zero())
+            .unwrap_or(0)
+    };
+    let right_last = if right_row[0].is_zero() {
+        base + right
+    } else {
+        right_row
+            .iter()
+            .rposition(|value| !value.is_zero())
+            .unwrap_or(0)
+    };
+    left_last
+        .cmp(&right_last)
+        .then_with(|| left_row.cmp(right_row))
+}
+
+fn sort_and_merge_divisions(
+    expression: &mut [Integer],
+    divisions: &mut DenseMatrix,
+    ordinary: usize,
+) {
+    for insertion in 1..divisions.rows() {
+        let mut position = insertion;
+        while position > 0 {
+            match compare_division_rows(divisions, position - 1, position) {
+                Ordering::Less => break,
+                Ordering::Equal => {
+                    let left = 2 + ordinary + position - 1;
+                    let right = 2 + ordinary + position;
+                    let merged = expression[right].clone();
+                    expression[left].add_assign(&merged);
+                    expression[right].assign_i64(0);
+                }
+                Ordering::Greater => {
+                    divisions.swap_cols(2 + ordinary + position - 1, 2 + ordinary + position);
+                    divisions.swap_rows(position - 1, position);
+                    expression.swap(2 + ordinary + position - 1, 2 + ordinary + position);
+                }
+            }
+            position -= 1;
+        }
+    }
+}
+
+fn remove_unused_divisions(
+    expression: &mut Vec<Integer>,
+    divisions: &mut DenseMatrix,
+    ordinary: usize,
+) {
+    let count = divisions.rows();
+    let mut active = expression[2..]
+        .iter()
+        .map(|coefficient| !coefficient.is_zero())
+        .collect::<Vec<_>>();
+    loop {
+        let mut changed = false;
+        for division in 0..count {
+            if !active[ordinary + division] {
+                continue;
+            }
+            for dependency in 0..ordinary + count {
+                if active[dependency] || divisions.element(division, 2 + dependency).is_zero() {
+                    continue;
+                }
+                active[dependency] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for division in (0..count).rev() {
+        if active[ordinary + division] {
+            continue;
+        }
+        let column = 2 + ordinary + division;
+        expression.remove(column);
+        divisions.drop_rows(division..division + 1);
+        divisions.drop_cols(column..column + 1);
+    }
+}
+
 fn rational_parts(context: &Context, value: Val) -> (Integer, Integer) {
     assert!(value.is_rational(), "expected a finite rational value");
     let denominator_value = value
@@ -1837,6 +2283,7 @@ fn validate_multi_aff<D: TupleSpec, R: TupleSpec>(
 #[cfg(test)]
 mod tests {
     use std::hint::black_box;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use allocation_counter::measure;
     use static_assertions::assert_not_impl_any;
@@ -1846,6 +2293,46 @@ mod tests {
 
     assert_not_impl_any!(Aff<Dyn>: Send, Sync, PartialEq);
     assert_not_impl_any!(MultiAff<Dyn, Dyn>: Send, Sync, PartialEq);
+
+    #[test]
+    fn nan_mutation_dependency_and_scale_contracts_match_c() {
+        let context = Context::new();
+        let domain = SetSpace::<Dyn>::from_valid_space(Space::parse(&context, "{ [i] }").unwrap());
+        let nan = Aff::nan_on_domain(domain.clone());
+        assert!(nan.denominator().is_nan());
+        assert!(!nan.plain_is_equal(&nan));
+        assert!(nan.clone().set_constant(7).is_nan());
+        assert!(nan.clone().set_coefficient(AffCoeffDim::In, 0, 9).is_nan());
+        assert!(
+            nan.clone()
+                .add_coefficient(AffCoeffDim::In, 0, Val::nan(&context))
+                .is_nan()
+        );
+
+        let zero = Aff::zero_on_domain(domain);
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                zero.clone().set_constant(Val::nan(&context))
+            }))
+            .is_err()
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                zero.clone()
+                    .set_coefficient(AffCoeffDim::In, 0, Val::nan(&context))
+            }))
+            .is_err()
+        );
+        assert!(catch_unwind(AssertUnwindSafe(|| zero.clone().scale_down(0))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| zero.clone().scale_down(-1))).is_err());
+
+        let with_unused_local = zero.add_local_divs(1);
+        assert!(with_unused_local.involves_locals());
+        assert!(!with_unused_local.involves_dims(AffCoeffDim::Div, ..));
+
+        let dependent = Aff::parse(&context, "{ [i] -> [(floor(i/2))] }").unwrap();
+        assert!(dependent.involves_dims(AffCoeffDim::In, 0..1));
+    }
 
     #[test]
     fn affine_rows_are_normalized_cow_and_strict_loci_use_integer_numerators() {
@@ -1871,6 +2358,27 @@ mod tests {
         let strict = half.gt_set(zero);
         let expected = Set::parse(&context, "{ [i] : i >= 1 }").unwrap();
         assert!(strict.plain_is_equal(&expected));
+    }
+
+    #[test]
+    fn floor_and_division_normalization_follow_the_c_algorithm() {
+        let context = Context::new();
+        let constant = Aff::parse(&context, "{ [i] -> [(1/2)] }").unwrap();
+        assert_eq!(constant.floor().to_string(), "{ [i] -> [(0)] }");
+
+        let half = Aff::parse(&context, "{ [i] -> [(i/2)] }").unwrap();
+        let floored = half.floor();
+        let expected = Aff::parse(&context, "{ [i] -> [(floor(i/2))] }").unwrap();
+        assert!(floored.plain_is_equal(&expected));
+
+        let cancelled = expected.clone().sub(expected);
+        assert_eq!(cancelled.dim(AffCoeffDim::Div), 0);
+        assert_eq!(cancelled.to_string(), "{ [i] -> [(0)] }");
+
+        let nested = Aff::parse(&context, "{ [i] -> [(floor((1 + floor(i/2))/3))] }").unwrap();
+        let flattened = Aff::parse(&context, "{ [i] -> [(floor((i + 2)/6))] }").unwrap();
+        assert!(nested.plain_is_equal(&flattened));
+        assert_eq!(nested.dim(AffCoeffDim::Div), 1);
     }
 
     #[test]

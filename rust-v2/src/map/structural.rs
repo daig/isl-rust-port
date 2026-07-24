@@ -79,7 +79,7 @@ fn product_basic(left: &BasicRelationData, right: &BasicRelationData) -> BasicRe
         right_div,
     );
     copy_relation_rows(
-        left.inequalities(),
+        &left.inequalities(),
         &mut inequalities,
         0,
         params,
@@ -90,7 +90,7 @@ fn product_basic(left: &BasicRelationData, right: &BasicRelationData) -> BasicRe
         left_div,
     );
     copy_relation_rows(
-        right.inequalities(),
+        &right.inequalities(),
         &mut inequalities,
         left.inequalities().rows(),
         params,
@@ -348,7 +348,7 @@ fn combine_two(
         left_div + right_div,
     );
     copy_mapped_rows(
-        left.inequalities(),
+        &left.inequalities(),
         &mut inequalities,
         0,
         params,
@@ -357,7 +357,7 @@ fn combine_two(
         left_div + right_div,
     );
     copy_mapped_rows(
-        right.inequalities(),
+        &right.inequalities(),
         &mut inequalities,
         left.inequalities().rows(),
         params,
@@ -406,7 +406,7 @@ fn embed_basic(
         source.layout().division_count(),
     );
     copy_mapped_rows(
-        source.inequalities(),
+        &source.inequalities(),
         &mut inequalities,
         0,
         params,
@@ -581,6 +581,7 @@ impl<D: TupleSpec, R: TupleSpec> DefaultFormat for BasicMap<D, R> {
             self.space().as_space(),
             1,
             |_| self.payload().layout().division_count(),
+            |_| self.payload().is_rational(),
             sink,
             |sink, _, names| {
                 write_basic_relation(self.space().as_space(), self.payload(), names, sink)
@@ -596,6 +597,7 @@ impl<D: TupleSpec, R: TupleSpec> DefaultFormat for Map<D, R> {
             self.space().as_space(),
             pieces.len(),
             |piece| pieces[piece].get().layout().division_count(),
+            |piece| !pieces.is_empty() && pieces[piece].get().is_rational(),
             sink,
             |sink, piece, names| {
                 if pieces.is_empty() {
@@ -695,45 +697,5 @@ fn write_basic_relation<W: fmt::Write + ?Sized>(
     names: &crate::space::PrintedDimNames,
     sink: &mut FormatSink<'_, W>,
 ) -> fmt::Result {
-    if data.plain_is_empty() {
-        return sink.write_str("false");
-    }
-    if data.plain_is_universe() {
-        return sink.write_str("true");
-    }
-    let local = data.local_space(space.clone());
-    let unknowns = (0..data.layout().division_count())
-        .filter(|&position| local.division_is_marked_unknown(position))
-        .collect::<Vec<_>>();
-    if !unknowns.is_empty() {
-        sink.write_str("exists (")?;
-        for (index, &position) in unknowns.iter().enumerate() {
-            if index != 0 {
-                sink.write_str(", ")?;
-            }
-            sink.write_str(&names.divisions[position])?;
-        }
-        sink.write_str(" : ")?;
-    }
-    let mut first = true;
-    for (equality, row) in data.rows() {
-        if !first {
-            sink.write_str(" and ")?;
-        }
-        let constraint = Constraint::from_row(
-            if equality {
-                crate::low_level::constraint::ConstraintKind::Equality
-            } else {
-                crate::low_level::constraint::ConstraintKind::Inequality
-            },
-            local.clone(),
-            row,
-        );
-        constraint.write_isl(sink)?;
-        first = false;
-    }
-    if !unknowns.is_empty() {
-        sink.write_str(")")?;
-    }
-    Ok(())
+    crate::set::structural::write_basic_relation(space, data, names, sink)
 }

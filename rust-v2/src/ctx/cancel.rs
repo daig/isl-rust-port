@@ -115,6 +115,7 @@ struct OperationFrame {
 
 pub(super) struct OperationState {
     checkpoints: Cell<u64>,
+    aborted: Cell<bool>,
     frames: RefCell<Vec<OperationFrame>>,
 }
 
@@ -122,6 +123,7 @@ impl OperationState {
     pub(super) fn new() -> Self {
         Self {
             checkpoints: Cell::new(0),
+            aborted: Cell::new(false),
             frames: RefCell::new(Vec::new()),
         }
     }
@@ -143,6 +145,7 @@ impl OperationState {
     }
 
     fn checkpoint(&self) {
+        assert!(!self.aborted.get(), "Context operation was aborted");
         let current = self.checkpoints.get();
         let cancellation = {
             let frames = self.frames.borrow();
@@ -229,6 +232,18 @@ impl Operation<'_> {
 }
 
 impl Context {
+    /// Marks this Context aborted, exactly like `isl_ctx_abort`.
+    #[inline]
+    pub fn abort(&self) {
+        self.inner.operations.aborted.set(true);
+    }
+
+    /// Returns whether this Context has been marked aborted.
+    #[inline]
+    pub fn is_aborted(&self) -> bool {
+        self.inner.operations.aborted.get()
+    }
+
     /// Creates a cancellation token that may be signalled from another thread.
     #[inline]
     pub fn cancel_token(&self) -> CancelToken {
@@ -237,7 +252,7 @@ impl Context {
 
     /// Runs a closure under a lexical operation-checkpoint quota.
     #[cfg(panic = "unwind")]
-    pub fn with_max_operations<T>(
+    pub(crate) fn with_checkpoint_budget<T>(
         &self,
         limit: u64,
         f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> T,
@@ -247,7 +262,7 @@ impl Context {
 
     /// Runs a fallible closure under a lexical operation-checkpoint quota.
     #[cfg(panic = "unwind")]
-    pub fn try_with_max_operations<T, E>(
+    pub(crate) fn try_with_checkpoint_budget<T, E>(
         &self,
         limit: u64,
         f: impl for<'scope> FnOnce(&'scope CancelScope<'scope>) -> Result<T, E>,
@@ -361,7 +376,7 @@ mod tests {
     #[test]
     fn quota_allows_exactly_the_configured_checkpoint_count() {
         let context = Context::new();
-        let result = context.with_max_operations(2, |_| checkpoints(&context, 3));
+        let result = context.with_checkpoint_budget(2, |_| checkpoints(&context, 3));
         assert_eq!(
             result,
             Err(Cancelled {
@@ -369,11 +384,11 @@ mod tests {
             })
         );
         assert_eq!(
-            context.with_max_operations(2, |_| checkpoints(&context, 2)),
+            context.with_checkpoint_budget(2, |_| checkpoints(&context, 2)),
             Ok(())
         );
         assert_eq!(
-            context.with_max_operations(0, |_| checkpoints(&context, 1)),
+            context.with_checkpoint_budget(0, |_| checkpoints(&context, 1)),
             Err(Cancelled {
                 kind: CancelKind::QuotaExceeded { limit: 0 }
             })
@@ -383,10 +398,10 @@ mod tests {
     #[test]
     fn nested_work_charges_parents_and_cancels_the_owning_frame() {
         let context = Context::new();
-        let outer = context.with_max_operations(2, |_| {
+        let outer = context.with_checkpoint_budget(2, |_| {
             checkpoints(&context, 1);
             let _: Result<(), Cancelled> =
-                context.with_max_operations(10, |_| checkpoints(&context, 2));
+                context.with_checkpoint_budget(10, |_| checkpoints(&context, 2));
         });
         assert_eq!(
             outer,
@@ -395,8 +410,8 @@ mod tests {
             })
         );
 
-        let parent = context.with_max_operations(4, |_| {
-            let child = context.with_max_operations(1, |_| checkpoints(&context, 2));
+        let parent = context.with_checkpoint_budget(4, |_| {
+            let child = context.with_checkpoint_budget(1, |_| checkpoints(&context, 2));
             assert_eq!(
                 child,
                 Err(Cancelled {
@@ -432,7 +447,7 @@ mod tests {
         let outer = context.with_cancellation(&token, |_| {
             token.cancel();
             let _: Result<(), Cancelled> =
-                context.with_max_operations(0, |_| checkpoints(&context, 1));
+                context.with_checkpoint_budget(0, |_| checkpoints(&context, 1));
         });
         assert_eq!(
             outer,
@@ -445,7 +460,7 @@ mod tests {
     #[test]
     fn successful_checkpoints_and_token_clones_do_not_allocate() {
         let context = Context::new();
-        let scoped = context.with_max_operations(8, |_| {
+        let scoped = context.with_checkpoint_budget(8, |_| {
             let operation = context.operation();
             let allocations = measure(|| {
                 for _ in 0..8 {
@@ -466,10 +481,10 @@ mod tests {
     #[test]
     fn fallible_scopes_preserve_user_errors() {
         let context = Context::new();
-        let user = context.try_with_max_operations(1, |_| Err::<(), _>("user"));
+        let user = context.try_with_checkpoint_budget(1, |_| Err::<(), _>("user"));
         assert_eq!(user, Err(ScopeError::User("user")));
 
-        let cancelled = context.try_with_max_operations(1, |_| {
+        let cancelled = context.try_with_checkpoint_budget(1, |_| {
             checkpoints(&context, 2);
             Err::<(), _>("unreachable")
         });
@@ -485,28 +500,28 @@ mod tests {
     fn every_exit_path_restores_the_frame_stack() {
         let context = Context::new();
         assert_eq!(
-            context.try_with_max_operations(1, |_| Err::<(), _>("user")),
+            context.try_with_checkpoint_budget(1, |_| Err::<(), _>("user")),
             Err(ScopeError::User("user"))
         );
         assert_eq!(
-            context.with_max_operations(1, |_| checkpoints(&context, 1)),
+            context.with_checkpoint_budget(1, |_| checkpoints(&context, 1)),
             Ok(())
         );
 
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = context.with_max_operations(1, |_| panic!("caller panic"));
+            let _ = context.with_checkpoint_budget(1, |_| panic!("caller panic"));
         }));
         let panic = panic.unwrap_err();
         assert_eq!(panic.downcast_ref::<&str>().copied(), Some("caller panic"));
         assert_eq!(
-            context.with_max_operations(1, |_| checkpoints(&context, 1)),
+            context.with_checkpoint_budget(1, |_| checkpoints(&context, 1)),
             Ok(())
         );
 
-        let cancelled = context.with_max_operations(1, |_| checkpoints(&context, 2));
+        let cancelled = context.with_checkpoint_budget(1, |_| checkpoints(&context, 2));
         assert!(cancelled.is_err());
         assert_eq!(
-            context.with_max_operations(1, |_| checkpoints(&context, 1)),
+            context.with_checkpoint_budget(1, |_| checkpoints(&context, 1)),
             Ok(())
         );
     }
@@ -514,20 +529,20 @@ mod tests {
     #[test]
     fn quota_bound_operations_require_the_matching_context() {
         let context = Context::new();
-        let result = context.with_max_operations(1, |scope| {
+        let result = context.with_checkpoint_budget(1, |scope| {
             context.operation_with_quota(scope).checkpoint();
         });
         assert_eq!(result, Ok(()));
 
         let other = Context::new();
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = context.with_max_operations(1, |scope| {
+            let _ = context.with_checkpoint_budget(1, |scope| {
                 other.operation_with_quota(scope).checkpoint();
             });
         }));
         assert!(panic.is_err());
         assert_eq!(
-            other.with_max_operations(1, |_| checkpoints(&other, 1)),
+            other.with_checkpoint_budget(1, |_| checkpoints(&other, 1)),
             Ok(())
         );
     }
