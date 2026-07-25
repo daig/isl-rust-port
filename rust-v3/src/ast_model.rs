@@ -836,12 +836,22 @@ struct AstBuildInner<'id> {
 pub struct AstBuild<'id>(Rc<AstBuildInner<'id>>);
 
 impl<'id> AstBuild<'id> {
-    #[must_use]
-    #[track_caller]
+    /// Builds AST-build state from its full logical state.
+    ///
+    /// `iterators` is the complete iterator id list retained by the build (outer schedule
+    /// dimensions first). It must contain at least as many entries as the context set arity.
+    ///
     /// # Panics
     ///
-    /// Panics if the context set contains a known local division or is not parameter-only.
-    pub fn from_context(context: Set<'id, Dyn>) -> Self {
+    /// Panics if the context set contains an unknown local division, is not set-shaped, has
+    /// fewer iterators than outer dimensions, or `options` fails AST option validation.
+    #[must_use]
+    #[track_caller]
+    pub fn new(
+        context: Set<'id, Dyn>,
+        options: UnionMap<'id, Dyn, Dyn>,
+        iterators: impl IntoIterator<Item = Id<'id>>,
+    ) -> Self {
         assert!(
             context.basic_sets().all(|basic| {
                 (0..basic.local_space().n_div())
@@ -849,14 +859,35 @@ impl<'id> AstBuild<'id> {
             }),
             "AST build context contains unknown local divisions"
         );
-        let parameters = parameter_space_from(context.space());
-        let iterators = default_iterators(&context);
+        let depth = context
+            .space()
+            .tuple_dim(SpaceTuple::Set)
+            .expect("AST build context must be set-shaped");
+        let iterators = iterators.into_iter().collect::<Vec<_>>();
+        assert!(
+            iterators.len() >= depth,
+            "AST build has fewer iterators than outer schedule dimensions"
+        );
+        validate_ast_options(&options);
         Self(crate::cow::new(AstBuildInner {
             context,
-            options: UnionMap::empty(parameters),
+            options,
             iterators,
             schedule_node: None,
         }))
+    }
+
+    /// Minimal constructor: required context, empty options, default outer iterators.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context set contains an unknown local division or is not set-shaped.
+    #[must_use]
+    #[track_caller]
+    pub fn from_context(context: Set<'id, Dyn>) -> Self {
+        let iterators = default_iterators(&context);
+        let parameters = parameter_space_from(context.space());
+        Self::new(context, UnionMap::empty(parameters), iterators)
     }
 
     #[must_use]
@@ -998,17 +1029,24 @@ struct AstPrintOptionsInner<'id> {
 pub struct AstPrintOptions<'id>(Rc<AstPrintOptionsInner<'id>>);
 
 impl<'id> Context<'id> {
+    /// Default AST print options for this context.
     #[must_use]
     pub fn ast_print_options(&self) -> AstPrintOptions<'id> {
-        AstPrintOptions(crate::cow::new(AstPrintOptionsInner {
-            ctx: self.clone(),
-            print_outermost_block: true,
-            print_macro_once: false,
-        }))
+        AstPrintOptions::new(self, true, false)
     }
 }
 
 impl<'id> AstPrintOptions<'id> {
+    /// Builds AST print options from their full logical state.
+    #[must_use]
+    pub fn new(ctx: &Context<'id>, print_outermost_block: bool, print_macro_once: bool) -> Self {
+        Self(crate::cow::new(AstPrintOptionsInner {
+            ctx: ctx.clone(),
+            print_outermost_block,
+            print_macro_once,
+        }))
+    }
+
     #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         &self.0.ctx
@@ -1084,6 +1122,19 @@ mod tests {
             let unnamed = AstBuild::from_context(Set::universe(set_space(ctx.set_space(0, 2))));
             assert_eq!(unnamed.0.iterators[0].name(), Some("c0"));
             assert_eq!(unnamed.0.iterators[1].name(), Some("c1"));
+
+            let via_new = AstBuild::new(
+                Set::universe(set_space(ctx.set_space(0, 2))),
+                UnionMap::empty(ctx.params_space(0)),
+                [ctx.id("c0"), ctx.id("c1")],
+            );
+            assert_eq!(via_new.0.iterators.len(), 2);
+            assert_eq!(via_new.0.iterators[0].name(), Some("c0"));
+            assert!(via_new.0.options.is_empty());
+
+            let print = AstPrintOptions::new(&ctx, false, true);
+            assert!(!print.print_outermost_block());
+            assert!(print.print_macro_once());
 
             let configured = build
                 .clone()

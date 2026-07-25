@@ -56,16 +56,54 @@ impl<'id, S, A> Clone for UnionAccessInfo<'id, S, A> {
 }
 
 impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
+    /// Builds access-info from its full logical state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any operand's parameter space disagrees with `sink`.
+    #[must_use]
+    #[track_caller]
+    pub fn new(
+        sink: UnionMap<'id, S, A>,
+        must_source: UnionMap<'id, S, A>,
+        may_source: UnionMap<'id, S, A>,
+        kill: UnionMap<'id, S, A>,
+        order: ExecutionOrder<'id, S>,
+    ) -> Self {
+        let parameters = sink.parameter_space();
+        validate_parameters(parameters, must_source.parameter_space());
+        validate_parameters(parameters, may_source.parameter_space());
+        validate_parameters(parameters, kill.parameter_space());
+        let order = match order {
+            ExecutionOrder::Schedule(schedule) => {
+                validate_parameters(parameters, schedule.domain().parameter_space());
+                ExecutionOrder::Schedule(schedule)
+            }
+            ExecutionOrder::ScheduleMap(schedule) => {
+                validate_parameters(parameters, schedule.parameter_space());
+                ExecutionOrder::ScheduleMap(schedule.erase_range())
+            }
+        };
+        Self(crate::cow::new(UnionAccessInfoInner {
+            sink,
+            must_source,
+            may_source,
+            kill,
+            order,
+        }))
+    }
+
+    /// Minimal constructor: required sink, empty sources/kill, empty schedule map.
     #[must_use]
     pub fn from_sink(sink: UnionMap<'id, S, A>) -> Self {
         let parameters = sink.parameter_space().clone();
-        Self(crate::cow::new(UnionAccessInfoInner {
+        Self::new(
             sink,
-            must_source: UnionMap::empty(parameters.clone()),
-            may_source: UnionMap::empty(parameters.clone()),
-            kill: UnionMap::empty(parameters.clone()),
-            order: ExecutionOrder::ScheduleMap(UnionMap::empty(parameters)),
-        }))
+            UnionMap::empty(parameters.clone()),
+            UnionMap::empty(parameters.clone()),
+            UnionMap::empty(parameters.clone()),
+            ExecutionOrder::ScheduleMap(UnionMap::empty(parameters)),
+        )
     }
 
     #[must_use]
@@ -247,6 +285,7 @@ fn validate_parameters<'id>(expected: &Space<'id>, actual: &Space<'id>) {
     assert_eq!(expected, actual, "dependence parameter-space mismatch");
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +311,45 @@ mod tests {
             .set_tuple_name(crate::SpaceTuple::In, name);
         let space = MapSpace::try_from_space(space).expect("map-shaped space");
         UnionMap::empty(parameters).add_map(Map::universe(space))
+    }
+
+    #[test]
+    fn full_constructor_matches_from_sink_defaults_and_setters() {
+        Context::with(|ctx| {
+            let parameters = ctx.params_space(0);
+            let sink = UnionMap::<Dyn, Dyn>::empty(parameters.clone());
+            let must = dynamic_relation(&ctx, "must");
+            let may = dynamic_relation(&ctx, "may");
+            let kill = dynamic_relation(&ctx, "kill");
+            let schedule = Schedule::from_domain(UnionSet::empty(parameters.clone()));
+
+            let via_setters = UnionAccessInfo::from_sink(sink.clone())
+                .set_must_source(must.clone())
+                .set_may_source(may.clone())
+                .set_kill(kill.clone())
+                .set_schedule(schedule.clone());
+            let via_new = UnionAccessInfo::new(
+                sink,
+                must.clone(),
+                may.clone(),
+                kill.clone(),
+                ExecutionOrder::Schedule(schedule),
+            );
+            assert!(via_new
+                .must_source()
+                .plain_is_equal(via_setters.must_source()));
+            assert!(via_new.may_source().plain_is_equal(via_setters.may_source()));
+            assert!(via_new.kill().plain_is_equal(via_setters.kill()));
+            assert!(matches!(
+                via_new.execution_order(),
+                ExecutionOrder::Schedule(_)
+            ));
+            assert!(matches!(
+                UnionAccessInfo::from_sink(UnionMap::<Dyn, Dyn>::empty(parameters))
+                    .execution_order(),
+                ExecutionOrder::ScheduleMap(map) if map.is_empty()
+            ));
+        });
     }
 
     #[test]

@@ -91,6 +91,8 @@ mod aff;
 mod ast_model;
 mod context;
 mod cow;
+mod decl;
+
 mod derived;
 mod error;
 mod expression;
@@ -116,6 +118,12 @@ pub use ast_model::{
 };
 pub use context::{
     CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions, ScopeError,
+};
+pub use decl::{
+    AstBuildDecl, AstForDecl, AstIfDecl, AstMarkDecl, AstNodeDecl, AstPrintOptionsDecl,
+    BandMemberDecl, BandNodeDecl, BasicRelationDecl, ContextOptionsDecl, Declare, IntMatDecl,
+    IntVecDecl, LabelDecl, MapSpaceDecl, ParamsSpaceDecl, PointCoordDecl, PointDecl,
+    ScheduleConstraintsDecl, SetSpaceDecl, SpaceLabelsDecl, UnionAccessInfoDecl,
 };
 pub use derived::{Cell, ExternalVertex, FixedBox, StrideInfo, Vertex, Vertices};
 pub use error::KindDowncastError;

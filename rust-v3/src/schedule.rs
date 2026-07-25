@@ -1438,25 +1438,61 @@ impl<'id, S> Clone for ScheduleConstraints<'id, S> {
 }
 
 impl<'id, S: TupleSpec> ScheduleConstraints<'id, S> {
+    /// Builds schedule constraints from their full logical state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `context` or any relation is incompatible with `domain`'s parameter space.
     #[must_use]
+    #[track_caller]
+    pub fn new(
+        domain: UnionSet<'id, S>,
+        context: Set<'id, Dyn>,
+        validity: UnionMap<'id, S, S>,
+        proximity: UnionMap<'id, S, S>,
+        coincidence: UnionMap<'id, S, S>,
+        condition: UnionMap<'id, S, S>,
+        conditional_validity: UnionMap<'id, S, S>,
+    ) -> Self {
+        let parameters = domain.parameter_space();
+        validate_constraint_context(parameters, &context);
+        validate_constraint_relation(parameters, &validity);
+        validate_constraint_relation(parameters, &proximity);
+        validate_constraint_relation(parameters, &coincidence);
+        validate_constraint_relation(parameters, &condition);
+        validate_constraint_relation(parameters, &conditional_validity);
+        Self(crate::cow::new(ScheduleConstraintsInner {
+            domain,
+            context,
+            validity,
+            proximity,
+            coincidence,
+            condition,
+            conditional_validity,
+        }))
+    }
+
+    /// Minimal constructor: required domain, universe parameter context, empty relations.
+    ///
     /// # Panics
     ///
     /// Panics if the domain's parameter metadata cannot form a parameter context.
+    #[must_use]
     pub fn on_domain(domain: UnionSet<'id, S>) -> Self {
         let parameters = domain.parameter_space().clone();
         let context = Set::universe(
             SetSpace::<Dyn>::try_from_space(parameter_context_space(&parameters))
                 .expect("dynamic context space"),
         );
-        Self(crate::cow::new(ScheduleConstraintsInner {
+        Self::new(
             domain,
             context,
-            validity: UnionMap::empty(parameters.clone()),
-            proximity: UnionMap::empty(parameters.clone()),
-            coincidence: UnionMap::empty(parameters.clone()),
-            condition: UnionMap::empty(parameters.clone()),
-            conditional_validity: UnionMap::empty(parameters),
-        }))
+            UnionMap::empty(parameters.clone()),
+            UnionMap::empty(parameters.clone()),
+            UnionMap::empty(parameters.clone()),
+            UnionMap::empty(parameters.clone()),
+            UnionMap::empty(parameters),
+        )
     }
 
     #[must_use]
@@ -2041,6 +2077,25 @@ mod tests {
             assert!(defaults.coincidence().is_empty());
             assert!(defaults.condition().is_empty());
             assert!(defaults.conditional_validity().is_empty());
+
+            let via_new = ScheduleConstraints::new(
+                UnionSet::<Dyn>::empty(parameters(&ctx)),
+                defaults.context().clone(),
+                UnionMap::empty(parameters(&ctx)),
+                UnionMap::empty(parameters(&ctx)),
+                UnionMap::empty(parameters(&ctx)),
+                UnionMap::empty(parameters(&ctx)),
+                UnionMap::empty(parameters(&ctx)),
+            );
+            assert!(via_new.validity().is_empty());
+            assert!(
+                via_new
+                    .context()
+                    .basic_sets()
+                    .next()
+                    .expect("universe context")
+                    .is_universe()
+            );
 
             let original = defaults.clone();
             let relation = UnionMap::<Dyn, Dyn>::empty(parameters(&ctx));
