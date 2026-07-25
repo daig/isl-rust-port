@@ -419,8 +419,8 @@ impl<'id> IdArg<'id, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn reset_cost_counts() {
         KEY_PROBES.with(|probes| probes.set(0));

@@ -483,7 +483,7 @@ pub struct Term<'id> {
     core: Rc<TermInner<'id>>,
 }
 
-impl<'id> Clone for Term<'id, D> {
+impl<'id> Clone for Term<'id> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -491,7 +491,7 @@ impl<'id> Clone for Term<'id, D> {
     }
 }
 
-impl<'id> Term<'id, D> {
+impl<'id> Term<'id> {
     #[must_use]
     #[track_caller]
     /// # Panics
@@ -582,8 +582,7 @@ impl<'id> Clone for QPolynomialFold<'id> {
         }
     }
 }
-impl<'id> QPolynomialFold<'id> {
-}
+impl<'id> QPolynomialFold<'id> {}
 
 impl<'id> QPolynomialFold<'id> {
     #[must_use]
@@ -641,9 +640,7 @@ impl<'id> QPolynomialFold<'id> {
             value.local_space().space(),
             "fold element has a different domain"
         );
-        crate::cow::make_mut(&mut self.core)
-            .elements
-            .push(value);
+        crate::cow::make_mut(&mut self.core).elements.push(value);
         self
     }
 
@@ -1003,9 +1000,7 @@ impl<'id> PwQPolynomialFold<'id> {
     }
 
     #[must_use]
-    pub fn pieces(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (Set<'id>, QPolynomialFold<'id>)> + '_ {
+    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, QPolynomialFold<'id>)> + '_ {
         self.core.pieces.iter().map(|piece| {
             crate::cow::record_iterator_item();
             (piece.domain.clone(), piece.value.clone())
@@ -1382,7 +1377,7 @@ mod tests {
     };
     use crate::space::{reset_tuple_key_costs, tuple_key_costs, with_forced_tuple_key_collisions};
     use crate::{BasicSet, Constraint};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
@@ -1462,12 +1457,10 @@ mod tests {
             assert_eq!(term.exponents(), &[2, 3]);
             assert!(term.clone().plain_is_equal(&term));
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = Term::new(local.clone(), ctx.val(1), vec![1]);
-                }))
-                .is_err()
-            );
+            assert!(catch_unwind(AssertUnwindSafe(|| {
+                let _ = Term::new(local.clone(), ctx.val(1), vec![1]);
+            }))
+            .is_err());
             let nan = QPolynomial::constant(local.clone(), ctx.val_nan());
             let infinity = QPolynomial::constant(local.clone(), ctx.val_infty());
             let negative_infinity = QPolynomial::constant(local, ctx.val_neg_infty());
@@ -1476,22 +1469,11 @@ mod tests {
             assert!(infinity.is_infinite());
             assert!(negative_infinity.is_negative_infinite());
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let map_local = LocalSpace::from_space(ctx.map_space(0, 1, 1));
-                    let _ = QPolynomial::constant(map_local, ctx.val(0));
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = QPolynomial>::constant(
-                        LocalSpace::from_space(ctx.set_space(0, 1)),
-                        ctx.val(0),
-                    );
-                }))
-                .is_err()
-            );
+            assert!(catch_unwind(AssertUnwindSafe(|| {
+                let map_local = LocalSpace::from_space(ctx.map_space(0, 1, 1));
+                let _ = QPolynomial::constant(map_local, ctx.val(0));
+            }))
+            .is_err());
         });
     }
 
@@ -1505,12 +1487,11 @@ mod tests {
                 .add_piece(QPolynomial::constant(local.clone(), ctx.val(4)));
             assert_eq!(fold.kind(), FoldKind::Max);
             assert_eq!(fold.len(), 2);
-            assert!(
-                fold.iter()
-                    .next()
-                    .expect("first fold polynomial")
-                    .plain_is_equal(&value)
-            );
+            assert!(fold
+                .iter()
+                .next()
+                .expect("first fold polynomial")
+                .plain_is_equal(&value));
 
             let positive = BasicSet::from_constraints(
                 local.clone(),
@@ -1532,13 +1513,10 @@ mod tests {
             assert!(piecewise_fold.is_disjoint());
             assert!(piecewise_fold.clone().plain_is_equal(&piecewise_fold));
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = UnionPwQPolynomial::empty(ctx.params_space(1))
-                        .add_piece(piecewise.clone());
-                }))
-                .is_err()
-            );
+            assert!(catch_unwind(AssertUnwindSafe(|| {
+                let _ = UnionPwQPolynomial::empty(ctx.params_space(1)).add_piece(piecewise.clone());
+            }))
+            .is_err());
 
             let union = UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise);
             assert_eq!(union.len(), 1);
@@ -1696,14 +1674,12 @@ mod tests {
             assert_eq!(merged_polynomial.len(), 2);
             assert!(merged_polynomial.is_disjoint());
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = UnionPwQPolynomial::empty(ctx.params_space(0))
-                        .add_piece(piecewise_polynomial(runtime.clone(), 3))
-                        .add_piece(piecewise_polynomial(runtime.clone(), 5));
-                }))
-                .is_err()
-            );
+            assert!(catch_unwind(AssertUnwindSafe(|| {
+                let _ = UnionPwQPolynomial::empty(ctx.params_space(0))
+                    .add_piece(piecewise_polynomial(runtime.clone(), 3))
+                    .add_piece(piecewise_polynomial(runtime.clone(), 5));
+            }))
+            .is_err());
 
             let checked = SetSpace::try_from_space(runtime.clone()).expect("set space");
             let domain = Set::universe(checked.clone());
@@ -1884,8 +1860,7 @@ mod tests {
             let zero = QPolynomial::constant(local.clone(), ctx.val(0));
             let q_variable = QPolynomial::variable(local.clone(), 0);
             let product = QPolynomial::from_coefficients(local, 1, vec![zero, q_variable]);
-            let checked =
-                SetSpace::try_from_space(source).expect("set-shaped polynomial domain");
+            let checked = SetSpace::try_from_space(source).expect("set-shaped polynomial domain");
             let domain = Set::universe(checked.clone());
             let piecewise = PwQPolynomial::empty(checked.clone())
                 .add_piece(domain.clone(), product.clone())
@@ -1937,10 +1912,7 @@ mod tests {
             let checked = set_space(&ctx, 1);
             let runtime = checked.as_space().clone();
             let domain = Set::universe(checked.clone());
-            let nan = QPolynomial::constant(
-                LocalSpace::from_space(runtime.clone()),
-                ctx.val_nan(),
-            );
+            let nan = QPolynomial::constant(LocalSpace::from_space(runtime.clone()), ctx.val_nan());
             let fold =
                 QPolynomialFold::empty(FoldKind::Max, checked.clone()).add_piece(nan.clone());
             let piecewise = PwQPolynomial::empty(checked.clone())
@@ -1962,8 +1934,7 @@ mod tests {
 
             let equal_left =
                 QPolynomial::constant(LocalSpace::from_space(runtime.clone()), ctx.val(7));
-            let equal_right =
-                QPolynomial::constant(LocalSpace::from_space(runtime), ctx.val(7));
+            let equal_right = QPolynomial::constant(LocalSpace::from_space(runtime), ctx.val(7));
             assert!(equal_left.plain_is_equal(&equal_right));
         });
     }

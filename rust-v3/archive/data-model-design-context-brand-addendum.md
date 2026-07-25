@@ -1,13 +1,14 @@
 # ISL Rust v3 data-model addendum: generative context brands
 
-**Status:** Implemented normative architecture for the v3 persistent data model. Parser, printer,
-stream, callback-sidecar, and algorithm-only rules remain forward constraints for their separately
-gated milestones.
+**Status:** Archived 2026-07-25. Historical generative-context-brand architecture for the v3
+persistent data model. Tuple-descriptor framing is superseded by the brand-only cutover in
+[`../TODO.md`](../TODO.md). Parser, printer, stream, callback-sidecar, and algorithm-only rules
+remain forward constraints for their separately gated milestones.
 
 **Amends:** [`data-model-design.md`](./data-model-design.md).
 
 **Derived from:**
-[`../rust-port-api-design-context-brand-addendum.md`](../rust-port-api-design-context-brand-addendum.md),
+[`../../rust-port-api-design-context-brand-addendum.md`](../../rust-port-api-design-context-brand-addendum.md),
 which remains authoritative for the public API and context-brand architecture. This document maps
 that architecture onto the narrower persistent data model. If this document conflicts with the
 base data-model design, this document controls. It does not reopen unaffected representation

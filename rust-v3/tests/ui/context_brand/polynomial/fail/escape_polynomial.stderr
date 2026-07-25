@@ -5,12 +5,12 @@ error: lifetime may not live long enough
   |                                     ---- return type of closure is QPolynomial<'2>
   |                                     |
   |                                     has type `isl::Context<'1>`
-5 | /         QPolynomial::<isl>::constant(
+5 | /         QPolynomial::constant(
 6 | |             LocalSpace::from_space(ctx.set_space(0, 1)),
 7 | |             ctx.val(1),
 8 | |         )
   | |_________^ returning this value requires that `'1` must outlive `'2`
   |
   = note: requirement occurs because of the type `QPolynomial<'_>`, which makes the generic argument `'_` invariant
-  = note: the struct `QPolynomial<'id, D>` is invariant over the parameter `'id`
+  = note: the struct `QPolynomial<'id>` is invariant over the parameter `'id`
   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

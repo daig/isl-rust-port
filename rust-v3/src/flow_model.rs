@@ -102,7 +102,7 @@ impl<'id> UnionAccessInfo<'id> {
             }
             ExecutionOrder::ScheduleMap(schedule) => {
                 validate_parameters(parameters, schedule.parameter_space());
-                ExecutionOrder::ScheduleMap(schedule.erase_range())
+                ExecutionOrder::ScheduleMap(schedule)
             }
         };
         Self(crate::cow::new(UnionAccessInfoData {
@@ -191,7 +191,6 @@ impl<'id> UnionAccessInfo<'id> {
     #[track_caller]
     pub fn set_schedule_map(mut self, schedule: UnionMap<'id>) -> Self {
         validate_parameters(self.parameter_space(), schedule.parameter_space());
-        let schedule = schedule.erase_range();
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::ScheduleMap(schedule);
         self
     }
@@ -299,7 +298,6 @@ fn validate_parameters<'id>(expected: &Space<'id>, actual: &Space<'id>) {
     assert_eq!(expected, actual, "dependence parameter-space mismatch");
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,7 +343,9 @@ mod tests {
             assert!(via_new
                 .must_source()
                 .plain_is_equal(via_setters.must_source()));
-            assert!(via_new.may_source().plain_is_equal(via_setters.may_source()));
+            assert!(via_new
+                .may_source()
+                .plain_is_equal(via_setters.may_source()));
             assert!(via_new.kill().plain_is_equal(via_setters.kill()));
             assert!(matches!(
                 via_new.execution_order(),
@@ -395,16 +395,13 @@ mod tests {
     fn rejected_setters_leave_shared_access_state_unchanged() {
         Context::with(|ctx| {
             let parameters = ctx.params_space(0);
-            let access =
-                UnionAccessInfo::from_sink(UnionMap::empty(parameters.clone()));
+            let access = UnionAccessInfo::from_sink(UnionMap::empty(parameters.clone()));
             let original = access.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = access.set_must_source(mismatched);
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = access.set_must_source(mismatched);
+            }))
+            .is_err());
             assert!(original.must_source().is_empty());
             assert_eq!(original.parameter_space(), &parameters);
         });
@@ -430,19 +427,16 @@ mod tests {
             assert!(flow.ctx().same(&ctx));
 
             let preserved = flow.clone();
-            let mismatched =
-                UnionMap::empty(ctx.params_space(1));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = UnionFlow::from_parts(
-                        mismatched,
-                        may_dependence,
-                        must_no_source,
-                        may_no_source,
-                    );
-                }))
-                .is_err()
-            );
+            let mismatched = UnionMap::empty(ctx.params_space(1));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = UnionFlow::from_parts(
+                    mismatched,
+                    may_dependence,
+                    must_no_source,
+                    may_no_source,
+                );
+            }))
+            .is_err());
             assert!(preserved.must_dependence().plain_is_equal(&must_dependence));
         });
     }

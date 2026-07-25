@@ -63,9 +63,9 @@ pub(crate) fn iterator_items() -> usize {
 mod tests {
     use super::{outer_allocations, reset_outer_allocations};
     use crate::{
-        Aff, BasicSet, Context, LocalSpace, MapSpace, MultiAff, PwAff, PwMultiAff, Set,
-        SetSpace, SpaceDim, SpaceTuple };
-
+        Aff, BasicSet, Context, LocalSpace, MapSpace, MultiAff, PwAff, PwMultiAff, Set, SetSpace,
+        SpaceDim, SpaceTuple,
+    };
 
     fn set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(1, 2)).expect("set-shaped space")

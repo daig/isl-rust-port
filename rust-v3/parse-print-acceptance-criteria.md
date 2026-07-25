@@ -2,7 +2,7 @@
 
 **Status:** Partitioned and non-gating; the incomplete v3 text prototype was assessed and removed on 2026-07-23.
 
-**Source contract:** [`data-model-acceptance-criteria.md`](data-model-acceptance-criteria.md)
+**Source contract:** completed data-model milestone (acceptance criteria removed); architecture history in [`archive/data-model-design.md`](archive/data-model-design.md).
 
 **API architecture:**
 [`../rust-port-api-design-context-brand-addendum.md`](../rust-port-api-design-context-brand-addendum.md)

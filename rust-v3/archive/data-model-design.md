@@ -1,15 +1,16 @@
 # ISL Rust v3: data-model architecture
 
-**Status:** Base architecture for the implemented v3 representation-first data model.
+**Status:** Archived 2026-07-25. Historical base architecture for the v3 representation-first
+data model. Tuple-phantom sections are superseded by the brand-only cutover recorded in
+[`../TODO.md`](../TODO.md). Context-brand rules live in the sibling addendum below.
 
-**Normative context amendment:**
+**Normative context amendment (historical):**
 [`data-model-design-context-brand-addendum.md`](data-model-design-context-brand-addendum.md)
 supersedes this document wherever it discusses context construction, context identity, object
-brands, mixed-context validation, or context-rooted factories. The corresponding completion
-contract is
-[`data-model-context-brand-migration-completion-criteria.md`](data-model-context-brand-migration-completion-criteria.md).
+brands, mixed-context validation, or context-rooted factories. The separate completion checklist
+was removed after that migration completed.
 
-**Research scope:** This base document was derived from `../rust-port-api-design.md` and the
+**Research scope:** This base document was derived from `../../rust-port-api-design.md` and the
 original isl C source and headers. Its original exclusion of later migration documents describes
 how the base study was conducted; it does not override the normative context amendment above.
 
@@ -51,7 +52,7 @@ The C structures combine:
 
 Rust should preserve the semantic state and required performance properties without mechanically reproducing the plumbing.
 
-For example, `isl_basic_map` contains constraints, local divisions, semantic flags, proof/cache flags, capacity fields, a sample cache, and raw allocation blocks (`../isl_map_private.h:37-79`). A Rust representation should retain:
+For example, `isl_basic_map` contains constraints, local divisions, semantic flags, proof/cache flags, capacity fields, a sample cache, and raw allocation blocks (`../../isl_map_private.h:37-79`). A Rust representation should retain:
 
 - exact constraint coefficients;
 - exact local-division definitions;
@@ -118,7 +119,7 @@ These sketches are not public representation commitments.
 - All types and consuming results are `#[must_use]`.
 - No public fields and no `#[repr]` commitments are made.
 
-This matches the existing C ownership discipline. `isl_space`, `isl_val`, `isl_local_space`, basic maps, maps, unions, affine values, schedule trees, and AST nodes all have explicit COW paths. Representative implementations are in `../isl_map.c:2064-2115`.
+This matches the existing C ownership discipline. `isl_space`, `isl_val`, `isl_local_space`, basic maps, maps, unions, affine values, schedule trees, and AST nodes all have explicit COW paths. Representative implementations are in `../../isl_map.c:2064-2115`.
 
 ### 3.2 Forking a shared payload is object-specific
 
@@ -129,15 +130,15 @@ The private operation used when a shared payload becomes mutable must not be an 
 - clear caches invalidated by mutation;
 - avoid copying transient state that should be recomputed.
 
-For example, the C map duplicate copies disjunct handles but not the simple-hull cache (`../isl_map.c:7003-7013`), while basic-map duplication preserves its cached sample (`../isl_map.c:1441-1454`). The Rust fork policy needs the same semantic distinction even if the exact cache implementation differs.
+For example, the C map duplicate copies disjunct handles but not the simple-hull cache (`../../isl_map.c:7003-7013`), while basic-map duplication preserves its cached sample (`../../isl_map.c:1441-1454`). The Rust fork policy needs the same semantic distinction even if the exact cache implementation differs.
 
 ### 3.3 Interior mutability is limited to memoization
 
 C sometimes mutates shared objects in mathematically invisible ways:
 
-- feasibility-sample caching in `../isl_sample.c:674-676`;
-- simple-hull caching in `../isl_convex_hull.c:2438-2466`;
-- map normalization in `../isl_map.c:11169-11193`.
+- feasibility-sample caching in `../../isl_sample.c:674-676`;
+- simple-hull caching in `../../isl_convex_hull.c:2438-2466`;
+- map normalization in `../../isl_map.c:11169-11193`.
 
 Rust must not reproduce this through unsafe mutation of aliased payloads. Appropriate tools include:
 
@@ -199,7 +200,7 @@ These wrappers are required for `empty`, `universe`, and any other construction 
 
 ## 5. Runtime `Space` is foundational algebra
 
-The Rust model should not preserve C’s sentinel representation. In C, a set is marked partly through the special `isl_id_none`; a zero-input map, zero-dimensional set, and parameter domain can otherwise have similar counts (`../isl_space.c:56-78`). Rust should represent those states explicitly.
+The Rust model should not preserve C’s sentinel representation. In C, a set is marked partly through the special `isl_id_none`; a zero-input map, zero-dimensional set, and parameter domain can otherwise have similar counts (`../../isl_space.c:56-78`). Rust should represent those states explicitly.
 
 An illustrative private model is:
 
@@ -225,7 +226,7 @@ struct TupleRepr {
 }
 ```
 
-The exact storage is private. It must preserve the information held by `isl_space` (`../isl_space_private.h:10-24`):
+The exact storage is private. It must preserve the information held by `isl_space` (`../../isl_space_private.h:10-24`):
 
 - parameter count, order, and IDs;
 - domain/range/set arity;
@@ -246,7 +247,7 @@ ISL distinguishes:
 - domain/range compatibility;
 - operation-specific applicability such as `can_zip` and `can_curry`.
 
-`Space::PartialEq` follows `isl_space_is_equal`: positional parameter IDs plus tuple arity, tuple IDs, and nested structure; ordinary input/output dimension IDs are ignored (`../isl_space.c:1027-1107`, `../isl_space.c:2603-2617`).
+`Space::PartialEq` follows `isl_space_is_equal`: positional parameter IDs plus tuple arity, tuple IDs, and nested structure; ordinary input/output dimension IDs are ignored (`../../isl_space.c:1027-1107`, `../../isl_space.c:2603-2617`).
 
 Therefore:
 
@@ -255,7 +256,7 @@ Therefore:
 - define private key types such as `TupleKey` for union storage;
 - ensure every hash is consistent with the exact equality it serves.
 
-Union relation keys specifically ignore parameters (`../isl_union_map.c:456-486`, `../isl_space.c:2816-2847`).
+Union relation keys specifically ignore parameters (`../../isl_union_map.c:456-486`, `../../isl_space.c:2816-2847`).
 
 ### 5.2 Dimension selectors are object-specific
 
@@ -277,7 +278,7 @@ Binary operations retain implicit parameter alignment. The C reordering:
 - keeps the model’s parameters first in model order;
 - appends remaining parameters;
 - matches parameters by interned `isl_id` identity;
-- rejects unnamed parameters (`../isl_reordering.c:137-202`).
+- rejects unnamed parameters (`../../isl_reordering.c:137-202`).
 
 Do not sort parameters by spelling, use `HashMap<String, …>`, or silently align unnamed parameters positionally.
 
@@ -319,11 +320,11 @@ Do not use:
 - `Set<'ctx>`-style context lifetimes;
 - a context brand parameter on every object.
 
-Those conflict with the designed API and the original single-thread-per-context contract (`../include/isl/ctx.h:48-59`). Core handles are intentionally `!Send + !Sync`; `CancelToken` is the separate `Send + Sync` exception.
+Those conflict with the designed API and the original single-thread-per-context contract (`../../include/isl/ctx.h:48-59`). Core handles are intentionally `!Send + !Sync`; `CancelToken` is the separate `Send + Sync` exception.
 
 ### 6.1 ID interning must avoid reference cycles
 
-The C context owns an ID intern table while each ID references the context, and an ID removes itself from the table on final release (`../isl_id.c:204-235`). The Rust context’s intern table should therefore hold `Weak<IdInner>` entries.
+The C context owns an ID intern table while each ID references the context, and an ID removes itself from the table on final release (`../../isl_id.c:204-235`). The Rust context’s intern table should therefore hold `Weak<IdInner>` entries.
 
 Required behavior:
 
@@ -387,9 +388,9 @@ A local integer division row is:
 [denominator | constant | params | input | output | locals]
 ```
 
-A zero denominator denotes an unknown local division in the C representation. Known divisions represent floored affine expressions and may depend on earlier local divisions (`../doc/user.pod:2475-2479`, `../isl_local_space.c:708-785`).
+A zero denominator denotes an unknown local division in the C representation. Known divisions represent floored affine expressions and may depend on earlier local divisions (`../../doc/user.pod:2475-2479`, `../../isl_local_space.c:708-785`).
 
-Unknown divisions must remain representable. An `Aff` requires a set-shaped `LocalSpace` whose local divisions are all known; the C constructor rejects unknown divisions (`../isl_aff.c:95-120`).
+Unknown divisions must remain representable. An `Aff` requires a set-shaped `LocalSpace` whose local divisions are all known; the C constructor rejects unknown divisions (`../../isl_aff.c:95-120`).
 
 ### 7.3 Avoid per-coefficient sharing
 
@@ -455,7 +456,7 @@ Invariants:
 - overlap is allowed unless a disjoint fact is known;
 - normalization, sorting, coalescing, and deduplication are never implicit.
 
-This preserves the private set/map sharing in `../isl_map_private.h:86-114` without leaking the C `#define isl_set isl_map` into the public Rust API.
+This preserves the private set/map sharing in `../../isl_map_private.h:86-114` without leaking the C `#define isl_set isl_map` into the public Rust API.
 
 ## 9. Empty objects require explicit witnesses
 
@@ -467,7 +468,7 @@ A naïve `Vec` loses required information in several families:
 4. A zero-element multi-expression still has its result space.
 5. `MultiPwAff` and `MultiUnionPwAff` additionally have an explicit domain when result arity is zero.
 
-The last case is particularly important. C overlays `u.p[0]` with `u.dom`, and the explicit domain exists only when `n == 0` (`../isl_multi_templ.h:5-25`, `../isl_multi_explicit_domain.c:17-76`).
+The last case is particularly important. C overlays `u.p[0]` with `u.dom`, and the explicit domain exists only when `n == 0` (`../../isl_multi_templ.h:5-25`, `../../isl_multi_explicit_domain.c:17-76`).
 
 Do not represent these objects as only `Vec<Element>`. For explicit-domain families, an internal representation may look like:
 
@@ -539,7 +540,7 @@ For `UnionMap`, insertion in C:
 - drops empty maps;
 - aligns parameters;
 - keys by tuple structure while ignoring parameters;
-- merges a same-space member using map union (`../isl_union_map.c:502-540`).
+- merges a same-space member using map union (`../../isl_union_map.c:502-540`).
 
 A private hash table is appropriate, but public `HashMap` semantics are not:
 
@@ -570,7 +571,7 @@ enum ValRepr {
 }
 ```
 
-Finite values are normalized with a positive denominator and coprime numerator/denominator, matching `../isl_val.c:376-405`.
+Finite values are normalized with a positive denominator and coprime numerator/denominator, matching `../../isl_val.c:376-405`.
 
 Required behavior:
 
@@ -582,7 +583,7 @@ Required behavior:
 
 ### 12.2 `Point`
 
-C represents a void point with a zero-length vector (`../isl_point.c:164-177`). This is a semantic value, not a null object:
+C represents a void point with a zero-length vector (`../../isl_point.c:164-177`). This is a semantic value, not a null object:
 
 ```rust
 enum PointRepr {
@@ -596,7 +597,7 @@ enum PointRepr {
 
 ### 12.3 `FixedBox`
 
-C uses NaN offsets to denote failure (`../isl_box.c:22-31`). The Rust API returns `Option<FixedBox>`, so a Rust `FixedBox` should contain only a valid box. The operation boundary converts failure into `None`.
+C uses NaN offsets to denote failure (`../../isl_box.c:22-31`). The Rust API returns `Option<FixedBox>`, so a Rust `FixedBox` should contain only a valid box. The operation boundary converts failure into `None`.
 
 ### 12.4 Other cases
 
@@ -679,7 +680,7 @@ This supports the designed borrowed and owned refinements:
 
 ### 15.1 Schedule nodes are cursors, not tree identities
 
-The original source explicitly notes that the same schedule-tree object may appear in multiple positions (`../isl_schedule_node_private.h:20-22`). A cursor therefore needs a path or zipper, not only an `Rc<TreeNode>`.
+The original source explicitly notes that the same schedule-tree object may appear in multiple positions (`../../isl_schedule_node_private.h:20-22`). A cursor therefore needs a path or zipper, not only an `Rc<TreeNode>`.
 
 Recommended model:
 
@@ -690,7 +691,7 @@ Recommended model:
 - tree surgery rebuilds the affected path;
 - no parent pointers or reference cycles.
 
-Implicit-leaf behavior from `../isl_schedule_private.h:8-23` and `../isl_schedule_tree.h:14-73` must be preserved.
+Implicit-leaf behavior from `../../isl_schedule_private.h:8-23` and `../../isl_schedule_tree.h:14-73` must be preserved.
 
 ### 15.2 Callbacks do not belong in core objects
 
@@ -702,8 +703,8 @@ C builders often allocate a temporarily invalid struct and initialize its fields
 
 Examples:
 
-- `UnionAccessInfo` has four access relations and either a schedule or schedule map (`../isl_flow.c:1489-1508`). Represent mutually exclusive execution-order choices with an enum rather than two unrelated optional fields.
-- `ScheduleConstraints` is created on a domain with valid default constraint relations (`../isl_schedule_constraints.c:20-46`).
+- `UnionAccessInfo` has four access relations and either a schedule or schedule map (`../../isl_flow.c:1489-1508`). Represent mutually exclusive execution-order choices with an enum rather than two unrelated optional fields.
+- `ScheduleConstraints` is created on a domain with valid default constraint relations (`../../isl_schedule_constraints.c:20-46`).
 - builder setters consume and return the builder, preserving the normal COW path.
 - computation results contain fully valid semantic objects rather than C-style sentinel fields.
 
@@ -779,7 +780,7 @@ For each completed family:
 4. compare structural or mathematical semantics against the original C implementation;
 5. compare hash-backed unions as semantic member sets rather than raw text order.
 
-The validation requirement comes from `../rust-port-api-design.md:2043-2052` and the original tests’ extensive parse/operate/compare usage.
+The validation requirement comes from `../../rust-port-api-design.md:2043-2052` and the original tests’ extensive parse/operate/compare usage.
 
 ## 19. Required design gates before algorithm migration
 

@@ -1,8 +1,6 @@
 use crate::aff::{domains_match, parameters_match};
-use crate::space::{TupleKey, normalize_range};
-use crate::{
-    Aff, Context, MapSpace, MultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple,
-};
+use crate::space::{normalize_range, TupleKey};
+use crate::{Aff, Context, MapSpace, MultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple};
 use core::cell::OnceCell;
 use core::fmt;
 use std::collections::HashMap;
@@ -1359,16 +1357,6 @@ impl<'id> UnionMap<'id> {
                 .zip(&other.core.entries)
                 .all(|(left, right)| left.plain_is_equal(right))
     }
-
-    #[must_use]
-    pub fn erase_domain(self) -> Self {
-        self
-    }
-
-    #[must_use]
-    pub fn erase_range(self) -> Self {
-        self
-    }
 }
 
 impl fmt::Debug for UnionMap<'_> {
@@ -1999,7 +1987,6 @@ fn set_universe_for_map_domain<'id>(space: &Space<'id>) -> Set<'id> {
     Set::universe(domain_space)
 }
 
-
 fn validate_union_parameters<'id>(parameter_space: &Space<'id>, entry_space: &Space<'id>) {
     assert!(
         parameters_match(parameter_space, entry_space),
@@ -2022,11 +2009,7 @@ fn map_tuple_key_matches<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
         && crate::aff::tuples_match(left, SpaceTuple::Out, right, SpaceTuple::Out)
 }
 
-
-fn union_piece_domains<'id>(
-    space: &Space<'id>,
-    pieces: &[PwMultiAffPieceCore<'id>],
-) -> Set<'id> {
+fn union_piece_domains<'id>(space: &Space<'id>, pieces: &[PwMultiAffPieceCore<'id>]) -> Set<'id> {
     let domain_space =
         SetSpace::try_from_space(map_domain_space(space)).expect("map domain set space");
     pieces
@@ -2119,36 +2102,28 @@ mod tests {
 
             let zero_result = ctx.map_space(0, 1, 0);
             validate_explicit_domain(&zero_result, Some(&domain));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_explicit_domain(&zero_result, None);
-                }))
-                .is_err()
-            );
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_explicit_domain(
-                        &zero_result,
-                        Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
-                    );
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                validate_explicit_domain(&zero_result, None);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                validate_explicit_domain(
+                    &zero_result,
+                    Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
+                );
+            }))
+            .is_err());
             let one_result = ctx.map_space(0, 1, 1);
             validate_explicit_domain(&one_result, None);
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_explicit_domain(&one_result, Some(&domain));
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                validate_explicit_domain(&one_result, Some(&domain));
+            }))
+            .is_err());
 
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
+            }))
+            .is_err());
         });
     }
 
@@ -2159,8 +2134,7 @@ mod tests {
             let elements = (0..4)
                 .map(|_| UnionPwAff::empty(parameters.clone()))
                 .collect();
-            let value =
-                MultiUnionPwAff::new(set_space(ctx.set_space(0, 4)), elements, None);
+            let value = MultiUnionPwAff::new(set_space(ctx.set_space(0, 4)), elements, None);
             let dropped = value.drop_range_dims(1..3);
             assert_eq!(dropped.len(), 2);
             assert_eq!(dropped.space().tuple_dim(SpaceTuple::Set), Some(2));
@@ -2197,9 +2171,8 @@ mod tests {
     fn owned_expression_iterators_construct_only_yielded_handles() {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 1));
-            let make_aff = |constant| {
-                Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]))
-            };
+            let make_aff =
+                |constant| Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]));
             let domain_space = set_space(ctx.set_space(0, 1));
             let domain = Set::universe(domain_space.clone());
             let piecewise = PwAff::empty(domain_space.clone())
@@ -2224,8 +2197,7 @@ mod tests {
             assert_eq!(pieces.count(), 2);
             assert_eq!(iterator_items(), 3);
 
-            let one_result =
-                MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+            let one_result = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
             let multi_value = MultiAff::new(one_result.clone(), vec![make_aff(0)]);
             let piecewise_multi = PwMultiAff::empty(one_result, None)
                 .add_piece(domain.clone(), multi_value.clone())
@@ -2265,10 +2237,11 @@ mod tests {
                     ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
                 ))
             };
-            let union_set = ["A", "B", "C"].into_iter().fold(
-                UnionSet::empty(ctx.params_space(0)),
-                |union, name| union.add_set(make_set(name)),
-            );
+            let union_set = ["A", "B", "C"]
+                .into_iter()
+                .fold(UnionSet::empty(ctx.params_space(0)), |union, name| {
+                    union.add_set(make_set(name))
+                });
             reset_iterator_items();
             let mut sets = union_set.entries();
             assert_eq!(iterator_items(), 0);
@@ -2306,10 +2279,11 @@ mod tests {
                     ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
                 )))
             };
-            let union_pw_aff = ["A", "B", "C"].into_iter().fold(
-                UnionPwAff::empty(ctx.params_space(0)),
-                |union, name| union.add_pw_aff(make_pw_aff(name)),
-            );
+            let union_pw_aff = ["A", "B", "C"]
+                .into_iter()
+                .fold(UnionPwAff::empty(ctx.params_space(0)), |union, name| {
+                    union.add_pw_aff(make_pw_aff(name))
+                });
             reset_iterator_items();
             let mut pw_affs = union_pw_aff.entries();
             assert_eq!(iterator_items(), 0);
@@ -2329,10 +2303,11 @@ mod tests {
                     ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
                 )))
             };
-            let union_pw_aff = ["A", "B", "C"].into_iter().fold(
-                UnionPwAff::empty(ctx.params_space(0)),
-                |union, name| union.add_pw_aff(make_pw_aff(name)),
-            );
+            let union_pw_aff = ["A", "B", "C"]
+                .into_iter()
+                .fold(UnionPwAff::empty(ctx.params_space(0)), |union, name| {
+                    union.add_pw_aff(make_pw_aff(name))
+                });
             let make_pw_multi_aff = |domain_name, range_name| {
                 let space = MapSpace::try_from_space(
                     ctx.map_space(0, 1, 1)
@@ -2403,10 +2378,9 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             reset_tuple_key_costs();
-            let union_set = sets.into_iter().fold(
-                UnionSet::empty(ctx.params_space(0)),
-                UnionSet::add_set,
-            );
+            let union_set = sets
+                .into_iter()
+                .fold(UnionSet::empty(ctx.params_space(0)), UnionSet::add_set);
             assert_eq!(union_set.len(), COUNT);
             let (hashes, equalities) = tuple_key_costs();
             assert!(
@@ -2420,16 +2394,13 @@ mod tests {
                         .map_space(0, 1, 1)
                         .set_tuple_id(SpaceTuple::In, ctx.id(format!("map-in-{position}")))
                         .set_tuple_id(SpaceTuple::Out, ctx.id("map-out"));
-                    crate::Map::universe(
-                        MapSpace::try_from_space(space).expect("map space"),
-                    )
+                    crate::Map::universe(MapSpace::try_from_space(space).expect("map space"))
                 })
                 .collect::<Vec<_>>();
             reset_tuple_key_costs();
-            let union_map = maps.into_iter().fold(
-                UnionMap::empty(ctx.params_space(0)),
-                UnionMap::add_map,
-            );
+            let union_map = maps
+                .into_iter()
+                .fold(UnionMap::empty(ctx.params_space(0)), UnionMap::add_map);
             assert_eq!(union_map.len(), COUNT);
             let (hashes, equalities) = tuple_key_costs();
             assert!(
@@ -2607,14 +2578,12 @@ mod tests {
             let zero_union =
                 UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(zero_result);
             assert_eq!(zero_union.len(), 1);
-            assert!(
-                zero_union
-                    .entries()
-                    .next()
-                    .expect("zero-result entry")
-                    .explicit_domain()
-                    .is_some()
-            );
+            assert!(zero_union
+                .entries()
+                .next()
+                .expect("zero-result entry")
+                .explicit_domain()
+                .is_some());
         });
     }
 
@@ -2641,8 +2610,7 @@ mod tests {
                 .map_space(0, 1, 1)
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, "R");
-            let map_space =
-                MapSpace::try_from_space(map_runtime.clone()).expect("map space");
+            let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
             let domain_runtime = map_domain_space(&map_runtime);
             let make_pw_multi_aff = |point| {
                 let domain = singleton_set(&ctx, domain_runtime.clone(), point);
@@ -2742,8 +2710,7 @@ mod tests {
     fn nan_bearing_clone_identity_never_makes_affine_families_reflexive() {
         Context::with(|ctx| {
             let map_runtime = ctx.map_space(0, 1, 1);
-            let map_space =
-                MapSpace::try_from_space(map_runtime.clone()).expect("map space");
+            let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
             let domain_runtime = map_domain_space(&map_runtime);
             let nan = Aff::nan_on_domain(LocalSpace::from_space(domain_runtime));
             let piecewise = PwAff::from_aff(nan.clone());

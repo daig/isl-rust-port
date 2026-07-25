@@ -295,7 +295,6 @@ impl fmt::Debug for Schedule<'_> {
     }
 }
 
-
 #[derive(Clone)]
 enum CursorSubtree<'id> {
     Explicit(Rc<ScheduleTree<'id>>),
@@ -602,10 +601,7 @@ impl<'id> ScheduleNode<'id> {
     /// # Panics
     ///
     /// Panics if parameter spaces differ.
-    pub fn insert_partial_schedule(
-        self,
-        partial_schedule: MultiUnionPwAff<'id>,
-    ) -> BandNode<'id> {
+    pub fn insert_partial_schedule(self, partial_schedule: MultiUnionPwAff<'id>) -> BandNode<'id> {
         assert!(
             parameters_match(
                 self.0.schedule.domain().parameter_space(),
@@ -659,10 +655,7 @@ impl<'id> ScheduleNode<'id> {
     }
 
     #[track_caller]
-    pub fn insert_set(
-        self,
-        filters: impl IntoIterator<Item = UnionSet<'id>>,
-    ) -> SetNode<'id> {
+    pub fn insert_set(self, filters: impl IntoIterator<Item = UnionSet<'id>>) -> SetNode<'id> {
         SetNode(self.insert_filter_children(filters, false))
     }
 
@@ -839,9 +832,7 @@ impl<'id> ScheduleNode<'id> {
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a band.
-    pub fn try_into_band(
-        self,
-    ) -> Result<BandNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_band(self) -> Result<BandNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Band, BandNode)
     }
 
@@ -893,9 +884,7 @@ impl<'id> ScheduleNode<'id> {
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a leaf.
-    pub fn try_into_leaf(
-        self,
-    ) -> Result<LeafNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_leaf(self) -> Result<LeafNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Leaf, LeafNode)
     }
 
@@ -911,9 +900,7 @@ impl<'id> ScheduleNode<'id> {
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a mark.
-    pub fn try_into_mark(
-        self,
-    ) -> Result<MarkNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_mark(self) -> Result<MarkNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Mark, MarkNode)
     }
 
@@ -929,9 +916,7 @@ impl<'id> ScheduleNode<'id> {
     /// # Errors
     ///
     /// Returns a downcast error containing `self` when the node is not a set.
-    pub fn try_into_set(
-        self,
-    ) -> Result<SetNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
+    pub fn try_into_set(self) -> Result<SetNode<'id>, KindDowncastError<Self, ScheduleNodeKind>> {
         self.try_owned(ScheduleNodeKind::Set, SetNode)
     }
 
@@ -1607,10 +1592,7 @@ fn validate_constraint_context<'id>(parameters: &Space<'id>, context: &Set<'id>)
     );
 }
 
-fn validate_constraint_relation<'id>(
-    parameters: &Space<'id>,
-    relation: &UnionMap<'id>,
-) {
+fn validate_constraint_relation<'id>(parameters: &Space<'id>, relation: &UnionMap<'id>) {
     assert_eq!(
         parameters,
         relation.parameter_space(),
@@ -1621,8 +1603,8 @@ fn validate_constraint_relation<'id>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::UnionPwAff;
     use crate::cow::{outer_allocations, reset_outer_allocations};
+    use crate::UnionPwAff;
 
     fn reset_cursor_costs() {
         CURRENT_SUBTREE_READS.with(|reads| reads.set(0));
@@ -1953,12 +1935,10 @@ mod tests {
             assert_eq!(anchored_state.ast_build_options().len(), 1);
             assert!(!changed.as_node().is_subtree_anchored());
 
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = changed.clone().set_member_coincident(1, true);
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = changed.clone().set_member_coincident(1, true);
+            }))
+            .is_err());
             let ScheduleNodeView::Band(still_changed) = changed.as_node().view() else {
                 panic!("expected preserved band");
             };
@@ -1982,18 +1962,14 @@ mod tests {
             let first_filter = sequence.child_at(0);
             let second_filter = sequence.child_at(1);
             assert!(!first_filter.has_previous_sibling());
-            assert!(
-                first_filter
-                    .clone()
-                    .next_sibling()
-                    .same_position(&second_filter)
-            );
-            assert!(
-                second_filter
-                    .clone()
-                    .previous_sibling()
-                    .same_position(&first_filter)
-            );
+            assert!(first_filter
+                .clone()
+                .next_sibling()
+                .same_position(&second_filter));
+            assert!(second_filter
+                .clone()
+                .previous_sibling()
+                .same_position(&first_filter));
             assert!(!second_filter.has_next_sibling());
             assert!(first_filter.clone().parent().same_position(&sequence));
             let left = first_filter.child_at(0);
@@ -2024,12 +2000,10 @@ mod tests {
             let anchored = leaf(&base).insert_context(zero_set(&ctx)).into_node();
             assert!(anchored.is_subtree_anchored());
             assert!(anchored.schedule().root().is_subtree_anchored());
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = leaf(&base).insert_sequence([]);
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = leaf(&base).insert_sequence([]);
+            }))
+            .is_err());
 
             let mismatched_parameters = ctx.params_space(1);
             let mismatched_range =
@@ -2039,12 +2013,10 @@ mod tests {
                 vec![UnionPwAff::empty(mismatched_parameters)],
                 None,
             );
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
+            }))
+            .is_err());
 
             let original = leaf(&base);
             let Err(failure) = original.clone().try_into_band() else {
@@ -2061,14 +2033,12 @@ mod tests {
         Context::with(|ctx| {
             let domain = UnionSet::empty(parameters(&ctx));
             let defaults = ScheduleConstraints::on_domain(domain);
-            assert!(
-                defaults
-                    .context()
-                    .basic_sets()
-                    .next()
-                    .expect("default universe context")
-                    .is_universe()
-            );
+            assert!(defaults
+                .context()
+                .basic_sets()
+                .next()
+                .expect("default universe context")
+                .is_universe());
             assert!(defaults.validity().is_empty());
             assert!(defaults.proximity().is_empty());
             assert!(defaults.coincidence().is_empty());
@@ -2080,14 +2050,12 @@ mod tests {
                 ..ScheduleConstraintsData::on_domain(UnionSet::empty(parameters(&ctx)))
             });
             assert!(via_new.validity().is_empty());
-            assert!(
-                via_new
-                    .context()
-                    .basic_sets()
-                    .next()
-                    .expect("universe context")
-                    .is_universe()
-            );
+            assert!(via_new
+                .context()
+                .basic_sets()
+                .next()
+                .expect("universe context")
+                .is_universe());
 
             let original = defaults.clone();
             let relation = UnionMap::empty(parameters(&ctx));
@@ -2098,31 +2066,25 @@ mod tests {
 
             let preserved = changed.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = changed.set_proximity(mismatched);
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = changed.set_proximity(mismatched);
+            }))
+            .is_err());
             assert!(preserved.proximity().is_empty());
 
             let non_parameter_context =
                 Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space"));
             let still_preserved = preserved.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = preserved.set_context(non_parameter_context);
-                }))
-                .is_err()
-            );
-            assert!(
-                still_preserved
-                    .context()
-                    .basic_sets()
-                    .next()
-                    .expect("preserved universe context")
-                    .is_universe()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = preserved.set_context(non_parameter_context);
+            }))
+            .is_err());
+            assert!(still_preserved
+                .context()
+                .basic_sets()
+                .next()
+                .expect("preserved universe context")
+                .is_universe());
         });
     }
 

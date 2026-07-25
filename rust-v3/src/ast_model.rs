@@ -222,7 +222,7 @@ impl<'id> AstIntegerRef<'id, '_> {
 
     #[must_use]
     pub fn value(&self) -> &Val<'id> {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstExprData::Integer(value) => value,
             _ => unreachable!("checked integer refinement"),
         }
@@ -237,7 +237,7 @@ impl<'id> AstIdentifierRef<'id, '_> {
 
     #[must_use]
     pub fn id(&self) -> &Id<'id> {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstExprData::Identifier(id) => id,
             _ => unreachable!("checked identifier refinement"),
         }
@@ -252,7 +252,7 @@ impl<'id> AstOperationRef<'id, '_> {
 
     #[must_use]
     pub fn op(&self) -> AstOp {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstExprData::Operation { op, .. } => *op,
             _ => unreachable!("checked operation refinement"),
         }
@@ -260,7 +260,7 @@ impl<'id> AstOperationRef<'id, '_> {
 
     #[must_use]
     pub fn arguments(&self) -> &[AstExpr<'id>] {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstExprData::Operation { arguments, .. } => arguments,
             _ => unreachable!("checked operation refinement"),
         }
@@ -304,7 +304,7 @@ impl<'id> AstOperationOwned<'id> {
     ///
     /// Panics if `position` is out of bounds.
     pub fn replace_argument(mut self, position: usize, argument: AstExpr<'id>) -> Self {
-        let inner = crate::cow::make_mut(&mut self.0.0);
+        let inner = crate::cow::make_mut(&mut self.0 .0);
         let AstExprData::Operation { op, arguments } = &mut inner.data else {
             unreachable!("checked operation refinement");
         };
@@ -595,7 +595,7 @@ node_ref_common!(AstMarkRef);
 impl<'id> AstBlockRef<'id, '_> {
     #[must_use]
     pub fn children(&self) -> &[AstNode<'id>] {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstNodeData::Block(AstBlockData::Empty(_)) => &[],
             AstNodeData::Block(AstBlockData::Children(children)) => children,
             _ => unreachable!("checked block refinement"),
@@ -605,7 +605,7 @@ impl<'id> AstBlockRef<'id, '_> {
 
 impl<'id> AstIfRef<'id, '_> {
     fn parts(&self) -> (&AstExpr<'id>, &AstNode<'id>, Option<&AstNode<'id>>) {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstNodeData::If {
                 condition,
                 then_node,
@@ -642,7 +642,7 @@ impl<'id> AstForRef<'id, '_> {
         &AstNode<'id>,
         bool,
     ) {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstNodeData::For {
                 iterator,
                 init,
@@ -696,7 +696,7 @@ impl<'id> AstForRef<'id, '_> {
 impl<'id> AstUserRef<'id, '_> {
     #[must_use]
     pub fn expression(&self) -> &AstExpr<'id> {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstNodeData::User(expression) => expression,
             _ => unreachable!("checked user refinement"),
         }
@@ -706,7 +706,7 @@ impl<'id> AstUserRef<'id, '_> {
 impl<'id> AstMarkRef<'id, '_> {
     #[must_use]
     pub fn mark(&self) -> &Id<'id> {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstNodeData::Mark { mark, .. } => mark,
             _ => unreachable!("checked mark refinement"),
         }
@@ -714,7 +714,7 @@ impl<'id> AstMarkRef<'id, '_> {
 
     #[must_use]
     pub fn node(&self) -> &AstNode<'id> {
-        match &self.0.0.data {
+        match &self.0 .0.data {
             AstNodeData::Mark { node, .. } => node,
             _ => unreachable!("checked mark refinement"),
         }
@@ -764,7 +764,7 @@ impl<'id> AstBlockOwned<'id> {
     ///
     /// Panics if `position` is out of bounds.
     pub fn replace_child(mut self, position: usize, child: AstNode<'id>) -> Self {
-        let AstNodeData::Block(block) = &mut crate::cow::make_mut(&mut self.0.0).data else {
+        let AstNodeData::Block(block) = &mut crate::cow::make_mut(&mut self.0 .0).data else {
             unreachable!("checked block refinement");
         };
         let AstBlockData::Children(children) = block else {
@@ -781,7 +781,7 @@ impl<'id> AstIfOwned<'id> {
     pub fn set_else(mut self, else_node: Option<AstNode<'id>>) -> Self {
         let AstNodeData::If {
             else_node: current, ..
-        } = &mut crate::cow::make_mut(&mut self.0.0).data
+        } = &mut crate::cow::make_mut(&mut self.0 .0).data
         else {
             unreachable!("checked if refinement");
         };
@@ -793,7 +793,7 @@ impl<'id> AstIfOwned<'id> {
 impl<'id> AstForOwned<'id> {
     #[must_use]
     pub fn set_body(mut self, body: AstNode<'id>) -> Self {
-        let AstNodeData::For { body: current, .. } = &mut crate::cow::make_mut(&mut self.0.0).data
+        let AstNodeData::For { body: current, .. } = &mut crate::cow::make_mut(&mut self.0 .0).data
         else {
             unreachable!("checked for refinement");
         };
@@ -805,7 +805,8 @@ impl<'id> AstForOwned<'id> {
 impl<'id> AstMarkOwned<'id> {
     #[must_use]
     pub fn set_node(mut self, node: AstNode<'id>) -> Self {
-        let AstNodeData::Mark { node: current, .. } = &mut crate::cow::make_mut(&mut self.0.0).data
+        let AstNodeData::Mark { node: current, .. } =
+            &mut crate::cow::make_mut(&mut self.0 .0).data
         else {
             unreachable!("checked mark refinement");
         };
@@ -1206,12 +1207,10 @@ mod tests {
             assert!(configured.0.schedule_node.is_none());
 
             let preserved = configured.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = configured.set_options(option(&ctx, "unknown"));
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = configured.set_options(option(&ctx, "unknown"));
+            }))
+            .is_err());
             assert_eq!(preserved.0.options.len(), 1);
         });
     }
@@ -1221,12 +1220,10 @@ mod tests {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown();
             let context = Set::from_basic_set(BasicSet::from_local_space(local));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = AstBuild::from_context(context);
-                }))
-                .is_err()
-            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = AstBuild::from_context(context);
+            }))
+            .is_err());
         });
     }
 

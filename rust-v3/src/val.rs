@@ -583,15 +583,13 @@ macro_rules! impl_integer_into_val {
     };
 }
 
-impl_integer_into_val!(
-    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
-);
+impl_integer_into_val!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
 #[cfg(test)]
 mod tests {
     use super::{integer_costs, reset_integer_costs};
-    use crate::Context;
     use crate::cow::{outer_allocations, reset_outer_allocations};
+    use crate::Context;
 
     #[test]
     fn owned_arithmetic_reuses_unique_outer_and_integer_payloads() {

@@ -845,16 +845,14 @@ mod tests {
             assert_eq!(mat.get(0, 1).to_i64(), Some(7));
             assert_eq!(mat.get(1, 0).to_i64(), Some(8));
 
-            let basic = BasicSet::from_local_space(LocalSpace::from_space(
-                ctx.set_space(0, 1),
-            ))
-            .apply(BasicRelationDecl {
-                rational: Some(true),
-            });
+            let basic = BasicSet::from_local_space(LocalSpace::from_space(ctx.set_space(0, 1)))
+                .apply(BasicRelationDecl {
+                    rational: Some(true),
+                });
             assert!(basic.is_rational());
 
             let checked = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
-            let point = Point::<>::new(checked, 1_i64, ctx.int_vec([0])).apply(PointDecl {
+            let point = Point::new(checked, 1_i64, ctx.int_vec([0])).apply(PointDecl {
                 coordinates: &[PointCoordDecl {
                     dimension: SetDim::Set,
                     position: 0,
@@ -919,11 +917,8 @@ mod tests {
 
             let schedule = Schedule::from_domain(UnionSet::empty(ctx.params_space(0)));
             let range = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
-            let partial = MultiUnionPwAff::new(
-                range,
-                vec![UnionPwAff::empty(ctx.params_space(0))],
-                None,
-            );
+            let partial =
+                MultiUnionPwAff::new(range, vec![UnionPwAff::empty(ctx.params_space(0))], None);
             let band = schedule
                 .root()
                 .child(0)

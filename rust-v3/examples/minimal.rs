@@ -13,7 +13,8 @@
 
 use isl::{
     Aff, BasicSet, Constraint, Context, LocalSpace, PwAff, Schedule, Set, SetSpace, SpaceDim,
-    SpaceTuple, UnionSet };
+    SpaceTuple, UnionSet,
+};
 
 fn main() {
     let summary = Context::with(|ctx| {
@@ -40,10 +41,7 @@ fn main() {
         let i_lt_n = Constraint::inequality(local.clone(), ctx.int_vec([-1, 1, -1, 0])); // n-i-1 >= 0
         let j_eq_i = Constraint::equality(local.clone(), ctx.int_vec([0, 0, 1, -1])); // i - j == 0
 
-        let basic = BasicSet::from_constraints(
-            local.clone(),
-            vec![n_ge_0, i_ge_0, i_lt_n, j_eq_i],
-        );
+        let basic = BasicSet::from_constraints(local.clone(), vec![n_ge_0, i_ge_0, i_lt_n, j_eq_i]);
         let set = Set::from_basic_set(basic);
 
         // --- affine over the same domain: (1 + 3*i) / 2 ----------------------
