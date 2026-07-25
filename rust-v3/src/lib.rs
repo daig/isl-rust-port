@@ -16,8 +16,8 @@
 //! assert_eq!(answer, Some(42));
 //! ```
 //!
-//! `Context<'id>` and values such as [`Val<'id>`](Val), [`Set<'id, S>`](Set), and
-//! [`Schedule<'id, S>`](Schedule) are ordinary owned, movable, O(1)-clone handles. The `'id`
+//! `Context<'id>` and values such as [`Set<'id>`](Set), and
+//! [`Schedule<'id>`](Schedule) are ordinary owned, movable, O(1)-clone handles. The `'id`
 //! parameter is not a borrow of the closure's local `ctx` variable. It statically identifies the
 //! one context universe reached by the handle. Object graphs can therefore use normal containers
 //! and helper functions while the closure is active:
@@ -105,7 +105,6 @@ mod relation;
 mod schedule;
 mod space;
 mod storage;
-mod tuple;
 mod val;
 
 pub use aff::{Aff, Constraint, ConstraintKind, MultiAff, MultiId, MultiVal};
@@ -148,5 +147,4 @@ pub use schedule::{
 };
 pub use space::{AffCoeffDim, MapDim, MapSpace, SetDim, SetSpace, Space, SpaceDim, SpaceTuple};
 pub use storage::{IntMat, IntVec};
-pub use tuple::{Anonymous, Dyn, Exact, Fixed, Pair, Role, TupleMismatch, TupleSchema, TupleSpec};
 pub use val::{IntoVal, Val};

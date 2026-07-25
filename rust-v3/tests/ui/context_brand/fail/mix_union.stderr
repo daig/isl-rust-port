@@ -1,7 +1,7 @@
 error[E0521]: borrowed data escapes outside of closure
   --> tests/ui/context_brand/fail/mix_union.rs:10:21
    |
- 5 |         let union = UnionSet::<Dyn>::empty(left.params_space(0));
+ 5 |         let union = UnionSet::empty(left.params_space(0));
    |             ----- `union` declared here, outside of the closure body
  6 |         Context::with(|right| {
    |                        ----- `right` is a reference that is only valid in the closure body
@@ -10,11 +10,11 @@ error[E0521]: borrowed data escapes outside of closure
    |                     ^^^^^^^^^^^^^^^^^^ `right` escapes the closure body here
    |
    = note: requirement occurs because of the type `UnionSet<'_>`, which makes the generic argument `'_` invariant
-   = note: the struct `UnionSet<'id, S>` is invariant over the parameter `'id`
+   = note: the struct `UnionSet<'id>` is invariant over the parameter `'id`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
 
 error[E0521]: borrowed data escapes outside of closure
- --> tests/ui/context_brand/fail/mix_union.rs:8:49
+ --> tests/ui/context_brand/fail/mix_union.rs:8:42
   |
 4 |     Context::with(|left| {
   |                    ----
@@ -22,8 +22,8 @@ error[E0521]: borrowed data escapes outside of closure
   |                    `left` is a reference that is only valid in the closure body
   |                    has type `isl::Context<'1>`
 ...
-8 |                 SetSpace::<Dyn>::try_from_space(right.set_space(0, 1)).unwrap(),
-  |                                                 ^^^^^^^^^^^^^^^^^^^^^
-  |                                                 |
-  |                                                 `left` escapes the closure body here
-  |                                                 argument requires that `'1` must outlive `'static`
+8 |                 SetSpace::try_from_space(right.set_space(0, 1)).unwrap(),
+  |                                          ^^^^^^^^^^^^^^^^^^^^^
+  |                                          |
+  |                                          `left` escapes the closure body here
+  |                                          argument requires that `'1` must outlive `'static`

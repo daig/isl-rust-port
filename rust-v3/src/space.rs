@@ -1,12 +1,8 @@
-use crate::{
-    Context, Dyn, Exact, Fixed, Id, IntoIdArg, IntoName, Role, TupleMismatch, TupleSchema,
-    TupleSpec,
-};
+use crate::{Context, Id, IntoIdArg, IntoName};
 #[cfg(test)]
 use core::cell::Cell;
 use core::fmt;
 use core::hash::{Hash, Hasher};
-use core::marker::PhantomData;
 use core::ops::{Bound, RangeBounds};
 use std::rc::Rc;
 
@@ -479,14 +475,14 @@ impl<'id> Space<'id> {
     /// # Errors
     ///
     /// Returns `self` when it is not set-shaped.
-    pub fn try_into_set(self) -> Result<SetSpace<'id, Dyn>, Self> {
+    pub fn try_into_set(self) -> Result<SetSpace<'id>, Self> {
         SetSpace::try_from_space(self)
     }
 
     /// # Errors
     ///
     /// Returns `self` when it is not map-shaped.
-    pub fn try_into_map(self) -> Result<MapSpace<'id, Dyn, Dyn>, Self> {
+    pub fn try_into_map(self) -> Result<MapSpace<'id>, Self> {
         MapSpace::try_from_space(self)
     }
 
@@ -1286,44 +1282,33 @@ impl fmt::Debug for SpaceKindDebug<'_, '_> {
     }
 }
 
-/// A checked set-shaped space carrying a static tuple specification.
-pub struct SetSpace<'id, S = Dyn> {
+/// A checked set-shaped space.
+#[derive(Clone)]
+pub struct SetSpace<'id> {
     space: Space<'id>,
-    marker: PhantomData<fn() -> S>,
 }
 
-impl<'id, S> Clone for SetSpace<'id, S> {
-    fn clone(&self) -> Self {
-        Self {
-            space: self.space.clone(),
-            marker: PhantomData,
-        }
-    }
-}
-impl<'left, 'right, S> PartialEq<SetSpace<'right, S>> for SetSpace<'left, S> {
-    fn eq(&self, other: &SetSpace<'right, S>) -> bool {
+impl<'left, 'right> PartialEq<SetSpace<'right>> for SetSpace<'left> {
+    fn eq(&self, other: &SetSpace<'right>) -> bool {
         self.space == other.space
     }
 }
 
-impl<S> Eq for SetSpace<'_, S> {}
+impl Eq for SetSpace<'_> {}
 
-impl<S> Hash for SetSpace<'_, S> {
+impl Hash for SetSpace<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.space.hash(state);
     }
 }
 
-impl<'id, S: TupleSpec> SetSpace<'id, S> {
+impl<'id> SetSpace<'id> {
     /// # Errors
     ///
-    /// Returns `space` when it is not set-shaped or its set tuple does not match `S`.
+    /// Returns `space` when it is not set-shaped.
     pub fn try_from_space(space: Space<'id>) -> Result<Self, Space<'id>> {
-        if space.is_set() && S::matches(&space, SpaceTuple::Set) {
-            Ok(Self {
-                space,
-                marker: PhantomData,
-            })
+        if space.is_set() {
+            Ok(Self { space })
         } else {
             Err(space)
         }
@@ -1333,15 +1318,13 @@ impl<'id, S: TupleSpec> SetSpace<'id, S> {
     pub fn insert_params(self, position: usize, count: usize) -> Self {
         Self {
             space: self.space.insert_dims(SpaceDim::Param, position, count),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn insert_set_dims(self, position: usize, count: usize) -> SetSpace<'id, S::Weakened> {
-        SetSpace {
+    pub fn insert_set_dims(self, position: usize, count: usize) -> Self {
+        Self {
             space: self.space.insert_dims(SpaceDim::Set, position, count),
-            marker: PhantomData,
         }
     }
 
@@ -1349,15 +1332,13 @@ impl<'id, S: TupleSpec> SetSpace<'id, S> {
     pub fn drop_params(self, position: usize, count: usize) -> Self {
         Self {
             space: self.space.drop_dims(SpaceDim::Param, position, count),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn drop_set_dims(self, position: usize, count: usize) -> SetSpace<'id, S::Weakened> {
-        SetSpace {
+    pub fn drop_set_dims(self, position: usize, count: usize) -> Self {
+        Self {
             space: self.space.drop_dims(SpaceDim::Set, position, count),
-            marker: PhantomData,
         }
     }
 
@@ -1370,121 +1351,41 @@ impl<'id, S: TupleSpec> SetSpace<'id, S> {
     pub fn into_space(self) -> Space<'id> {
         self.space
     }
-
-    #[must_use]
-    pub fn erase(self) -> SetSpace<'id, Dyn> {
-        SetSpace {
-            space: self.space,
-            marker: PhantomData,
-        }
-    }
 }
 
-impl<'id, S: TupleSchema> SetSpace<'id, Exact<S>> {
-    #[must_use]
-    pub fn widen_roles(self) -> SetSpace<'id, Role<S::Role>> {
-        SetSpace {
-            space: self.space,
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, R: 'static> SetSpace<'id, Role<R>> {
-    /// # Errors
-    ///
-    /// Returns [`TupleMismatch`] when the runtime set arity is not `N`.
-    pub fn try_fix_arity<const N: usize>(
-        self,
-    ) -> Result<SetSpace<'id, Fixed<R, N>>, TupleMismatch> {
-        if Fixed::<R, N>::matches(&self.space, SpaceTuple::Set) {
-            Ok(SetSpace {
-                space: self.space,
-                marker: PhantomData,
-            })
-        } else {
-            Err(TupleMismatch::for_spec::<Fixed<R, N>>(
-                &self.space,
-                SpaceTuple::Set,
-            ))
-        }
-    }
-}
-
-impl<'id> SetSpace<'id, Dyn> {
-    /// # Errors
-    ///
-    /// Returns [`TupleMismatch`] when the runtime set metadata does not exactly match `S`.
-    pub fn try_exact<S: TupleSchema>(self) -> Result<SetSpace<'id, Exact<S>>, TupleMismatch> {
-        if Exact::<S>::matches(&self.space, SpaceTuple::Set) {
-            Ok(SetSpace {
-                space: self.space,
-                marker: PhantomData,
-            })
-        } else {
-            Err(TupleMismatch::for_spec::<Exact<S>>(
-                &self.space,
-                SpaceTuple::Set,
-            ))
-        }
-    }
-
-    #[must_use]
-    pub fn assume_role<R>(self) -> SetSpace<'id, Role<R>> {
-        SetSpace {
-            space: self.space,
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<S> fmt::Debug for SetSpace<'_, S> {
+impl fmt::Debug for SetSpace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SetSpace").field(&self.space).finish()
     }
 }
 
-/// A checked map-shaped space carrying static domain and range specifications.
-pub struct MapSpace<'id, D = Dyn, R = Dyn> {
+/// A checked map-shaped space.
+#[derive(Clone)]
+pub struct MapSpace<'id> {
     space: Space<'id>,
-    marker: PhantomData<fn() -> (D, R)>,
 }
 
-impl<'id, D, R> Clone for MapSpace<'id, D, R> {
-    fn clone(&self) -> Self {
-        Self {
-            space: self.space.clone(),
-            marker: PhantomData,
-        }
-    }
-}
-impl<'left, 'right, D, R> PartialEq<MapSpace<'right, D, R>> for MapSpace<'left, D, R> {
-    fn eq(&self, other: &MapSpace<'right, D, R>) -> bool {
+impl<'left, 'right> PartialEq<MapSpace<'right>> for MapSpace<'left> {
+    fn eq(&self, other: &MapSpace<'right>) -> bool {
         self.space == other.space
     }
 }
 
-impl<D, R> Eq for MapSpace<'_, D, R> {}
+impl Eq for MapSpace<'_> {}
 
-impl<D, R> Hash for MapSpace<'_, D, R> {
+impl Hash for MapSpace<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.space.hash(state);
     }
 }
 
-impl<'id, D: TupleSpec, R: TupleSpec> MapSpace<'id, D, R> {
+impl<'id> MapSpace<'id> {
     /// # Errors
     ///
-    /// Returns `space` when it is not map-shaped or its tuples do not match `D` and `R`.
+    /// Returns `space` when it is not map-shaped.
     pub fn try_from_space(space: Space<'id>) -> Result<Self, Space<'id>> {
-        if space.is_map()
-            && D::matches(&space, SpaceTuple::In)
-            && R::matches(&space, SpaceTuple::Out)
-        {
-            Ok(Self {
-                space,
-                marker: PhantomData,
-            })
+        if space.is_map() {
+            Ok(Self { space })
         } else {
             Err(space)
         }
@@ -1494,27 +1395,20 @@ impl<'id, D: TupleSpec, R: TupleSpec> MapSpace<'id, D, R> {
     pub fn insert_params(self, position: usize, count: usize) -> Self {
         Self {
             space: self.space.insert_dims(SpaceDim::Param, position, count),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn insert_input_dims(self, position: usize, count: usize) -> MapSpace<'id, D::Weakened, R> {
-        MapSpace {
+    pub fn insert_input_dims(self, position: usize, count: usize) -> Self {
+        Self {
             space: self.space.insert_dims(SpaceDim::In, position, count),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn insert_output_dims(
-        self,
-        position: usize,
-        count: usize,
-    ) -> MapSpace<'id, D, R::Weakened> {
-        MapSpace {
+    pub fn insert_output_dims(self, position: usize, count: usize) -> Self {
+        Self {
             space: self.space.insert_dims(SpaceDim::Out, position, count),
-            marker: PhantomData,
         }
     }
 
@@ -1522,23 +1416,20 @@ impl<'id, D: TupleSpec, R: TupleSpec> MapSpace<'id, D, R> {
     pub fn drop_params(self, position: usize, count: usize) -> Self {
         Self {
             space: self.space.drop_dims(SpaceDim::Param, position, count),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn drop_input_dims(self, position: usize, count: usize) -> MapSpace<'id, D::Weakened, R> {
-        MapSpace {
+    pub fn drop_input_dims(self, position: usize, count: usize) -> Self {
+        Self {
             space: self.space.drop_dims(SpaceDim::In, position, count),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn drop_output_dims(self, position: usize, count: usize) -> MapSpace<'id, D, R::Weakened> {
-        MapSpace {
+    pub fn drop_output_dims(self, position: usize, count: usize) -> Self {
+        Self {
             space: self.space.drop_dims(SpaceDim::Out, position, count),
-            marker: PhantomData,
         }
     }
 
@@ -1551,87 +1442,9 @@ impl<'id, D: TupleSpec, R: TupleSpec> MapSpace<'id, D, R> {
     pub fn into_space(self) -> Space<'id> {
         self.space
     }
-
-    #[must_use]
-    pub fn erase(self) -> MapSpace<'id, Dyn, Dyn> {
-        MapSpace {
-            space: self.space,
-            marker: PhantomData,
-        }
-    }
 }
 
-impl<'id, DS: TupleSchema, RS: TupleSchema> MapSpace<'id, Exact<DS>, Exact<RS>> {
-    #[must_use]
-    pub fn widen_roles(self) -> MapSpace<'id, Role<DS::Role>, Role<RS::Role>> {
-        MapSpace {
-            space: self.space,
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, DR: 'static, RR: 'static> MapSpace<'id, Role<DR>, Role<RR>> {
-    /// # Errors
-    ///
-    /// Returns [`TupleMismatch`] when the runtime domain or range arity is not `ND` and `NR`.
-    pub fn try_fix_arities<const ND: usize, const NR: usize>(
-        self,
-    ) -> Result<MapSpace<'id, Fixed<DR, ND>, Fixed<RR, NR>>, TupleMismatch> {
-        if !Fixed::<DR, ND>::matches(&self.space, SpaceTuple::In) {
-            return Err(TupleMismatch::for_spec::<Fixed<DR, ND>>(
-                &self.space,
-                SpaceTuple::In,
-            ));
-        }
-        if !Fixed::<RR, NR>::matches(&self.space, SpaceTuple::Out) {
-            return Err(TupleMismatch::for_spec::<Fixed<RR, NR>>(
-                &self.space,
-                SpaceTuple::Out,
-            ));
-        }
-        Ok(MapSpace {
-            space: self.space,
-            marker: PhantomData,
-        })
-    }
-}
-
-impl<'id> MapSpace<'id, Dyn, Dyn> {
-    /// # Errors
-    ///
-    /// Returns [`TupleMismatch`] when the runtime domain or range metadata does not exactly match `DS` and `RS`.
-    pub fn try_exact<DS: TupleSchema, RS: TupleSchema>(
-        self,
-    ) -> Result<MapSpace<'id, Exact<DS>, Exact<RS>>, TupleMismatch> {
-        if !Exact::<DS>::matches(&self.space, SpaceTuple::In) {
-            return Err(TupleMismatch::for_spec::<Exact<DS>>(
-                &self.space,
-                SpaceTuple::In,
-            ));
-        }
-        if !Exact::<RS>::matches(&self.space, SpaceTuple::Out) {
-            return Err(TupleMismatch::for_spec::<Exact<RS>>(
-                &self.space,
-                SpaceTuple::Out,
-            ));
-        }
-        Ok(MapSpace {
-            space: self.space,
-            marker: PhantomData,
-        })
-    }
-
-    #[must_use]
-    pub fn assume_roles<D, R>(self) -> MapSpace<'id, Role<D>, Role<R>> {
-        MapSpace {
-            space: self.space,
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<D, R> fmt::Debug for MapSpace<'_, D, R> {
+impl fmt::Debug for MapSpace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("MapSpace").field(&self.space).finish()
     }

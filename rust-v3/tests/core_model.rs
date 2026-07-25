@@ -1,35 +1,14 @@
 use isl::{
-    Aff, Anonymous, BasicMap, BasicSet, CancelKind, Constraint, Context, Dyn, Exact, Fixed, Id,
-    IdUser, IntVec, IntoVal, LocalSpace, Map, MapDim, MapSpace, Pair, Role, Set, SetDim, SetSpace,
-    Space, SpaceDim, SpaceTuple, TupleSchema, Val,
-};
+    Aff, BasicMap, BasicSet, CancelKind, Constraint, Context, Id,
+    IdUser, IntVec, IntoVal, LocalSpace, Map, MapDim, MapSpace, Set, SetDim, SetSpace,
+    Space, SpaceDim, SpaceTuple, Val };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-struct StatementRole;
-struct ArrayRole;
 
-struct StatementSchema;
-impl TupleSchema for StatementSchema {
-    type Role = StatementRole;
-
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool {
-        space.tuple_name(tuple) == Some("S") && space.tuple_dim(tuple) == Some(2)
-    }
-}
-
-struct ArraySchema;
-impl TupleSchema for ArraySchema {
-    type Role = ArrayRole;
-
-    fn matches(space: &Space, tuple: SpaceTuple) -> bool {
-        space.tuple_name(tuple) == Some("A") && space.tuple_dim(tuple) == Some(1)
-    }
-}
-
-fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id, Dyn> {
+fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
 }
 
@@ -38,7 +17,7 @@ fn map_space<'id>(
     parameters: usize,
     input: usize,
     output: usize,
-) -> MapSpace<'id, Dyn, Dyn> {
+) -> MapSpace<'id> {
     MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
 }
 
@@ -271,59 +250,10 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
         );
         assert_eq!(wrapped.clone().unwrap().wrap(), wrapped);
 
-        let fixed = SetSpace::<Fixed<(), 2>>::try_from_space(anonymous.clone());
-        assert!(fixed.is_ok());
-        assert!(SetSpace::<Fixed<(), 1>>::try_from_space(anonymous.clone()).is_err());
-        assert!(SetSpace::<Anonymous>::try_from_space(anonymous).is_ok());
-        assert!(MapSpace::<Dyn, Dyn>::try_from_space(ctx.set_space(0, 0)).is_err());
+        assert!(SetSpace::try_from_space(anonymous).is_ok());
+        assert!(MapSpace::try_from_space(ctx.set_space(0, 0)).is_err());
     });
 }
-#[test]
-fn tuple_refinement_checks_arity_identity_context_and_nesting() {
-    Context::with(|ctx| {
-        let statement = ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "S");
-        let exact: SetSpace<Exact<StatementSchema>> = statement
-            .clone()
-            .try_into_set()
-            .expect("set-shaped space")
-            .try_exact()
-            .expect("statement schema");
-        let role: SetSpace<Role<StatementRole>> = exact.widen_roles();
-        let _: SetSpace<Fixed<StatementRole, 2>> = role.try_fix_arity().expect("statement arity");
-
-        let mismatch = ctx
-            .set_space(0, 1)
-            .try_into_set()
-            .expect("set-shaped space")
-            .assume_role::<StatementRole>()
-            .try_fix_arity::<2>()
-            .expect_err("wrong arity must be rejected");
-        let diagnostic = mismatch.to_string();
-        assert!(diagnostic.contains("expected"));
-        assert!(diagnostic.contains("arity Some(1)"));
-
-        let access = ctx
-            .map_space(0, 2, 1)
-            .set_tuple_name(SpaceTuple::In, "S")
-            .set_tuple_name(SpaceTuple::Out, "A");
-        let exact_access: MapSpace<Exact<StatementSchema>, Exact<ArraySchema>> = access
-            .clone()
-            .try_into_map()
-            .expect("map-shaped space")
-            .try_exact()
-            .expect("access schema");
-        let roles: MapSpace<Role<StatementRole>, Role<ArrayRole>> = exact_access.widen_roles();
-        let _: MapSpace<Fixed<StatementRole, 2>, Fixed<ArrayRole, 1>> =
-            roles.try_fix_arities().expect("access arities");
-        assert!(
-            SetSpace::<Pair<Exact<StatementSchema>, Exact<ArraySchema>>>::try_from_space(
-                access.wrap()
-            )
-            .is_ok()
-        );
-    });
-}
-
 #[test]
 fn local_divisions_preserve_unknowns_normalize_and_track_surgery() {
     Context::with(|ctx| {
@@ -391,15 +321,15 @@ fn local_divisions_preserve_unknowns_normalize_and_track_surgery() {
 fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
     Context::with(|ctx| {
         let local = LocalSpace::from_space(ctx.set_space(0, 1));
-        let aff = Aff::<Dyn>::from_coefficients(local.clone(), -4_i64, ctx.int_vec([6, 10]));
+        let aff = Aff::from_coefficients(local.clone(), -4_i64, ctx.int_vec([6, 10]));
         assert_eq!(aff.denominator().and_then(|value| value.to_i64()), Some(2));
         let coefficients = aff.coefficients().expect("finite affine");
         assert_eq!(coefficients.get(0).to_i64(), Some(-3));
         assert_eq!(coefficients.get(1).to_i64(), Some(-5));
-        assert!(Aff::<Dyn>::nan_on_domain(local.clone()).is_nan());
+        assert!(Aff::nan_on_domain(local.clone()).is_nan());
 
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-1, 1]));
-        let universe = BasicSet::<Dyn>::from_local_space(local.clone());
+        let universe = BasicSet::from_local_space(local.clone());
         let constrained = universe.clone().add_constraint(equality.clone());
         assert!(universe.is_universe());
         assert_eq!(constrained.n_equality(), 1);
@@ -410,25 +340,25 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
         assert!(rational.is_rational());
         assert!(!constrained.is_rational());
 
-        let explicit_empty = BasicSet::<Dyn>::empty(set_space(&ctx, 0, 1));
+        let explicit_empty = BasicSet::empty(set_space(&ctx, 0, 1));
         assert!(explicit_empty.is_explicit_empty());
         assert!(!explicit_empty.is_universe());
         assert!(Set::from_basic_set(explicit_empty.clone()).is_empty());
         assert!(
-            Set::<Dyn>::empty(set_space(&ctx, 0, 1))
+            Set::empty(set_space(&ctx, 0, 1))
                 .add_basic_set(explicit_empty)
                 .is_empty()
         );
 
-        let explicit_empty_map = BasicMap::<Dyn, Dyn>::empty(map_space(&ctx, 0, 1, 1));
+        let explicit_empty_map = BasicMap::empty(map_space(&ctx, 0, 1, 1));
         assert!(Map::from_basic_map(explicit_empty_map.clone()).is_empty());
         assert!(
-            Map::<Dyn, Dyn>::empty(map_space(&ctx, 0, 1, 1))
+            Map::empty(map_space(&ctx, 0, 1, 1))
                 .add_basic_map(explicit_empty_map)
                 .is_empty()
         );
 
-        let finite_empty = Set::<Dyn>::empty(set_space(&ctx, 0, 1));
+        let finite_empty = Set::empty(set_space(&ctx, 0, 1));
         let with_piece = finite_empty
             .clone()
             .add_basic_set(BasicSet::from_local_space(local));
@@ -443,7 +373,7 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
 fn assert_basic_map_row_surgery(ctx: &Context) {
     let local = LocalSpace::from_space(ctx.map_space(1, 2, 2));
     let equality = Constraint::equality(local.clone(), ctx.int_vec([1, 2, 3, 4, 5, 6]));
-    let original = BasicMap::<Dyn, Dyn>::from_constraints(local, vec![equality]);
+    let original = BasicMap::from_constraints(local, vec![equality]);
     let moved = original
         .clone()
         .move_dims((MapDim::Out, 1), (MapDim::In, 0), 1);
@@ -461,7 +391,7 @@ fn assert_basic_map_row_surgery(ctx: &Context) {
 }
 
 fn assert_basic_set_surgery(ctx: &Context) {
-    let basic_set = BasicSet::<Dyn>::from_local_space(
+    let basic_set = BasicSet::from_local_space(
         LocalSpace::from_space(ctx.set_space(1, 2)).add_unknown(),
     );
     assert_eq!(basic_set.clone().add_params(1).space().n_param(), 2);
@@ -505,7 +435,7 @@ fn assert_basic_set_surgery(ctx: &Context) {
 }
 
 fn assert_basic_map_surgery(ctx: &Context) {
-    let basic_map = BasicMap::<Dyn, Dyn>::from_local_space(
+    let basic_map = BasicMap::from_local_space(
         LocalSpace::from_space(ctx.map_space(1, 2, 2)).add_unknown(),
     );
     assert_eq!(basic_map.clone().add_params(1).space().n_param(), 2);
@@ -563,7 +493,7 @@ fn assert_basic_map_surgery(ctx: &Context) {
 }
 
 fn assert_set_surgery(ctx: &Context) {
-    let set = Set::<Dyn>::universe(set_space(ctx, 1, 2));
+    let set = Set::universe(set_space(ctx, 1, 2));
     assert_eq!(set.clone().add_params(1).space().n_param(), 2);
     assert_eq!(
         set.clone().add_set_dims(1).space().dim(SpaceDim::Set),
@@ -588,7 +518,7 @@ fn assert_set_surgery(ctx: &Context) {
 }
 
 fn assert_map_surgery(ctx: &Context) {
-    let map = Map::<Dyn, Dyn>::universe(map_space(ctx, 1, 2, 2));
+    let map = Map::universe(map_space(ctx, 1, 2, 2));
     assert_eq!(map.clone().add_params(1).space().n_param(), 2);
     assert_eq!(
         map.clone().add_domain_dims(1).space().dim(SpaceDim::In),

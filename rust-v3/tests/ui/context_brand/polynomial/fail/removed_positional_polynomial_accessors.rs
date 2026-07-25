@@ -1,12 +1,10 @@
-use isl::{
-    Dyn, PwQPolynomial, PwQPolynomialFold, QPolynomialFold, UnionPwQPolynomial,
-    UnionPwQPolynomialFold,
-};
+use isl::{  PwQPolynomial, PwQPolynomialFold, QPolynomialFold, UnionPwQPolynomial,
+    UnionPwQPolynomialFold };
 
 fn old<'id>(
-    fold: &QPolynomialFold<'id, Dyn>,
-    piecewise: &PwQPolynomial<'id, Dyn>,
-    piecewise_fold: &PwQPolynomialFold<'id, Dyn>,
+    fold: &QPolynomialFold<'id>,
+    piecewise: &PwQPolynomial<'id>,
+    piecewise_fold: &PwQPolynomialFold<'id>,
     union: &UnionPwQPolynomial<'id>,
     union_fold: &UnionPwQPolynomialFold<'id>,
 ) {

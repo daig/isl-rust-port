@@ -1,8 +1,7 @@
 use crate::space::Reordering;
 use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, RowLayout};
-use crate::{Context, Dyn, IntoVal, Space, SpaceDim, SpaceTuple, Val};
+use crate::{Context, IntoVal, Space, SpaceDim, SpaceTuple, Val};
 use core::fmt;
-use core::marker::PhantomData;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -12,29 +11,19 @@ struct LocalSpaceInner<'id> {
 }
 
 /// A runtime space together with ordered local integer-division definitions.
-pub struct LocalSpace<'id, S = Dyn>(Rc<LocalSpaceInner<'id>>, PhantomData<fn() -> S>);
+#[derive(Clone)]
+pub struct LocalSpace<'id>(Rc<LocalSpaceInner<'id>>);
 
-impl<'id, S> Clone for LocalSpace<'id, S> {
-    fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0), PhantomData)
-    }
-}
-
-impl<'id> LocalSpace<'id, Dyn> {
+impl<'id> LocalSpace<'id> {
     #[must_use]
     pub fn from_space(space: Space<'id>) -> Self {
         let columns = 2 + space.total_dim();
-        Self(
-            crate::cow::new(LocalSpaceInner {
-                space,
-                divisions: DenseRows::empty(columns),
-            }),
-            PhantomData,
-        )
+        Self(crate::cow::new(LocalSpaceInner {
+            space,
+            divisions: DenseRows::empty(columns),
+        }))
     }
-}
 
-impl<'id, S> LocalSpace<'id, S> {
     #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.0.space.ctx()
@@ -427,7 +416,7 @@ fn coefficient_column(
     range.start + position
 }
 
-impl<S> fmt::Debug for LocalSpace<'_, S> {
+impl fmt::Debug for LocalSpace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalSpace")
             .field("space", self.space())

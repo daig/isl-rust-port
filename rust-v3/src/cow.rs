@@ -63,13 +63,11 @@ pub(crate) fn iterator_items() -> usize {
 mod tests {
     use super::{outer_allocations, reset_outer_allocations};
     use crate::{
-        Aff, BasicSet, Context, Dyn, LocalSpace, MapSpace, MultiAff, PwAff, PwMultiAff, Set,
-        SetSpace, SpaceDim, SpaceTuple,
-    };
+        Aff, BasicSet, Context, LocalSpace, MapSpace, MultiAff, PwAff, PwMultiAff, Set,
+        SetSpace, SpaceDim, SpaceTuple };
 
-    struct Statement;
 
-    fn set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id, Dyn> {
+    fn set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(1, 2)).expect("set-shaped space")
     }
 
@@ -127,7 +125,7 @@ mod tests {
             assert_eq!(local.space().n_param(), 1);
             assert_eq!(outer_allocations(), 0, "unique local space");
 
-            let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 1)));
+            let affine = Aff::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 1)));
             reset_outer_allocations();
             let affine = affine.insert_params(1, 1).drop_params(1..2);
             assert_eq!(affine.local_space().space().n_param(), 1);
@@ -149,7 +147,7 @@ mod tests {
                 "only the set's internally shared space witness forks"
             );
 
-            let multi = MultiAff::<Dyn, Dyn>::new(
+            let multi = MultiAff::new(
                 MapSpace::try_from_space(ctx.map_space(1, 1, 1)).expect("map space"),
                 vec![Aff::zero_on_domain(LocalSpace::from_space(
                     ctx.set_space(1, 1),
@@ -160,7 +158,7 @@ mod tests {
             assert_eq!(multi.space().n_param(), 1);
             assert_eq!(outer_allocations(), 0, "unique multi-affine");
 
-            let piecewise = PwAff::<Dyn>::empty(set_space(&ctx)).add_piece(
+            let piecewise = PwAff::empty(set_space(&ctx)).add_piece(
                 Set::universe(set_space(&ctx)),
                 Aff::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 2))),
             );
@@ -173,7 +171,7 @@ mod tests {
                 "only the piece domain's internally shared space witness forks"
             );
 
-            let piecewise_multi = PwMultiAff::<Dyn, Dyn>::empty(
+            let piecewise_multi = PwMultiAff::empty(
                 MapSpace::try_from_space(ctx.map_space(1, 2, 1)).expect("map space"),
                 None,
             )
@@ -229,24 +227,19 @@ mod tests {
     }
 
     #[test]
-    fn immutable_views_and_marker_conversions_allocate_no_outer_core_storage() {
+    fn immutable_views_allocate_no_outer_core_storage() {
         Context::with(|ctx| {
             let checked = set_space(&ctx);
             let set = Set::universe(checked.clone());
             let uncached_views = set.clone();
 
             reset_outer_allocations();
-            let role = checked.clone().assume_role::<Statement>();
-            let fixed = role
-                .try_fix_arity::<2>()
-                .expect("known two-dimensional role");
-            let dynamic = fixed.erase();
             let borrowed = uncached_views
                 .basic_sets()
                 .next()
                 .expect("universe disjunct");
+            let _space_view = checked.as_space();
 
-            assert_eq!(dynamic.as_space(), checked.as_space());
             assert_eq!(borrowed.space(), checked.as_space());
             assert_eq!(uncached_views.basic_sets().len(), 1);
             assert_eq!(outer_allocations(), 0);

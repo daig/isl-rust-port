@@ -1,10 +1,10 @@
-use isl::{Dyn, PwAff, PwMultiAff, UnionPwAff, UnionPwMultiAff};
+use isl::{  PwAff, PwMultiAff, UnionPwAff, UnionPwMultiAff};
 
 fn old<'id>(
-    piecewise: &PwAff<'id, Dyn>,
-    piecewise_multi: &PwMultiAff<'id, Dyn, Dyn>,
-    union: &UnionPwAff<'id, Dyn>,
-    union_multi: &UnionPwMultiAff<'id, Dyn, Dyn>,
+    piecewise: &PwAff<'id>,
+    piecewise_multi: &PwMultiAff<'id>,
+    union: &UnionPwAff<'id>,
+    union_multi: &UnionPwMultiAff<'id>,
 ) {
     let _ = piecewise.piece(0);
     let _ = piecewise_multi.piece(0);

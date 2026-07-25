@@ -16,10 +16,8 @@ use crate::relation::{BasicMap, BasicSet, Point};
 use crate::schedule::{AstLoopType, BandNode, Schedule, ScheduleConstraints};
 use crate::space::{MapSpace, SetDim, SetSpace, Space, SpaceDim, SpaceTuple};
 use crate::storage::{IntMat, IntVec};
-use crate::tuple::{Dyn, TupleSpec};
 use crate::val::IntoVal;
 use crate::{Set, UnionMap, UnionSet};
-use core::marker::PhantomData;
 
 /// Builds a value from a declare-style description in a context.
 pub trait Declare<'id> {
@@ -358,7 +356,7 @@ impl<'id> Space<'id> {
     }
 }
 
-impl<'id, S: TupleSpec> SetSpace<'id, S> {
+impl<'id> SetSpace<'id> {
     /// Apply declare-style labels to the underlying space, preserving the checked wrapper.
     #[must_use]
     #[track_caller]
@@ -368,7 +366,7 @@ impl<'id, S: TupleSpec> SetSpace<'id, S> {
     }
 }
 
-impl<'id, D: TupleSpec, R: TupleSpec> MapSpace<'id, D, R> {
+impl<'id> MapSpace<'id> {
     /// Apply declare-style labels to the underlying space, preserving the checked wrapper.
     #[must_use]
     #[track_caller]
@@ -428,7 +426,7 @@ pub struct BasicRelationDecl {
     pub rational: Option<bool>,
 }
 
-impl<'id, S: TupleSpec> BasicSet<'id, S> {
+impl<'id> BasicSet<'id> {
     #[must_use]
     pub fn apply(self, decl: BasicRelationDecl) -> Self {
         match decl.rational {
@@ -438,7 +436,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
     }
 }
 
-impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
+impl<'id> BasicMap<'id> {
     #[must_use]
     pub fn apply(self, decl: BasicRelationDecl) -> Self {
         match decl.rational {
@@ -462,7 +460,7 @@ pub struct PointDecl<'a, V> {
     pub coordinates: &'a [PointCoordDecl<V>],
 }
 
-impl<'id, S: TupleSpec> Point<'id, S> {
+impl<'id> Point<'id> {
     #[must_use]
     #[track_caller]
     pub fn apply<V>(self, decl: PointDecl<'_, V>) -> Self
@@ -483,16 +481,15 @@ impl<'id, S: TupleSpec> Point<'id, S> {
 
 /// Batch configuration for [`UnionAccessInfo`] setters.
 #[derive(Clone, Debug)]
-pub struct UnionAccessInfoDecl<'id, S = Dyn, A = Dyn, T = Dyn> {
-    pub must_source: Option<UnionMap<'id, S, A>>,
-    pub may_source: Option<UnionMap<'id, S, A>>,
-    pub kill: Option<UnionMap<'id, S, A>>,
-    pub schedule: Option<Schedule<'id, S>>,
-    pub schedule_map: Option<UnionMap<'id, S, T>>,
-    _marker: PhantomData<fn() -> (S, A, T)>,
+pub struct UnionAccessInfoDecl<'id> {
+    pub must_source: Option<UnionMap<'id>>,
+    pub may_source: Option<UnionMap<'id>>,
+    pub kill: Option<UnionMap<'id>>,
+    pub schedule: Option<Schedule<'id>>,
+    pub schedule_map: Option<UnionMap<'id>>,
 }
 
-impl<'id, S: TupleSpec, A: TupleSpec, T: TupleSpec> Default for UnionAccessInfoDecl<'id, S, A, T> {
+impl<'id> Default for UnionAccessInfoDecl<'id> {
     fn default() -> Self {
         Self {
             must_source: None,
@@ -500,19 +497,18 @@ impl<'id, S: TupleSpec, A: TupleSpec, T: TupleSpec> Default for UnionAccessInfoD
             kill: None,
             schedule: None,
             schedule_map: None,
-            _marker: PhantomData,
         }
     }
 }
 
-impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
+impl<'id> UnionAccessInfo<'id> {
     /// Apply declare-style access-info field updates.
     ///
     /// If both `schedule` and `schedule_map` are set, `schedule` is applied first and
     /// `schedule_map` wins — matching sequential setter order.
     #[must_use]
     #[track_caller]
-    pub fn apply<T: TupleSpec>(self, decl: UnionAccessInfoDecl<'id, S, A, T>) -> Self {
+    pub fn apply(self, decl: UnionAccessInfoDecl<'id>) -> Self {
         let mut info = self;
         if let Some(relation) = decl.must_source {
             info = info.set_must_source(relation);
@@ -539,16 +535,16 @@ impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
 
 /// Batch configuration for [`ScheduleConstraints`] setters.
 #[derive(Clone, Debug)]
-pub struct ScheduleConstraintsDecl<'id, S = Dyn> {
-    pub context: Option<Set<'id, Dyn>>,
-    pub validity: Option<UnionMap<'id, S, S>>,
-    pub proximity: Option<UnionMap<'id, S, S>>,
-    pub coincidence: Option<UnionMap<'id, S, S>>,
-    pub condition: Option<UnionMap<'id, S, S>>,
-    pub conditional_validity: Option<UnionMap<'id, S, S>>,
+pub struct ScheduleConstraintsDecl<'id> {
+    pub context: Option<Set<'id>>,
+    pub validity: Option<UnionMap<'id>>,
+    pub proximity: Option<UnionMap<'id>>,
+    pub coincidence: Option<UnionMap<'id>>,
+    pub condition: Option<UnionMap<'id>>,
+    pub conditional_validity: Option<UnionMap<'id>>,
 }
 
-impl<'id, S: TupleSpec> Default for ScheduleConstraintsDecl<'id, S> {
+impl<'id> Default for ScheduleConstraintsDecl<'id> {
     fn default() -> Self {
         Self {
             context: None,
@@ -561,10 +557,10 @@ impl<'id, S: TupleSpec> Default for ScheduleConstraintsDecl<'id, S> {
     }
 }
 
-impl<'id, S: TupleSpec> ScheduleConstraints<'id, S> {
+impl<'id> ScheduleConstraints<'id> {
     #[must_use]
     #[track_caller]
-    pub fn apply(self, decl: ScheduleConstraintsDecl<'id, S>) -> Self {
+    pub fn apply(self, decl: ScheduleConstraintsDecl<'id>) -> Self {
         let mut constraints = self;
         if let Some(context) = decl.context {
             constraints = constraints.set_context(context);
@@ -599,28 +595,26 @@ pub struct BandMemberDecl {
 
 /// Batch configuration for [`BandNode`] setters.
 #[derive(Clone, Debug)]
-pub struct BandNodeDecl<'id, 'a, S = Dyn> {
+pub struct BandNodeDecl<'id, 'a> {
     pub members: &'a [BandMemberDecl],
     pub permutable: Option<bool>,
-    pub ast_build_options: Option<UnionSet<'id, Dyn>>,
-    _marker: PhantomData<fn() -> S>,
+    pub ast_build_options: Option<UnionSet<'id>>,
 }
 
-impl<'id, S: TupleSpec> Default for BandNodeDecl<'id, '_, S> {
+impl<'id> Default for BandNodeDecl<'id, '_> {
     fn default() -> Self {
         Self {
             members: &[],
             permutable: None,
             ast_build_options: None,
-            _marker: PhantomData,
         }
     }
 }
 
-impl<'id, S: TupleSpec> BandNode<'id, S> {
+impl<'id> BandNode<'id> {
     #[must_use]
     #[track_caller]
-    pub fn apply(self, decl: BandNodeDecl<'id, '_, S>) -> Self {
+    pub fn apply(self, decl: BandNodeDecl<'id, '_>) -> Self {
         let mut node = self;
         for member in decl.members {
             if let Some(coincident) = member.coincident {
@@ -650,11 +644,11 @@ impl<'id, S: TupleSpec> BandNode<'id, S> {
 /// Batch configuration for [`AstBuild`] setters.
 #[derive(Clone, Debug)]
 pub struct AstBuildDecl<'id, I = core::iter::Empty<Id<'id>>> {
-    pub options: Option<UnionMap<'id, Dyn, Dyn>>,
+    pub options: Option<UnionMap<'id>>,
     pub iterators: Option<I>,
 }
 
-impl<'id, I> Default for AstBuildDecl<'id, I> {
+impl<'id> Default for AstBuildDecl<'id> {
     fn default() -> Self {
         Self {
             options: None,
@@ -851,7 +845,7 @@ mod tests {
             assert_eq!(mat.get(0, 1).to_i64(), Some(7));
             assert_eq!(mat.get(1, 0).to_i64(), Some(8));
 
-            let basic = BasicSet::<Dyn>::from_local_space(LocalSpace::from_space(
+            let basic = BasicSet::from_local_space(LocalSpace::from_space(
                 ctx.set_space(0, 1),
             ))
             .apply(BasicRelationDecl {
@@ -859,8 +853,8 @@ mod tests {
             });
             assert!(basic.is_rational());
 
-            let checked = SetSpace::<Dyn>::try_from_space(ctx.set_space(0, 1)).unwrap();
-            let point = Point::<Dyn>::new(checked, 1_i64, ctx.int_vec([0])).apply(PointDecl {
+            let checked = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+            let point = Point::<>::new(checked, 1_i64, ctx.int_vec([0])).apply(PointDecl {
                 coordinates: &[PointCoordDecl {
                     dimension: SetDim::Set,
                     position: 0,
@@ -869,15 +863,11 @@ mod tests {
             });
             assert_eq!(point.coordinate(SetDim::Set, 0).to_i64(), Some(3));
 
-            let domain = UnionSet::<Dyn>::empty(ctx.params_space(0)).add_set(Set::universe(
+            let domain = UnionSet::empty(ctx.params_space(0)).add_set(Set::universe(
                 SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap(),
             ));
-            let sink = UnionMap::<Dyn, Dyn>::empty(ctx.params_space(0));
-            let access = UnionAccessInfo::from_sink(sink).apply(UnionAccessInfoDecl::<
-                _,
-                _,
-                Dyn,
-            > {
+            let sink = UnionMap::empty(ctx.params_space(0));
+            let access = UnionAccessInfo::from_sink(sink).apply(UnionAccessInfoDecl {
                 schedule: Some(Schedule::from_domain(domain.clone())),
                 ..UnionAccessInfoDecl::default()
             });
@@ -927,7 +917,7 @@ mod tests {
             });
             assert_eq!(observed, (true, false));
 
-            let schedule = Schedule::<Dyn>::from_domain(UnionSet::<Dyn>::empty(ctx.params_space(0)));
+            let schedule = Schedule::from_domain(UnionSet::empty(ctx.params_space(0)));
             let range = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
             let partial = MultiUnionPwAff::new(
                 range,

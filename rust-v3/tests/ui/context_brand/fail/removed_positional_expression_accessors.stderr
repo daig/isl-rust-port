@@ -7,8 +7,8 @@ error[E0599]: no method named `piece` found for reference `&PwAff<'id>` in the c
 help: there is a method `pieces` with a similar name, but with different arguments
  --> src/expression.rs
   |
-  |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id, D>, Aff<'id, D>)> + '_ {
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, Aff<'id>)> + '_ {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0599]: no method named `piece` found for reference `&PwMultiAff<'id>` in the current scope
   --> tests/ui/context_brand/fail/removed_positional_expression_accessors.rs:10:29
@@ -19,8 +19,8 @@ error[E0599]: no method named `piece` found for reference `&PwMultiAff<'id>` in 
 help: there is a method `pieces` with a similar name, but with different arguments
   --> src/expression.rs
    |
-   |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id, D>, MultiAff<'id, D, R>)> + '_ {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, MultiAff<'id>)> + '_ {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0599]: no method named `entry` found for reference `&UnionPwAff<'id>` in the current scope
   --> tests/ui/context_brand/fail/removed_positional_expression_accessors.rs:11:19

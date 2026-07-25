@@ -1,5 +1,5 @@
 use crate::{
-    Context, Dyn, Id, KindDowncastError, ScheduleNode, ScheduleNodeKind, Set, SpaceDim, SpaceTuple,
+    Context, Id, KindDowncastError, ScheduleNode, ScheduleNodeKind, Set, SpaceDim, SpaceTuple,
     UnionMap, Val,
 };
 use core::fmt;
@@ -829,10 +829,10 @@ pub enum AstNodeOwned<'id> {
 /// `None` from [`AstBuildData::from_context`].
 #[derive(Clone, Debug)]
 pub struct AstBuildData<'id> {
-    pub context: Set<'id, Dyn>,
-    pub options: UnionMap<'id, Dyn, Dyn>,
+    pub context: Set<'id>,
+    pub options: UnionMap<'id>,
     pub iterators: Vec<Id<'id>>,
-    pub schedule_node: Option<ScheduleNode<'id, Dyn>>,
+    pub schedule_node: Option<ScheduleNode<'id>>,
 }
 
 impl<'id> AstBuildData<'id> {
@@ -843,7 +843,7 @@ impl<'id> AstBuildData<'id> {
     /// Panics if the context set is not set-shaped (iterator defaults need a set tuple).
     #[must_use]
     #[track_caller]
-    pub fn from_context(context: Set<'id, Dyn>) -> Self {
+    pub fn from_context(context: Set<'id>) -> Self {
         let iterators = default_iterators(&context);
         let parameters = parameter_space_from(context.space());
         Self {
@@ -910,7 +910,7 @@ impl<'id> AstBuild<'id> {
     /// Panics if the context set contains an unknown local division or is not set-shaped.
     #[must_use]
     #[track_caller]
-    pub fn from_context(context: Set<'id, Dyn>) -> Self {
+    pub fn from_context(context: Set<'id>) -> Self {
         Self::new(AstBuildData::from_context(context))
     }
 
@@ -921,7 +921,7 @@ impl<'id> AstBuild<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_options(mut self, options: UnionMap<'id, Dyn, Dyn>) -> Self {
+    pub fn set_options(mut self, options: UnionMap<'id>) -> Self {
         validate_ast_options(&options);
         crate::cow::make_mut(&mut self.0).options = options;
         self
@@ -952,7 +952,7 @@ impl<'id> AstBuild<'id> {
 
     #[cfg(test)]
     #[track_caller]
-    fn set_schedule_node(mut self, node: Option<ScheduleNode<'id, Dyn>>) -> Self {
+    fn set_schedule_node(mut self, node: Option<ScheduleNode<'id>>) -> Self {
         if let Some(node) = &node {
             assert_eq!(
                 node.kind(),
@@ -984,7 +984,7 @@ impl fmt::Debug for AstBuild<'_> {
     }
 }
 
-fn default_iterators<'id>(context: &Set<'id, Dyn>) -> Vec<Id<'id>> {
+fn default_iterators<'id>(context: &Set<'id>) -> Vec<Id<'id>> {
     let space = context.space();
     let dimensions = space
         .tuple_dim(SpaceTuple::Set)
@@ -1018,7 +1018,7 @@ fn parameter_has_name(space: &crate::Space<'_>, name: &str) -> bool {
         .any(|position| space.dim_id(SpaceDim::Param, position).and_then(Id::name) == Some(name))
 }
 
-fn validate_ast_options(options: &UnionMap<'_, Dyn, Dyn>) {
+fn validate_ast_options(options: &UnionMap<'_>) {
     for option in options.entries() {
         let space = option.space();
         assert_eq!(
@@ -1126,11 +1126,11 @@ mod tests {
         UnionPwAff, UnionSet,
     };
 
-    fn set_space<'id>(space: Space<'id>) -> SetSpace<'id, Dyn> {
+    fn set_space<'id>(space: Space<'id>) -> SetSpace<'id> {
         SetSpace::try_from_space(space).expect("set space")
     }
 
-    fn option<'id>(ctx: &Context<'id>, name: &str) -> UnionMap<'id, Dyn, Dyn> {
+    fn option<'id>(ctx: &Context<'id>, name: &str) -> UnionMap<'id> {
         let space = ctx
             .map_space(0, 0, 1)
             .set_tuple_id(SpaceTuple::Out, ctx.id(name));
@@ -1220,7 +1220,7 @@ mod tests {
     fn ast_build_rejects_unknown_context_divisions() {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown();
-            let context = Set::from_basic_set(BasicSet::<Dyn>::from_local_space(local));
+            let context = Set::from_basic_set(BasicSet::from_local_space(local));
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _ = AstBuild::from_context(context);

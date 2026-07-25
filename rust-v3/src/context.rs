@@ -37,8 +37,7 @@ fn lifecycle_counts() -> (usize, usize) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContextOptions {
     schedule_serialize_sccs: bool,
-    ast_build_atomic_upper_bound: bool,
-}
+    ast_build_atomic_upper_bound: bool }
 
 impl ContextOptions {
     #[must_use]
@@ -58,8 +57,7 @@ impl Default for ContextOptions {
     fn default() -> Self {
         Self {
             schedule_serialize_sccs: false,
-            ast_build_atomic_upper_bound: true,
-        }
+            ast_build_atomic_upper_bound: true }
     }
 }
 
@@ -83,8 +81,7 @@ mod options_tests {
             ContextOptions::default(),
             ContextOptions {
                 schedule_serialize_sccs: false,
-                ast_build_atomic_upper_bound: true,
-            }
+                ast_build_atomic_upper_bound: true }
         );
     }
 }
@@ -97,14 +94,12 @@ pub(crate) struct CtxInner {
     aborted: Cell<bool>,
     frames: RefCell<Vec<OperationFrame>>,
     #[cfg(panic = "unwind")]
-    next_scope: Cell<u64>,
-}
+    next_scope: Cell<u64> }
 
 pub(crate) struct ContextState<'id> {
     inner: CtxInner,
     pub(crate) ids: RefCell<IdTable<'id>>,
-    brand: Invariant<'id>,
-}
+    brand: Invariant<'id> }
 
 #[cfg(test)]
 impl Drop for ContextState<'_> {
@@ -117,8 +112,7 @@ impl Drop for ContextState<'_> {
 struct OperationFrame {
     id: u64,
     operations: u64,
-    token: Option<Arc<AtomicBool>>,
-}
+    token: Option<Arc<AtomicBool>> }
 
 /// Shared state and options for one independent isl object universe.
 ///
@@ -174,11 +168,9 @@ impl<'id> Context<'id> {
                 aborted: Cell::new(false),
                 frames: RefCell::new(Vec::new()),
                 #[cfg(panic = "unwind")]
-                next_scope: Cell::new(1),
-            },
+                next_scope: Cell::new(1) },
             ids: RefCell::new(IdTable::default()),
-            brand: PhantomData,
-        };
+            brand: PhantomData };
         let context = Self(crate::cow::new(state));
         #[cfg(test)]
         CONTEXT_ALLOCATIONS.with(|allocations| allocations.set(allocations.get() + 1));
@@ -227,8 +219,7 @@ impl<'id> Context<'id> {
         CancelToken {
             #[cfg(panic = "unwind")]
             context_id: self.0.inner.identity,
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
+            cancelled: Arc::new(AtomicBool::new(false)) }
     }
 
     #[cfg(panic = "unwind")]
@@ -274,8 +265,7 @@ impl<'id> Context<'id> {
         match self.run_scope(Some(Arc::clone(&token.cancelled)), f) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(ScopeError::User(error)),
-            Err(cancelled) => Err(ScopeError::Cancelled(cancelled)),
-        }
+            Err(cancelled) => Err(ScopeError::Cancelled(cancelled)) }
     }
 
     #[cfg(panic = "unwind")]
@@ -292,15 +282,13 @@ impl<'id> Context<'id> {
         self.0.inner.frames.borrow_mut().push(OperationFrame {
             id,
             operations: 0,
-            token,
-        });
+            token });
 
         let guard = FrameGuard { ctx: self, id };
         let scope = CancelScope {
             ctx: self,
             id,
-            invariant: PhantomData,
-        };
+            invariant: PhantomData };
         let outcome = catch_unwind(AssertUnwindSafe(|| f(&scope)));
         drop(guard);
 
@@ -309,9 +297,7 @@ impl<'id> Context<'id> {
             Err(payload) => match payload.downcast::<CancelPanic>() {
                 Ok(cancel) if cancel.scope_id == id => Err(cancel.cancelled.clone()),
                 Ok(cancel) => resume_unwind(cancel),
-                Err(other) => resume_unwind(other),
-            },
-        }
+                Err(other) => resume_unwind(other) } }
     }
 
     pub(crate) fn checkpoint(&self) {
@@ -332,8 +318,7 @@ impl<'id> Context<'id> {
                     .then_some((
                         frame.id,
                         Cancelled {
-                            kind: CancelKind::TokenCancelled,
-                        },
+                            kind: CancelKind::TokenCancelled },
                     ))
             })
         };
@@ -341,8 +326,7 @@ impl<'id> Context<'id> {
             #[cfg(panic = "unwind")]
             panic_any(CancelPanic {
                 scope_id,
-                cancelled,
-            });
+                cancelled });
             #[cfg(panic = "abort")]
             {
                 let _ = scope_id;
@@ -368,8 +352,7 @@ impl fmt::Debug for Context<'_> {
 #[cfg(panic = "unwind")]
 struct FrameGuard<'ctx, 'id> {
     ctx: &'ctx Context<'id>,
-    id: u64,
-}
+    id: u64 }
 
 #[cfg(panic = "unwind")]
 impl Drop for FrameGuard<'_, '_> {
@@ -387,26 +370,22 @@ impl Drop for FrameGuard<'_, '_> {
 #[derive(Debug)]
 struct CancelPanic {
     scope_id: u64,
-    cancelled: Cancelled,
-}
+    cancelled: Cancelled }
 
 /// The reason a context-scoped computation was cancelled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CancelKind {
-    TokenCancelled,
-}
+    TokenCancelled }
 
 /// A recoverable cancellation result.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cancelled {
-    pub kind: CancelKind,
-}
+    pub kind: CancelKind }
 
 impl fmt::Display for Cancelled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
-            CancelKind::TokenCancelled => f.write_str("cancelled by token"),
-        }
+            CancelKind::TokenCancelled => f.write_str("cancelled by token") }
     }
 }
 
@@ -416,15 +395,13 @@ impl std::error::Error for Cancelled {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScopeError<E> {
     Cancelled(Cancelled),
-    User(E),
-}
+    User(E) }
 
 impl<E: fmt::Display> fmt::Display for ScopeError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled(error) => error.fmt(f),
-            Self::User(error) => error.fmt(f),
-        }
+            Self::User(error) => error.fmt(f) }
     }
 }
 
@@ -435,8 +412,7 @@ impl<E: std::error::Error + 'static> std::error::Error for ScopeError<E> {}
 pub struct CancelToken {
     #[cfg(panic = "unwind")]
     context_id: u64,
-    cancelled: Arc<AtomicBool>,
-}
+    cancelled: Arc<AtomicBool> }
 
 impl CancelToken {
     pub fn cancel(&self) {
@@ -453,8 +429,7 @@ impl CancelToken {
 pub struct CancelScope<'id, 'scope> {
     ctx: &'scope Context<'id>,
     id: u64,
-    invariant: PhantomData<&'scope mut &'scope ()>,
-}
+    invariant: PhantomData<&'scope mut &'scope ()> }
 
 impl<'id> CancelScope<'id, '_> {
     #[must_use]
@@ -491,7 +466,7 @@ impl fmt::Debug for CancelScope<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AstNode, Dyn, Schedule, Set, SetSpace, UnionSet};
+    use crate::{AstNode, Schedule, Set, SetSpace, UnionSet};
     #[cfg(feature = "polynomial")]
     use crate::{LocalSpace, QPolynomial};
 
@@ -539,20 +514,20 @@ mod tests {
         Context::with(|ctx| assert_single_context_path(ctx, |ctx| ctx.val(1)));
         Context::with(|ctx| {
             assert_single_context_path(ctx, |ctx| {
-                Set::<Dyn>::universe(SetSpace::<Dyn>::try_from_space(ctx.set_space(0, 1)).unwrap())
+                Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap())
             });
         });
         Context::with(|ctx| {
-            assert_single_context_path(ctx, |ctx| UnionSet::<Dyn>::empty(ctx.params_space(0)));
+            assert_single_context_path(ctx, |ctx| UnionSet::empty(ctx.params_space(0)));
         });
         Context::with(|ctx| {
             assert_single_context_path(ctx, |ctx| {
-                Schedule::from_domain(UnionSet::<Dyn>::empty(ctx.params_space(0)))
+                Schedule::from_domain(UnionSet::empty(ctx.params_space(0)))
             });
         });
         Context::with(|ctx| {
             assert_single_context_path(ctx, |ctx| {
-                Schedule::from_domain(UnionSet::<Dyn>::empty(ctx.params_space(0)))
+                Schedule::from_domain(UnionSet::empty(ctx.params_space(0)))
                     .root()
                     .into_owned()
             });
@@ -563,7 +538,7 @@ mod tests {
         #[cfg(feature = "polynomial")]
         Context::with(|ctx| {
             assert_single_context_path(ctx, |ctx| {
-                QPolynomial::<Dyn>::constant(
+                QPolynomial::constant(
                     LocalSpace::from_space(ctx.set_space(0, 1)),
                     ctx.val(1),
                 )

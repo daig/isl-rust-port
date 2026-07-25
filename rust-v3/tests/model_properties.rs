@@ -1,7 +1,6 @@
 use isl::{
-    Aff, BasicMap, Constraint, Context, Dyn, Id, IdUser, LocalSpace, MapDim, MapSpace, Point,
-    SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
-};
+    Aff, BasicMap, Constraint, Context, Id, IdUser, LocalSpace, MapDim, MapSpace, Point,
+    SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val };
 use proptest::prelude::*;
 use proptest::test_runner::{RngAlgorithm, RngSeed};
 use std::collections::hash_map::DefaultHasher;
@@ -27,7 +26,7 @@ fn hash<T: Hash>(value: &T) -> u64 {
     hasher.finish()
 }
 
-fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id, Dyn> {
+fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
 }
 
@@ -36,7 +35,7 @@ fn map_space<'id>(
     parameters: usize,
     input: usize,
     output: usize,
-) -> MapSpace<'id, Dyn, Dyn> {
+) -> MapSpace<'id> {
     MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
 }
 
@@ -89,13 +88,13 @@ fn inverse_move<'id>(
 }
 
 fn inverse_basic_map_move<'id>(
-    moved: BasicMap<'id, Dyn, Dyn>,
+    moved: BasicMap<'id>,
     destination: MapDim,
     destination_position: usize,
     source: MapDim,
     source_position: usize,
     count: usize,
-) -> BasicMap<'id, Dyn, Dyn> {
+) -> BasicMap<'id> {
     let moved_position = if source == destination && destination_position >= source_position + count
     {
         destination_position - count
@@ -253,7 +252,7 @@ proptest! {
             local.clone(),
             ctx.int_vec(row_values[..row_width].iter().copied().map(i64::from)),
         );
-        let base = BasicMap::<Dyn, Dyn>::from_constraints(local, vec![constraint]);
+        let base = BasicMap::from_constraints(local, vec![constraint]);
         let sizes = [parameters, input, output];
         let dimensions = [SpaceDim::Param, SpaceDim::In, SpaceDim::Out];
 
@@ -347,7 +346,7 @@ proptest! {
                     .clone()
             })
             .collect::<Vec<_>>();
-        let point = Point::<Dyn>::new(
+        let point = Point::new(
             SetSpace::try_from_space(source.clone()).expect("set-shaped source"),
             denominator,
             ctx.int_vec(
@@ -428,15 +427,15 @@ proptest! {
         prop_assert!(first == second && second == third && first == third);
         prop_assert_eq!(hash(&first), hash(&second));
 
-        let typed_first = SetSpace::<Dyn>::try_from_space(first).expect("set space");
-        let typed_second = SetSpace::<Dyn>::try_from_space(second).expect("set space");
+        let typed_first = SetSpace::try_from_space(first).expect("set space");
+        let typed_second = SetSpace::try_from_space(second).expect("set space");
         prop_assert_eq!(&typed_first, &typed_second);
         prop_assert_eq!(hash(&typed_first), hash(&typed_second));
 
         let anonymous = ctx.map_space(parameters, dimensions, dimensions);
         let anonymous_clone = anonymous.clone();
-        let typed_map = MapSpace::<Dyn, Dyn>::try_from_space(anonymous).expect("map space");
-        let typed_map_clone = MapSpace::<Dyn, Dyn>::try_from_space(anonymous_clone)
+        let typed_map = MapSpace::try_from_space(anonymous).expect("map space");
+        let typed_map_clone = MapSpace::try_from_space(anonymous_clone)
             .expect("map space");
         prop_assert_eq!(&typed_map, &typed_map_clone);
         prop_assert_eq!(hash(&typed_map), hash(&typed_map_clone));
@@ -458,7 +457,7 @@ proptest! {
         Context::with(|ctx| {
         let width = 1 + parameters + dimensions;
         let local = LocalSpace::from_space(ctx.set_space(parameters, dimensions));
-        let aff = Aff::<Dyn>::from_coefficients(
+        let aff = Aff::from_coefficients(
             local.clone(),
             1_i64,
             ctx.int_vec(values[..width].iter().copied().map(i64::from)),
@@ -532,7 +531,7 @@ fn empty_and_zero_arity_storage_matrix_is_semantically_stable() {
         let point = Point::new(set_space(&ctx, 0, 0), 1_i64, ctx.int_vec_zero(0));
         assert!(!point.is_void());
         assert_eq!(point.coordinates().len(), 0);
-        assert!(Point::<Dyn>::void(set_space(&ctx, 0, 0)).is_void());
+        assert!(Point::void(set_space(&ctx, 0, 0)).is_void());
 
         assert_eq!(map_space(&ctx, 0, 0, 0).as_space().total_dim(), 0);
     });

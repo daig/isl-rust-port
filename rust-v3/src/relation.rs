@@ -1,12 +1,11 @@
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
 use crate::{
-    Constraint, ConstraintKind, Context, Dyn, IntoVal, LocalSpace, MapDim, MapSpace, MultiVal,
-    SetDim, SetSpace, Space, SpaceDim, SpaceTuple, TupleSpec, Val,
+    Constraint, ConstraintKind, Context, IntoVal, LocalSpace, MapDim, MapSpace, MultiVal, SetDim,
+    SetSpace, Space, SpaceDim, SpaceTuple, Val,
 };
 use core::cell::{Cell, RefCell};
 use core::fmt;
-use core::marker::PhantomData;
 use core::ops::RangeBounds;
 use rug::Integer;
 use std::rc::Rc;
@@ -375,32 +374,22 @@ fn relation_column(local_space: &LocalSpace<'_>, dimension: SpaceDim, position: 
 }
 
 /// A conjunction of affine constraints over a set space.
-pub struct BasicSet<'id, S = Dyn> {
+#[derive(Clone)]
+pub struct BasicSet<'id> {
     core: Rc<RelationCore<'id>>,
-    marker: PhantomData<fn() -> S>,
 }
 
-impl<'id, S> Clone for BasicSet<'id, S> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, S: TupleSpec> BasicSet<'id, S> {
+impl<'id> BasicSet<'id> {
     #[must_use]
-    pub fn universe(space: SetSpace<'id, S>) -> Self {
+    pub fn universe(space: SetSpace<'id>) -> Self {
         Self::from_local_space(LocalSpace::from_space(space.into_space()))
     }
 
     #[must_use]
-    pub fn empty(space: SetSpace<'id, S>) -> Self {
+    pub fn empty(space: SetSpace<'id>) -> Self {
         let local_space = LocalSpace::from_space(space.into_space());
         Self {
             core: crate::cow::new(RelationCore::empty(local_space)),
-            marker: PhantomData,
         }
     }
 
@@ -408,16 +397,11 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if `local_space` is not set-shaped or its tuple does not match `S`.
+    /// Panics if `local_space` is not set-shaped.
     pub fn from_local_space(local_space: LocalSpace<'id>) -> Self {
         assert!(local_space.is_set(), "basic set requires a set local space");
-        assert!(
-            S::matches(local_space.space(), SpaceTuple::Set),
-            "basic set tuple descriptor mismatch"
-        );
         Self {
             core: crate::cow::new(RelationCore::universe(local_space)),
-            marker: PhantomData,
         }
     }
 
@@ -503,7 +487,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
     /// # Panics
     ///
     /// Panics if the value is not set-shaped or the resulting dimension count overflows.
-    pub fn add_set_dims(self, count: usize) -> BasicSet<'id, S::Weakened> {
+    pub fn add_set_dims(self, count: usize) -> Self {
         let position = self
             .space()
             .dim(SpaceDim::Set)
@@ -518,12 +502,9 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
     }
 
     #[must_use]
-    pub fn insert_set_dims(mut self, position: usize, count: usize) -> BasicSet<'id, S::Weakened> {
+    pub fn insert_set_dims(mut self, position: usize, count: usize) -> Self {
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Set, position, count);
-        BasicSet {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
@@ -540,7 +521,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
     /// # Panics
     ///
     /// Panics if the value is not set-shaped or `range` is out of bounds.
-    pub fn remove_set_dims(self, range: impl RangeBounds<usize>) -> BasicSet<'id, S::Weakened> {
+    pub fn remove_set_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
             .dim(SpaceDim::Set)
@@ -548,10 +529,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
         let (position, count) = normalize_range(size, range);
         let mut result = self;
         crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::Set, position, count);
-        BasicSet {
-            core: result.core,
-            marker: PhantomData,
-        }
+        result
     }
 
     #[must_use]
@@ -570,7 +548,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
         destination: (SetDim, usize),
         source: (SetDim, usize),
         count: usize,
-    ) -> BasicSet<'id, S::Weakened> {
+    ) -> Self {
         crate::cow::make_mut(&mut self.core).move_dims(
             set_dimension(destination.0),
             destination.1,
@@ -578,10 +556,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
             source.1,
             count,
         );
-        BasicSet {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
@@ -589,37 +564,12 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
-    #[must_use]
-    pub fn erase(self) -> BasicSet<'id, Dyn> {
-        BasicSet {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-
-    /// # Errors
-    ///
-    /// Returns `self` when its runtime set tuple does not match `T`.
-    pub fn try_refine<T: TupleSpec>(self) -> Result<BasicSet<'id, T>, Self> {
-        if T::matches(self.space(), SpaceTuple::Set) {
-            Ok(BasicSet {
-                core: self.core,
-                marker: PhantomData,
-            })
-        } else {
-            Err(self)
-        }
-    }
-
     fn from_core(core: Rc<RelationCore<'id>>) -> Self {
-        Self {
-            core,
-            marker: PhantomData,
-        }
+        Self { core }
     }
 }
 
-impl<S> fmt::Debug for BasicSet<'_, S> {
+impl fmt::Debug for BasicSet<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BasicSet")
             .field("local_space", &self.core.local_space)
@@ -632,32 +582,22 @@ impl<S> fmt::Debug for BasicSet<'_, S> {
 }
 
 /// A conjunction of affine constraints over a map space.
-pub struct BasicMap<'id, D = Dyn, R = Dyn> {
+#[derive(Clone)]
+pub struct BasicMap<'id> {
     core: Rc<RelationCore<'id>>,
-    marker: PhantomData<fn() -> (D, R)>,
 }
 
-impl<'id, D, R> Clone for BasicMap<'id, D, R> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
+impl<'id> BasicMap<'id> {
     #[must_use]
-    pub fn universe(space: MapSpace<'id, D, R>) -> Self {
+    pub fn universe(space: MapSpace<'id>) -> Self {
         Self::from_local_space(LocalSpace::from_space(space.into_space()))
     }
 
     #[must_use]
-    pub fn empty(space: MapSpace<'id, D, R>) -> Self {
+    pub fn empty(space: MapSpace<'id>) -> Self {
         let local_space = LocalSpace::from_space(space.into_space());
         Self {
             core: crate::cow::new(RelationCore::empty(local_space)),
-            marker: PhantomData,
         }
     }
 
@@ -665,20 +605,14 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if `local_space` is not map-shaped or its tuples do not match `D` and `R`.
+    /// Panics if `local_space` is not map-shaped.
     pub fn from_local_space(local_space: LocalSpace<'id>) -> Self {
         assert!(
             local_space.space().is_map(),
             "basic map requires a map local space"
         );
-        assert!(
-            D::matches(local_space.space(), SpaceTuple::In)
-                && R::matches(local_space.space(), SpaceTuple::Out),
-            "basic map tuple descriptor mismatch"
-        );
         Self {
             core: crate::cow::new(RelationCore::universe(local_space)),
-            marker: PhantomData,
         }
     }
 
@@ -764,7 +698,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or the resulting domain dimension count overflows.
-    pub fn add_domain_dims(self, count: usize) -> BasicMap<'id, D::Weakened, R> {
+    pub fn add_domain_dims(self, count: usize) -> Self {
         let position = self
             .space()
             .dim(SpaceDim::In)
@@ -777,7 +711,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or the resulting range dimension count overflows.
-    pub fn add_range_dims(self, count: usize) -> BasicMap<'id, D, R::Weakened> {
+    pub fn add_range_dims(self, count: usize) -> Self {
         let position = self
             .space()
             .dim(SpaceDim::Out)
@@ -792,29 +726,15 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
     }
 
     #[must_use]
-    pub fn insert_domain_dims(
-        mut self,
-        position: usize,
-        count: usize,
-    ) -> BasicMap<'id, D::Weakened, R> {
+    pub fn insert_domain_dims(mut self, position: usize, count: usize) -> Self {
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::In, position, count);
-        BasicMap {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
-    pub fn insert_range_dims(
-        mut self,
-        position: usize,
-        count: usize,
-    ) -> BasicMap<'id, D, R::Weakened> {
+    pub fn insert_range_dims(mut self, position: usize, count: usize) -> Self {
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Out, position, count);
-        BasicMap {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
@@ -831,10 +751,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
-    pub fn remove_domain_dims(
-        self,
-        range: impl RangeBounds<usize>,
-    ) -> BasicMap<'id, D::Weakened, R> {
+    pub fn remove_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -842,10 +759,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
         let (position, count) = normalize_range(size, range);
         let mut result = self;
         crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::In, position, count);
-        BasicMap {
-            core: result.core,
-            marker: PhantomData,
-        }
+        result
     }
 
     #[must_use]
@@ -853,10 +767,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its range tuple.
-    pub fn remove_range_dims(
-        self,
-        range: impl RangeBounds<usize>,
-    ) -> BasicMap<'id, D, R::Weakened> {
+    pub fn remove_range_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
             .dim(SpaceDim::Out)
@@ -864,10 +775,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
         let (position, count) = normalize_range(size, range);
         let mut result = self;
         crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::Out, position, count);
-        BasicMap {
-            core: result.core,
-            marker: PhantomData,
-        }
+        result
     }
 
     #[must_use]
@@ -886,7 +794,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
         destination: (MapDim, usize),
         source: (MapDim, usize),
         count: usize,
-    ) -> BasicMap<'id, D::Weakened, R::Weakened> {
+    ) -> Self {
         crate::cow::make_mut(&mut self.core).move_dims(
             map_dimension(destination.0),
             destination.1,
@@ -894,10 +802,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
             source.1,
             count,
         );
-        BasicMap {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
@@ -905,52 +810,12 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
-    #[must_use]
-    pub fn erase(self) -> BasicMap<'id, Dyn, Dyn> {
-        BasicMap {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-    #[must_use]
-    pub fn erase_domain(self) -> BasicMap<'id, Dyn, R> {
-        BasicMap {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-
-    #[must_use]
-    pub fn erase_range(self) -> BasicMap<'id, D, Dyn> {
-        BasicMap {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-
-    /// # Errors
-    ///
-    /// Returns `self` when its runtime domain or range tuple does not match `T` and `U`.
-    pub fn try_refine<T: TupleSpec, U: TupleSpec>(self) -> Result<BasicMap<'id, T, U>, Self> {
-        if T::matches(self.space(), SpaceTuple::In) && U::matches(self.space(), SpaceTuple::Out) {
-            Ok(BasicMap {
-                core: self.core,
-                marker: PhantomData,
-            })
-        } else {
-            Err(self)
-        }
-    }
-
     fn from_core(core: Rc<RelationCore<'id>>) -> Self {
-        Self {
-            core,
-            marker: PhantomData,
-        }
+        Self { core }
     }
 }
 
-impl<D, R> fmt::Debug for BasicMap<'_, D, R> {
+impl fmt::Debug for BasicMap<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BasicMap")
             .field("local_space", &self.core.local_space)
@@ -1060,47 +925,26 @@ impl<'id> UnionCore<'id> {
 }
 
 /// A finite ordered union of basic sets.
-pub struct Set<'id, S = Dyn> {
+#[derive(Clone)]
+pub struct Set<'id> {
     core: Rc<UnionCore<'id>>,
-    marker: PhantomData<fn() -> S>,
 }
 
-impl<'id, S> Clone for Set<'id, S> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            marker: PhantomData,
-        }
-    }
-}
-impl<'id, S: TupleSpec> Set<'id, S> {
-    pub(crate) fn retype<T>(self) -> Set<'id, T> {
-        Set {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, S: TupleSpec> Set<'id, S> {
+impl<'id> Set<'id> {
     #[must_use]
-    pub fn empty(space: SetSpace<'id, S>) -> Self {
+    pub fn empty(space: SetSpace<'id>) -> Self {
         Self {
             core: crate::cow::new(UnionCore::empty(space.into_space())),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn universe(space: SetSpace<'id, S>) -> Self {
+    pub fn universe(space: SetSpace<'id>) -> Self {
         Self::from_basic_set(BasicSet::universe(space))
     }
 
     #[must_use]
-    /// # Panics
-    ///
-    /// Panics if `basic` does not retain the set tuple promised by its type.
-    pub fn from_basic_set(basic: BasicSet<'id, S>) -> Self {
+    pub fn from_basic_set(basic: BasicSet<'id>) -> Self {
         if basic.is_explicit_empty() {
             let space = SetSpace::try_from_space(basic.space().clone()).expect("checked set space");
             return Self::empty(space);
@@ -1109,7 +953,6 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         let core = basic.core;
         Self {
             core: crate::cow::new(UnionCore::singleton(space, core)),
-            marker: PhantomData,
         }
     }
 
@@ -1139,7 +982,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     }
 
     #[must_use]
-    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet<'id, S>> + '_ {
+    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet<'id>> + '_ {
         self.core.disjuncts.iter().cloned().map(|core| {
             crate::cow::record_iterator_item();
             BasicSet::from_core(core)
@@ -1151,7 +994,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     /// # Panics
     ///
     /// Panics if `basic` has a different space.
-    pub fn add_basic_set(mut self, basic: BasicSet<'id, S>) -> Self {
+    pub fn add_basic_set(mut self, basic: BasicSet<'id>) -> Self {
         assert_eq!(
             self.space(),
             basic.space(),
@@ -1178,7 +1021,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     /// # Panics
     ///
     /// Panics if the value is not set-shaped or the resulting dimension count overflows.
-    pub fn add_set_dims(self, count: usize) -> Set<'id, S::Weakened> {
+    pub fn add_set_dims(self, count: usize) -> Self {
         let position = self
             .space()
             .dim(SpaceDim::Set)
@@ -1197,7 +1040,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_set_dims(self, position: usize, count: usize) -> Set<'id, S::Weakened> {
+    pub fn insert_set_dims(self, position: usize, count: usize) -> Self {
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::Set, position, count),
             |core| core.insert_dims(SpaceDim::Set, position, count),
@@ -1219,7 +1062,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     /// # Panics
     ///
     /// Panics if the value is not set-shaped or `range` is out of bounds.
-    pub fn remove_set_dims(self, range: impl RangeBounds<usize>) -> Set<'id, S::Weakened> {
+    pub fn remove_set_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
             .dim(SpaceDim::Set)
@@ -1238,7 +1081,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         destination: (SetDim, usize),
         source: (SetDim, usize),
         count: usize,
-    ) -> Set<'id, S::Weakened> {
+    ) -> Self {
         let destination_dimension = set_dimension(destination.0);
         let source_dimension = set_dimension(source.0);
         self.surgery(
@@ -1263,21 +1106,18 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         )
     }
 
-    fn surgery<T: TupleSpec>(
+    fn surgery(
         mut self,
         update_space: impl FnOnce(&mut Space<'id>),
         update_relation: impl Fn(&mut RelationCore<'id>),
-    ) -> Set<'id, T> {
+    ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.space);
         for disjunct in &mut core.disjuncts {
             update_relation(crate::cow::make_mut(disjunct));
         }
         core.memo.invalidate();
-        Set {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
@@ -1348,6 +1188,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
                 .all(|right| left.is_plainly_disjoint(right))
         })
     }
+
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         assert_eq!(self.space(), other.space(), "set spaces do not match");
         if other.is_empty() {
@@ -1357,6 +1198,11 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
         core.invalidate_after_disjunct_change();
+    }
+
+    pub(crate) fn append_same_space(mut self, other: Self) -> Self {
+        self.append_same_space_mut(other);
+        self
     }
 
     pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
@@ -1375,29 +1221,9 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         }
         core.invalidate_after_parameter_alignment();
     }
-
-    pub(crate) fn append_same_space(mut self, other: Self) -> Self {
-        self.append_same_space_mut(other);
-        self
-    }
-
-    #[must_use]
-    pub fn erase(self) -> Set<'id, Dyn> {
-        self.retype()
-    }
-
-    /// # Errors
-    ///
-    /// Returns `self` when its runtime set tuple does not match `T`.
-    pub fn try_refine<T: TupleSpec>(self) -> Result<Set<'id, T>, Self> {
-        if !T::matches(self.space(), SpaceTuple::Set) {
-            return Err(self);
-        }
-        Ok(self.retype())
-    }
 }
 
-impl<S> fmt::Debug for Set<'_, S> {
+impl fmt::Debug for Set<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Set")
             .field("space", &self.core.space)
@@ -1408,47 +1234,26 @@ impl<S> fmt::Debug for Set<'_, S> {
 }
 
 /// A finite ordered union of basic maps.
-pub struct Map<'id, D = Dyn, R = Dyn> {
+#[derive(Clone)]
+pub struct Map<'id> {
     core: Rc<UnionCore<'id>>,
-    marker: PhantomData<fn() -> (D, R)>,
 }
 
-impl<'id, D, R> Clone for Map<'id, D, R> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            marker: PhantomData,
-        }
-    }
-}
-impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
-    pub(crate) fn retype<T, U>(self) -> Map<'id, T, U> {
-        Map {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
+impl<'id> Map<'id> {
     #[must_use]
-    pub fn empty(space: MapSpace<'id, D, R>) -> Self {
+    pub fn empty(space: MapSpace<'id>) -> Self {
         Self {
             core: crate::cow::new(UnionCore::empty(space.into_space())),
-            marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn universe(space: MapSpace<'id, D, R>) -> Self {
+    pub fn universe(space: MapSpace<'id>) -> Self {
         Self::from_basic_map(BasicMap::universe(space))
     }
 
     #[must_use]
-    /// # Panics
-    ///
-    /// Panics if `basic` does not retain the domain and range tuples promised by its type.
-    pub fn from_basic_map(basic: BasicMap<'id, D, R>) -> Self {
+    pub fn from_basic_map(basic: BasicMap<'id>) -> Self {
         if basic.is_explicit_empty() {
             let space = MapSpace::try_from_space(basic.space().clone()).expect("checked map space");
             return Self::empty(space);
@@ -1457,7 +1262,6 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
         let core = basic.core;
         Self {
             core: crate::cow::new(UnionCore::singleton(space, core)),
-            marker: PhantomData,
         }
     }
 
@@ -1487,7 +1291,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     }
 
     #[must_use]
-    pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap<'id, D, R>> + '_ {
+    pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap<'id>> + '_ {
         self.core.disjuncts.iter().cloned().map(|core| {
             crate::cow::record_iterator_item();
             BasicMap::from_core(core)
@@ -1499,7 +1303,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     /// # Panics
     ///
     /// Panics if `basic` has a different space.
-    pub fn add_basic_map(mut self, basic: BasicMap<'id, D, R>) -> Self {
+    pub fn add_basic_map(mut self, basic: BasicMap<'id>) -> Self {
         assert_eq!(
             self.space(),
             basic.space(),
@@ -1526,7 +1330,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or the resulting domain dimension count overflows.
-    pub fn add_domain_dims(self, count: usize) -> Map<'id, D::Weakened, R> {
+    pub fn add_domain_dims(self, count: usize) -> Self {
         let position = self
             .space()
             .dim(SpaceDim::In)
@@ -1539,7 +1343,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or the resulting range dimension count overflows.
-    pub fn add_range_dims(self, count: usize) -> Map<'id, D, R::Weakened> {
+    pub fn add_range_dims(self, count: usize) -> Self {
         let position = self
             .space()
             .dim(SpaceDim::Out)
@@ -1558,7 +1362,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_domain_dims(self, position: usize, count: usize) -> Map<'id, D::Weakened, R> {
+    pub fn insert_domain_dims(self, position: usize, count: usize) -> Self {
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::In, position, count),
             |core| core.insert_dims(SpaceDim::In, position, count),
@@ -1567,7 +1371,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_range_dims(self, position: usize, count: usize) -> Map<'id, D, R::Weakened> {
+    pub fn insert_range_dims(self, position: usize, count: usize) -> Self {
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::Out, position, count),
             |core| core.insert_dims(SpaceDim::Out, position, count),
@@ -1589,7 +1393,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
-    pub fn remove_domain_dims(self, range: impl RangeBounds<usize>) -> Map<'id, D::Weakened, R> {
+    pub fn remove_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
             .dim(SpaceDim::In)
@@ -1606,7 +1410,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     /// # Panics
     ///
     /// Panics if the value is not map-shaped or `range` is outside its range tuple.
-    pub fn remove_range_dims(self, range: impl RangeBounds<usize>) -> Map<'id, D, R::Weakened> {
+    pub fn remove_range_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
             .dim(SpaceDim::Out)
@@ -1625,7 +1429,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
         destination: (MapDim, usize),
         source: (MapDim, usize),
         count: usize,
-    ) -> Map<'id, D::Weakened, R::Weakened> {
+    ) -> Self {
         let destination_dimension = map_dimension(destination.0);
         let source_dimension = map_dimension(source.0);
         self.surgery(
@@ -1650,21 +1454,18 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
         )
     }
 
-    fn surgery<T: TupleSpec, U: TupleSpec>(
+    fn surgery(
         mut self,
         update_space: impl FnOnce(&mut Space<'id>),
         update_relation: impl Fn(&mut RelationCore<'id>),
-    ) -> Map<'id, T, U> {
+    ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.space);
         for disjunct in &mut core.disjuncts {
             update_relation(crate::cow::make_mut(disjunct));
         }
         core.memo.invalidate();
-        Map {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[cfg(test)]
@@ -1678,6 +1479,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     pub fn plain_is_equal(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
+
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         assert_eq!(self.space(), other.space(), "map spaces do not match");
         if other.is_empty() {
@@ -1701,33 +1503,9 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
         core.invalidate_after_parameter_alignment();
         self
     }
-
-    #[must_use]
-    pub fn erase(self) -> Map<'id, Dyn, Dyn> {
-        self.retype()
-    }
-    #[must_use]
-    pub fn erase_domain(self) -> Map<'id, Dyn, R> {
-        self.retype()
-    }
-
-    #[must_use]
-    pub fn erase_range(self) -> Map<'id, D, Dyn> {
-        self.retype()
-    }
-
-    /// # Errors
-    ///
-    /// Returns `self` when its runtime domain or range tuple does not match `T` and `U`.
-    pub fn try_refine<T: TupleSpec, U: TupleSpec>(self) -> Result<Map<'id, T, U>, Self> {
-        if !T::matches(self.space(), SpaceTuple::In) || !U::matches(self.space(), SpaceTuple::Out) {
-            return Err(self);
-        }
-        Ok(self.retype())
-    }
 }
 
-impl<D, R> fmt::Debug for Map<'_, D, R> {
+impl fmt::Debug for Map<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Map")
             .field("space", &self.core.space)
@@ -1753,29 +1531,19 @@ struct PointCore<'id> {
 }
 
 /// A rational point or the distinguished void point in a set space.
-pub struct Point<'id, S = Dyn> {
+#[derive(Clone)]
+pub struct Point<'id> {
     core: Rc<PointCore<'id>>,
-    marker: PhantomData<fn() -> S>,
 }
 
-impl<'id, S> Clone for Point<'id, S> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'id, S: TupleSpec> Point<'id, S> {
+impl<'id> Point<'id> {
     #[must_use]
-    pub fn void(space: SetSpace<'id, S>) -> Self {
+    pub fn void(space: SetSpace<'id>) -> Self {
         Self {
             core: crate::cow::new(PointCore {
                 space: space.into_space(),
                 repr: PointRepr::Void,
             }),
-            marker: PhantomData,
         }
     }
 
@@ -1785,7 +1553,7 @@ impl<'id, S: TupleSpec> Point<'id, S> {
     ///
     /// Panics if arities differ, or the denominator is not a finite nonzero integer.
     pub fn new(
-        space: SetSpace<'id, S>,
+        space: SetSpace<'id>,
         denominator: impl IntoVal<'id>,
         numerators: IntVec<'id>,
     ) -> Self {
@@ -1815,7 +1583,6 @@ impl<'id, S: TupleSpec> Point<'id, S> {
                     numerators,
                 },
             }),
-            marker: PhantomData,
         }
     }
 
@@ -1884,11 +1651,10 @@ impl<'id, S: TupleSpec> Point<'id, S> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if this is a void point or its runtime tuple no longer matches `S`.
-    pub fn coordinates(&self) -> MultiVal<'id, S> {
+    /// Panics if this is a void point.
+    pub fn coordinates(&self) -> MultiVal<'id> {
         assert!(!self.is_void(), "void point has no coordinates");
-        let space = SetSpace::<S>::try_from_space(self.space().clone())
-            .expect("point tuple descriptor remains valid");
+        let space = SetSpace::try_from_space(self.space().clone()).expect("point set space");
         let arity = self
             .space()
             .tuple_dim(SpaceTuple::Set)
@@ -1969,7 +1735,7 @@ impl<'id, S: TupleSpec> Point<'id, S> {
     }
 
     #[must_use]
-    pub fn insert_set_dims(mut self, position: usize, count: usize) -> Point<'id, S::Weakened> {
+    pub fn insert_set_dims(mut self, position: usize, count: usize) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         let parameter_count = core.space.n_param();
         core.space.insert_dims_mut(SpaceDim::Set, position, count);
@@ -1982,10 +1748,7 @@ impl<'id, S: TupleSpec> Point<'id, S> {
                 )
                 .for_each(drop);
         }
-        Point {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
@@ -2008,7 +1771,7 @@ impl<'id, S: TupleSpec> Point<'id, S> {
     /// # Panics
     ///
     /// Panics if the set-dimension range overflows or is out of bounds.
-    pub fn drop_set_dims(mut self, position: usize, count: usize) -> Point<'id, S::Weakened> {
+    pub fn drop_set_dims(mut self, position: usize, count: usize) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         let parameter_count = core.space.n_param();
         core.space.drop_dims_mut(SpaceDim::Set, position, count);
@@ -2019,10 +1782,7 @@ impl<'id, S: TupleSpec> Point<'id, S> {
                 .expect("point coordinate range overflow");
             numerators.drain(coordinate_position..end).for_each(drop);
         }
-        Point {
-            core: self.core,
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
@@ -2065,28 +1825,6 @@ impl<'id, S: TupleSpec> Point<'id, S> {
             _ => false,
         }
     }
-
-    #[must_use]
-    pub fn erase(self) -> Point<'id, Dyn> {
-        Point {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-
-    /// # Errors
-    ///
-    /// Returns `self` when its runtime set tuple does not match `T`.
-    pub fn try_refine<T: TupleSpec>(self) -> Result<Point<'id, T>, Self> {
-        if T::matches(self.space(), SpaceTuple::Set) {
-            Ok(Point {
-                core: self.core,
-                marker: PhantomData,
-            })
-        } else {
-            Err(self)
-        }
-    }
 }
 
 fn normalize_point(mut denominator: Int, mut numerators: Vec<Int>) -> (Int, Vec<Int>) {
@@ -2127,7 +1865,7 @@ mod tests {
     use crate::cow::{iterator_items, reset_iterator_items};
     use crate::storage::{int_clones, reset_int_clones};
 
-    fn one_dimensional_set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id, Dyn> {
+    fn one_dimensional_set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space")
     }
 
@@ -2135,7 +1873,7 @@ mod tests {
     fn relation_memos_invalidate_without_touching_sibling_clones() {
         Context::with(|ctx| {
             let space = one_dimensional_set_space(&ctx);
-            let basic = BasicSet::<Dyn>::universe(space.clone());
+            let basic = BasicSet::universe(space.clone());
             *basic.core.memo.feasibility_sample.borrow_mut() = Memo::Present(ctx.int_vec([1, 0]));
             let sibling = basic.clone();
             let shared_core = Rc::as_ptr(&basic.core);
@@ -2155,7 +1893,7 @@ mod tests {
                 Memo::Present(_)
             ));
 
-            let unique = BasicSet::<Dyn>::universe(space.clone());
+            let unique = BasicSet::universe(space.clone());
             let unique_core = Rc::as_ptr(&unique.core);
             let constraint = Constraint::inequality(
                 LocalSpace::from_space(space.as_space().clone()),
@@ -2164,7 +1902,7 @@ mod tests {
             let unique = unique.add_constraint(constraint);
             assert_eq!(unique_core, Rc::as_ptr(&unique.core));
 
-            let empty = BasicSet::<Dyn>::empty(space);
+            let empty = BasicSet::empty(space);
             let constraint = Constraint::equality(empty.local_space().clone(), ctx.int_vec([0, 0]));
             let empty = empty.add_constraint(constraint);
             assert!(matches!(
@@ -2179,7 +1917,7 @@ mod tests {
     fn finite_union_memos_and_fact_states_follow_cow_mutation() {
         Context::with(|ctx| {
             let space = one_dimensional_set_space(&ctx);
-            let basic = BasicSet::<Dyn>::universe(space.clone());
+            let basic = BasicSet::universe(space.clone());
             let relation = Set::from_basic_set(basic.clone());
             relation.core.memo.simple_hulls.borrow_mut()[0] = Memo::Present(Rc::clone(&basic.core));
             let sibling = relation.clone();
@@ -2198,14 +1936,14 @@ mod tests {
             ));
             assert!(changed.clone().mark_disjoint().is_disjoint());
 
-            let unique = Set::<Dyn>::empty(space);
+            let unique = Set::empty(space);
             let unique_core = Rc::as_ptr(&unique.core);
             let unique = unique.add_basic_set(basic);
             assert_eq!(unique_core, Rc::as_ptr(&unique.core));
             assert!(unique.is_disjoint());
 
             let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
-            let basic_map = BasicMap::<Dyn, Dyn>::universe(map_space);
+            let basic_map = BasicMap::universe(map_space);
             let map = Map::from_basic_map(basic_map.clone()).add_basic_map(basic_map);
             assert!(!map.is_disjoint());
             assert!(map.mark_disjoint().is_disjoint());
@@ -2277,7 +2015,7 @@ mod tests {
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let local_space = LocalSpace::from_space(source);
-            let basic = BasicSet::<Dyn>::from_constraints(
+            let basic = BasicSet::from_constraints(
                 local_space.clone(),
                 vec![Constraint::equality(
                     local_space,
@@ -2332,7 +2070,7 @@ mod tests {
             assert_eq!(numerators[0].0, 18);
             assert_eq!(numerators[1].0, 5);
 
-            let point = Point::<Dyn>::new(
+            let point = Point::new(
                 SetSpace::try_from_space(ctx.set_space(2, 3)).expect("point space"),
                 1_i64,
                 ctx.int_vec([10, 20, 30, 40, 50]),
@@ -2351,7 +2089,7 @@ mod tests {
     fn owned_relation_iterators_construct_only_yielded_handles() {
         Context::with(|ctx| {
             let set_space = one_dimensional_set_space(&ctx);
-            let basic_set = BasicSet::<Dyn>::universe(set_space);
+            let basic_set = BasicSet::universe(set_space);
             let set = Set::from_basic_set(basic_set.clone())
                 .add_basic_set(basic_set.clone())
                 .add_basic_set(basic_set);
@@ -2369,7 +2107,7 @@ mod tests {
             assert!(first.is_universe());
 
             let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
-            let basic_map = BasicMap::<Dyn, Dyn>::universe(map_space);
+            let basic_map = BasicMap::universe(map_space);
             let map = Map::from_basic_map(basic_map.clone())
                 .add_basic_map(basic_map.clone())
                 .add_basic_map(basic_map);
@@ -2397,7 +2135,7 @@ mod tests {
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let local = LocalSpace::from_space(runtime);
             let constraint = Constraint::equality(local.clone(), ctx.int_vec([1, 2, 3, 4, 5]));
-            let basic = BasicSet::<Dyn>::from_constraints(local, vec![constraint]);
+            let basic = BasicSet::from_constraints(local, vec![constraint]);
 
             reset_int_clones();
             let basic = basic

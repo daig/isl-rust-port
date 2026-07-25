@@ -12,9 +12,8 @@
 //! Run: `cargo run --manifest-path rust-v3/Cargo.toml --example minimal`
 
 use isl::{
-    Aff, BasicSet, Constraint, Context, Dyn, LocalSpace, PwAff, Schedule, Set, SetSpace, SpaceDim,
-    SpaceTuple, UnionSet,
-};
+    Aff, BasicSet, Constraint, Context, LocalSpace, PwAff, Schedule, Set, SetSpace, SpaceDim,
+    SpaceTuple, UnionSet };
 
 fn main() {
     let summary = Context::with(|ctx| {
@@ -28,7 +27,7 @@ fn main() {
             .set_tuple_name(SpaceTuple::Set, "S")
             .set_dim_name(SpaceDim::Set, 0, "i")
             .set_dim_name(SpaceDim::Set, 1, "j");
-        let set_space = SetSpace::<Dyn>::try_from_space(space).expect("set-shaped");
+        let set_space = SetSpace::try_from_space(space).expect("set-shaped");
         let local = LocalSpace::from_space(set_space.clone().into_space());
 
         // Constraint row layout for a set local space:
@@ -41,19 +40,19 @@ fn main() {
         let i_lt_n = Constraint::inequality(local.clone(), ctx.int_vec([-1, 1, -1, 0])); // n-i-1 >= 0
         let j_eq_i = Constraint::equality(local.clone(), ctx.int_vec([0, 0, 1, -1])); // i - j == 0
 
-        let basic = BasicSet::<Dyn>::from_constraints(
+        let basic = BasicSet::from_constraints(
             local.clone(),
             vec![n_ge_0, i_ge_0, i_lt_n, j_eq_i],
         );
         let set = Set::from_basic_set(basic);
 
         // --- affine over the same domain: (1 + 3*i) / 2 ----------------------
-        let aff = Aff::<Dyn>::from_coefficients(local, 2_i64, ctx.int_vec([1, 0, 3, 0]));
+        let aff = Aff::from_coefficients(local, 2_i64, ctx.int_vec([1, 0, 3, 0]));
         let pw = PwAff::from_aff(aff);
 
         // --- schedule tree rooted on a one-member union domain --------------
         let params = ctx.params_space(1).set_dim_id(SpaceDim::Param, 0, n);
-        let domain = UnionSet::<Dyn>::empty(params).add_set(set.clone());
+        let domain = UnionSet::empty(params).add_set(set.clone());
         let schedule = Schedule::from_domain(domain);
         let root_kind = schedule.root().kind();
 

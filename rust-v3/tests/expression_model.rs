@@ -1,11 +1,10 @@
 use isl::{
-    Aff, BasicMap, Context, Dyn, LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff,
+    Aff, BasicMap, Context, LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff,
     MultiUnionPwAff, MultiVal, Point, PwAff, PwMultiAff, Set, SetDim, SetSpace, Space, SpaceDim,
-    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
-};
+    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id, Dyn> {
+fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set space")
 }
 
@@ -14,7 +13,7 @@ fn map_space<'id>(
     parameters: usize,
     input: usize,
     output: usize,
-) -> MapSpace<'id, Dyn, Dyn> {
+) -> MapSpace<'id> {
     MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map space")
 }
 
@@ -34,7 +33,7 @@ fn multi_families_enforce_arity_and_keep_zero_result_spaces() {
         assert_eq!(values.iter().count(), 2);
 
         let zero_map = map_space(&ctx, 0, 1, 0);
-        let zero_multi = MultiAff::<Dyn, Dyn>::new(zero_map.clone(), Vec::new());
+        let zero_multi = MultiAff::new(zero_map.clone(), Vec::new());
         assert!(zero_multi.is_empty());
         assert_eq!(zero_multi.space(), zero_map.as_space());
 
@@ -59,7 +58,7 @@ fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
     Context::with(|ctx| {
         let local =
             LocalSpace::from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S"));
-        let affine = Aff::<Dyn>::from_coefficients(local.clone(), 2_i64, ctx.int_vec([1, 3]));
+        let affine = Aff::from_coefficients(local.clone(), 2_i64, ctx.int_vec([1, 3]));
         let piecewise = PwAff::from_aff(affine.clone());
         assert_eq!(piecewise.len(), 1);
         assert!(piecewise.is_disjoint());
@@ -68,7 +67,7 @@ fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
         assert!(value.plain_is_equal(&affine));
         assert_eq!(piecewise.pieces().count(), 1);
 
-        let empty = PwAff::<Dyn>::empty(
+        let empty = PwAff::empty(
             SetSpace::try_from_space(local.space().clone()).expect("set space"),
         );
         assert!(empty.is_empty());
@@ -101,9 +100,9 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
             .set_dim_name(SpaceDim::Set, 0, "other-name");
 
         let first =
-            Set::universe(SetSpace::<Dyn>::try_from_space(source_space).expect("set space"));
+            Set::universe(SetSpace::try_from_space(source_space).expect("set space"));
         let second = Set::universe(
-            SetSpace::<Dyn>::try_from_space(aligned_space.clone()).expect("set space"),
+            SetSpace::try_from_space(aligned_space.clone()).expect("set space"),
         );
         let union = UnionSet::empty(parameter_witness)
             .add_set(first)
@@ -122,7 +121,7 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
         assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 1), Some(&q));
 
         let unchanged = union.clone().add_set(Set::empty(
-            SetSpace::<Dyn>::try_from_space(aligned_space).expect("set space"),
+            SetSpace::try_from_space(aligned_space).expect("set space"),
         ));
         assert!(union.plain_is_equal(&unchanged));
 
@@ -142,7 +141,7 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         let parameters = ctx.params_space(0);
         let local =
             LocalSpace::from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A"));
-        let pw_aff = PwAff::from_aff(Aff::<Dyn>::zero_on_domain(local));
+        let pw_aff = PwAff::from_aff(Aff::zero_on_domain(local));
         let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
         assert_eq!(union.len(), 1);
         assert_eq!(
@@ -160,13 +159,13 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         assert!(duplicate.is_err());
 
         let make_pw_multi = |domain: &str, range: &str| {
-            let space = MapSpace::<Dyn, Dyn>::try_from_space(
+            let space = MapSpace::try_from_space(
                 ctx.map_space(0, 1, 1)
                     .set_tuple_name(SpaceTuple::In, domain)
                     .set_tuple_name(SpaceTuple::Out, range),
             )
             .expect("map space");
-            let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(
+            let affine = Aff::zero_on_domain(LocalSpace::from_space(
                 ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, domain),
             ));
             PwMultiAff::from_multi_aff(MultiAff::new(space, vec![affine]))
@@ -185,7 +184,7 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         assert_eq!(different_domain.len(), 3);
 
         let result_space = set_space(&ctx, 0, 0);
-        let explicit_domain = UnionSet::<Dyn>::empty(parameters);
+        let explicit_domain = UnionSet::empty(parameters);
         let multi_union = MultiUnionPwAff::new(result_space, Vec::new(), Some(explicit_domain));
         assert!(multi_union.is_empty());
         assert!(multi_union.explicit_domain().is_some());
@@ -196,7 +195,7 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
 fn points_preserve_void_and_normalized_rational_coordinates() {
     Context::with(|ctx| {
         let point_space = set_space(&ctx, 1, 2);
-        let point = Point::<Dyn>::new(point_space.clone(), 6_i64, ctx.int_vec([3, 6, 9]));
+        let point = Point::new(point_space.clone(), 6_i64, ctx.int_vec([3, 6, 9]));
         assert_eq!(
             point.denominator().and_then(|value| value.to_i64()),
             Some(2)
@@ -226,10 +225,10 @@ fn points_preserve_void_and_normalized_rational_coordinates() {
             ctx.val_fraction(1, 2)
         );
 
-        let void = Point::<Dyn>::void(point_space);
+        let void = Point::void(point_space);
         assert!(void.is_void());
         assert!(void.denominator().is_none());
-        assert!(void.clone().erase().is_void());
+        assert!(void.clone().is_void());
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
                 let _ = void.coordinate(SetDim::Set, 0);
@@ -239,7 +238,7 @@ fn points_preserve_void_and_normalized_rational_coordinates() {
     });
 }
 
-fn assert_aff_surgery<'id>(affine: &Aff<'id, Dyn>) {
+fn assert_aff_surgery<'id>(affine: &Aff<'id>) {
     assert_eq!(
         affine.clone().add_params(1).local_space().space().n_param(),
         3
@@ -328,11 +327,11 @@ fn assert_aff_surgery<'id>(affine: &Aff<'id, Dyn>) {
 
 fn assert_multi_aff_surgery<'id>(
     runtime_map: &Space<'id>,
-    affine: &Aff<'id, Dyn>,
-    other_affine: Aff<'id, Dyn>,
-) -> MultiAff<'id, Dyn, Dyn> {
+    affine: &Aff<'id>,
+    other_affine: Aff<'id>,
+) -> MultiAff<'id> {
     let expected_second = other_affine.clone();
-    let multi = MultiAff::<Dyn, Dyn>::new(
+    let multi = MultiAff::new(
         MapSpace::try_from_space(runtime_map.clone()).expect("map space"),
         vec![affine.clone(), other_affine],
     );
@@ -385,7 +384,7 @@ fn assert_multi_aff_surgery<'id>(
     multi
 }
 
-fn assert_pw_aff_surgery<'id>(affine: Aff<'id, Dyn>) -> PwAff<'id, Dyn> {
+fn assert_pw_aff_surgery<'id>(affine: Aff<'id>) -> PwAff<'id> {
     let piecewise = PwAff::from_aff(affine);
     assert_eq!(piecewise.clone().add_params(1).domain_space().n_param(), 3);
     assert_eq!(
@@ -443,7 +442,7 @@ fn assert_pw_aff_surgery<'id>(affine: Aff<'id, Dyn>) -> PwAff<'id, Dyn> {
     piecewise
 }
 
-fn assert_pw_multi_aff_surgery<'id>(multi: &MultiAff<'id, Dyn, Dyn>) -> PwMultiAff<'id, Dyn, Dyn> {
+fn assert_pw_multi_aff_surgery<'id>(multi: &MultiAff<'id>) -> PwMultiAff<'id> {
     let piecewise_multi = PwMultiAff::from_multi_aff(multi.clone());
     assert_eq!(
         piecewise_multi.clone().drop_params(0..1).space().n_param(),
@@ -463,8 +462,8 @@ fn assert_pw_multi_aff_surgery<'id>(multi: &MultiAff<'id, Dyn, Dyn>) -> PwMultiA
     piecewise_multi
 }
 
-fn assert_multi_pw_aff_surgery<'id>(runtime_map: Space<'id>, piecewise: &PwAff<'id, Dyn>) {
-    let multi_piecewise = MultiPwAff::<Dyn, Dyn>::new(
+fn assert_multi_pw_aff_surgery<'id>(runtime_map: Space<'id>, piecewise: &PwAff<'id>) {
+    let multi_piecewise = MultiPwAff::new(
         MapSpace::try_from_space(runtime_map).expect("map space"),
         vec![piecewise.clone(), piecewise.clone()],
         None,
@@ -528,8 +527,8 @@ fn assert_multi_pw_aff_surgery<'id>(runtime_map: Space<'id>, piecewise: &PwAff<'
 
 fn assert_union_aff_surgery<'id>(
     ctx: &Context<'id>,
-    piecewise: PwAff<'id, Dyn>,
-    piecewise_multi: PwMultiAff<'id, Dyn, Dyn>,
+    piecewise: PwAff<'id>,
+    piecewise_multi: PwMultiAff<'id>,
 ) {
     let parameters = ctx.params_space(2);
     let union_aff = UnionPwAff::empty(parameters.clone()).add_pw_aff(piecewise);
@@ -565,12 +564,12 @@ fn affine_lattice_dimension_surgery_updates_every_containing_family() {
     Context::with(|ctx| {
         let runtime_map = ctx.map_space(2, 2, 2);
         let runtime_domain = ctx.set_space(2, 2);
-        let affine = Aff::<Dyn>::from_coefficients(
+        let affine = Aff::from_coefficients(
             LocalSpace::from_space(runtime_domain.clone()),
             1_i64,
             ctx.int_vec([1, 2, 3, 4, 5]),
         );
-        let other_affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(runtime_domain));
+        let other_affine = Aff::zero_on_domain(LocalSpace::from_space(runtime_domain));
 
         assert_aff_surgery(&affine);
         let multi = assert_multi_aff_surgery(&runtime_map, &affine, other_affine);

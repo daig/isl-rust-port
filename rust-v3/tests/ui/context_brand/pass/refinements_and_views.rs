@@ -1,14 +1,13 @@
 use isl::{
-    AstExpr, AstExprView, AstNode, Context, Schedule, ScheduleNode, Set, SetSpace, TupleSpec,
-    UnionSet,
-};
+    AstExpr, AstExprView, AstNode, Context, Schedule, ScheduleNode, Set, SetSpace,
+    UnionSet };
 
 fn inspect<'id>(expression: &AstExpr<'id>) {
     let _: AstExprView<'id, '_> = expression.view();
     let _ = expression.clone().into_owned();
 }
 
-fn navigate<'id, S: TupleSpec>(root: ScheduleNode<'id, S>) {
+fn navigate<'id>(root: ScheduleNode<'id>) {
     let leaf = root.child_at(0);
     let _ = leaf.clone().parent();
     let _ = leaf.clone().ancestor(1);
@@ -25,7 +24,7 @@ fn main() {
         let _ = node.clone().into_owned();
 
         let set = Set::universe(
-            SetSpace::<isl::Dyn>::try_from_space(ctx.set_space(0, 0)).unwrap(),
+            SetSpace::try_from_space(ctx.set_space(0, 0)).unwrap(),
         );
         let schedule = Schedule::from_domain(UnionSet::empty(ctx.params_space(0)).add_set(set));
         let root = schedule.root();

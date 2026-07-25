@@ -5,7 +5,7 @@ error: lifetime may not live long enough
   |                                     ---- return type of closure is QPolynomial<'2>
   |                                     |
   |                                     has type `isl::Context<'1>`
-5 | /         QPolynomial::<isl::Dyn>::constant(
+5 | /         QPolynomial::<isl>::constant(
 6 | |             LocalSpace::from_space(ctx.set_space(0, 1)),
 7 | |             ctx.val(1),
 8 | |         )

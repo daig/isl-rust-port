@@ -1,8 +1,7 @@
 use isl::{
     AstExpr, AstExprKind, AstExprOwned, AstExprView, AstNode, AstNodeKind, AstNodeOwned,
-    AstNodeView, AstOp, Context, Dyn, ExecutionOrder, Id, Map, MapSpace, Role, Schedule, Set,
-    SetSpace, UnionAccessInfo, UnionMap, UnionSet,
-};
+    AstNodeView, AstOp, Context, ExecutionOrder, Id, Map, MapSpace, Schedule, Set,
+    SetSpace, UnionAccessInfo, UnionMap, UnionSet };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const AST_OPS: [AstOp; 26] = [
@@ -39,16 +38,14 @@ fn valid_arity(op: AstOp) -> usize {
         AstOp::Minus | AstOp::AddressOf => 1,
         AstOp::Conditional | AstOp::Select => 3,
         AstOp::Max | AstOp::Min | AstOp::Call | AstOp::Access => 4,
-        _ => 2,
-    }
+        _ => 2 }
 }
 
 fn invalid_arity(op: AstOp) -> usize {
     match op {
         AstOp::Minus | AstOp::AddressOf | AstOp::Conditional | AstOp::Select => 2,
         AstOp::Max | AstOp::Min | AstOp::Call | AstOp::Access => 0,
-        _ => 1,
-    }
+        _ => 1 }
 }
 
 fn integer<'id>(ctx: &Context<'id>, value: i64) -> AstExpr<'id> {
@@ -179,8 +176,7 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
             AstNodeView::If(view) => view.as_node().kind(),
             AstNodeView::For(view) => view.as_node().kind(),
             AstNodeView::User(view) => view.as_node().kind(),
-            AstNodeView::Mark(view) => view.as_node().kind(),
-        };
+            AstNodeView::Mark(view) => view.as_node().kind() };
         assert_eq!(borrowed_kind, node.kind());
 
         let owned_kind = match node.clone().into_owned() {
@@ -188,8 +184,7 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
             AstNodeOwned::If(value) => value.as_node().kind(),
             AstNodeOwned::For(value) => value.as_node().kind(),
             AstNodeOwned::User(value) => value.as_node().kind(),
-            AstNodeOwned::Mark(value) => value.as_node().kind(),
-        };
+            AstNodeOwned::Mark(value) => value.as_node().kind() };
         assert_eq!(owned_kind, node.kind());
 
         match node.kind() {
@@ -197,8 +192,7 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
             AstNodeKind::If => assert!(node.clone().try_into_if().is_ok()),
             AstNodeKind::For => assert!(node.clone().try_into_for().is_ok()),
             AstNodeKind::User => assert!(node.clone().try_into_user().is_ok()),
-            AstNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()),
-        }
+            AstNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()) }
 
         let failure = if node.kind() == AstNodeKind::Block {
             let Err(failure) = node.clone().try_into_user() else {
@@ -339,23 +333,17 @@ fn ast_node_matrix_covers_views_downcasts_optional_states_and_cow() {
     });
 }
 
-struct Statement;
-struct Array;
-struct Time;
-
-fn typed_map<'id, D: 'static, R: 'static>(ctx: &Context<'id>) -> UnionMap<'id, Role<D>, Role<R>> {
+fn typed_map<'id>(ctx: &Context<'id>) -> UnionMap<'id> {
     let parameters = ctx.params_space(0);
-    let space = MapSpace::<Dyn, Dyn>::try_from_space(ctx.map_space(0, 1, 1))
-        .expect("map-shaped space")
-        .assume_roles::<D, R>();
+    let space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
     UnionMap::empty(parameters).add_map(Map::universe(space))
 }
 
-fn statement_schedule<'id>(ctx: &Context<'id>) -> Schedule<'id, Role<Statement>> {
+fn statement_schedule<'id>(ctx: &Context<'id>) -> Schedule<'id> {
     let parameters = ctx.params_space(0);
-    let statement_space = SetSpace::<Dyn>::try_from_space(ctx.set_space(0, 1))
+    let statement_space = SetSpace::try_from_space(ctx.set_space(0, 1))
         .expect("set-shaped space")
-        .assume_role::<Statement>();
+        ;
     let domain = UnionSet::empty(parameters).add_set(Set::universe(statement_space));
     Schedule::from_domain(domain)
 }
@@ -363,10 +351,10 @@ fn statement_schedule<'id>(ctx: &Context<'id>) -> Schedule<'id, Role<Statement>>
 #[test]
 fn flow_fixture_matrix_preserves_all_access_classes_and_order_witnesses() {
     Context::with(|ctx| {
-        let sink = typed_map::<Statement, Array>(&ctx);
-        let must = typed_map::<Statement, Array>(&ctx);
-        let may = typed_map::<Statement, Array>(&ctx);
-        let kill = typed_map::<Statement, Array>(&ctx);
+        let sink = typed_map(&ctx);
+        let must = typed_map(&ctx);
+        let may = typed_map(&ctx);
+        let kill = typed_map(&ctx);
         let defaults = UnionAccessInfo::from_sink(sink.clone());
         assert!(defaults.must_source().is_empty());
         assert!(defaults.may_source().is_empty());
@@ -394,14 +382,14 @@ fn flow_fixture_matrix_preserves_all_access_classes_and_order_witnesses() {
         assert!(defaults.may_source().is_empty());
         assert!(defaults.kill().is_empty());
 
-        let scheduled = configured.set_schedule_map(typed_map::<Statement, Time>(&ctx));
+        let scheduled = configured.set_schedule_map(typed_map(&ctx));
         assert!(matches!(
             scheduled.execution_order(),
             ExecutionOrder::ScheduleMap(map) if map.len() == 1
         ));
 
         let preserved = scheduled.clone();
-        let mismatched = UnionMap::<Role<Statement>, Role<Array>>::empty(ctx.params_space(1));
+        let mismatched = UnionMap::empty(ctx.params_space(1));
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
                 let _ = scheduled.set_must_source(mismatched);

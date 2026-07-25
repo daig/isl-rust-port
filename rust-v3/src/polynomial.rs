@@ -2,9 +2,8 @@ use crate::aff::parameters_match;
 use crate::space::TupleKey;
 use crate::storage::Int;
 use crate::val::ValOwned;
-use crate::{Context, Dyn, LocalSpace, Set, SetSpace, Space, SpaceTuple, TupleSpec, Val};
+use crate::{Context, LocalSpace, Set, SetSpace, Space, SpaceTuple, Val};
 use core::fmt;
-use core::marker::PhantomData;
 use std::collections::HashMap;
 
 use std::rc::Rc;
@@ -92,31 +91,28 @@ struct QPolynomialInner<'id> {
 }
 
 /// An exact recursive quasi-polynomial over a set-shaped local space.
-pub struct QPolynomial<'id, D = Dyn> {
+pub struct QPolynomial<'id> {
     core: Rc<QPolynomialInner<'id>>,
-    marker: PhantomData<fn() -> D>,
 }
 
-impl<'id, D> Clone for QPolynomial<'id, D> {
+impl<'id> Clone for QPolynomial<'id> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            marker: PhantomData,
         }
     }
 }
 
-impl<'id, D: TupleSpec> QPolynomial<'id, D> {
+impl<'id> QPolynomial<'id> {
     #[must_use]
     #[track_caller]
     pub fn constant(local_space: LocalSpace<'id>, value: Val<'id>) -> Self {
-        validate_domain::<D>(&local_space);
+        validate_domain(&local_space);
         Self {
             core: crate::cow::new(QPolynomialInner {
                 local_space,
                 node: PolynomialNode::Constant(PolynomialCoeff::from_val(value)),
             }),
-            marker: PhantomData,
         }
     }
 
@@ -126,7 +122,7 @@ impl<'id, D: TupleSpec> QPolynomial<'id, D> {
     ///
     /// Panics if the local space is not a compatible set domain or `position` is outside its variables.
     pub fn variable(local_space: LocalSpace<'id>, position: usize) -> Self {
-        validate_domain::<D>(&local_space);
+        validate_domain(&local_space);
         let variables = local_space.space().total_dim() + local_space.n_div();
         assert!(position < variables, "polynomial variable out of bounds");
         let zero = PolynomialCoeff::Finite(RationalCoeff {
@@ -148,7 +144,6 @@ impl<'id, D: TupleSpec> QPolynomial<'id, D> {
                     ],
                 },
             }),
-            marker: PhantomData,
         }
     }
 
@@ -160,7 +155,7 @@ impl<'id, D: TupleSpec> QPolynomial<'id, D> {
         variable: usize,
         coefficients: Vec<Self>,
     ) -> Self {
-        validate_domain::<D>(&local_space);
+        validate_domain(&local_space);
         let variables = local_space.space().total_dim() + local_space.n_div();
         assert!(variable < variables, "polynomial variable out of bounds");
         assert!(
@@ -202,7 +197,6 @@ impl<'id, D: TupleSpec> QPolynomial<'id, D> {
                         .collect(),
                 },
             }),
-            marker: PhantomData,
         }
     }
 
@@ -292,7 +286,6 @@ impl<'id, D: TupleSpec> QPolynomial<'id, D> {
                 local_space: self.local_space().clone(),
                 node,
             }),
-            marker: PhantomData,
         }
     }
 
@@ -314,31 +307,6 @@ impl<'id, D: TupleSpec> QPolynomial<'id, D> {
         Rc::ptr_eq(&self.core, &other.core)
             || (self.local_space().plain_is_equal(other.local_space())
                 && self.core.node == other.core.node)
-    }
-
-    #[must_use]
-    pub fn erase(self) -> QPolynomial<'id, Dyn> {
-        self.retype()
-    }
-    pub(crate) fn retype<T>(self) -> QPolynomial<'id, T> {
-        QPolynomial {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
-
-    /// # Errors
-    ///
-    /// Returns `self` when its runtime set tuple does not match `T`.
-    pub fn try_refine<T: TupleSpec>(self) -> Result<QPolynomial<'id, T>, Self> {
-        if T::matches(self.local_space().space(), SpaceTuple::Set) {
-            Ok(QPolynomial {
-                core: self.core,
-                marker: PhantomData,
-            })
-        } else {
-            Err(self)
-        }
     }
 }
 
@@ -496,14 +464,10 @@ fn max_variable(node: &PolynomialNode) -> Option<usize> {
     }
 }
 
-fn validate_domain<D: TupleSpec>(local_space: &LocalSpace<'_>) {
+fn validate_domain(local_space: &LocalSpace<'_>) {
     assert!(
         local_space.is_set(),
         "quasi-polynomial domain must be set-shaped"
-    );
-    assert!(
-        D::matches(local_space.space(), SpaceTuple::Set),
-        "quasi-polynomial tuple descriptor mismatch"
     );
 }
 
@@ -515,28 +479,26 @@ struct TermInner<'id> {
 }
 
 /// One exact quasi-polynomial term with a complete exponent vector.
-pub struct Term<'id, D = Dyn> {
+pub struct Term<'id> {
     core: Rc<TermInner<'id>>,
-    marker: PhantomData<fn() -> D>,
 }
 
-impl<'id, D> Clone for Term<'id, D> {
+impl<'id> Clone for Term<'id, D> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            marker: PhantomData,
         }
     }
 }
 
-impl<'id, D: TupleSpec> Term<'id, D> {
+impl<'id> Term<'id, D> {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if the domain is incompatible, the coefficient is not finite, or the exponent-vector width is invalid.
     pub fn new(local_space: LocalSpace<'id>, coefficient: Val<'id>, exponents: Vec<u32>) -> Self {
-        validate_domain::<D>(&local_space);
+        validate_domain(&local_space);
         let variables = local_space.space().total_dim() + local_space.n_div();
         assert_eq!(
             exponents.len(),
@@ -549,7 +511,6 @@ impl<'id, D: TupleSpec> Term<'id, D> {
                 coefficient: RationalCoeff::from_val(coefficient),
                 exponents,
             }),
-            marker: PhantomData,
         }
     }
 
@@ -584,14 +545,6 @@ impl<'id, D: TupleSpec> Term<'id, D> {
                 && self.core.coefficient == other.core.coefficient
                 && self.core.exponents == other.core.exponents)
     }
-
-    #[must_use]
-    pub fn erase(self) -> Term<'id, Dyn> {
-        Term {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
 }
 
 /// The semantic reduction represented by a quasi-polynomial fold.
@@ -604,7 +557,7 @@ pub enum FoldKind {
 struct QPolynomialFoldInner<'id> {
     kind: FoldKind,
     domain_space: Space<'id>,
-    elements: Vec<QPolynomial<'id, Dyn>>,
+    elements: Vec<QPolynomial<'id>>,
 }
 
 impl<'id> Clone for QPolynomialFoldInner<'id> {
@@ -618,38 +571,29 @@ impl<'id> Clone for QPolynomialFoldInner<'id> {
 }
 
 /// A finite min/max fold of quasi-polynomials on one domain space.
-pub struct QPolynomialFold<'id, D = Dyn> {
+pub struct QPolynomialFold<'id> {
     core: Rc<QPolynomialFoldInner<'id>>,
-    marker: PhantomData<fn() -> D>,
 }
 
-impl<'id, D> Clone for QPolynomialFold<'id, D> {
+impl<'id> Clone for QPolynomialFold<'id> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            marker: PhantomData,
         }
     }
 }
-impl<'id, D> QPolynomialFold<'id, D> {
-    fn retype<T>(self) -> QPolynomialFold<'id, T> {
-        QPolynomialFold {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
+impl<'id> QPolynomialFold<'id> {
 }
 
-impl<'id, D: TupleSpec> QPolynomialFold<'id, D> {
+impl<'id> QPolynomialFold<'id> {
     #[must_use]
-    pub fn empty(kind: FoldKind, space: SetSpace<'id, D>) -> Self {
+    pub fn empty(kind: FoldKind, space: SetSpace<'id>) -> Self {
         Self {
             core: crate::cow::new(QPolynomialFoldInner {
                 kind,
                 domain_space: space.into_space(),
                 elements: Vec::new(),
             }),
-            marker: PhantomData,
         }
     }
 
@@ -679,10 +623,10 @@ impl<'id, D: TupleSpec> QPolynomialFold<'id, D> {
     }
 
     #[must_use]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = QPolynomial<'id, D>> + '_ {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = QPolynomial<'id>> + '_ {
         self.core.elements.iter().cloned().map(|element| {
             crate::cow::record_iterator_item();
-            element.retype()
+            element
         })
     }
 
@@ -691,7 +635,7 @@ impl<'id, D: TupleSpec> QPolynomialFold<'id, D> {
     /// # Panics
     ///
     /// Panics if `value` has a different domain.
-    pub fn add_piece(mut self, value: QPolynomial<'id, D>) -> Self {
+    pub fn add_piece(mut self, value: QPolynomial<'id>) -> Self {
         assert_eq!(
             self.domain_space(),
             value.local_space().space(),
@@ -699,7 +643,7 @@ impl<'id, D: TupleSpec> QPolynomialFold<'id, D> {
         );
         crate::cow::make_mut(&mut self.core)
             .elements
-            .push(value.erase());
+            .push(value);
         self
     }
 
@@ -749,22 +693,17 @@ impl<'id, D: TupleSpec> QPolynomialFold<'id, D> {
                 .zip(&other.core.elements)
                 .all(|(left, right)| left.plain_is_equal(right))
     }
-
-    #[must_use]
-    pub fn erase(self) -> QPolynomialFold<'id, Dyn> {
-        self.retype()
-    }
 }
 
-impl<'id, D: TupleSpec> std::ops::Add<QPolynomial<'id, D>> for QPolynomialFold<'id, D> {
+impl<'id> std::ops::Add<QPolynomial<'id>> for QPolynomialFold<'id> {
     type Output = Self;
 
-    fn add(self, rhs: QPolynomial<'id, D>) -> Self::Output {
+    fn add(self, rhs: QPolynomial<'id>) -> Self::Output {
         Self::add_piece(self, rhs)
     }
 }
 
-impl<D> fmt::Debug for QPolynomialFold<'_, D> {
+impl fmt::Debug for QPolynomialFold<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QPolynomialFold")
             .field("kind", &self.core.kind)
@@ -775,8 +714,8 @@ impl<D> fmt::Debug for QPolynomialFold<'_, D> {
 }
 
 struct PwQPolynomialPieceCore<'id> {
-    domain: Set<'id, Dyn>,
-    value: QPolynomial<'id, Dyn>,
+    domain: Set<'id>,
+    value: QPolynomial<'id>,
 }
 
 impl<'id> Clone for PwQPolynomialPieceCore<'id> {
@@ -805,20 +744,18 @@ impl<'id> Clone for PwQPolynomialInner<'id> {
 }
 
 /// A quasi-polynomial defined piecewise over one set space.
-pub struct PwQPolynomial<'id, D = Dyn> {
+pub struct PwQPolynomial<'id> {
     core: Rc<PwQPolynomialInner<'id>>,
-    marker: PhantomData<fn() -> D>,
 }
 
-impl<'id, D> Clone for PwQPolynomial<'id, D> {
+impl<'id> Clone for PwQPolynomial<'id> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            marker: PhantomData,
         }
     }
 }
-impl<'id, D> PwQPolynomial<'id, D> {
+impl<'id> PwQPolynomial<'id> {
     fn align_params_to(mut self, model: &Space<'id>) -> Self {
         if parameters_match(&self.core.domain_space, model) {
             return self;
@@ -831,25 +768,17 @@ impl<'id, D> PwQPolynomial<'id, D> {
         }
         self
     }
-
-    fn retype<T>(self) -> PwQPolynomial<'id, T> {
-        PwQPolynomial {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
 }
 
-impl<'id, D: TupleSpec> PwQPolynomial<'id, D> {
+impl<'id> PwQPolynomial<'id> {
     #[must_use]
-    pub fn empty(space: SetSpace<'id, D>) -> Self {
+    pub fn empty(space: SetSpace<'id>) -> Self {
         Self {
             core: crate::cow::new(PwQPolynomialInner {
                 domain_space: space.into_space(),
                 pieces: Vec::new(),
                 disjoint: true,
             }),
-            marker: PhantomData,
         }
     }
 
@@ -879,17 +808,17 @@ impl<'id, D: TupleSpec> PwQPolynomial<'id, D> {
     }
 
     #[must_use]
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id, D>, QPolynomial<'id, D>)> + '_ {
+    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, QPolynomial<'id>)> + '_ {
         self.core.pieces.iter().map(|piece| {
             crate::cow::record_iterator_item();
-            (piece.domain.clone().retype(), piece.value.clone().retype())
+            (piece.domain.clone(), piece.value.clone())
         })
     }
 
     #[cfg(test)]
     #[must_use]
     #[track_caller]
-    pub(crate) fn add_piece(mut self, domain: Set<'id, D>, value: QPolynomial<'id, D>) -> Self {
+    pub(crate) fn add_piece(mut self, domain: Set<'id>, value: QPolynomial<'id>) -> Self {
         assert_eq!(self.domain_space(), domain.space(), "piece domain mismatch");
         assert_eq!(
             self.domain_space(),
@@ -898,8 +827,8 @@ impl<'id, D: TupleSpec> PwQPolynomial<'id, D> {
         );
         let inner = crate::cow::make_mut(&mut self.core);
         inner.pieces.push(PwQPolynomialPieceCore {
-            domain: domain.erase(),
-            value: value.erase(),
+            domain: domain,
+            value: value,
         });
         inner.disjoint = false;
         self
@@ -959,14 +888,9 @@ impl<'id, D: TupleSpec> PwQPolynomial<'id, D> {
         crate::cow::make_mut(&mut self.core).disjoint = true;
         self
     }
-
-    #[must_use]
-    pub fn erase(self) -> PwQPolynomial<'id, Dyn> {
-        self.retype()
-    }
 }
 
-impl<D> fmt::Debug for PwQPolynomial<'_, D> {
+impl fmt::Debug for PwQPolynomial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwQPolynomial")
             .field("domain_space", &self.core.domain_space)
@@ -977,8 +901,8 @@ impl<D> fmt::Debug for PwQPolynomial<'_, D> {
 }
 
 struct PwQPolynomialFoldPieceCore<'id> {
-    domain: Set<'id, Dyn>,
-    value: QPolynomialFold<'id, Dyn>,
+    domain: Set<'id>,
+    value: QPolynomialFold<'id>,
 }
 
 impl<'id> Clone for PwQPolynomialFoldPieceCore<'id> {
@@ -1009,20 +933,18 @@ impl<'id> Clone for PwQPolynomialFoldInner<'id> {
 }
 
 /// A min/max quasi-polynomial fold defined piecewise over one set space.
-pub struct PwQPolynomialFold<'id, D = Dyn> {
+pub struct PwQPolynomialFold<'id> {
     core: Rc<PwQPolynomialFoldInner<'id>>,
-    marker: PhantomData<fn() -> D>,
 }
 
-impl<'id, D> Clone for PwQPolynomialFold<'id, D> {
+impl<'id> Clone for PwQPolynomialFold<'id> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            marker: PhantomData,
         }
     }
 }
-impl<'id, D> PwQPolynomialFold<'id, D> {
+impl<'id> PwQPolynomialFold<'id> {
     fn align_params_to(mut self, model: &Space<'id>) -> Self {
         if parameters_match(&self.core.domain_space, model) {
             return self;
@@ -1035,18 +957,11 @@ impl<'id, D> PwQPolynomialFold<'id, D> {
         }
         self
     }
-
-    fn retype<T>(self) -> PwQPolynomialFold<'id, T> {
-        PwQPolynomialFold {
-            core: self.core,
-            marker: PhantomData,
-        }
-    }
 }
 
-impl<'id, D: TupleSpec> PwQPolynomialFold<'id, D> {
+impl<'id> PwQPolynomialFold<'id> {
     #[must_use]
-    pub fn empty(kind: FoldKind, space: SetSpace<'id, D>) -> Self {
+    pub fn empty(kind: FoldKind, space: SetSpace<'id>) -> Self {
         Self {
             core: crate::cow::new(PwQPolynomialFoldInner {
                 kind,
@@ -1054,7 +969,6 @@ impl<'id, D: TupleSpec> PwQPolynomialFold<'id, D> {
                 pieces: Vec::new(),
                 disjoint: true,
             }),
-            marker: PhantomData,
         }
     }
 
@@ -1091,17 +1005,17 @@ impl<'id, D: TupleSpec> PwQPolynomialFold<'id, D> {
     #[must_use]
     pub fn pieces(
         &self,
-    ) -> impl ExactSizeIterator<Item = (Set<'id, D>, QPolynomialFold<'id, D>)> + '_ {
+    ) -> impl ExactSizeIterator<Item = (Set<'id>, QPolynomialFold<'id>)> + '_ {
         self.core.pieces.iter().map(|piece| {
             crate::cow::record_iterator_item();
-            (piece.domain.clone().retype(), piece.value.clone().retype())
+            (piece.domain.clone(), piece.value.clone())
         })
     }
 
     #[cfg(test)]
     #[must_use]
     #[track_caller]
-    pub(crate) fn add_piece(mut self, domain: Set<'id, D>, value: QPolynomialFold<'id, D>) -> Self {
+    pub(crate) fn add_piece(mut self, domain: Set<'id>, value: QPolynomialFold<'id>) -> Self {
         assert_eq!(self.kind(), value.kind(), "fold-kind mismatch");
         assert_eq!(self.domain_space(), domain.space(), "piece domain mismatch");
         assert_eq!(
@@ -1111,8 +1025,8 @@ impl<'id, D: TupleSpec> PwQPolynomialFold<'id, D> {
         );
         let inner = crate::cow::make_mut(&mut self.core);
         inner.pieces.push(PwQPolynomialFoldPieceCore {
-            domain: domain.erase(),
-            value: value.erase(),
+            domain: domain,
+            value: value,
         });
         inner.disjoint = false;
         self
@@ -1181,14 +1095,9 @@ impl<'id, D: TupleSpec> PwQPolynomialFold<'id, D> {
         crate::cow::make_mut(&mut self.core).disjoint = true;
         self
     }
-
-    #[must_use]
-    pub fn erase(self) -> PwQPolynomialFold<'id, Dyn> {
-        self.retype()
-    }
 }
 
-impl<D> fmt::Debug for PwQPolynomialFold<'_, D> {
+impl fmt::Debug for PwQPolynomialFold<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwQPolynomialFold")
             .field("kind", &self.core.kind)
@@ -1201,7 +1110,7 @@ impl<D> fmt::Debug for PwQPolynomialFold<'_, D> {
 #[derive(Clone)]
 struct UnionPwQPolynomialInner<'id> {
     parameter_space: Space<'id>,
-    entries: Vec<PwQPolynomial<'id, Dyn>>,
+    entries: Vec<PwQPolynomial<'id>>,
     index: HashMap<TupleKey<'id>, usize>,
 }
 
@@ -1245,7 +1154,7 @@ impl<'id> UnionPwQPolynomial<'id> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwQPolynomial<'id, Dyn>> + '_ {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwQPolynomial<'id>> + '_ {
         self.0.entries.iter().cloned().inspect(|_| {
             crate::cow::record_iterator_item();
         })
@@ -1257,7 +1166,7 @@ impl<'id> UnionPwQPolynomial<'id> {
     ///
     /// Panics if parameter alignment is impossible or a same-key member has a domain that is not
     /// provably disjoint from the value's domain.
-    pub fn add_piece(mut self, value: PwQPolynomial<'id, Dyn>) -> Self {
+    pub fn add_piece(mut self, value: PwQPolynomial<'id>) -> Self {
         if value.is_empty() {
             return self;
         }
@@ -1310,10 +1219,10 @@ impl<'id> UnionPwQPolynomial<'id> {
     }
 }
 
-impl<'id> std::ops::Add<PwQPolynomial<'id, Dyn>> for UnionPwQPolynomial<'id> {
+impl<'id> std::ops::Add<PwQPolynomial<'id>> for UnionPwQPolynomial<'id> {
     type Output = Self;
 
-    fn add(self, rhs: PwQPolynomial<'id, Dyn>) -> Self::Output {
+    fn add(self, rhs: PwQPolynomial<'id>) -> Self::Output {
         Self::add_piece(self, rhs)
     }
 }
@@ -1331,7 +1240,7 @@ impl fmt::Debug for UnionPwQPolynomial<'_> {
 struct UnionPwQPolynomialFoldInner<'id> {
     kind: FoldKind,
     parameter_space: Space<'id>,
-    entries: Vec<PwQPolynomialFold<'id, Dyn>>,
+    entries: Vec<PwQPolynomialFold<'id>>,
     index: HashMap<TupleKey<'id>, usize>,
 }
 
@@ -1381,7 +1290,7 @@ impl<'id> UnionPwQPolynomialFold<'id> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwQPolynomialFold<'id, Dyn>> + '_ {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwQPolynomialFold<'id>> + '_ {
         self.0.entries.iter().cloned().inspect(|_| {
             crate::cow::record_iterator_item();
         })
@@ -1392,7 +1301,7 @@ impl<'id> UnionPwQPolynomialFold<'id> {
     /// # Panics
     ///
     /// Panics if fold kinds differ or parameter alignment is impossible.
-    pub fn add_piece(mut self, value: PwQPolynomialFold<'id, Dyn>) -> Self {
+    pub fn add_piece(mut self, value: PwQPolynomialFold<'id>) -> Self {
         if value.is_empty() {
             return self;
         }
@@ -1447,10 +1356,10 @@ impl<'id> UnionPwQPolynomialFold<'id> {
     }
 }
 
-impl<'id> std::ops::Add<PwQPolynomialFold<'id, Dyn>> for UnionPwQPolynomialFold<'id> {
+impl<'id> std::ops::Add<PwQPolynomialFold<'id>> for UnionPwQPolynomialFold<'id> {
     type Output = Self;
 
-    fn add(self, rhs: PwQPolynomialFold<'id, Dyn>) -> Self::Output {
+    fn add(self, rhs: PwQPolynomialFold<'id>) -> Self::Output {
         Self::add_piece(self, rhs)
     }
 }
@@ -1475,23 +1384,23 @@ mod tests {
     use crate::{BasicSet, Constraint};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id, Dyn> {
+    fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
     }
-    fn piecewise_polynomial<'id>(space: Space<'id>, constant: i64) -> PwQPolynomial<'id, Dyn> {
+    fn piecewise_polynomial<'id>(space: Space<'id>, constant: i64) -> PwQPolynomial<'id> {
         let value = space.ctx().val(constant);
-        let polynomial = QPolynomial::<Dyn>::constant(LocalSpace::from_space(space.clone()), value);
-        let checked = SetSpace::<Dyn>::try_from_space(space).expect("set space");
+        let polynomial = QPolynomial::constant(LocalSpace::from_space(space.clone()), value);
+        let checked = SetSpace::try_from_space(space).expect("set space");
         let domain = Set::universe(checked.clone());
         PwQPolynomial::empty(checked)
             .add_piece(domain, polynomial)
             .mark_disjoint()
     }
 
-    fn piecewise_fold<'id>(space: Space<'id>, constant: i64) -> PwQPolynomialFold<'id, Dyn> {
+    fn piecewise_fold<'id>(space: Space<'id>, constant: i64) -> PwQPolynomialFold<'id> {
         let value = space.ctx().val(constant);
-        let polynomial = QPolynomial::<Dyn>::constant(LocalSpace::from_space(space.clone()), value);
-        let checked = SetSpace::<Dyn>::try_from_space(space).expect("set space");
+        let polynomial = QPolynomial::constant(LocalSpace::from_space(space.clone()), value);
+        let checked = SetSpace::try_from_space(space).expect("set space");
         let domain = Set::universe(checked.clone());
         let fold = QPolynomialFold::empty(FoldKind::Max, checked.clone()).add_piece(polynomial);
         PwQPolynomialFold::empty(FoldKind::Max, checked)
@@ -1499,7 +1408,7 @@ mod tests {
             .mark_disjoint()
     }
 
-    fn singleton_domain<'id>(ctx: &Context<'id>, space: Space<'id>, point: i64) -> Set<'id, Dyn> {
+    fn singleton_domain<'id>(ctx: &Context<'id>, space: Space<'id>, point: i64) -> Set<'id> {
         let local = LocalSpace::from_space(space);
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-point, 1]));
         Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]))
@@ -1510,10 +1419,10 @@ mod tests {
         space: Space<'id>,
         point: i64,
         constant: i64,
-    ) -> PwQPolynomial<'id, Dyn> {
+    ) -> PwQPolynomial<'id> {
         let domain = singleton_domain(ctx, space.clone(), point);
         let polynomial =
-            QPolynomial::<Dyn>::constant(LocalSpace::from_space(space.clone()), ctx.val(constant));
+            QPolynomial::constant(LocalSpace::from_space(space.clone()), ctx.val(constant));
         PwQPolynomial::empty(SetSpace::try_from_space(space).expect("set space"))
             .add_piece(domain, polynomial)
             .mark_disjoint()
@@ -1523,20 +1432,20 @@ mod tests {
     fn recursive_polynomials_and_terms_are_reconstructable() {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 2));
-            let constant = QPolynomial::<Dyn>::constant(local.clone(), ctx.val_fraction(3, 2));
+            let constant = QPolynomial::constant(local.clone(), ctx.val_fraction(3, 2));
             assert_eq!(constant.node_kind(), QPolynomialNodeKind::Constant);
             assert_eq!(constant.constant_value(), Some(ctx.val_fraction(3, 2)));
             assert_eq!(constant.variable_position(), None);
             assert_eq!(constant.coefficient_count(), 0);
 
-            let variable = QPolynomial::<Dyn>::variable(local.clone(), 0);
+            let variable = QPolynomial::variable(local.clone(), 0);
             assert_eq!(variable.node_kind(), QPolynomialNodeKind::Polynomial);
             assert_eq!(variable.variable_position(), Some(0));
             assert_eq!(variable.coefficient_count(), 2);
             assert_eq!(variable.coefficient(0).constant_value(), Some(ctx.val(0)));
             assert_eq!(variable.coefficient(1).constant_value(), Some(ctx.val(1)));
 
-            let zero = QPolynomial::<Dyn>::constant(local.clone(), ctx.val(0));
+            let zero = QPolynomial::constant(local.clone(), ctx.val(0));
             assert!(zero.is_zero());
 
             let recursive = QPolynomial::from_coefficients(
@@ -1548,20 +1457,20 @@ mod tests {
             assert!(recursive.coefficient(0).plain_is_equal(&constant));
             assert!(recursive.coefficient(1).plain_is_equal(&variable));
 
-            let term = Term::<Dyn>::new(local.clone(), ctx.val_fraction(-5, 7), vec![2, 3]);
+            let term = Term::new(local.clone(), ctx.val_fraction(-5, 7), vec![2, 3]);
             assert_eq!(term.coefficient(), ctx.val_fraction(-5, 7));
             assert_eq!(term.exponents(), &[2, 3]);
             assert!(term.clone().plain_is_equal(&term));
 
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
-                    let _ = Term::<Dyn>::new(local.clone(), ctx.val(1), vec![1]);
+                    let _ = Term::new(local.clone(), ctx.val(1), vec![1]);
                 }))
                 .is_err()
             );
-            let nan = QPolynomial::<Dyn>::constant(local.clone(), ctx.val_nan());
-            let infinity = QPolynomial::<Dyn>::constant(local.clone(), ctx.val_infty());
-            let negative_infinity = QPolynomial::<Dyn>::constant(local, ctx.val_neg_infty());
+            let nan = QPolynomial::constant(local.clone(), ctx.val_nan());
+            let infinity = QPolynomial::constant(local.clone(), ctx.val_infty());
+            let negative_infinity = QPolynomial::constant(local, ctx.val_neg_infty());
             assert!(nan.is_nan());
             assert!(!nan.plain_is_equal(&nan));
             assert!(infinity.is_infinite());
@@ -1570,13 +1479,13 @@ mod tests {
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
                     let map_local = LocalSpace::from_space(ctx.map_space(0, 1, 1));
-                    let _ = QPolynomial::<Dyn>::constant(map_local, ctx.val(0));
+                    let _ = QPolynomial::constant(map_local, ctx.val(0));
                 }))
                 .is_err()
             );
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
-                    let _ = QPolynomial::<crate::Fixed<(), 2>>::constant(
+                    let _ = QPolynomial>::constant(
                         LocalSpace::from_space(ctx.set_space(0, 1)),
                         ctx.val(0),
                     );
@@ -1590,7 +1499,7 @@ mod tests {
     fn polynomial_folds_piecewise_forms_and_unions_retain_semantic_state() {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 1));
-            let value = QPolynomial::<Dyn>::variable(local.clone(), 0);
+            let value = QPolynomial::variable(local.clone(), 0);
             let fold = QPolynomialFold::empty(FoldKind::Max, set_space(&ctx, 1))
                 .add_piece(value.clone())
                 .add_piece(QPolynomial::constant(local.clone(), ctx.val(4)));
@@ -1626,18 +1535,18 @@ mod tests {
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
                     let _ = UnionPwQPolynomial::empty(ctx.params_space(1))
-                        .add_piece(piecewise.clone().erase());
+                        .add_piece(piecewise.clone());
                 }))
                 .is_err()
             );
 
-            let union = UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise.erase());
+            let union = UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise);
             assert_eq!(union.len(), 1);
             assert_eq!(union.entries().count(), 1);
             assert!(union.clone().plain_is_equal(&union));
 
             let union_fold = UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
-                .add_piece(piecewise_fold.erase());
+                .add_piece(piecewise_fold);
             assert_eq!(union_fold.kind(), FoldKind::Max);
             assert_eq!(union_fold.entries().count(), 1);
             assert!(union_fold.clone().plain_is_equal(&union_fold));
@@ -1648,7 +1557,7 @@ mod tests {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 1));
             let values = (0..3)
-                .map(|value| QPolynomial::<Dyn>::constant(local.clone(), ctx.val(value)))
+                .map(|value| QPolynomial::constant(local.clone(), ctx.val(value)))
                 .collect::<Vec<_>>();
             let fold = QPolynomialFold::empty(FoldKind::Max, set_space(&ctx, 1))
                 .add_piece(values[0].clone())
@@ -1718,7 +1627,7 @@ mod tests {
         Context::with(|ctx| {
             let make_union_values = |name, constant| {
                 let runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name);
-                let typed = SetSpace::<Dyn>::try_from_space(runtime.clone()).expect("set space");
+                let typed = SetSpace::try_from_space(runtime.clone()).expect("set space");
                 let polynomial =
                     QPolynomial::constant(LocalSpace::from_space(runtime), ctx.val(constant));
                 let domain = Set::universe(typed.clone());
@@ -1796,10 +1705,10 @@ mod tests {
                 .is_err()
             );
 
-            let checked = SetSpace::<Dyn>::try_from_space(runtime.clone()).expect("set space");
+            let checked = SetSpace::try_from_space(runtime.clone()).expect("set space");
             let domain = Set::universe(checked.clone());
             let make_fold = |constant| {
-                let polynomial = QPolynomial::<Dyn>::constant(
+                let polynomial = QPolynomial::constant(
                     LocalSpace::from_space(runtime.clone()),
                     ctx.val(constant),
                 );
@@ -1917,7 +1826,7 @@ mod tests {
                 .params_space(1)
                 .set_dim_id(crate::SpaceDim::Param, 0, ctx.id("p"));
             let empty = PwQPolynomial::empty(
-                SetSpace::<Dyn>::try_from_space(ctx.set_space(2, 1)).expect("set space"),
+                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
             );
             let union = UnionPwQPolynomial::empty(witness.clone());
             let sibling = union.clone();
@@ -1928,7 +1837,7 @@ mod tests {
 
             let empty_wrong_kind = PwQPolynomialFold::empty(
                 FoldKind::Min,
-                SetSpace::<Dyn>::try_from_space(ctx.set_space(2, 1)).expect("set space"),
+                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
             );
             let fold_union = UnionPwQPolynomialFold::empty(FoldKind::Max, witness);
             let fold_sibling = fold_union.clone();
@@ -1972,11 +1881,11 @@ mod tests {
                 .set_dim_id(crate::SpaceDim::Param, 1, p.clone())
                 .set_tuple_id(SpaceTuple::Set, tuple);
             let local = LocalSpace::from_space(source.clone());
-            let zero = QPolynomial::<Dyn>::constant(local.clone(), ctx.val(0));
-            let q_variable = QPolynomial::<Dyn>::variable(local.clone(), 0);
+            let zero = QPolynomial::constant(local.clone(), ctx.val(0));
+            let q_variable = QPolynomial::variable(local.clone(), 0);
             let product = QPolynomial::from_coefficients(local, 1, vec![zero, q_variable]);
             let checked =
-                SetSpace::<Dyn>::try_from_space(source).expect("set-shaped polynomial domain");
+                SetSpace::try_from_space(source).expect("set-shaped polynomial domain");
             let domain = Set::universe(checked.clone());
             let piecewise = PwQPolynomial::empty(checked.clone())
                 .add_piece(domain.clone(), product.clone())
@@ -2028,7 +1937,7 @@ mod tests {
             let checked = set_space(&ctx, 1);
             let runtime = checked.as_space().clone();
             let domain = Set::universe(checked.clone());
-            let nan = QPolynomial::<Dyn>::constant(
+            let nan = QPolynomial::constant(
                 LocalSpace::from_space(runtime.clone()),
                 ctx.val_nan(),
             );
@@ -2052,9 +1961,9 @@ mod tests {
             assert!(!fold_union.plain_is_equal(&fold_union.clone()));
 
             let equal_left =
-                QPolynomial::<Dyn>::constant(LocalSpace::from_space(runtime.clone()), ctx.val(7));
+                QPolynomial::constant(LocalSpace::from_space(runtime.clone()), ctx.val(7));
             let equal_right =
-                QPolynomial::<Dyn>::constant(LocalSpace::from_space(runtime), ctx.val(7));
+                QPolynomial::constant(LocalSpace::from_space(runtime), ctx.val(7));
             assert!(equal_left.plain_is_equal(&equal_right));
         });
     }

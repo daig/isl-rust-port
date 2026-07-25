@@ -1,7 +1,7 @@
 error[E0521]: borrowed data escapes outside of closure
   --> tests/ui/context_brand/fail/mix_relation.rs:12:21
    |
- 5 |         let lhs = Set::<isl::Dyn>::universe(
+ 5 |         let lhs = Set::universe(
    |             --- `lhs` declared here, outside of the closure body
 ...
  8 |         Context::with(|right| {
@@ -11,11 +11,11 @@ error[E0521]: borrowed data escapes outside of closure
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^ `right` escapes the closure body here
    |
    = note: requirement occurs because of the type `isl::Set<'_>`, which makes the generic argument `'_` invariant
-   = note: the struct `isl::Set<'id, S>` is invariant over the parameter `'id`
+   = note: the struct `isl::Set<'id>` is invariant over the parameter `'id`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/ui/context_brand/fail/mix_relation.rs:10:54
+  --> tests/ui/context_brand/fail/mix_relation.rs:10:42
    |
  4 |     Context::with(|left| {
    |                    ----
@@ -23,8 +23,8 @@ error[E0521]: borrowed data escapes outside of closure
    |                    `left` is a reference that is only valid in the closure body
    |                    has type `isl::Context<'1>`
 ...
-10 |                 SetSpace::<isl::Dyn>::try_from_space(right.set_space(0, 1)).unwrap(),
-   |                                                      ^^^^^^^^^^^^^^^^^^^^^
-   |                                                      |
-   |                                                      `left` escapes the closure body here
-   |                                                      argument requires that `'1` must outlive `'static`
+10 |                 SetSpace::try_from_space(right.set_space(0, 1)).unwrap(),
+   |                                          ^^^^^^^^^^^^^^^^^^^^^
+   |                                          |
+   |                                          `left` escapes the closure body here
+   |                                          argument requires that `'1` must outlive `'static`

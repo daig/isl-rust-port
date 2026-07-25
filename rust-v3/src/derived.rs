@@ -1,17 +1,17 @@
 #[cfg(test)]
 use crate::aff::{parameters_match, tuples_match};
-use crate::{Aff, BasicSet, Context, Dyn, MultiAff, MultiVal, TupleSpec, Val};
+use crate::{Aff, BasicSet, Context, MultiAff, MultiVal, Val};
 #[cfg(test)]
 use crate::{Space, SpaceTuple};
 use core::fmt;
 use std::rc::Rc;
 
-struct FixedBoxInner<'id, D, R> {
-    offset: MultiAff<'id, D, R>,
-    size: MultiVal<'id, R>,
+struct FixedBoxInner<'id> {
+    offset: MultiAff<'id>,
+    size: MultiVal<'id>,
 }
 
-impl<'id, D, R> Clone for FixedBoxInner<'id, D, R> {
+impl<'id> Clone for FixedBoxInner<'id> {
     fn clone(&self) -> Self {
         Self {
             offset: self.offset.clone(),
@@ -21,19 +21,19 @@ impl<'id, D, R> Clone for FixedBoxInner<'id, D, R> {
 }
 
 /// A validated half-open box `[offset, offset + size)`.
-pub struct FixedBox<'id, D = Dyn, R = Dyn>(Rc<FixedBoxInner<'id, D, R>>);
+pub struct FixedBox<'id>(Rc<FixedBoxInner<'id>>);
 
-impl<'id, D, R> Clone for FixedBox<'id, D, R> {
+impl<'id> Clone for FixedBox<'id> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<'id, D: TupleSpec, R: TupleSpec> FixedBox<'id, D, R> {
+impl<'id> FixedBox<'id> {
     #[must_use]
     #[cfg(test)]
     #[track_caller]
-    pub(crate) fn new(offset: MultiAff<'id, D, R>, size: MultiVal<'id, R>) -> Self {
+    pub(crate) fn new(offset: MultiAff<'id>, size: MultiVal<'id>) -> Self {
         assert_eq!(offset.len(), size.len(), "fixed-box arity mismatch");
         assert!(
             tuples_match(
@@ -65,17 +65,17 @@ impl<'id, D: TupleSpec, R: TupleSpec> FixedBox<'id, D, R> {
     }
 
     #[must_use]
-    pub fn offset(&self) -> &MultiAff<'id, D, R> {
+    pub fn offset(&self) -> &MultiAff<'id> {
         &self.0.offset
     }
 
     #[must_use]
-    pub fn size(&self) -> &MultiVal<'id, R> {
+    pub fn size(&self) -> &MultiVal<'id> {
         &self.0.size
     }
 }
 
-impl<D, R> fmt::Debug for FixedBox<'_, D, R> {
+impl fmt::Debug for FixedBox<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FixedBox")
             .field("offset", &self.0.offset)
@@ -84,12 +84,12 @@ impl<D, R> fmt::Debug for FixedBox<'_, D, R> {
     }
 }
 
-struct StrideInfoInner<'id, D> {
+struct StrideInfoInner<'id> {
     stride: Val<'id>,
-    offset: Aff<'id, D>,
+    offset: Aff<'id>,
 }
 
-impl<'id, D> Clone for StrideInfoInner<'id, D> {
+impl<'id> Clone for StrideInfoInner<'id> {
     fn clone(&self) -> Self {
         Self {
             stride: self.stride.clone(),
@@ -99,19 +99,19 @@ impl<'id, D> Clone for StrideInfoInner<'id, D> {
 }
 
 /// Exact stride data representing `offset + stride * k`.
-pub struct StrideInfo<'id, D = Dyn>(Rc<StrideInfoInner<'id, D>>);
+pub struct StrideInfo<'id>(Rc<StrideInfoInner<'id>>);
 
-impl<'id, D> Clone for StrideInfo<'id, D> {
+impl<'id> Clone for StrideInfo<'id> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<'id, D: TupleSpec> StrideInfo<'id, D> {
+impl<'id> StrideInfo<'id> {
     #[must_use]
     #[cfg(test)]
     #[track_caller]
-    pub(crate) fn new(stride: Val<'id>, offset: Aff<'id, D>) -> Self {
+    pub(crate) fn new(stride: Val<'id>, offset: Aff<'id>) -> Self {
         assert!(
             stride
                 .finite_parts()
@@ -133,12 +133,12 @@ impl<'id, D: TupleSpec> StrideInfo<'id, D> {
     }
 
     #[must_use]
-    pub fn offset(&self) -> &Aff<'id, D> {
+    pub fn offset(&self) -> &Aff<'id> {
         &self.0.offset
     }
 }
 
-impl<D> fmt::Debug for StrideInfo<'_, D> {
+impl fmt::Debug for StrideInfo<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StrideInfo")
             .field("stride", &self.0.stride)
@@ -147,12 +147,12 @@ impl<D> fmt::Debug for StrideInfo<'_, D> {
     }
 }
 
-struct ParametricVertex<'id, S> {
-    vertex: BasicSet<'id, S>,
-    activity_domain: BasicSet<'id, Dyn>,
+struct ParametricVertex<'id> {
+    vertex: BasicSet<'id>,
+    activity_domain: BasicSet<'id>,
 }
 
-impl<'id, S> Clone for ParametricVertex<'id, S> {
+impl<'id> Clone for ParametricVertex<'id> {
     fn clone(&self) -> Self {
         Self {
             vertex: self.vertex.clone(),
@@ -163,17 +163,17 @@ impl<'id, S> Clone for ParametricVertex<'id, S> {
 
 #[derive(Clone)]
 struct Chamber<'id> {
-    domain: BasicSet<'id, Dyn>,
+    domain: BasicSet<'id>,
     vertex_ids: Vec<usize>,
 }
 
-struct VerticesInner<'id, S> {
-    source: BasicSet<'id, S>,
-    vertices: Vec<ParametricVertex<'id, S>>,
+struct VerticesInner<'id> {
+    source: BasicSet<'id>,
+    vertices: Vec<ParametricVertex<'id>>,
     chambers: Vec<Chamber<'id>>,
 }
 
-impl<'id, S> Clone for VerticesInner<'id, S> {
+impl<'id> Clone for VerticesInner<'id> {
     fn clone(&self) -> Self {
         Self {
             source: self.source.clone(),
@@ -184,22 +184,22 @@ impl<'id, S> Clone for VerticesInner<'id, S> {
 }
 
 /// Validated parametric vertices and chamber decomposition for one rational basic set.
-pub struct Vertices<'id, S = Dyn>(Rc<VerticesInner<'id, S>>);
+pub struct Vertices<'id>(Rc<VerticesInner<'id>>);
 
-impl<'id, S> Clone for Vertices<'id, S> {
+impl<'id> Clone for Vertices<'id> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<'id, S: TupleSpec> Vertices<'id, S> {
+impl<'id> Vertices<'id> {
     #[must_use]
     #[cfg(test)]
     #[track_caller]
     pub(crate) fn from_parts(
-        source: BasicSet<'id, S>,
-        vertices: Vec<(BasicSet<'id, S>, BasicSet<'id, Dyn>)>,
-        chambers: Vec<(BasicSet<'id, Dyn>, Vec<usize>)>,
+        source: BasicSet<'id>,
+        vertices: Vec<(BasicSet<'id>, BasicSet<'id>)>,
+        chambers: Vec<(BasicSet<'id>, Vec<usize>)>,
     ) -> Self {
         assert!(source.is_rational(), "vertices source must be rational");
         for (vertex, activity) in &vertices {
@@ -235,7 +235,7 @@ impl<'id, S: TupleSpec> Vertices<'id, S> {
     }
 
     #[must_use]
-    pub fn source(&self) -> &BasicSet<'id, S> {
+    pub fn source(&self) -> &BasicSet<'id> {
         &self.0.source
     }
 
@@ -254,7 +254,7 @@ impl<'id, S: TupleSpec> Vertices<'id, S> {
     /// # Panics
     ///
     /// Panics if `id` is not a vertex in this collection.
-    pub fn vertex(&self, id: usize) -> Vertex<'id, S> {
+    pub fn vertex(&self, id: usize) -> Vertex<'id> {
         assert!(id < self.n_vertex(), "vertex ID out of bounds");
         Vertex {
             vertices: Rc::clone(&self.0),
@@ -267,7 +267,7 @@ impl<'id, S: TupleSpec> Vertices<'id, S> {
     /// # Panics
     ///
     /// Panics if `position` is outside the cell collection.
-    pub fn cell(&self, position: usize) -> Cell<'id, S> {
+    pub fn cell(&self, position: usize) -> Cell<'id> {
         assert!(position < self.n_cell(), "cell position out of bounds");
         Cell {
             vertices: Rc::clone(&self.0),
@@ -276,7 +276,7 @@ impl<'id, S: TupleSpec> Vertices<'id, S> {
     }
 }
 
-impl<S> fmt::Debug for Vertices<'_, S> {
+impl fmt::Debug for Vertices<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vertices")
             .field("source", &self.0.source)
@@ -287,12 +287,12 @@ impl<S> fmt::Debug for Vertices<'_, S> {
 }
 
 /// A shared view of one indexed parametric vertex.
-pub struct Vertex<'id, S = Dyn> {
-    vertices: Rc<VerticesInner<'id, S>>,
+pub struct Vertex<'id> {
+    vertices: Rc<VerticesInner<'id>>,
     id: usize,
 }
 
-impl<'id, S> Clone for Vertex<'id, S> {
+impl<'id> Clone for Vertex<'id> {
     fn clone(&self) -> Self {
         Self {
             vertices: Rc::clone(&self.vertices),
@@ -301,7 +301,7 @@ impl<'id, S> Clone for Vertex<'id, S> {
     }
 }
 
-impl<'id, S: TupleSpec> Vertex<'id, S> {
+impl<'id> Vertex<'id> {
     #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.vertices.source.ctx()
@@ -313,17 +313,17 @@ impl<'id, S: TupleSpec> Vertex<'id, S> {
     }
 
     #[must_use]
-    pub fn set(&self) -> &BasicSet<'id, S> {
+    pub fn set(&self) -> &BasicSet<'id> {
         &self.vertices.vertices[self.id].vertex
     }
 
     #[must_use]
-    pub fn activity_domain(&self) -> &BasicSet<'id, Dyn> {
+    pub fn activity_domain(&self) -> &BasicSet<'id> {
         &self.vertices.vertices[self.id].activity_domain
     }
 }
 
-impl<S> fmt::Debug for Vertex<'_, S> {
+impl fmt::Debug for Vertex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vertex")
             .field("id", &self.id)
@@ -332,12 +332,12 @@ impl<S> fmt::Debug for Vertex<'_, S> {
 }
 
 /// A shared view of one chamber/cell and its active vertex IDs.
-pub struct Cell<'id, S = Dyn> {
-    vertices: Rc<VerticesInner<'id, S>>,
+pub struct Cell<'id> {
+    vertices: Rc<VerticesInner<'id>>,
     position: usize,
 }
 
-impl<'id, S> Clone for Cell<'id, S> {
+impl<'id> Clone for Cell<'id> {
     fn clone(&self) -> Self {
         Self {
             vertices: Rc::clone(&self.vertices),
@@ -346,7 +346,7 @@ impl<'id, S> Clone for Cell<'id, S> {
     }
 }
 
-impl<'id, S: TupleSpec> Cell<'id, S> {
+impl<'id> Cell<'id> {
     fn chamber(&self) -> &Chamber<'id> {
         &self.vertices.chambers[self.position]
     }
@@ -357,7 +357,7 @@ impl<'id, S: TupleSpec> Cell<'id, S> {
     }
 
     #[must_use]
-    pub fn domain(&self) -> &BasicSet<'id, Dyn> {
+    pub fn domain(&self) -> &BasicSet<'id> {
         &self.chamber().domain
     }
 
@@ -371,7 +371,7 @@ impl<'id, S: TupleSpec> Cell<'id, S> {
     /// # Panics
     ///
     /// Panics if `position` is outside this cell's vertex list.
-    pub fn vertex(&self, position: usize) -> Vertex<'id, S> {
+    pub fn vertex(&self, position: usize) -> Vertex<'id> {
         let id = *self
             .chamber()
             .vertex_ids
@@ -384,7 +384,7 @@ impl<'id, S: TupleSpec> Cell<'id, S> {
     }
 }
 
-impl<S> fmt::Debug for Cell<'_, S> {
+impl fmt::Debug for Cell<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cell")
             .field("position", &self.position)
@@ -393,22 +393,22 @@ impl<S> fmt::Debug for Cell<'_, S> {
 }
 
 #[derive(Clone)]
-pub struct ExternalVertex<'id, S = Dyn>(Vertex<'id, S>);
+pub struct ExternalVertex<'id>(Vertex<'id>);
 
-impl<'id, S: TupleSpec> ExternalVertex<'id, S> {
+impl<'id> ExternalVertex<'id> {
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn new(vertex: Vertex<'id, S>) -> Self {
+    pub(crate) fn new(vertex: Vertex<'id>) -> Self {
         Self(vertex)
     }
 
     #[must_use]
-    pub fn vertex(&self) -> &Vertex<'id, S> {
+    pub fn vertex(&self) -> &Vertex<'id> {
         &self.0
     }
 }
 
-impl<S> fmt::Debug for ExternalVertex<'_, S> {
+impl fmt::Debug for ExternalVertex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("ExternalVertex").field(&self.0).finish()
     }
@@ -434,7 +434,7 @@ mod tests {
     use crate::{Constraint, IntoVal, MapSpace, SetSpace};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id, Dyn> {
+    fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
     }
 
@@ -442,7 +442,7 @@ mod tests {
     fn result_fixtures_validate_and_views_keep_backing_alive() {
         Context::with(|ctx| {
             let domain_local = crate::LocalSpace::from_space(ctx.set_space(0, 1));
-            let offset_element = Aff::<Dyn>::zero_on_domain(domain_local.clone());
+            let offset_element = Aff::zero_on_domain(domain_local.clone());
             let offset_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
             let offset = MultiAff::new(offset_space, vec![offset_element.clone()]);
             let size = MultiVal::new(set_space(&ctx, 1), vec![ctx.val(4)]);
@@ -487,7 +487,7 @@ mod tests {
         Context::with(|ctx| {
             let local = crate::LocalSpace::from_space(ctx.set_space(0, 1));
             let offset = MultiAff::new(
-                MapSpace::<Dyn, Dyn>::try_from_space(ctx.map_space(0, 1, 1)).expect("map space"),
+                MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space"),
                 vec![Aff::zero_on_domain(local.clone())],
             );
             let non_positive = MultiVal::new(set_space(&ctx, 1), vec![ctx.val(0)]);
@@ -500,7 +500,7 @@ mod tests {
 
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
-                    let _ = StrideInfo::new(ctx.val(0), Aff::<Dyn>::zero_on_domain(local));
+                    let _ = StrideInfo::new(ctx.val(0), Aff::zero_on_domain(local));
                 }))
                 .is_err()
             );
