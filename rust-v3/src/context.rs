@@ -1,12 +1,11 @@
-use crate::id::{IdInner, IdKey};
+use crate::id::IdTable;
 use core::fmt;
 use core::marker::PhantomData;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::panic::panic_any;
 #[cfg(panic = "unwind")]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -68,7 +67,7 @@ pub(crate) struct CtxInner {
 
 pub(crate) struct ContextState<'id> {
     inner: CtxInner,
-    pub(crate) ids: RefCell<HashMap<IdKey, Weak<IdInner<'id>>>>,
+    pub(crate) ids: RefCell<IdTable<'id>>,
     brand: Invariant<'id>,
 }
 
@@ -142,7 +141,7 @@ impl<'id> Context<'id> {
                 #[cfg(panic = "unwind")]
                 next_scope: Cell::new(1),
             },
-            ids: RefCell::new(HashMap::new()),
+            ids: RefCell::new(IdTable::default()),
             brand: PhantomData,
         };
         let context = Self(crate::cow::new(state));

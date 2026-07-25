@@ -4,8 +4,31 @@ use rug::Integer;
 use std::ops::Range;
 use std::rc::Rc;
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub(crate) struct Int(pub(crate) Integer);
+
+#[cfg(test)]
+std::thread_local! {
+    static INT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for Int {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        INT_CLONES.with(|count| count.set(count.get() + 1));
+        Self(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_int_clones() {
+    INT_CLONES.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn int_clones() -> usize {
+    INT_CLONES.with(std::cell::Cell::get)
+}
 
 impl Int {
     pub(crate) fn zero() -> Self {
@@ -122,7 +145,10 @@ impl<'id> IntVec<'id> {
         self.ctx().checkpoint();
         crate::cow::make_mut(&mut self.0)
             .values
-            .splice(position..position, std::iter::repeat_n(Int::zero(), count))
+            .splice(
+                position..position,
+                std::iter::repeat_with(Int::zero).take(count),
+            )
             .for_each(drop);
         self
     }
@@ -168,15 +194,11 @@ impl<'id> IntVec<'id> {
             return self;
         }
         let values = &mut crate::cow::make_mut(&mut self.0).values;
-        let moved = values.drain(source..end).collect::<Vec<_>>();
-        let destination = if destination > end {
-            destination - count
+        if destination < source {
+            values[destination..end].rotate_right(count);
         } else {
-            destination
-        };
-        values
-            .splice(destination..destination, moved)
-            .for_each(drop);
+            values[source..destination].rotate_left(count);
+        }
         self
     }
 
@@ -274,9 +296,10 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.0.rows == other.0.rows
-            && self.0.columns == other.0.columns
-            && self.0.values == other.0.values
+        Rc::ptr_eq(&self.0, &other.0)
+            || (self.0.rows == other.0.rows
+                && self.0.columns == other.0.columns
+                && self.0.values == other.0.values)
     }
 
     #[track_caller]
@@ -354,6 +377,45 @@ impl RowLayout {
     }
 }
 
+pub(crate) fn realign_values(
+    values: &mut Vec<Int>,
+    prefix: usize,
+    source_len: usize,
+    destination_len: usize,
+    positions: &[usize],
+) {
+    assert_eq!(
+        positions.len(),
+        source_len,
+        "coefficient reordering width mismatch"
+    );
+    assert!(
+        prefix + source_len <= values.len(),
+        "coefficient reordering range out of bounds"
+    );
+    let old_len = values.len();
+    let source = core::mem::take(values);
+    let mut source = source.into_iter();
+    let mut target = Vec::with_capacity(old_len - source_len + destination_len);
+    target.extend(source.by_ref().take(prefix));
+    let mut reordered = Vec::with_capacity(destination_len);
+    reordered.resize_with(destination_len, Int::zero);
+    for (position, value) in positions
+        .iter()
+        .copied()
+        .zip(source.by_ref().take(source_len))
+    {
+        assert!(
+            position < destination_len,
+            "coefficient reordering position out of bounds"
+        );
+        reordered[position] = value;
+    }
+    target.extend(reordered);
+    target.extend(source);
+    *values = target;
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DenseRows {
     columns: usize,
@@ -400,12 +462,15 @@ impl DenseRows {
         }
         let old_columns = self.columns;
         let rows = self.rows();
+        let source = core::mem::take(&mut self.data);
+        let mut source = source.into_iter();
         let mut replacement = Vec::with_capacity((old_columns + count) * rows);
-        for row in self.data.chunks(old_columns) {
-            replacement.extend_from_slice(&row[..position]);
-            replacement.extend(std::iter::repeat_n(Int::zero(), count));
-            replacement.extend_from_slice(&row[position..]);
+        for _ in 0..rows {
+            replacement.extend(source.by_ref().take(position));
+            replacement.extend(std::iter::repeat_with(Int::zero).take(count));
+            replacement.extend(source.by_ref().take(old_columns - position));
         }
+        debug_assert!(source.next().is_none());
         self.columns += count;
         self.data = replacement;
     }
@@ -418,11 +483,15 @@ impl DenseRows {
         }
         let old_columns = self.columns;
         let rows = self.rows();
+        let source = core::mem::take(&mut self.data);
+        let mut source = source.into_iter();
         let mut replacement = Vec::with_capacity((old_columns - count) * rows);
-        for row in self.data.chunks(old_columns) {
-            replacement.extend_from_slice(&row[..position]);
-            replacement.extend_from_slice(&row[end..]);
+        for _ in 0..rows {
+            replacement.extend(source.by_ref().take(position));
+            source.by_ref().take(count).for_each(drop);
+            replacement.extend(source.by_ref().take(old_columns - end));
         }
+        debug_assert!(source.next().is_none());
         self.columns -= count;
         self.data = replacement;
     }
@@ -438,28 +507,88 @@ impl DenseRows {
             destination <= source || destination >= end,
             "destination cannot lie inside moved columns"
         );
+        if count == 0 || destination == source || destination == end {
+            return;
+        }
+        for row in self.data.chunks_mut(self.columns) {
+            if destination < source {
+                row[destination..end].rotate_right(count);
+            } else {
+                row[source..destination].rotate_left(count);
+            }
+        }
+    }
+
+    pub(crate) fn insert_rows(&mut self, position: usize, count: usize) {
+        let rows = self.rows();
+        assert!(position <= rows, "row position out of bounds");
         if count == 0 {
             return;
         }
-        if destination == source {
+        let values = count
+            .checked_mul(self.columns)
+            .expect("coefficient matrix size overflow");
+        self.data
+            .splice(
+                position * self.columns..position * self.columns,
+                std::iter::repeat_with(Int::zero).take(values),
+            )
+            .for_each(drop);
+    }
+
+    pub(crate) fn drop_rows(&mut self, position: usize, count: usize) {
+        let end = position.checked_add(count).expect("row range overflow");
+        assert!(end <= self.rows(), "row range out of bounds");
+        if count == 0 {
             return;
         }
-        if destination == end {
-            return;
+        self.data
+            .drain(position * self.columns..end * self.columns)
+            .for_each(drop);
+    }
+
+    pub(crate) fn realign_columns(
+        &mut self,
+        prefix: usize,
+        source_len: usize,
+        destination_len: usize,
+        positions: &[usize],
+    ) {
+        assert_eq!(
+            positions.len(),
+            source_len,
+            "coefficient reordering width mismatch"
+        );
+        assert!(
+            prefix + source_len <= self.columns,
+            "coefficient reordering range out of bounds"
+        );
+        let rows = self.rows();
+        let old_columns = self.columns;
+        let new_columns = old_columns - source_len + destination_len;
+        let source = core::mem::take(&mut self.data);
+        let mut source = source.into_iter();
+        let mut replacement = Vec::with_capacity(rows * new_columns);
+        let mut reordered = Vec::with_capacity(destination_len);
+        for _ in 0..rows {
+            replacement.extend(source.by_ref().take(prefix));
+            reordered.resize_with(destination_len, Int::zero);
+            for (position, value) in positions
+                .iter()
+                .copied()
+                .zip(source.by_ref().take(source_len))
+            {
+                assert!(
+                    position < destination_len,
+                    "coefficient reordering position out of bounds"
+                );
+                reordered[position] = value;
+            }
+            replacement.append(&mut reordered);
+            replacement.extend(source.by_ref().take(old_columns - prefix - source_len));
         }
-        let columns = self.columns;
-        let mut replacement = Vec::with_capacity(self.data.len());
-        for row in self.data.chunks(columns) {
-            let mut row = row.to_vec();
-            let moved = row.drain(source..end).collect::<Vec<_>>();
-            let destination = if destination > end {
-                destination - count
-            } else {
-                destination
-            };
-            row.splice(destination..destination, moved);
-            replacement.extend(row);
-        }
+        debug_assert!(source.next().is_none());
+        self.columns = new_columns;
         self.data = replacement;
     }
 }
@@ -492,5 +621,45 @@ mod tests {
         rows.move_columns(5, 1, 2);
         assert_eq!(values(rows.row(0)), [0, 3, 4, 1, 2]);
         assert_eq!(values(rows.row(1)), [5, 8, 9, 6, 7]);
+    }
+
+    #[test]
+    fn unique_contiguous_coefficient_surgery_moves_without_integer_clones() {
+        let mut rows = DenseRows::empty(6);
+        rows.push((0..6).map(Int::from_i64).collect());
+        rows.push((6..12).map(Int::from_i64).collect());
+
+        reset_int_clones();
+        rows.insert_columns(2, 2);
+        rows.move_columns(8, 4, 2);
+        rows.drop_columns(2, 2);
+        rows.realign_columns(1, 3, 4, &[2, 0, 3]);
+        assert_eq!(int_clones(), 0);
+        assert_eq!(rows.columns(), 7);
+        assert_eq!(values(rows.row(0)), [0, 4, 0, 1, 5, 2, 3]);
+        assert_eq!(values(rows.row(1)), [6, 10, 0, 7, 11, 8, 9]);
+
+        let mut coefficients = [0, 1, 2, 3]
+            .into_iter()
+            .map(Int::from_i64)
+            .collect::<Vec<_>>();
+        reset_int_clones();
+        realign_values(&mut coefficients, 1, 2, 3, &[2, 0]);
+        assert_eq!(int_clones(), 0);
+        assert_eq!(values(&coefficients), [0, 2, 0, 1, 3]);
+
+        crate::Context::with(|ctx| {
+            let vector = ctx.int_vec([0, 1, 2, 3, 4, 5]);
+            reset_int_clones();
+            let vector = vector.insert(2, 2).move_range(8, 4, 2).remove(2, 2);
+            assert_eq!(int_clones(), 0);
+            assert_eq!(values(&vector.0.values), [0, 1, 4, 5, 2, 3]);
+
+            let matrix = ctx.int_mat(vec![vec![1, 2, 3], vec![4, 5, 6]]);
+            reset_int_clones();
+            let matrix = matrix.set(1, 1, 9);
+            assert_eq!(int_clones(), 0);
+            assert_eq!(values(&matrix.0.values), [1, 2, 3, 4, 9, 6]);
+        });
     }
 }

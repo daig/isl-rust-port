@@ -63,7 +63,7 @@ fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
         let piecewise = PwAff::from_aff(affine.clone());
         assert_eq!(piecewise.len(), 1);
         assert!(piecewise.is_disjoint());
-        let (domain, value) = piecewise.piece(0);
+        let (domain, value) = piecewise.pieces().next().expect("affine piece");
         assert_eq!(domain.space(), local.space());
         assert!(value.plain_is_equal(&affine));
         assert_eq!(piecewise.pieces().count(), 1);
@@ -109,7 +109,14 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
             .add_set(first)
             .add_set(second);
         assert_eq!(union.len(), 1);
-        assert_eq!(union.entry(0).n_basic_set(), 2);
+        assert_eq!(
+            union
+                .entries()
+                .next()
+                .expect("merged set entry")
+                .n_basic_set(),
+            2
+        );
         assert_eq!(union.parameter_space().n_param(), 2);
         assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 0), Some(&p));
         assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 1), Some(&q));
@@ -122,7 +129,10 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
         let map = Map::from_basic_map(BasicMap::universe(map_space(&ctx, 0, 1, 1)));
         let union_map = UnionMap::empty(ctx.params_space(0)).add_map(map);
         assert_eq!(union_map.len(), 1);
-        assert_eq!(union_map.entry(0).n_basic_map(), 1);
+        assert_eq!(
+            union_map.entries().next().expect("map entry").n_basic_map(),
+            1
+        );
     });
 }
 
@@ -135,7 +145,14 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         let pw_aff = PwAff::from_aff(Aff::<Dyn>::zero_on_domain(local));
         let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
         assert_eq!(union.len(), 1);
-        assert_eq!(union.entry(0).domain_space(), pw_aff.domain_space());
+        assert_eq!(
+            union
+                .entries()
+                .next()
+                .expect("piecewise affine entry")
+                .domain_space(),
+            pw_aff.domain_space()
+        );
 
         let duplicate = catch_unwind(AssertUnwindSafe(|| {
             let _ = union.clone().add_pw_aff(pw_aff);

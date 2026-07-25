@@ -1,14 +1,80 @@
 use crate::Context;
 use core::cmp::Ordering;
 use core::fmt;
-use rug::Integer;
+use rug::ops::NegAssign;
+use rug::{Assign, Integer};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::rc::Rc;
 
-#[derive(Clone)]
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static INTEGER_CLONES: Cell<usize> = const { Cell::new(0) };
+    static INTEGER_REALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn clone_integer(value: &Integer) -> Integer {
+    #[cfg(test)]
+    INTEGER_CLONES.with(|clones| clones.set(clones.get() + 1));
+    value.clone()
+}
+
+#[cfg(test)]
+fn reset_integer_costs() {
+    INTEGER_CLONES.with(|clones| clones.set(0));
+    INTEGER_REALLOCATIONS.with(|reallocations| reallocations.set(0));
+}
+
+#[cfg(test)]
+fn integer_costs() -> (usize, usize) {
+    (
+        INTEGER_CLONES.with(Cell::get),
+        INTEGER_REALLOCATIONS.with(Cell::get),
+    )
+}
+
+#[inline]
+fn mutate_finite<R>(value: &mut Finite, mutation: impl FnOnce(&mut Finite) -> R) -> R {
+    #[cfg(test)]
+    let capacities = (value.numerator.capacity(), value.denominator.capacity());
+    let result = mutation(value);
+    #[cfg(test)]
+    {
+        let reallocations = usize::from(value.numerator.capacity() > capacities.0)
+            + usize::from(value.denominator.capacity() > capacities.1);
+        INTEGER_REALLOCATIONS.with(|total| total.set(total.get() + reallocations));
+    }
+    result
+}
+
+fn normalize_finite(value: &mut Finite) {
+    if value.denominator < 0 {
+        value.numerator.neg_assign();
+        value.denominator.neg_assign();
+    }
+    if value.numerator == 0 {
+        value.denominator.assign(1);
+        return;
+    }
+    let divisor = Integer::from(value.numerator.gcd_ref(&value.denominator));
+    value.numerator /= &divisor;
+    value.denominator /= divisor;
+}
+
 struct Finite {
     numerator: Integer,
     denominator: Integer,
+}
+
+impl Clone for Finite {
+    fn clone(&self) -> Self {
+        Self {
+            numerator: clone_integer(&self.numerator),
+            denominator: clone_integer(&self.denominator),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -27,6 +93,7 @@ pub(crate) enum ValOwned {
     NaN,
 }
 
+#[derive(Clone)]
 struct ValInner<'id> {
     ctx: Context<'id>,
     kind: ValKind,
@@ -72,10 +139,6 @@ impl<'id> Context<'id> {
 }
 
 impl<'id> Val<'id> {
-    fn zero(ctx: &Context<'id>) -> Self {
-        Self::from_integer(ctx, Integer::new())
-    }
-
     fn nan(ctx: &Context<'id>) -> Self {
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
@@ -103,31 +166,22 @@ impl<'id> Val<'id> {
 
     pub(crate) fn from_integers(
         ctx: &Context<'id>,
-        mut numerator: Integer,
-        mut denominator: Integer,
+        numerator: Integer,
+        denominator: Integer,
     ) -> Self {
         assert_ne!(
             denominator, 0,
             "finite rational denominator must be nonzero"
         );
         ctx.checkpoint();
-        if denominator < 0 {
-            numerator = -numerator;
-            denominator = -denominator;
-        }
-        if numerator == 0 {
-            denominator = Integer::from(1);
-        } else {
-            let divisor = gcd(numerator.clone(), denominator.clone());
-            numerator /= &divisor;
-            denominator /= divisor;
-        }
+        let mut value = Finite {
+            numerator,
+            denominator,
+        };
+        normalize_finite(&mut value);
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
-            kind: ValKind::Finite(Finite {
-                numerator,
-                denominator,
-            }),
+            kind: ValKind::Finite(value),
         }))
     }
 
@@ -200,83 +254,184 @@ impl<'id> Val<'id> {
             ValKind::NaN => ValOwned::NaN,
         }
     }
-    fn add_val(&self, other: &Self) -> Self {
-        match (&self.0.kind, &other.0.kind) {
-            (ValKind::NaN, _)
-            | (_, ValKind::NaN)
-            | (ValKind::PosInfinity, ValKind::NegInfinity)
-            | (ValKind::NegInfinity, ValKind::PosInfinity) => Self::nan(self.ctx()),
-            (ValKind::PosInfinity, _) | (_, ValKind::PosInfinity) => Self::pos_infinity(self.ctx()),
-            (ValKind::NegInfinity, _) | (_, ValKind::NegInfinity) => Self::neg_infinity(self.ctx()),
-            (ValKind::Finite(left), ValKind::Finite(right)) => {
-                let mut numerator = Integer::from(&left.numerator * &right.denominator);
-                numerator += Integer::from(&right.numerator * &left.denominator);
-                let denominator = Integer::from(&left.denominator * &right.denominator);
-                Self::from_integers(self.ctx(), numerator, denominator)
-            }
+    fn binary_owned(mut self, mut other: Self, operation: BinaryOperation) -> Self {
+        self.ctx().checkpoint();
+        let left_is_unique = Rc::strong_count(&self.0) == 1 && Rc::weak_count(&self.0) == 0;
+        let right_is_unique = Rc::strong_count(&other.0) == 1 && Rc::weak_count(&other.0) == 0;
+        if left_is_unique || !right_is_unique {
+            let right = &other.0.kind;
+            apply_to_left(
+                &mut crate::cow::make_mut(&mut self.0).kind,
+                right,
+                operation,
+            );
+            self
+        } else {
+            let left = &self.0.kind;
+            apply_to_right(
+                left,
+                &mut crate::cow::make_mut(&mut other.0).kind,
+                operation,
+            );
+            other
         }
     }
 
-    fn neg_val(&self) -> Self {
-        match &self.0.kind {
-            ValKind::NaN => Self::nan(self.ctx()),
-            ValKind::PosInfinity => Self::neg_infinity(self.ctx()),
-            ValKind::NegInfinity => Self::pos_infinity(self.ctx()),
-            ValKind::Finite(value) => Self::from_integers(
-                self.ctx(),
-                -value.numerator.clone(),
-                value.denominator.clone(),
-            ),
+    fn negate_owned(mut self) -> Self {
+        self.ctx().checkpoint();
+        negate_kind(&mut crate::cow::make_mut(&mut self.0).kind);
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BinaryOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+fn infinity_kind(negative: bool) -> ValKind {
+    if negative {
+        ValKind::NegInfinity
+    } else {
+        ValKind::PosInfinity
+    }
+}
+
+fn zero_kind() -> ValKind {
+    ValKind::Finite(Finite {
+        numerator: Integer::new(),
+        denominator: Integer::from(1),
+    })
+}
+
+fn infinity_sign(value: &ValKind) -> Option<bool> {
+    match value {
+        ValKind::PosInfinity => Some(false),
+        ValKind::NegInfinity => Some(true),
+        ValKind::Finite(_) | ValKind::NaN => None,
+    }
+}
+
+fn add_special(left: &ValKind, right: &ValKind, subtract: bool) -> ValKind {
+    if matches!(left, ValKind::NaN) || matches!(right, ValKind::NaN) {
+        return ValKind::NaN;
+    }
+    let left_sign = infinity_sign(left);
+    let right_sign = infinity_sign(right).map(|negative| negative ^ subtract);
+    match (left_sign, right_sign) {
+        (Some(left), Some(right)) if left != right => ValKind::NaN,
+        (Some(sign), Some(_) | None) | (None, Some(sign)) => infinity_kind(sign),
+        (None, None) => unreachable!("finite addition is handled in place"),
+    }
+}
+
+fn multiply_special(left: &ValKind, right: &ValKind) -> ValKind {
+    if matches!(left, ValKind::NaN) || matches!(right, ValKind::NaN) {
+        return ValKind::NaN;
+    }
+    let finite_zero =
+        |value: &ValKind| matches!(value, ValKind::Finite(finite) if finite.numerator == 0);
+    if (finite_zero(left) && infinity_sign(right).is_some())
+        || (finite_zero(right) && infinity_sign(left).is_some())
+    {
+        return ValKind::NaN;
+    }
+    infinity_kind(is_negative_kind(left) ^ is_negative_kind(right))
+}
+
+fn divide_special(left: &ValKind, right: &ValKind) -> ValKind {
+    if matches!(right, ValKind::Finite(value) if value.numerator == 0)
+        || matches!(left, ValKind::NaN)
+        || matches!(right, ValKind::NaN)
+        || (infinity_sign(left).is_some() && infinity_sign(right).is_some())
+    {
+        return ValKind::NaN;
+    }
+    if infinity_sign(right).is_some() {
+        return zero_kind();
+    }
+    infinity_kind(is_negative_kind(left) ^ is_negative_kind(right))
+}
+
+fn apply_to_left(left: &mut ValKind, right: &ValKind, operation: BinaryOperation) {
+    match operation {
+        BinaryOperation::Add | BinaryOperation::Sub => {
+            let subtract = matches!(operation, BinaryOperation::Sub);
+            if let (ValKind::Finite(left), ValKind::Finite(right)) = (&mut *left, right) {
+                mutate_finite(left, |left| {
+                    let mut addend = Integer::from(&right.numerator * &left.denominator);
+                    if subtract {
+                        addend.neg_assign();
+                    }
+                    left.numerator *= &right.denominator;
+                    left.numerator += addend;
+                    left.denominator *= &right.denominator;
+                    normalize_finite(left);
+                });
+            } else {
+                *left = add_special(left, right, subtract);
+            }
+        }
+        BinaryOperation::Mul => {
+            if let (ValKind::Finite(left), ValKind::Finite(right)) = (&mut *left, right) {
+                mutate_finite(left, |left| {
+                    left.numerator *= &right.numerator;
+                    left.denominator *= &right.denominator;
+                    normalize_finite(left);
+                });
+            } else {
+                *left = multiply_special(left, right);
+            }
+        }
+        BinaryOperation::Div => {
+            if matches!(right, ValKind::Finite(value) if value.numerator == 0) {
+                *left = ValKind::NaN;
+            } else if let (ValKind::Finite(left), ValKind::Finite(right)) = (&mut *left, right) {
+                mutate_finite(left, |left| {
+                    left.numerator *= &right.denominator;
+                    left.denominator *= &right.numerator;
+                    normalize_finite(left);
+                });
+            } else {
+                *left = divide_special(left, right);
+            }
         }
     }
+}
 
-    fn mul_val(&self, other: &Self) -> Self {
-        match (&self.0.kind, &other.0.kind) {
-            (ValKind::NaN, _) | (_, ValKind::NaN) => Self::nan(self.ctx()),
-            (ValKind::Finite(left), ValKind::Finite(right)) => Self::from_integers(
-                self.ctx(),
-                Integer::from(&left.numerator * &right.numerator),
-                Integer::from(&left.denominator * &right.denominator),
-            ),
-            (ValKind::Finite(finite), infinity) | (infinity, ValKind::Finite(finite)) => {
-                if finite.numerator == 0 {
-                    Self::nan(self.ctx())
-                } else {
-                    infinity_with_sign(
-                        self.ctx(),
-                        is_negative_kind(infinity) ^ (finite.numerator < 0),
-                    )
-                }
-            }
-            (left, right) => {
-                infinity_with_sign(self.ctx(), is_negative_kind(left) ^ is_negative_kind(right))
+fn apply_to_right(left: &ValKind, right: &mut ValKind, operation: BinaryOperation) {
+    match operation {
+        BinaryOperation::Add | BinaryOperation::Mul => apply_to_left(right, left, operation),
+        BinaryOperation::Sub => {
+            negate_kind(right);
+            apply_to_left(right, left, BinaryOperation::Add);
+        }
+        BinaryOperation::Div => {
+            if matches!(&*right, ValKind::Finite(value) if value.numerator == 0) {
+                *right = ValKind::NaN;
+            } else if let (ValKind::Finite(left), ValKind::Finite(right)) = (left, &mut *right) {
+                mutate_finite(right, |right| {
+                    std::mem::swap(&mut right.numerator, &mut right.denominator);
+                    right.numerator *= &left.numerator;
+                    right.denominator *= &left.denominator;
+                    normalize_finite(right);
+                });
+            } else {
+                *right = divide_special(left, right);
             }
         }
     }
+}
 
-    fn div_val(&self, other: &Self) -> Self {
-        if matches!(&other.0.kind, ValKind::Finite(value) if value.numerator == 0) {
-            return Self::nan(self.ctx());
-        }
-        match (&self.0.kind, &other.0.kind) {
-            (ValKind::NaN, _)
-            | (_, ValKind::NaN)
-            | (
-                ValKind::PosInfinity | ValKind::NegInfinity,
-                ValKind::PosInfinity | ValKind::NegInfinity,
-            ) => Self::nan(self.ctx()),
-            (ValKind::Finite(_), ValKind::PosInfinity | ValKind::NegInfinity) => {
-                Self::zero(self.ctx())
-            }
-            (left @ (ValKind::PosInfinity | ValKind::NegInfinity), ValKind::Finite(right)) => {
-                infinity_with_sign(self.ctx(), is_negative_kind(left) ^ (right.numerator < 0))
-            }
-            (ValKind::Finite(left), ValKind::Finite(right)) => Self::from_integers(
-                self.ctx(),
-                Integer::from(&left.numerator * &right.denominator),
-                Integer::from(&left.denominator * &right.numerator),
-            ),
-        }
+fn negate_kind(value: &mut ValKind) {
+    match value {
+        ValKind::Finite(value) => mutate_finite(value, |value| value.numerator.neg_assign()),
+        ValKind::PosInfinity => *value = ValKind::NegInfinity,
+        ValKind::NegInfinity => *value = ValKind::PosInfinity,
+        ValKind::NaN => {}
     }
 }
 
@@ -288,22 +443,14 @@ fn is_negative_kind(value: &ValKind) -> bool {
     }
 }
 
-fn infinity_with_sign<'id>(ctx: &Context<'id>, negative: bool) -> Val<'id> {
-    if negative {
-        ctx.val_neg_infty()
-    } else {
-        ctx.val_infty()
-    }
-}
-
 macro_rules! impl_binary_operator {
-    ($trait:ident, $method:ident, $helper:ident) => {
+    ($trait:ident, $method:ident, $operation:ident) => {
         impl<'id, T: IntoVal<'id>> $trait<T> for Val<'id> {
             type Output = Val<'id>;
 
             fn $method(self, other: T) -> Self::Output {
                 let other = other.into_val(self.ctx());
-                self.$helper(&other)
+                self.binary_owned(other, BinaryOperation::$operation)
             }
         }
 
@@ -312,22 +459,23 @@ macro_rules! impl_binary_operator {
 
             fn $method(self, other: T) -> Self::Output {
                 let other = other.into_val(self.ctx());
-                self.$helper(&other)
+                self.clone()
+                    .binary_owned(other, BinaryOperation::$operation)
             }
         }
     };
 }
 
-impl_binary_operator!(Add, add, add_val);
-impl_binary_operator!(Mul, mul, mul_val);
-impl_binary_operator!(Div, div, div_val);
+impl_binary_operator!(Add, add, Add);
+impl_binary_operator!(Mul, mul, Mul);
+impl_binary_operator!(Div, div, Div);
 
 impl<'id, T: IntoVal<'id>> Sub<T> for Val<'id> {
     type Output = Val<'id>;
 
     fn sub(self, other: T) -> Self::Output {
         let other = other.into_val(self.ctx());
-        self.add_val(&other.neg_val())
+        self.binary_owned(other, BinaryOperation::Sub)
     }
 }
 
@@ -336,7 +484,7 @@ impl<'id, T: IntoVal<'id>> Sub<T> for &Val<'id> {
 
     fn sub(self, other: T) -> Self::Output {
         let other = other.into_val(self.ctx());
-        self.add_val(&other.neg_val())
+        self.clone().binary_owned(other, BinaryOperation::Sub)
     }
 }
 
@@ -344,7 +492,7 @@ impl<'id> Neg for Val<'id> {
     type Output = Val<'id>;
 
     fn neg(self) -> Self::Output {
-        self.neg_val()
+        self.negate_owned()
     }
 }
 
@@ -352,23 +500,17 @@ impl<'id> Neg for &Val<'id> {
     type Output = Val<'id>;
 
     fn neg(self) -> Self::Output {
-        self.neg_val()
+        self.clone().negate_owned()
     }
-}
-
-fn gcd(mut left: Integer, mut right: Integer) -> Integer {
-    left.abs_mut();
-    right.abs_mut();
-    while right != 0 {
-        let remainder = left % &right;
-        left = right;
-        right = remainder;
-    }
-    left
 }
 
 impl<'left, 'right> PartialEq<Val<'right>> for Val<'left> {
     fn eq(&self, other: &Val<'right>) -> bool {
+        if Rc::as_ptr(&self.0).cast::<()>() == Rc::as_ptr(&other.0).cast::<()>()
+            && !matches!(self.0.kind, ValKind::NaN)
+        {
+            return true;
+        }
         match (&self.0.kind, &other.0.kind) {
             (ValKind::PosInfinity, ValKind::PosInfinity)
             | (ValKind::NegInfinity, ValKind::NegInfinity) => true,
@@ -444,3 +586,100 @@ macro_rules! impl_integer_into_val {
 impl_integer_into_val!(
     i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
 );
+
+#[cfg(test)]
+mod tests {
+    use super::{integer_costs, reset_integer_costs};
+    use crate::Context;
+    use crate::cow::{outer_allocations, reset_outer_allocations};
+
+    #[test]
+    fn owned_arithmetic_reuses_unique_outer_and_integer_payloads() {
+        Context::with(|ctx| {
+            let value = ctx.val_fraction(7, 5);
+            let expected = ctx.val_fraction(-7, 5);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let negated = -value;
+            assert_eq!(negated, expected);
+            assert_eq!(outer_allocations(), 0);
+            assert_eq!(integer_costs(), (0, 0));
+
+            let left = ctx.val_fraction(7, 5);
+            let right = ctx.val_fraction(3, 5);
+            let expected = ctx.val(2);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let sum = left + right;
+            assert_eq!(sum, expected);
+            assert_eq!(outer_allocations(), 0);
+            assert_eq!(integer_costs(), (0, 2));
+
+            let left = ctx.val_fraction(7, 5);
+            let preserved = left.clone();
+            let right = ctx.val_fraction(3, 5);
+            let expected = ctx.val_fraction(4, 5);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let difference = &left - right;
+            assert_eq!(difference, expected);
+            assert_eq!(left, preserved);
+            assert_eq!(outer_allocations(), 0);
+            assert_eq!(integer_costs(), (0, 2));
+
+            let left = ctx.val_fraction(7, 5);
+            let preserved = left.clone();
+            let right = ctx.val_fraction(3, 5);
+            let expected = ctx.val_fraction(7, 3);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let quotient = &left / right;
+            assert_eq!(quotient, expected);
+            assert_eq!(left, preserved);
+            assert_eq!(outer_allocations(), 0);
+            assert_eq!(integer_costs(), (0, 2));
+        });
+    }
+
+    #[test]
+    fn borrowed_shared_and_aliased_arithmetic_forks_once() {
+        Context::with(|ctx| {
+            let left = ctx.val_fraction(7, 5);
+            let left_preserved = left.clone();
+            let right = ctx.val_fraction(3, 5);
+            let right_preserved = right.clone();
+            let expected = ctx.val(2);
+            let expected_left = ctx.val_fraction(7, 5);
+            let expected_right = ctx.val_fraction(3, 5);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let sum = left + right;
+            assert_eq!(sum, expected);
+            assert_eq!(left_preserved, expected_left);
+            assert_eq!(right_preserved, expected_right);
+            assert_eq!(outer_allocations(), 1);
+            assert_eq!(integer_costs(), (2, 2));
+
+            let value = ctx.val_fraction(3, 5);
+            let alias = value.clone();
+            let expected = ctx.val_fraction(6, 5);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let doubled = value + alias;
+            assert_eq!(doubled, expected);
+            assert_eq!(outer_allocations(), 1);
+            assert_eq!(integer_costs(), (2, 2));
+
+            let value = ctx.val_fraction(3, 5);
+            let expected = ctx.val_fraction(-3, 5);
+            let original = ctx.val_fraction(3, 5);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let negated = -&value;
+            assert_eq!(negated, expected);
+            assert_eq!(value, original);
+            assert_eq!(outer_allocations(), 1);
+            assert_eq!(integer_costs(), (2, 0));
+        });
+    }
+}

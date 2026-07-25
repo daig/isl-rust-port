@@ -1,6 +1,6 @@
 use crate::local_space::move_coefficients;
 use crate::space::normalize_range;
-use crate::storage::{CoeffCategory, Int, IntVec};
+use crate::storage::{CoeffCategory, Int, IntVec, realign_values};
 use crate::{
     Context, Dyn, Id, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim, SpaceTuple, TupleSpec, Val,
 };
@@ -83,9 +83,10 @@ impl<'id> Constraint<'id> {
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.0.kind == other.0.kind
-            && self.0.local_space.plain_is_equal(&other.0.local_space)
-            && self.0.coefficients == other.0.coefficients
+        Rc::ptr_eq(&self.0, &other.0)
+            || (self.0.kind == other.0.kind
+                && self.0.local_space.plain_is_equal(&other.0.local_space)
+                && self.0.coefficients == other.0.coefficients)
     }
 
     pub(crate) fn into_parts(self) -> (LocalSpace<'id>, ConstraintKind, Vec<Int>) {
@@ -117,6 +118,97 @@ enum AffRepr {
 pub(crate) struct AffInner<'id> {
     local_space: LocalSpace<'id>,
     repr: AffRepr,
+}
+
+impl<'id> AffInner<'id> {
+    fn insert_dims(&mut self, dimension: SpaceDim, position: usize, count: usize) {
+        let column = (count != 0).then(|| affine_column(&self.local_space, dimension, position));
+        self.local_space.insert_dims_mut(dimension, position, count);
+        if let (Some(column), AffRepr::Finite { coefficients, .. }) = (column, &mut self.repr) {
+            coefficients
+                .splice(
+                    column..column,
+                    std::iter::repeat_with(Int::zero).take(count),
+                )
+                .for_each(drop);
+        }
+    }
+
+    fn drop_dims(&mut self, dimension: SpaceDim, position: usize, count: usize) {
+        let column = (count != 0).then(|| affine_column(&self.local_space, dimension, position));
+        self.local_space.drop_dims_mut(dimension, position, count);
+        if let (Some(column), AffRepr::Finite { coefficients, .. }) = (column, &mut self.repr) {
+            coefficients.drain(column..column + count).for_each(drop);
+        }
+    }
+
+    fn move_dims(
+        &mut self,
+        destination: SpaceDim,
+        destination_position: usize,
+        source: SpaceDim,
+        source_position: usize,
+        count: usize,
+    ) {
+        let columns = (count != 0).then(|| {
+            (
+                affine_column(&self.local_space, destination, destination_position),
+                affine_column(&self.local_space, source, source_position),
+            )
+        });
+        self.local_space.move_dims_mut(
+            destination,
+            destination_position,
+            source,
+            source_position,
+            count,
+        );
+        if let (Some((destination_column, source_column)), AffRepr::Finite { coefficients, .. }) =
+            (columns, &mut self.repr)
+        {
+            move_coefficients(coefficients, destination_column, source_column, count);
+        }
+    }
+
+    fn align_params_to(&mut self, model: &crate::Space<'id>) {
+        let source_parameters = self.local_space.space().n_param();
+        let reordering = self.local_space.align_params_to_mut(model);
+        if let AffRepr::Finite { coefficients, .. } = &mut self.repr {
+            realign_values(
+                coefficients,
+                1,
+                source_parameters,
+                reordering.destination_len,
+                &reordering.positions,
+            );
+        }
+    }
+
+    fn involves_nan(&self) -> bool {
+        matches!(self.repr, AffRepr::NaN)
+    }
+
+    fn plain_is_equal(&self, other: &Self) -> bool {
+        if self.involves_nan() || other.involves_nan() {
+            return false;
+        }
+        self.local_space.plain_is_equal(&other.local_space)
+            && match (&self.repr, &other.repr) {
+                (
+                    AffRepr::Finite {
+                        denominator: left_denominator,
+                        coefficients: left_coefficients,
+                    },
+                    AffRepr::Finite {
+                        denominator: right_denominator,
+                        coefficients: right_coefficients,
+                    },
+                ) => {
+                    left_denominator == right_denominator && left_coefficients == right_coefficients
+                }
+                (AffRepr::NaN, _) | (_, AffRepr::NaN) => false,
+            }
+    }
 }
 
 /// An exact affine expression over a set-shaped local space.
@@ -241,24 +333,41 @@ impl<'id, D> Aff<'id, D> {
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
         if Rc::ptr_eq(&self.core, &other.core) {
-            return true;
+            return !self.core.involves_nan();
         }
-        if !self.local_space().plain_is_equal(other.local_space()) {
-            return false;
+        self.core.plain_is_equal(&other.core)
+    }
+
+    pub(crate) fn align_params_to_mut(&mut self, model: &crate::Space<'id>) {
+        if parameters_match(self.local_space().space(), model) {
+            return;
         }
-        match (&self.core.repr, &other.core.repr) {
-            (AffRepr::NaN, _) | (_, AffRepr::NaN) => false,
-            (
-                AffRepr::Finite {
-                    denominator: left_denominator,
-                    coefficients: left_coefficients,
-                },
-                AffRepr::Finite {
-                    denominator: right_denominator,
-                    coefficients: right_coefficients,
-                },
-            ) => left_denominator == right_denominator && left_coefficients == right_coefficients,
-        }
+        crate::cow::make_mut(&mut self.core).align_params_to(model);
+    }
+
+    pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
+        crate::cow::make_mut(&mut self.core).insert_dims(dimension, position, count);
+    }
+
+    pub(crate) fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
+        crate::cow::make_mut(&mut self.core).drop_dims(dimension, position, count);
+    }
+
+    pub(crate) fn move_dims_mut(
+        &mut self,
+        destination: SpaceDim,
+        destination_position: usize,
+        source: SpaceDim,
+        source_position: usize,
+        count: usize,
+    ) {
+        crate::cow::make_mut(&mut self.core).move_dims(
+            destination,
+            destination_position,
+            source,
+            source_position,
+            count,
+        );
     }
 
     #[must_use]
@@ -352,12 +461,17 @@ impl<'id, S: TupleSpec> Aff<'id, S> {
             .range(CoeffCategory::Local, 1)
             .start
             + at;
-        let local_space = self.local_space().clone().insert_local_divs(at, count);
-        self.with_surgery(local_space, |coefficients| {
-            coefficients
-                .splice(column..column, std::iter::repeat_n(Int::zero(), count))
-                .for_each(drop);
-        })
+        self.with_surgery(
+            |local_space| local_space.insert_local_divs_mut(at, count),
+            |coefficients| {
+                coefficients
+                    .splice(
+                        column..column,
+                        std::iter::repeat_with(Int::zero).take(count),
+                    )
+                    .for_each(drop);
+            },
+        )
     }
 
     #[must_use]
@@ -396,10 +510,12 @@ impl<'id, S: TupleSpec> Aff<'id, S> {
             .range(CoeffCategory::Local, 1)
             .start
             + position;
-        let local_space = self.local_space().clone().drop_local_divs(position, count);
-        self.with_surgery(local_space, |coefficients| {
-            coefficients.drain(column..column + count).for_each(drop);
-        })
+        self.with_surgery(
+            |local_space| local_space.drop_local_divs_mut(position, count),
+            |coefficients| {
+                coefficients.drain(column..column + count).for_each(drop);
+            },
+        )
     }
 
     #[must_use]
@@ -435,41 +551,32 @@ impl<'id, S: TupleSpec> Aff<'id, S> {
     }
 
     fn insert_coordinate_dims(self, dimension: SpaceDim, position: usize, count: usize) -> Self {
-        if count == 0 {
-            let local_space = self
-                .local_space()
-                .clone()
-                .insert_dims(dimension, position, count);
-            return self.with_surgery(local_space, |_| {});
-        }
-        let column = affine_column(self.local_space(), dimension, position);
-        let local_space = self
-            .local_space()
-            .clone()
-            .insert_dims(dimension, position, count);
-        self.with_surgery(local_space, |coefficients| {
-            coefficients
-                .splice(column..column, std::iter::repeat_n(Int::zero(), count))
-                .for_each(drop);
-        })
+        let column = (count != 0).then(|| affine_column(self.local_space(), dimension, position));
+        self.with_surgery(
+            |local_space| local_space.insert_dims_mut(dimension, position, count),
+            |coefficients| {
+                if let Some(column) = column {
+                    coefficients
+                        .splice(
+                            column..column,
+                            std::iter::repeat_with(Int::zero).take(count),
+                        )
+                        .for_each(drop);
+                }
+            },
+        )
     }
 
     fn drop_coordinate_dims(self, dimension: SpaceDim, position: usize, count: usize) -> Self {
-        if count == 0 {
-            let local_space = self
-                .local_space()
-                .clone()
-                .drop_dims(dimension, position, count);
-            return self.with_surgery(local_space, |_| {});
-        }
-        let column = affine_column(self.local_space(), dimension, position);
-        let local_space = self
-            .local_space()
-            .clone()
-            .drop_dims(dimension, position, count);
-        self.with_surgery(local_space, |coefficients| {
-            coefficients.drain(column..column + count).for_each(drop);
-        })
+        let column = (count != 0).then(|| affine_column(self.local_space(), dimension, position));
+        self.with_surgery(
+            |local_space| local_space.drop_dims_mut(dimension, position, count),
+            |coefficients| {
+                if let Some(column) = column {
+                    coefficients.drain(column..column + count).for_each(drop);
+                }
+            },
+        )
     }
 
     fn move_coordinate_dims(
@@ -480,41 +587,40 @@ impl<'id, S: TupleSpec> Aff<'id, S> {
         source_position: usize,
         count: usize,
     ) -> Self {
-        if count == 0 {
-            let local_space = self.local_space().clone().move_dims(
-                destination,
-                destination_position,
-                source,
-                source_position,
-                count,
-            );
-            return self.with_surgery(local_space, |_| {});
-        }
-        let source_column = affine_column(self.local_space(), source, source_position);
-        let destination_column =
-            affine_column(self.local_space(), destination, destination_position);
-        let local_space = self.local_space().clone().move_dims(
-            destination,
-            destination_position,
-            source,
-            source_position,
-            count,
-        );
-        self.with_surgery(local_space, |coefficients| {
-            move_coefficients(coefficients, destination_column, source_column, count);
-        })
+        let columns = (count != 0).then(|| {
+            (
+                affine_column(self.local_space(), destination, destination_position),
+                affine_column(self.local_space(), source, source_position),
+            )
+        });
+        self.with_surgery(
+            |local_space| {
+                local_space.move_dims_mut(
+                    destination,
+                    destination_position,
+                    source,
+                    source_position,
+                    count,
+                );
+            },
+            |coefficients| {
+                if let Some((destination_column, source_column)) = columns {
+                    move_coefficients(coefficients, destination_column, source_column, count);
+                }
+            },
+        )
     }
 
     fn with_surgery(
         mut self,
-        local_space: LocalSpace<'id>,
-        update: impl FnOnce(&mut Vec<Int>),
+        update_local_space: impl FnOnce(&mut LocalSpace<'id>),
+        update_coefficients: impl FnOnce(&mut Vec<Int>),
     ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
+        update_local_space(&mut core.local_space);
         if let AffRepr::Finite { coefficients, .. } = &mut core.repr {
-            update(coefficients);
+            update_coefficients(coefficients);
         }
-        core.local_space = local_space;
         self
     }
 
@@ -621,16 +727,13 @@ impl<'id, D, R> Clone for MultiAff<'id, D, R> {
 }
 impl<'id, D, R> MultiAff<'id, D, R> {
     fn from_parts(space: crate::Space<'id>, elements: Vec<Aff<'id, D>>) -> Self {
-        let cores = elements
-            .iter()
-            .map(|element| Rc::clone(&element.core))
-            .collect();
+        let cores = elements.into_iter().map(|element| element.core).collect();
         Self {
             core: crate::cow::new(MultiAffCore {
                 space,
                 elements: cores,
             }),
-            views: OnceCell::from(elements),
+            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
@@ -648,31 +751,59 @@ impl<'id, D, R> MultiAff<'id, D, R> {
             .as_slice()
     }
 
-    fn into_parts(self) -> (crate::Space<'id>, Vec<Aff<'id, D>>) {
-        let cached = self.views.into_inner();
-        match Rc::try_unwrap(self.core) {
-            Ok(core) => {
-                let MultiAffCore {
-                    space,
-                    elements: cores,
-                } = core;
-                let elements =
-                    cached.unwrap_or_else(|| cores.into_iter().map(Aff::from_core).collect());
-                (space, elements)
-            }
-            Err(shared) => {
-                let elements = cached.unwrap_or_else(|| {
-                    shared
-                        .elements
-                        .iter()
-                        .cloned()
-                        .map(Aff::from_core)
-                        .collect()
-                });
-                (shared.space.clone(), elements)
-            }
+    pub(crate) fn align_params_to_mut(&mut self, model: &crate::Space<'id>) {
+        if parameters_match(&self.core.space, model) {
+            return;
+        }
+        let core = self.core_mut();
+        core.space.align_params_to_mut(model);
+        for element in &mut core.elements {
+            crate::cow::make_mut(element).align_params_to(model);
         }
     }
+
+    pub(crate) fn drop_params_mut(&mut self, position: usize, count: usize) {
+        let core = self.core_mut();
+        core.space.drop_dims_mut(SpaceDim::Param, position, count);
+        for element in &mut core.elements {
+            crate::cow::make_mut(element).drop_dims(SpaceDim::Param, position, count);
+        }
+    }
+
+    pub(crate) fn drop_domain_dims_mut(&mut self, position: usize, count: usize) {
+        let core = self.core_mut();
+        core.space.drop_dims_mut(SpaceDim::In, position, count);
+        for element in &mut core.elements {
+            crate::cow::make_mut(element).drop_dims(SpaceDim::Set, position, count);
+        }
+    }
+
+    pub(crate) fn drop_range_dims_mut(&mut self, position: usize, count: usize) {
+        let core = self.core_mut();
+        core.space.drop_dims_mut(SpaceDim::Out, position, count);
+        core.elements
+            .drain(position..position + count)
+            .for_each(drop);
+    }
+
+    fn core_mut(&mut self) -> &mut MultiAffCore<'id> {
+        drop(self.views.take());
+        crate::cow::make_mut(&mut self.core)
+    }
+
+    fn transform<T, U>(
+        mut self,
+        update: impl FnOnce(&mut MultiAffCore<'id>),
+    ) -> MultiAff<'id, T, U> {
+        drop(self.views.take());
+        update(crate::cow::make_mut(&mut self.core));
+        MultiAff {
+            core: self.core,
+            views: OnceCell::new(),
+            marker: PhantomData,
+        }
+    }
+
     pub(crate) fn retype<T, U>(self) -> MultiAff<'id, T, U> {
         MultiAff {
             core: self.core,
@@ -760,13 +891,12 @@ impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
     #[must_use]
     #[track_caller]
     pub fn insert_params(self, position: usize, count: usize) -> Self {
-        let (space, elements) = self.into_parts();
-        let space = space.insert_dims(SpaceDim::Param, position, count);
-        let elements = elements
-            .into_iter()
-            .map(|element| element.insert_params(position, count))
-            .collect();
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space.insert_dims_mut(SpaceDim::Param, position, count);
+            for element in &mut core.elements {
+                crate::cow::make_mut(element).insert_dims(SpaceDim::Param, position, count);
+            }
+        })
     }
 
     #[must_use]
@@ -776,27 +906,24 @@ impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
         position: usize,
         count: usize,
     ) -> MultiAff<'id, D::Weakened, R> {
-        let (space, elements) = self.into_parts();
-        let space = space.insert_dims(SpaceDim::In, position, count);
-        let elements = elements
-            .into_iter()
-            .map(|element| element.insert_domain_dims(position, count))
-            .collect();
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space.insert_dims_mut(SpaceDim::In, position, count);
+            for element in &mut core.elements {
+                crate::cow::make_mut(element).insert_dims(SpaceDim::Set, position, count);
+            }
+        })
     }
 
     #[must_use]
     #[track_caller]
     pub fn drop_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
-        let end = position + count;
-        let (space, elements) = self.into_parts();
-        let space = space.drop_dims(SpaceDim::Param, position, count);
-        let elements = elements
-            .into_iter()
-            .map(|element| element.drop_params(position..end))
-            .collect();
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space.drop_dims_mut(SpaceDim::Param, position, count);
+            for element in &mut core.elements {
+                crate::cow::make_mut(element).drop_dims(SpaceDim::Param, position, count);
+            }
+        })
     }
 
     #[must_use]
@@ -810,14 +937,12 @@ impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
             .dim(SpaceDim::In)
             .expect("multi-affine value must have a domain tuple");
         let (position, count) = normalize_range(size, range);
-        let end = position + count;
-        let (space, elements) = self.into_parts();
-        let space = space.drop_dims(SpaceDim::In, position, count);
-        let elements = elements
-            .into_iter()
-            .map(|element| element.drop_domain_dims(position..end))
-            .collect();
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space.drop_dims_mut(SpaceDim::In, position, count);
+            for element in &mut core.elements {
+                crate::cow::make_mut(element).drop_dims(SpaceDim::Set, position, count);
+            }
+        })
     }
 
     #[must_use]
@@ -831,10 +956,12 @@ impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
             .dim(SpaceDim::Out)
             .expect("multi-affine value must have a range tuple");
         let (position, count) = normalize_range(size, range);
-        let (space, mut elements) = self.into_parts();
-        let space = space.drop_dims(SpaceDim::Out, position, count);
-        elements.drain(position..position + count).for_each(drop);
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space.drop_dims_mut(SpaceDim::Out, position, count);
+            core.elements
+                .drain(position..position + count)
+                .for_each(drop);
+        })
     }
 
     #[must_use]
@@ -845,14 +972,19 @@ impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
         source: impl RangeBounds<usize>,
     ) -> MultiAff<'id, D::Weakened, R> {
         let (position, count) = normalize_range(self.space().n_param(), source);
-        let end = position + count;
-        let (space, elements) = self.into_parts();
-        let space = space.move_dims(SpaceDim::In, destination, SpaceDim::Param, position, count);
-        let elements = elements
-            .into_iter()
-            .map(|element| element.move_params_to_domain(destination, position..end))
-            .collect();
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space
+                .move_dims_mut(SpaceDim::In, destination, SpaceDim::Param, position, count);
+            for element in &mut core.elements {
+                crate::cow::make_mut(element).move_dims(
+                    SpaceDim::Set,
+                    destination,
+                    SpaceDim::Param,
+                    position,
+                    count,
+                );
+            }
+        })
     }
 
     #[must_use]
@@ -870,24 +1002,44 @@ impl<'id, D: TupleSpec, R: TupleSpec> MultiAff<'id, D, R> {
             .dim(SpaceDim::In)
             .expect("multi-affine value must have a domain tuple");
         let (position, count) = normalize_range(size, source);
-        let end = position + count;
-        let (space, elements) = self.into_parts();
-        let space = space.move_dims(SpaceDim::Param, destination, SpaceDim::In, position, count);
-        let elements = elements
-            .into_iter()
-            .map(|element| element.move_domain_to_params(destination, position..end))
-            .collect();
-        MultiAff::from_parts(space, elements)
+        self.transform(|core| {
+            core.space
+                .move_dims_mut(SpaceDim::Param, destination, SpaceDim::In, position, count);
+            for element in &mut core.elements {
+                crate::cow::make_mut(element).move_dims(
+                    SpaceDim::Param,
+                    destination,
+                    SpaceDim::Set,
+                    position,
+                    count,
+                );
+            }
+        })
+    }
+
+    pub(crate) fn involves_nan(&self) -> bool {
+        self.core
+            .elements
+            .iter()
+            .any(|element| element.involves_nan())
     }
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        if self.involves_nan() || other.involves_nan() {
+            return false;
+        }
+        if Rc::ptr_eq(&self.core, &other.core) {
+            return true;
+        }
         self.space() == other.space()
             && self.len() == other.len()
             && self
+                .core
+                .elements
                 .iter()
-                .zip(other.iter())
-                .all(|(left, right)| left.plain_is_equal(right))
+                .zip(&other.core.elements)
+                .all(|(left, right)| Rc::ptr_eq(left, right) || left.plain_is_equal(right))
     }
 
     #[must_use]
@@ -1159,6 +1311,78 @@ mod tests {
                     validate_aff_domain(&LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown());
                 }))
                 .is_err()
+            );
+        });
+    }
+    #[test]
+    fn multi_aff_borrow_sidecar_is_lazy_semantic_and_cow_neutral() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from_space(ctx.set_space(0, 1));
+            let build = || {
+                let elements = (0..3)
+                    .map(|constant| {
+                        Aff::<Dyn>::from_coefficients(
+                            local.clone(),
+                            1_i64,
+                            ctx.int_vec([constant, 0]),
+                        )
+                    })
+                    .collect();
+                MultiAff::new(
+                    MapSpace::<Dyn, Dyn>::try_from_space(ctx.map_space(0, 1, 3))
+                        .expect("map space"),
+                    elements,
+                )
+            };
+
+            let multi = build();
+            let equal = build();
+            assert!(multi.views.get().is_none());
+            assert!(equal.views.get().is_none());
+            assert!(multi.plain_is_equal(&equal));
+            assert!(multi.views.get().is_none());
+            assert!(equal.views.get().is_none());
+            assert!(
+                multi
+                    .core
+                    .elements
+                    .iter()
+                    .all(|element| Rc::strong_count(element) == 1)
+            );
+
+            let element_pointers = multi
+                .core
+                .elements
+                .iter()
+                .map(Rc::as_ptr)
+                .collect::<Vec<_>>();
+            let first = multi.at(0);
+            assert!(std::ptr::eq(first, multi.at(0)));
+            assert_eq!(multi.views.get().map(Vec::len), Some(3));
+            assert!(
+                multi
+                    .core
+                    .elements
+                    .iter()
+                    .all(|element| Rc::strong_count(element) == 2)
+            );
+
+            let changed = multi.insert_params(0, 1);
+            assert_eq!(
+                element_pointers,
+                changed
+                    .core
+                    .elements
+                    .iter()
+                    .map(Rc::as_ptr)
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                changed
+                    .core
+                    .elements
+                    .iter()
+                    .all(|element| Rc::strong_count(element) == 1)
             );
         });
     }

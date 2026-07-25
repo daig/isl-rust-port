@@ -6,6 +6,7 @@ use std::cell::Cell;
 #[cfg(test)]
 thread_local! {
     static OUTER_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static ITERATOR_ITEMS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -15,6 +16,12 @@ fn record_outer_allocation() {
 
 #[cfg(not(test))]
 fn record_outer_allocation() {}
+
+#[inline]
+pub(crate) fn record_iterator_item() {
+    #[cfg(test)]
+    ITERATOR_ITEMS.with(|items| items.set(items.get() + 1));
+}
 
 /// Allocate persistent outer storage through a single test-instrumentable point.
 #[inline]
@@ -33,19 +40,32 @@ pub(crate) fn make_mut<T: Clone>(value: &mut Rc<T>) -> &mut T {
 }
 
 #[cfg(test)]
-fn reset_outer_allocations() {
+pub(crate) fn reset_outer_allocations() {
     OUTER_ALLOCATIONS.with(|allocations| allocations.set(0));
 }
 
 #[cfg(test)]
-fn outer_allocations() -> usize {
+pub(crate) fn outer_allocations() -> usize {
     OUTER_ALLOCATIONS.with(Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_iterator_items() {
+    ITERATOR_ITEMS.with(|items| items.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn iterator_items() -> usize {
+    ITERATOR_ITEMS.with(Cell::get)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{outer_allocations, reset_outer_allocations};
-    use crate::{BasicSet, Context, Dyn, Set, SetSpace};
+    use crate::{
+        Aff, BasicSet, Context, Dyn, LocalSpace, MapSpace, MultiAff, PwAff, PwMultiAff, Set,
+        SetSpace, SpaceDim, SpaceTuple,
+    };
 
     struct Statement;
 
@@ -86,6 +106,129 @@ mod tests {
     }
 
     #[test]
+    fn unique_dimension_mutations_reuse_nested_outer_storage() {
+        Context::with(|ctx| {
+            let space = ctx
+                .set_space(1, 2)
+                .set_nested(SpaceTuple::Set, ctx.map_space(1, 1, 1));
+            reset_outer_allocations();
+            let space = space
+                .insert_dims(SpaceDim::Param, 1, 1)
+                .drop_dims(SpaceDim::Param, 1, 1);
+            assert_eq!(space.n_param(), 1);
+            assert_eq!(outer_allocations(), 0, "unique nested space");
+
+            let local = LocalSpace::from_space(ctx.set_space(1, 1))
+                .add_division(1_i64, ctx.int_vec([0, 0, 1]));
+            reset_outer_allocations();
+            let local = local
+                .insert_dims(SpaceDim::Param, 1, 1)
+                .drop_dims(SpaceDim::Param, 1, 1);
+            assert_eq!(local.space().n_param(), 1);
+            assert_eq!(outer_allocations(), 0, "unique local space");
+
+            let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 1)));
+            reset_outer_allocations();
+            let affine = affine.insert_params(1, 1).drop_params(1..2);
+            assert_eq!(affine.local_space().space().n_param(), 1);
+            assert_eq!(outer_allocations(), 0, "unique affine");
+
+            let basic = BasicSet::universe(set_space(&ctx));
+            reset_outer_allocations();
+            let basic = basic.insert_params(1, 1).remove_params(1..2);
+            assert_eq!(basic.space().n_param(), 1);
+            assert_eq!(outer_allocations(), 0, "unique basic relation");
+
+            let set = Set::universe(set_space(&ctx));
+            reset_outer_allocations();
+            let set = set.insert_params(1, 1).remove_params(1..2);
+            assert_eq!(set.space().n_param(), 1);
+            assert_eq!(
+                outer_allocations(),
+                1,
+                "only the set's internally shared space witness forks"
+            );
+
+            let multi = MultiAff::<Dyn, Dyn>::new(
+                MapSpace::try_from_space(ctx.map_space(1, 1, 1)).expect("map space"),
+                vec![Aff::zero_on_domain(LocalSpace::from_space(
+                    ctx.set_space(1, 1),
+                ))],
+            );
+            reset_outer_allocations();
+            let multi = multi.insert_params(1, 1).drop_params(1..2);
+            assert_eq!(multi.space().n_param(), 1);
+            assert_eq!(outer_allocations(), 0, "unique multi-affine");
+
+            let piecewise = PwAff::<Dyn>::empty(set_space(&ctx)).add_piece(
+                Set::universe(set_space(&ctx)),
+                Aff::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 2))),
+            );
+            reset_outer_allocations();
+            let piecewise = piecewise.insert_params(1, 1).drop_params(1..2);
+            assert_eq!(piecewise.domain_space().n_param(), 1);
+            assert_eq!(
+                outer_allocations(),
+                1,
+                "only the piece domain's internally shared space witness forks"
+            );
+
+            let piecewise_multi = PwMultiAff::<Dyn, Dyn>::empty(
+                MapSpace::try_from_space(ctx.map_space(1, 2, 1)).expect("map space"),
+                None,
+            )
+            .add_piece(
+                Set::universe(set_space(&ctx)),
+                MultiAff::new(
+                    MapSpace::try_from_space(ctx.map_space(1, 2, 1)).expect("map space"),
+                    vec![Aff::zero_on_domain(LocalSpace::from_space(
+                        ctx.set_space(1, 2),
+                    ))],
+                ),
+            );
+            reset_outer_allocations();
+            let piecewise_multi = piecewise_multi.drop_params(0..1);
+            assert_eq!(piecewise_multi.space().n_param(), 0);
+            assert_eq!(
+                outer_allocations(),
+                1,
+                "only the piece domain's internally shared space witness forks"
+            );
+        });
+    }
+
+    #[test]
+    fn shared_nested_space_mutation_forks_only_the_changed_path() {
+        Context::with(|ctx| {
+            let original = ctx
+                .set_space(1, 2)
+                .set_nested(SpaceTuple::Set, ctx.map_space(1, 1, 1));
+            let preserved = original.clone();
+
+            reset_outer_allocations();
+            let changed = original.insert_dims(SpaceDim::Param, 1, 1);
+
+            assert_eq!(outer_allocations(), 2, "outer space plus nested space");
+            assert_eq!(preserved.n_param(), 1);
+            assert_eq!(
+                preserved
+                    .nested(SpaceTuple::Set)
+                    .expect("preserved nested space")
+                    .n_param(),
+                1
+            );
+            assert_eq!(changed.n_param(), 2);
+            assert_eq!(
+                changed
+                    .nested(SpaceTuple::Set)
+                    .expect("changed nested space")
+                    .n_param(),
+                2
+            );
+        });
+    }
+
+    #[test]
     fn immutable_views_and_marker_conversions_allocate_no_outer_core_storage() {
         Context::with(|ctx| {
             let checked = set_space(&ctx);
@@ -98,7 +241,10 @@ mod tests {
                 .try_fix_arity::<2>()
                 .expect("known two-dimensional role");
             let dynamic = fixed.erase();
-            let borrowed = uncached_views.basic_set(0);
+            let borrowed = uncached_views
+                .basic_sets()
+                .next()
+                .expect("universe disjunct");
 
             assert_eq!(dynamic.as_space(), checked.as_space());
             assert_eq!(borrowed.space(), checked.as_space());

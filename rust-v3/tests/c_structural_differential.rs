@@ -1,6 +1,9 @@
+#[cfg(feature = "polynomial")]
+use isl::QPolynomial;
 use isl::{
-    BasicMap, Constraint, Context, Dyn, Id, LocalSpace, Map, MapDim, Point, SetDim, SetSpace,
-    Space, SpaceDim, SpaceTuple, UnionMap,
+    Aff, BasicMap, BasicSet, Constraint, Context, Dyn, Id, LocalSpace, Map, MapDim, MapSpace,
+    MultiAff, Point, PwAff, PwMultiAff, Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space,
+    SpaceDim, SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
 use std::env;
 use std::ffi::OsString;
@@ -254,14 +257,15 @@ fn apply_space<'id>(mut space: Space<'id>, case: SurgeryCase) -> Space<'id> {
     space
 }
 
-fn basic_map<'id>(
+fn basic_map_with_constant<'id>(
     ctx: &Context<'id>,
     parameters: usize,
     input: usize,
     output: usize,
+    constant: i64,
 ) -> BasicMap<'id, Dyn, Dyn> {
     let local = LocalSpace::from_space(named_map_space(ctx, parameters, input, output));
-    let coefficients = std::iter::once(7_i64)
+    let coefficients = std::iter::once(constant)
         .chain(
             (0..parameters)
                 .map(|position| 101 + i64::try_from(position).expect("parameter count fits i64")),
@@ -275,6 +279,15 @@ fn basic_map<'id>(
         );
     let constraint = Constraint::equality(local.clone(), ctx.int_vec(coefficients));
     BasicMap::from_constraints(local, vec![constraint])
+}
+
+fn basic_map<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    input: usize,
+    output: usize,
+) -> BasicMap<'id, Dyn, Dyn> {
+    basic_map_with_constant(ctx, parameters, input, output, 7)
 }
 
 fn insert_basic_map<'id>(
@@ -528,9 +541,10 @@ fn same_source_parameter_reordering_matches_c() {
                 }
                 let aligned =
                     UnionMap::<Dyn, Dyn>::empty(model).add_map(Map::from_basic_map(source));
-                let rust_basic = aligned.entry(0).basic_map(0);
+                let rust_map = aligned.entries().next().expect("aligned map");
+                let rust_basic = rust_map.basic_maps().next().expect("aligned basic map");
                 assert_eq!(
-                    canonical_basic_map(rust_basic),
+                    canonical_basic_map(&rust_basic),
                     c_basic,
                     "parameter permutation {permutation:?}"
                 );
@@ -594,4 +608,224 @@ fn same_source_rational_point_construction_matches_c() {
             }
         });
     }
+}
+
+#[test]
+fn same_source_plain_id_interning_matches_c() {
+    for name in ["S", "statement_17", "parameter-name"] {
+        let c_id = run_oracle(&["ID".to_owned(), name.to_owned()]);
+        Context::with(|ctx| {
+            let first = ctx.id(name);
+            let second = ctx.id(name);
+            assert_eq!(first, second);
+            assert_eq!(first.name(), Some(name));
+            assert_eq!(c_id, format!("ID|1|{name}"));
+        });
+    }
+}
+
+#[test]
+fn same_source_pointer_fast_path_semantics_match_c() {
+    let c_result = run_oracle(&["EQUALITY".to_owned()]);
+    Context::with(|ctx| {
+        let local = LocalSpace::from_space(ctx.set_space(0, 1));
+        let finite = Aff::<Dyn>::zero_on_domain(local.clone());
+        let finite_clone = finite.clone();
+        let nan = Aff::<Dyn>::nan_on_domain(local.clone());
+        let nan_clone = nan.clone();
+        let separate_left = Aff::<Dyn>::zero_on_domain(local.clone());
+        let separate_right = Aff::<Dyn>::zero_on_domain(local.clone());
+        let different_left =
+            Aff::<Dyn>::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 1]));
+        let different_right =
+            Aff::<Dyn>::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 2]));
+        let piecewise_nan = PwAff::from_aff(Aff::<Dyn>::nan_on_domain(local.clone()));
+        let piecewise_nan_clone = piecewise_nan.clone();
+        #[cfg(feature = "polynomial")]
+        let polynomial_nan_equal = {
+            let polynomial_nan = QPolynomial::<Dyn>::constant(local, ctx.val_nan());
+            polynomial_nan.plain_is_equal(&polynomial_nan.clone())
+        };
+        #[cfg(not(feature = "polynomial"))]
+        let polynomial_nan_equal = false;
+
+        let rust_result = format!(
+            "EQUALITY|{},{},{},{},{},{}",
+            u8::from(finite.plain_is_equal(&finite_clone)),
+            u8::from(nan.plain_is_equal(&nan_clone)),
+            u8::from(separate_left.plain_is_equal(&separate_right)),
+            u8::from(different_left.plain_is_equal(&different_right)),
+            u8::from(piecewise_nan.plain_is_equal(&piecewise_nan_clone)),
+            u8::from(polynomial_nan_equal),
+        );
+        assert_eq!(rust_result, c_result);
+    });
+}
+
+#[test]
+fn same_source_structural_iteration_matches_c() {
+    let c_iteration = run_oracle(&["ITERATE".to_owned()]);
+    Context::with(|ctx| {
+        let mut constants = [7_i64, 8, 9].into_iter();
+        let first = constants.next().expect("non-empty constants");
+        let map = constants.fold(
+            Map::from_basic_map(basic_map_with_constant(&ctx, 0, 1, 1, first)),
+            |map, constant| map.add_basic_map(basic_map_with_constant(&ctx, 0, 1, 1, constant)),
+        );
+        let mut basic_maps = map.basic_maps();
+        assert_eq!(basic_maps.len(), 3);
+        let rust_iteration = basic_maps
+            .by_ref()
+            .map(|basic| canonical_basic_map(&basic))
+            .collect::<Vec<_>>()
+            .join(";");
+        assert_eq!(basic_maps.len(), 0);
+        assert_eq!(c_iteration, format!("ITERATE|3|{rust_iteration}"));
+    });
+}
+
+fn oracle_union_counts(count: usize) -> Vec<usize> {
+    run_oracle(&["UNIONS".to_owned(), count.to_string()])
+        .strip_prefix("UNIONS|")
+        .expect("union oracle prefix")
+        .split(',')
+        .map(|count| count.parse::<usize>().expect("union count"))
+        .collect()
+}
+
+#[test]
+fn same_source_semantic_union_insertion_matches_c() {
+    const COUNT: usize = 64;
+    let c_counts = oracle_union_counts(COUNT);
+    assert_eq!(c_counts.len(), 8);
+
+    Context::with(|ctx| {
+        let mut union_set = UnionSet::<Dyn>::empty(ctx.params_space(0));
+        let mut union_map = UnionMap::<Dyn, Dyn>::empty(ctx.params_space(0));
+        let mut union_aff = UnionPwAff::<Dyn>::empty(ctx.params_space(0));
+        let mut union_multi = UnionPwMultiAff::<Dyn, Dyn>::empty(ctx.params_space(0));
+        for position in 0..COUNT {
+            let set_id = ctx.id(format!("S{position}"));
+            let set_space = ctx
+                .set_space(0, 1)
+                .set_tuple_id(SpaceTuple::Set, set_id.clone());
+            let set = Set::universe(
+                SetSpace::<Dyn>::try_from_space(set_space.clone()).expect("set space"),
+            );
+            if position == 0 {
+                union_set = union_set.add_set(set.clone());
+            }
+            union_set = union_set.add_set(set);
+
+            let domain_id = ctx.id(format!("D{position}"));
+            let map_runtime = ctx
+                .map_space(0, 1, 1)
+                .set_tuple_id(SpaceTuple::In, domain_id.clone())
+                .set_tuple_id(SpaceTuple::Out, ctx.id("R"));
+            let map = Map::universe(
+                MapSpace::<Dyn, Dyn>::try_from_space(map_runtime.clone()).expect("map space"),
+            );
+            if position == 0 {
+                union_map = union_map.add_map(map.clone());
+            }
+            union_map = union_map.add_map(map);
+
+            let affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(set_space));
+            union_aff = union_aff.add_pw_aff(PwAff::from_aff(affine));
+
+            let map_affine = Aff::<Dyn>::zero_on_domain(LocalSpace::from_space(
+                ctx.set_space(0, 1).set_tuple_id(SpaceTuple::Set, domain_id),
+            ));
+            let multi = MultiAff::<Dyn, Dyn>::new(
+                MapSpace::<Dyn, Dyn>::try_from_space(map_runtime).expect("map space"),
+                vec![map_affine],
+            );
+            union_multi = union_multi.add_pw_multi_aff(PwMultiAff::from_multi_aff(multi));
+        }
+
+        let empty_set_runtime = ctx
+            .set_space(0, 1)
+            .set_tuple_id(SpaceTuple::Set, ctx.id(format!("S{COUNT}")));
+        union_set = union_set.add_set(Set::empty(
+            SetSpace::try_from_space(empty_set_runtime.clone()).expect("set space"),
+        ));
+        union_aff = union_aff.add_pw_aff(PwAff::empty(
+            SetSpace::try_from_space(empty_set_runtime).expect("set space"),
+        ));
+        let empty_map_runtime = ctx
+            .map_space(0, 1, 1)
+            .set_tuple_id(SpaceTuple::In, ctx.id(format!("D{COUNT}")))
+            .set_tuple_id(SpaceTuple::Out, ctx.id("R"));
+        union_map = union_map.add_map(Map::empty(
+            MapSpace::try_from_space(empty_map_runtime.clone()).expect("map space"),
+        ));
+        union_multi = union_multi.add_pw_multi_aff(PwMultiAff::empty(
+            MapSpace::try_from_space(empty_map_runtime).expect("map space"),
+            None,
+        ));
+
+        let domain_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "D");
+        let point_domain = |point: i64| {
+            let local = LocalSpace::from_space(domain_runtime.clone());
+            let equality = Constraint::equality(local.clone(), ctx.int_vec([-point, 1]));
+            Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]))
+        };
+        let point_pw_multi_aff = |range: &str, point: i64| {
+            let runtime = ctx
+                .map_space(0, 1, 0)
+                .set_tuple_name(SpaceTuple::In, "D")
+                .set_tuple_name(SpaceTuple::Out, range);
+            PwMultiAff::empty(
+                MapSpace::try_from_space(runtime).expect("map space"),
+                Some(point_domain(point)),
+            )
+        };
+        let merged_multi = UnionPwMultiAff::<Dyn, Dyn>::empty(ctx.params_space(0))
+            .add_pw_multi_aff(point_pw_multi_aff("R", 0))
+            .add_pw_multi_aff(point_pw_multi_aff("R", 1));
+        let grouped_multi = UnionPwMultiAff::<Dyn, Dyn>::empty(ctx.params_space(0))
+            .add_pw_multi_aff(point_pw_multi_aff("R", 0))
+            .add_pw_multi_aff(point_pw_multi_aff("U", 1));
+
+        assert_eq!(
+            [
+                union_set.len(),
+                union_map.len(),
+                union_aff.len(),
+                union_multi.len(),
+            ],
+            c_counts[..4],
+        );
+        assert_eq!([merged_multi.len(), grouped_multi.len()], c_counts[6..8]);
+    });
+}
+
+#[test]
+fn same_source_schedule_cursor_navigation_matches_c() {
+    let c_schedule = run_oracle(&["SCHEDULE".to_owned()]);
+    Context::with(|ctx| {
+        let schedule = Schedule::<Dyn>::from_domain(UnionSet::empty(ctx.params_space(0)));
+        let root = schedule.root();
+        let child = root.child_at(0);
+        let parent = child.clone().parent();
+        let reroot = child.clone().root();
+
+        assert_eq!(root.kind(), ScheduleNodeKind::Domain);
+        assert_eq!(child.kind(), ScheduleNodeKind::Leaf);
+        assert!(root.same_position(&parent));
+        assert!(root.same_position(&reroot));
+        assert_eq!(
+            c_schedule,
+            format!(
+                "SCHEDULE|domain,{},{}|leaf,{},{},{}|{},{}",
+                root.child_count(),
+                u8::from(root.has_parent()),
+                child.child_count(),
+                u8::from(child.has_parent()),
+                child.child_position(),
+                u8::from(root.same_position(&parent)),
+                u8::from(root.same_position(&reroot)),
+            )
+        );
+    });
 }

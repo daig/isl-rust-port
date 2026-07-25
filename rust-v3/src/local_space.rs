@@ -1,23 +1,14 @@
 use crate::space::Reordering;
-use crate::storage::{CoeffCategory, Int, IntVec, RowLayout};
+use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, RowLayout};
 use crate::{Context, Dyn, IntoVal, Space, SpaceDim, SpaceTuple, Val};
 use core::fmt;
 use core::marker::PhantomData;
 use std::rc::Rc;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum LocalDiv {
-    Unknown,
-    Known {
-        denominator: Int,
-        coefficients: Vec<Int>,
-    },
-}
-
 #[derive(Clone)]
 struct LocalSpaceInner<'id> {
     space: Space<'id>,
-    divisions: Vec<LocalDiv>,
+    divisions: DenseRows,
 }
 
 /// A runtime space together with ordered local integer-division definitions.
@@ -32,10 +23,11 @@ impl<'id, S> Clone for LocalSpace<'id, S> {
 impl<'id> LocalSpace<'id, Dyn> {
     #[must_use]
     pub fn from_space(space: Space<'id>) -> Self {
+        let columns = 2 + space.total_dim();
         Self(
             crate::cow::new(LocalSpaceInner {
                 space,
-                divisions: Vec::new(),
+                divisions: DenseRows::empty(columns),
             }),
             PhantomData,
         )
@@ -60,7 +52,7 @@ impl<'id, S> LocalSpace<'id, S> {
 
     #[must_use]
     pub fn n_div(&self) -> usize {
-        self.0.divisions.len()
+        self.0.divisions.rows()
     }
 
     #[must_use]
@@ -69,33 +61,25 @@ impl<'id, S> LocalSpace<'id, S> {
     ///
     /// Panics if `position` is outside the local-division list.
     pub fn div_is_known(&self, position: usize) -> bool {
-        !matches!(
-            self.0
-                .divisions
-                .get(position)
-                .expect("local division position out of bounds"),
-            LocalDiv::Unknown
-        )
+        !self.0.divisions.row(position)[0].is_zero()
     }
 
     #[must_use]
     pub fn divs_known(&self) -> bool {
-        self.0
-            .divisions
-            .iter()
-            .all(|division| !matches!(division, LocalDiv::Unknown))
+        (0..self.n_div()).all(|position| self.div_is_known(position))
     }
 
     #[must_use]
     pub fn add_unknown(mut self) -> Self {
         self.ctx().checkpoint();
         let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                coefficients.push(Int::zero());
-            }
-        }
-        inner.divisions.push(LocalDiv::Unknown);
+        let old_columns = inner.divisions.columns();
+        inner.divisions.insert_columns(old_columns, 1);
+        inner.divisions.push(
+            std::iter::repeat_with(Int::zero)
+                .take(old_columns + 1)
+                .collect(),
+        );
         self
     }
 
@@ -145,15 +129,13 @@ impl<'id, S> LocalSpace<'id, S> {
         }
 
         let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                coefficients.push(Int::zero());
-            }
-        }
-        inner.divisions.push(LocalDiv::Known {
-            denominator,
-            coefficients: values,
-        });
+        let old_columns = inner.divisions.columns();
+        inner.divisions.insert_columns(old_columns, 1);
+        let mut row = Vec::with_capacity(old_columns + 1);
+        row.push(denominator);
+        row.extend(values);
+        row.push(Int::zero());
+        inner.divisions.push(row);
         self
     }
 
@@ -163,26 +145,23 @@ impl<'id, S> LocalSpace<'id, S> {
     ///
     /// Panics if `position` is outside the local-division list.
     pub fn division(&self, position: usize) -> Option<(Val<'id>, IntVec<'id>)> {
-        match self
-            .0
-            .divisions
-            .get(position)
-            .expect("local division position out of bounds")
-        {
-            LocalDiv::Unknown => None,
-            LocalDiv::Known {
-                denominator,
-                coefficients,
-            } => Some((
-                Val::from_integer(self.ctx(), denominator.0.clone()),
-                IntVec::from_ints(self.ctx(), coefficients.clone()),
-            )),
+        let row = self.0.divisions.row(position);
+        if row[0].is_zero() {
+            return None;
         }
+        let own_coefficient = self.layout().range(CoeffCategory::Local, 1).start + position;
+        let mut coefficients = row[1..].to_vec();
+        coefficients.remove(own_coefficient);
+        Some((
+            Val::from_integer(self.ctx(), row[0].0.clone()),
+            IntVec::from_ints(self.ctx(), coefficients),
+        ))
     }
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.space() == other.space() && self.0.divisions == other.0.divisions
+        Rc::ptr_eq(&self.0, &other.0)
+            || (self.space() == other.space() && self.0.divisions == other.0.divisions)
     }
 
     #[must_use]
@@ -191,10 +170,16 @@ impl<'id, S> LocalSpace<'id, S> {
     ///
     /// Panics if the dimension category or insertion range is invalid for this space, or the resulting layout overflows.
     pub fn insert_dims(mut self, dimension: SpaceDim, position: usize, count: usize) -> Self {
+        self.insert_dims_mut(dimension, position, count);
+        self
+    }
+
+    pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         if count == 0 {
-            let new_space = self.space().clone().insert_dims(dimension, position, count);
-            crate::cow::make_mut(&mut self.0).space = new_space;
-            return self;
+            crate::cow::make_mut(&mut self.0)
+                .space
+                .insert_dims_mut(dimension, position, count);
+            return;
         }
         let size = self
             .space()
@@ -202,17 +187,9 @@ impl<'id, S> LocalSpace<'id, S> {
             .expect("dimension category is invalid for this local space");
         assert!(position <= size, "dimension position out of bounds");
         let column = coefficient_column(self.space(), dimension, position, self.n_div());
-        let new_space = self.space().clone().insert_dims(dimension, position, count);
         let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                coefficients
-                    .splice(column..column, std::iter::repeat_n(Int::zero(), count))
-                    .for_each(drop);
-            }
-        }
-        inner.space = new_space;
-        self
+        inner.space.insert_dims_mut(dimension, position, count);
+        inner.divisions.insert_columns(column + 1, count);
     }
 
     #[must_use]
@@ -225,10 +202,10 @@ impl<'id, S> LocalSpace<'id, S> {
             let column = coefficient_column(self.space(), dimension, position, self.n_div());
             let end_column = column.checked_add(count).expect("dimension range overflow");
             assert!(
-                self.0.divisions.iter().all(|division| match division {
-                    LocalDiv::Unknown => true,
-                    LocalDiv::Known { coefficients, .. } =>
-                        coefficients[column..end_column].iter().all(Int::is_zero),
+                (0..self.n_div()).all(|position| {
+                    self.0.divisions.row(position)[(1 + column)..=end_column]
+                        .iter()
+                        .all(Int::is_zero)
                 }),
                 "cannot structurally drop a dimension used by a local division"
             );
@@ -239,10 +216,16 @@ impl<'id, S> LocalSpace<'id, S> {
     #[must_use]
     #[track_caller]
     pub(crate) fn drop_dims(mut self, dimension: SpaceDim, position: usize, count: usize) -> Self {
+        self.drop_dims_mut(dimension, position, count);
+        self
+    }
+
+    pub(crate) fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         if count == 0 {
-            let new_space = self.space().clone().drop_dims(dimension, position, count);
-            crate::cow::make_mut(&mut self.0).space = new_space;
-            return self;
+            crate::cow::make_mut(&mut self.0)
+                .space
+                .drop_dims_mut(dimension, position, count);
+            return;
         }
         let size = self
             .space()
@@ -253,23 +236,14 @@ impl<'id, S> LocalSpace<'id, S> {
             .expect("dimension range overflow");
         assert!(end_position <= size, "dimension range out of bounds");
         let column = coefficient_column(self.space(), dimension, position, self.n_div());
-        let end_column = column + count;
-        let new_space = self.space().clone().drop_dims(dimension, position, count);
         let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                coefficients.drain(column..end_column).for_each(drop);
-            }
-        }
-        inner.space = new_space;
-        self
+        inner.space.drop_dims_mut(dimension, position, count);
+        inner.divisions.drop_columns(column + 1, count);
     }
 
-    #[must_use]
-    #[track_caller]
-    pub(crate) fn insert_local_divs(mut self, position: usize, count: usize) -> Self {
+    pub(crate) fn insert_local_divs_mut(&mut self, position: usize, count: usize) {
         if count == 0 {
-            return self;
+            return;
         }
         assert!(
             position <= self.n_div(),
@@ -277,28 +251,13 @@ impl<'id, S> LocalSpace<'id, S> {
         );
         let column = self.layout().range(CoeffCategory::Local, 1).start + position;
         let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                coefficients
-                    .splice(column..column, std::iter::repeat_n(Int::zero(), count))
-                    .for_each(drop);
-            }
-        }
-        inner
-            .divisions
-            .splice(
-                position..position,
-                std::iter::repeat_n(LocalDiv::Unknown, count),
-            )
-            .for_each(drop);
-        self
+        inner.divisions.insert_columns(column + 1, count);
+        inner.divisions.insert_rows(position, count);
     }
 
-    #[must_use]
-    #[track_caller]
-    pub(crate) fn drop_local_divs(mut self, position: usize, count: usize) -> Self {
+    pub(crate) fn drop_local_divs_mut(&mut self, position: usize, count: usize) {
         if count == 0 {
-            return self;
+            return;
         }
         let end_position = position
             .checked_add(count)
@@ -308,15 +267,9 @@ impl<'id, S> LocalSpace<'id, S> {
             "local division range out of bounds"
         );
         let column = self.layout().range(CoeffCategory::Local, 1).start + position;
-        let end_column = column + count;
         let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                coefficients.drain(column..end_column).for_each(drop);
-            }
-        }
-        inner.divisions.drain(position..end_position).for_each(drop);
-        self
+        inner.divisions.drop_columns(column + 1, count);
+        inner.divisions.drop_rows(position, count);
     }
     #[must_use]
     #[track_caller]
@@ -328,16 +281,33 @@ impl<'id, S> LocalSpace<'id, S> {
         source_position: usize,
         count: usize,
     ) -> Self {
+        self.move_dims_mut(
+            destination,
+            destination_position,
+            source,
+            source_position,
+            count,
+        );
+        self
+    }
+
+    pub(crate) fn move_dims_mut(
+        &mut self,
+        destination: SpaceDim,
+        destination_position: usize,
+        source: SpaceDim,
+        source_position: usize,
+        count: usize,
+    ) {
         if count == 0 {
-            let new_space = self.space().clone().move_dims(
+            crate::cow::make_mut(&mut self.0).space.move_dims_mut(
                 destination,
                 destination_position,
                 source,
                 source_position,
                 count,
             );
-            crate::cow::make_mut(&mut self.0).space = new_space;
-            return self;
+            return;
         }
         let source_column = coefficient_column(self.space(), source, source_position, self.n_div());
         let destination_column = coefficient_column(
@@ -346,21 +316,17 @@ impl<'id, S> LocalSpace<'id, S> {
             destination_position,
             self.n_div(),
         );
-        let new_space = self.space().clone().move_dims(
+        let inner = crate::cow::make_mut(&mut self.0);
+        inner.space.move_dims_mut(
             destination,
             destination_position,
             source,
             source_position,
             count,
         );
-        let inner = crate::cow::make_mut(&mut self.0);
-        for division in &mut inner.divisions {
-            if let LocalDiv::Known { coefficients, .. } = division {
-                move_coefficients(coefficients, destination_column, source_column, count);
-            }
-        }
-        inner.space = new_space;
-        self
+        inner
+            .divisions
+            .move_columns(destination_column + 1, source_column + 1, count);
     }
 
     #[must_use]
@@ -368,38 +334,21 @@ impl<'id, S> LocalSpace<'id, S> {
         layout_for_space(self.space(), self.n_div())
     }
 
-    #[must_use]
-    pub(crate) fn align_params_to(&self, model: &Space<'id>) -> (Self, Reordering<'id>) {
-        let (space, reordering) = self.space().align_params_to(model);
-        let source_params = reordering.source_len;
-        let target_params = reordering.destination_len;
-        let inner = &self.0;
-        let mut divisions = inner.divisions.clone();
-        for division in &mut divisions {
-            let LocalDiv::Known { coefficients, .. } = division else {
-                continue;
-            };
-            let constant = coefficients[0].clone();
-            let params = reordering.apply(&coefficients[1..=source_params], Int::zero());
-            let rest = coefficients[1 + source_params..].to_vec();
-            coefficients.clear();
-            coefficients.reserve(1 + target_params + rest.len());
-            coefficients.push(constant);
-            coefficients.extend(params);
-            coefficients.extend(rest);
-        }
-        (
-            Self(
-                crate::cow::new(LocalSpaceInner { space, divisions }),
-                PhantomData,
-            ),
-            reordering,
-        )
+    pub(crate) fn align_params_to_mut(&mut self, model: &Space<'id>) -> Reordering {
+        let inner = crate::cow::make_mut(&mut self.0);
+        let reordering = inner.space.align_params_to_mut(model);
+        inner.divisions.realign_columns(
+            2,
+            reordering.source_len,
+            reordering.destination_len,
+            &reordering.positions,
+        );
+        reordering
     }
 }
 
 pub(crate) fn move_coefficients(
-    coefficients: &mut Vec<Int>,
+    coefficients: &mut [Int],
     destination: usize,
     source: usize,
     count: usize,
@@ -412,24 +361,14 @@ pub(crate) fn move_coefficients(
         destination <= source || destination >= end,
         "destination cannot lie inside moved coefficients"
     );
-    if count == 0 {
+    if count == 0 || destination == source || destination == end {
         return;
     }
-    if destination == source {
-        return;
-    }
-    if destination == end {
-        return;
-    }
-    let moved = coefficients.drain(source..end).collect::<Vec<_>>();
-    let destination = if destination > end {
-        destination - count
+    if destination < source {
+        coefficients[destination..end].rotate_right(count);
     } else {
-        destination
-    };
-    coefficients
-        .splice(destination..destination, moved)
-        .for_each(drop);
+        coefficients[source..destination].rotate_left(count);
+    }
 }
 
 fn integer_gcd(mut left: rug::Integer, mut right: rug::Integer) -> rug::Integer {
@@ -548,19 +487,19 @@ mod tests {
                 [Some(0), Some(10), Some(20), Some(30), Some(21), Some(31)]
             );
 
-            let local = LocalSpace::from_space(ctx.set_space(0, 1))
+            let mut dropped = LocalSpace::from_space(ctx.set_space(0, 1))
                 .add_division(1_i64, ctx.int_vec([0, 1]))
                 .add_division(1_i64, ctx.int_vec([0, 0, 1]));
-            let dropped = local.drop_local_divs(0, 1);
+            dropped.drop_local_divs_mut(0, 1);
             assert_eq!(dropped.n_div(), 1);
             let coefficients = dropped.division(0).expect("remaining division").1;
             assert_eq!(vector_values(&coefficients), [Some(0), Some(0)]);
 
-            let local = LocalSpace::from_space(ctx.set_space(0, 1))
+            let mut dropped = LocalSpace::from_space(ctx.set_space(0, 1))
                 .add_division(1_i64, ctx.int_vec([0, 1]))
                 .add_division(1_i64, ctx.int_vec([0, 0, 1]))
                 .add_division(1_i64, ctx.int_vec([0, 0, 0, 1]));
-            let dropped = local.drop_local_divs(1, 1);
+            dropped.drop_local_divs_mut(1, 1);
             assert_eq!(dropped.n_div(), 2);
             let coefficients = dropped.division(0).expect("first remaining division").1;
             assert_eq!(vector_values(&coefficients), [Some(0), Some(1), Some(0)]);
@@ -574,13 +513,47 @@ mod tests {
                 .set_dim_name(SpaceDim::Param, 0, "b")
                 .set_dim_name(SpaceDim::Param, 1, "a")
                 .set_dim_name(SpaceDim::Param, 2, "c");
-            let local =
+            let mut aligned =
                 LocalSpace::from_space(source).add_division(1_i64, ctx.int_vec([0, 2, 3, 4]));
-            let (aligned, _) = local.align_params_to(&model);
+            aligned.align_params_to_mut(&model);
             let coefficients = aligned.division(0).expect("aligned division").1;
             assert_eq!(
                 vector_values(&coefficients),
                 [Some(0), Some(3), Some(2), Some(0), Some(4)]
+            );
+        });
+    }
+
+    #[test]
+    fn unique_local_division_surgery_moves_contiguous_rows_without_integer_clones() {
+        use crate::storage::{int_clones, reset_int_clones};
+
+        Context::with(|ctx| {
+            let source = ctx
+                .set_space(2, 2)
+                .set_dim_name(SpaceDim::Param, 0, "a")
+                .set_dim_name(SpaceDim::Param, 1, "b");
+            let model = ctx
+                .params_space(2)
+                .set_dim_name(SpaceDim::Param, 0, "b")
+                .set_dim_name(SpaceDim::Param, 1, "a");
+            let mut local = LocalSpace::from_space(source)
+                .add_division(1_i64, ctx.int_vec([0, 10, 20, 30, 40]))
+                .add_unknown();
+
+            reset_int_clones();
+            local.insert_dims_mut(SpaceDim::Param, 2, 1);
+            local.drop_dims_mut(SpaceDim::Param, 2, 1);
+            local.move_dims_mut(SpaceDim::Set, 2, SpaceDim::Set, 0, 1);
+            local.align_params_to_mut(&model);
+            assert_eq!(int_clones(), 0);
+            assert!(local.div_is_known(0));
+            assert!(!local.div_is_known(1));
+
+            let coefficients = local.division(0).expect("known division").1;
+            assert_eq!(
+                vector_values(&coefficients),
+                [Some(0), Some(20), Some(10), Some(40), Some(30), Some(0)]
             );
         });
     }

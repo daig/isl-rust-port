@@ -1,10 +1,10 @@
 use crate::space::normalize_range;
-use crate::storage::{CoeffCategory, DenseRows, Int, IntVec};
+use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
 use crate::{
     Constraint, ConstraintKind, Context, Dyn, IntoVal, LocalSpace, MapDim, MapSpace, MultiVal,
     SetDim, SetSpace, Space, SpaceDim, SpaceTuple, TupleSpec, Val,
 };
-use core::cell::{Cell, OnceCell, RefCell};
+use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::RangeBounds;
@@ -129,6 +129,22 @@ impl<'id> RelationCore<'id> {
             && self.semantic_flags == other.semantic_flags
     }
 
+    fn is_plainly_disjoint(&self, other: &Self) -> bool {
+        if self.is_explicit_empty() || other.is_explicit_empty() {
+            return true;
+        }
+        if !self.local_space.plain_is_equal(&other.local_space) {
+            return false;
+        }
+        (0..self.equalities.rows()).any(|left_row| {
+            let left = self.equalities.row(left_row);
+            (0..other.equalities.rows()).any(|right_row| {
+                let right = other.equalities.row(right_row);
+                left[1..] == right[1..] && left[0] != right[0]
+            })
+        })
+    }
+
     fn is_rational(&self) -> bool {
         self.semantic_flags & FLAG_RATIONAL != 0
     }
@@ -239,45 +255,31 @@ impl<'id> RelationCore<'id> {
 
     fn insert_dims(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         if count == 0 {
-            self.local_space = self
-                .local_space
-                .clone()
-                .insert_dims(dimension, position, count);
+            self.local_space.insert_dims_mut(dimension, position, count);
             return;
         }
         let column = relation_column(&self.local_space, dimension, position);
-        let local_space = self
-            .local_space
-            .clone()
-            .insert_dims(dimension, position, count);
+        self.local_space.insert_dims_mut(dimension, position, count);
         self.equalities.insert_columns(column, count);
         self.inequalities.insert_columns(column, count);
-        self.local_space = local_space;
         self.invalidate(RelationChange::CoordinateLayoutChanged);
     }
 
     fn drop_dims(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         if count == 0 {
-            self.local_space = self
-                .local_space
-                .clone()
-                .drop_dims(dimension, position, count);
+            self.local_space.drop_dims_mut(dimension, position, count);
             return;
         }
         let column = relation_column(&self.local_space, dimension, position);
-        let local_space = self
-            .local_space
-            .clone()
-            .drop_dims(dimension, position, count);
+        self.local_space.drop_dims_mut(dimension, position, count);
         self.equalities.drop_columns(column, count);
         self.inequalities.drop_columns(column, count);
-        self.local_space = local_space;
         self.invalidate(RelationChange::CoordinateLayoutChanged);
     }
 
     fn drop_local_divs(&mut self, position: usize, count: usize) {
         if count == 0 {
-            self.local_space = self.local_space.clone().drop_local_divs(position, count);
+            self.local_space.drop_local_divs_mut(position, count);
             return;
         }
         let column = self
@@ -286,10 +288,9 @@ impl<'id> RelationCore<'id> {
             .range(CoeffCategory::Local, 1)
             .start
             + position;
-        let local_space = self.local_space.clone().drop_local_divs(position, count);
+        self.local_space.drop_local_divs_mut(position, count);
         self.equalities.drop_columns(column, count);
         self.inequalities.drop_columns(column, count);
-        self.local_space = local_space;
         self.invalidate(RelationChange::CoordinateLayoutChanged);
     }
 
@@ -302,7 +303,7 @@ impl<'id> RelationCore<'id> {
         count: usize,
     ) {
         if count == 0 {
-            self.local_space = self.local_space.clone().move_dims(
+            self.local_space.move_dims_mut(
                 destination,
                 destination_position,
                 source,
@@ -314,7 +315,7 @@ impl<'id> RelationCore<'id> {
         let source_column = relation_column(&self.local_space, source, source_position);
         let destination_column =
             relation_column(&self.local_space, destination, destination_position);
-        let local_space = self.local_space.clone().move_dims(
+        self.local_space.move_dims_mut(
             destination,
             destination_position,
             source,
@@ -325,22 +326,24 @@ impl<'id> RelationCore<'id> {
             .move_columns(destination_column, source_column, count);
         self.inequalities
             .move_columns(destination_column, source_column, count);
-        self.local_space = local_space;
         self.invalidate(RelationChange::CoordinateLayoutChanged);
     }
-    fn align_params_to(&self, model: &Space<'id>) -> Self {
+    fn align_params_to_mut(&mut self, model: &Space<'id>) {
         let source_params = self.local_space.space().n_param();
-        let (local_space, reordering) = self.local_space.align_params_to(model);
-        let result = Self {
-            local_space,
-            equalities: reorder_relation_rows(&self.equalities, source_params, &reordering),
-            inequalities: reorder_relation_rows(&self.inequalities, source_params, &reordering),
-            semantic_flags: self.semantic_flags,
-            facts: Cell::new(self.facts.get()),
-            memo: self.memo.clone(),
-        };
-        result.invalidate(RelationChange::ParametersRealigned);
-        result
+        let reordering = self.local_space.align_params_to_mut(model);
+        self.equalities.realign_columns(
+            1,
+            source_params,
+            reordering.destination_len,
+            &reordering.positions,
+        );
+        self.inequalities.realign_columns(
+            1,
+            source_params,
+            reordering.destination_len,
+            &reordering.positions,
+        );
+        self.invalidate(RelationChange::ParametersRealigned);
     }
 }
 
@@ -357,24 +360,6 @@ fn map_dimension(dimension: MapDim) -> SpaceDim {
         MapDim::In => SpaceDim::In,
         MapDim::Out => SpaceDim::Out,
     }
-}
-
-fn reorder_relation_rows(
-    rows: &DenseRows,
-    source_params: usize,
-    reordering: &crate::space::Reordering<'_>,
-) -> DenseRows {
-    let target_columns = rows.columns() - source_params + reordering.destination_len;
-    let mut reordered = DenseRows::empty(target_columns);
-    for position in 0..rows.rows() {
-        let row = rows.row(position);
-        let mut target = Vec::with_capacity(target_columns);
-        target.push(row[0].clone());
-        target.extend(reordering.apply(&row[1..=source_params], Int::zero()));
-        target.extend_from_slice(&row[1 + source_params..]);
-        reordered.push(target);
-    }
-    reordered
 }
 
 fn relation_column(local_space: &LocalSpace<'_>, dimension: SpaceDim, position: usize) -> usize {
@@ -601,7 +586,7 @@ impl<'id, S: TupleSpec> BasicSet<'id, S> {
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.core.plain_is_equal(&other.core)
+        Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
     #[must_use]
@@ -917,7 +902,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> BasicMap<'id, D, R> {
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.core.plain_is_equal(&other.core)
+        Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
     #[must_use]
@@ -1070,14 +1055,13 @@ impl<'id> UnionCore<'id> {
                 .disjuncts
                 .iter()
                 .zip(&other.disjuncts)
-                .all(|(left, right)| left.plain_is_equal(right))
+                .all(|(left, right)| Rc::ptr_eq(left, right) || left.plain_is_equal(right))
     }
 }
 
 /// A finite ordered union of basic sets.
 pub struct Set<'id, S = Dyn> {
     core: Rc<UnionCore<'id>>,
-    views: OnceCell<Vec<BasicSet<'id, S>>>,
     marker: PhantomData<fn() -> S>,
 }
 
@@ -1085,29 +1069,14 @@ impl<'id, S> Clone for Set<'id, S> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
 }
 impl<'id, S: TupleSpec> Set<'id, S> {
-    fn views(&self) -> &[BasicSet<'id, S>] {
-        self.views
-            .get_or_init(|| {
-                self.core
-                    .disjuncts
-                    .iter()
-                    .cloned()
-                    .map(BasicSet::from_core)
-                    .collect()
-            })
-            .as_slice()
-    }
-
     pub(crate) fn retype<T>(self) -> Set<'id, T> {
         Set {
             core: self.core,
-            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
@@ -1118,7 +1087,6 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     pub fn empty(space: SetSpace<'id, S>) -> Self {
         Self {
             core: crate::cow::new(UnionCore::empty(space.into_space())),
-            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
@@ -1138,10 +1106,9 @@ impl<'id, S: TupleSpec> Set<'id, S> {
             return Self::empty(space);
         }
         let space = basic.space().clone();
-        let core = Rc::clone(&basic.core);
+        let core = basic.core;
         Self {
             core: crate::cow::new(UnionCore::singleton(space, core)),
-            views: OnceCell::from(vec![basic]),
             marker: PhantomData,
         }
     }
@@ -1172,18 +1139,11 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     }
 
     #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `position` is outside the disjunct list.
-    pub fn basic_set(&self, position: usize) -> &BasicSet<'id, S> {
-        self.views()
-            .get(position)
-            .expect("basic-set position out of bounds")
-    }
-
-    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = &BasicSet<'id, S>> {
-        self.views().iter()
+    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet<'id, S>> + '_ {
+        self.core.disjuncts.iter().cloned().map(|core| {
+            crate::cow::record_iterator_item();
+            BasicSet::from_core(core)
+        })
     }
 
     #[must_use]
@@ -1203,7 +1163,6 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.push(basic.core);
         core.invalidate_after_disjunct_change();
-        self.views = OnceCell::new();
         self
     }
 
@@ -1231,7 +1190,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     #[track_caller]
     pub fn insert_params(self, position: usize, count: usize) -> Self {
         self.surgery(
-            |space| space.insert_dims(SpaceDim::Param, position, count),
+            |space| space.insert_dims_mut(SpaceDim::Param, position, count),
             |core| core.insert_dims(SpaceDim::Param, position, count),
         )
     }
@@ -1240,7 +1199,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     #[track_caller]
     pub fn insert_set_dims(self, position: usize, count: usize) -> Set<'id, S::Weakened> {
         self.surgery(
-            |space| space.insert_dims(SpaceDim::Set, position, count),
+            |space| space.insert_dims_mut(SpaceDim::Set, position, count),
             |core| core.insert_dims(SpaceDim::Set, position, count),
         )
     }
@@ -1250,7 +1209,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     pub fn remove_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
         self.surgery(
-            |space| space.drop_dims(SpaceDim::Param, position, count),
+            |space| space.drop_dims_mut(SpaceDim::Param, position, count),
             |core| core.drop_dims(SpaceDim::Param, position, count),
         )
     }
@@ -1267,7 +1226,7 @@ impl<'id, S: TupleSpec> Set<'id, S> {
             .expect("set must have a set tuple");
         let (position, count) = normalize_range(size, range);
         self.surgery(
-            |space| space.drop_dims(SpaceDim::Set, position, count),
+            |space| space.drop_dims_mut(SpaceDim::Set, position, count),
             |core| core.drop_dims(SpaceDim::Set, position, count),
         )
     }
@@ -1284,13 +1243,13 @@ impl<'id, S: TupleSpec> Set<'id, S> {
         let source_dimension = set_dimension(source.0);
         self.surgery(
             |space| {
-                space.move_dims(
+                space.move_dims_mut(
                     destination_dimension,
                     destination.1,
                     source_dimension,
                     source.1,
                     count,
-                )
+                );
             },
             |core| {
                 core.move_dims(
@@ -1305,21 +1264,66 @@ impl<'id, S: TupleSpec> Set<'id, S> {
     }
 
     fn surgery<T: TupleSpec>(
-        self,
-        update_space: impl FnOnce(Space<'id>) -> Space<'id>,
+        mut self,
+        update_space: impl FnOnce(&mut Space<'id>),
         update_relation: impl Fn(&mut RelationCore<'id>),
     ) -> Set<'id, T> {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
-        core.space = update_space(core.space);
+        let core = crate::cow::make_mut(&mut self.core);
+        update_space(&mut core.space);
         for disjunct in &mut core.disjuncts {
             update_relation(crate::cow::make_mut(disjunct));
         }
         core.memo.invalidate();
         Set {
-            core: crate::cow::new(core),
-            views: OnceCell::new(),
+            core: self.core,
             marker: PhantomData,
         }
+    }
+
+    pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.insert_dims_mut(dimension, position, count);
+        for disjunct in &mut core.disjuncts {
+            crate::cow::make_mut(disjunct).insert_dims(dimension, position, count);
+        }
+        core.memo.invalidate();
+    }
+
+    pub(crate) fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.drop_dims_mut(dimension, position, count);
+        for disjunct in &mut core.disjuncts {
+            crate::cow::make_mut(disjunct).drop_dims(dimension, position, count);
+        }
+        core.memo.invalidate();
+    }
+
+    pub(crate) fn move_dims_mut(
+        &mut self,
+        destination: SpaceDim,
+        destination_position: usize,
+        source: SpaceDim,
+        source_position: usize,
+        count: usize,
+    ) {
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.move_dims_mut(
+            destination,
+            destination_position,
+            source,
+            source_position,
+            count,
+        );
+        for disjunct in &mut core.disjuncts {
+            crate::cow::make_mut(disjunct).move_dims(
+                destination,
+                destination_position,
+                source,
+                source_position,
+                count,
+            );
+        }
+        core.memo.invalidate();
     }
 
     #[cfg(test)]
@@ -1331,40 +1335,49 @@ impl<'id, S: TupleSpec> Set<'id, S> {
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.core.plain_is_equal(&other.core)
-    }
-    pub(crate) fn align_params_to(self, model: &Space<'id>) -> Self {
-        let (space, _) = self.space().align_params_to(model);
-        let disjuncts = self
-            .core
-            .disjuncts
-            .iter()
-            .map(|core| crate::cow::new(core.align_params_to(model)))
-            .collect::<Vec<_>>();
-        let core = UnionCore {
-            space,
-            disjuncts,
-            facts: Cell::new(self.core.facts.get()),
-            memo: self.core.memo.clone(),
-        };
-        core.invalidate_after_parameter_alignment();
-        Self {
-            core: crate::cow::new(core),
-            views: OnceCell::new(),
-            marker: PhantomData,
-        }
+        Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
-    pub(crate) fn append_same_space(mut self, other: Self) -> Self {
+    pub(crate) fn is_plainly_disjoint(&self, other: &Self) -> bool {
+        assert_eq!(self.space(), other.space(), "set spaces do not match");
+        self.core.disjuncts.iter().all(|left| {
+            other
+                .core
+                .disjuncts
+                .iter()
+                .all(|right| left.is_plainly_disjoint(right))
+        })
+    }
+    pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         assert_eq!(self.space(), other.space(), "set spaces do not match");
         if other.is_empty() {
-            return self;
+            return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
         core.invalidate_after_disjunct_change();
-        self.views = OnceCell::new();
+    }
+
+    pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
+        self.align_params_to_mut(model);
+        self
+    }
+
+    pub(crate) fn align_params_to_mut(&mut self, model: &Space<'id>) {
+        if crate::aff::parameters_match(self.space(), model) {
+            return;
+        }
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.align_params_to_mut(model);
+        for disjunct in &mut core.disjuncts {
+            crate::cow::make_mut(disjunct).align_params_to_mut(model);
+        }
+        core.invalidate_after_parameter_alignment();
+    }
+
+    pub(crate) fn append_same_space(mut self, other: Self) -> Self {
+        self.append_same_space_mut(other);
         self
     }
 
@@ -1397,7 +1410,6 @@ impl<S> fmt::Debug for Set<'_, S> {
 /// A finite ordered union of basic maps.
 pub struct Map<'id, D = Dyn, R = Dyn> {
     core: Rc<UnionCore<'id>>,
-    views: OnceCell<Vec<BasicMap<'id, D, R>>>,
     marker: PhantomData<fn() -> (D, R)>,
 }
 
@@ -1405,29 +1417,14 @@ impl<'id, D, R> Clone for Map<'id, D, R> {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
-            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
 }
 impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
-    fn views(&self) -> &[BasicMap<'id, D, R>] {
-        self.views
-            .get_or_init(|| {
-                self.core
-                    .disjuncts
-                    .iter()
-                    .cloned()
-                    .map(BasicMap::from_core)
-                    .collect()
-            })
-            .as_slice()
-    }
-
     pub(crate) fn retype<T, U>(self) -> Map<'id, T, U> {
         Map {
             core: self.core,
-            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
@@ -1438,7 +1435,6 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     pub fn empty(space: MapSpace<'id, D, R>) -> Self {
         Self {
             core: crate::cow::new(UnionCore::empty(space.into_space())),
-            views: OnceCell::new(),
             marker: PhantomData,
         }
     }
@@ -1458,10 +1454,9 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
             return Self::empty(space);
         }
         let space = basic.space().clone();
-        let core = Rc::clone(&basic.core);
+        let core = basic.core;
         Self {
             core: crate::cow::new(UnionCore::singleton(space, core)),
-            views: OnceCell::from(vec![basic]),
             marker: PhantomData,
         }
     }
@@ -1492,18 +1487,11 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     }
 
     #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `position` is outside the disjunct list.
-    pub fn basic_map(&self, position: usize) -> &BasicMap<'id, D, R> {
-        self.views()
-            .get(position)
-            .expect("basic-map position out of bounds")
-    }
-
-    pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = &BasicMap<'id, D, R>> {
-        self.views().iter()
+    pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap<'id, D, R>> + '_ {
+        self.core.disjuncts.iter().cloned().map(|core| {
+            crate::cow::record_iterator_item();
+            BasicMap::from_core(core)
+        })
     }
 
     #[must_use]
@@ -1523,7 +1511,6 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.push(basic.core);
         core.invalidate_after_disjunct_change();
-        self.views = OnceCell::new();
         self
     }
 
@@ -1564,7 +1551,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     #[track_caller]
     pub fn insert_params(self, position: usize, count: usize) -> Self {
         self.surgery(
-            |space| space.insert_dims(SpaceDim::Param, position, count),
+            |space| space.insert_dims_mut(SpaceDim::Param, position, count),
             |core| core.insert_dims(SpaceDim::Param, position, count),
         )
     }
@@ -1573,7 +1560,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     #[track_caller]
     pub fn insert_domain_dims(self, position: usize, count: usize) -> Map<'id, D::Weakened, R> {
         self.surgery(
-            |space| space.insert_dims(SpaceDim::In, position, count),
+            |space| space.insert_dims_mut(SpaceDim::In, position, count),
             |core| core.insert_dims(SpaceDim::In, position, count),
         )
     }
@@ -1582,7 +1569,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     #[track_caller]
     pub fn insert_range_dims(self, position: usize, count: usize) -> Map<'id, D, R::Weakened> {
         self.surgery(
-            |space| space.insert_dims(SpaceDim::Out, position, count),
+            |space| space.insert_dims_mut(SpaceDim::Out, position, count),
             |core| core.insert_dims(SpaceDim::Out, position, count),
         )
     }
@@ -1592,7 +1579,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     pub fn remove_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
         self.surgery(
-            |space| space.drop_dims(SpaceDim::Param, position, count),
+            |space| space.drop_dims_mut(SpaceDim::Param, position, count),
             |core| core.drop_dims(SpaceDim::Param, position, count),
         )
     }
@@ -1609,7 +1596,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
             .expect("map must have a domain tuple");
         let (position, count) = normalize_range(size, range);
         self.surgery(
-            |space| space.drop_dims(SpaceDim::In, position, count),
+            |space| space.drop_dims_mut(SpaceDim::In, position, count),
             |core| core.drop_dims(SpaceDim::In, position, count),
         )
     }
@@ -1626,7 +1613,7 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
             .expect("map must have a range tuple");
         let (position, count) = normalize_range(size, range);
         self.surgery(
-            |space| space.drop_dims(SpaceDim::Out, position, count),
+            |space| space.drop_dims_mut(SpaceDim::Out, position, count),
             |core| core.drop_dims(SpaceDim::Out, position, count),
         )
     }
@@ -1643,13 +1630,13 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
         let source_dimension = map_dimension(source.0);
         self.surgery(
             |space| {
-                space.move_dims(
+                space.move_dims_mut(
                     destination_dimension,
                     destination.1,
                     source_dimension,
                     source.1,
                     count,
-                )
+                );
             },
             |core| {
                 core.move_dims(
@@ -1664,19 +1651,18 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
     }
 
     fn surgery<T: TupleSpec, U: TupleSpec>(
-        self,
-        update_space: impl FnOnce(Space<'id>) -> Space<'id>,
+        mut self,
+        update_space: impl FnOnce(&mut Space<'id>),
         update_relation: impl Fn(&mut RelationCore<'id>),
     ) -> Map<'id, T, U> {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
-        core.space = update_space(core.space);
+        let core = crate::cow::make_mut(&mut self.core);
+        update_space(&mut core.space);
         for disjunct in &mut core.disjuncts {
             update_relation(crate::cow::make_mut(disjunct));
         }
         core.memo.invalidate();
         Map {
-            core: crate::cow::new(core),
-            views: OnceCell::new(),
+            core: self.core,
             marker: PhantomData,
         }
     }
@@ -1690,40 +1676,29 @@ impl<'id, D: TupleSpec, R: TupleSpec> Map<'id, D, R> {
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.core.plain_is_equal(&other.core)
+        Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
-    pub(crate) fn align_params_to(self, model: &Space<'id>) -> Self {
-        let (space, _) = self.space().align_params_to(model);
-        let disjuncts = self
-            .core
-            .disjuncts
-            .iter()
-            .map(|core| crate::cow::new(core.align_params_to(model)))
-            .collect::<Vec<_>>();
-        let core = UnionCore {
-            space,
-            disjuncts,
-            facts: Cell::new(self.core.facts.get()),
-            memo: self.core.memo.clone(),
-        };
-        core.invalidate_after_parameter_alignment();
-        Self {
-            core: crate::cow::new(core),
-            views: OnceCell::new(),
-            marker: PhantomData,
-        }
-    }
-
-    pub(crate) fn append_same_space(mut self, other: Self) -> Self {
+    pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         assert_eq!(self.space(), other.space(), "map spaces do not match");
         if other.is_empty() {
-            return self;
+            return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
         core.invalidate_after_disjunct_change();
-        self.views = OnceCell::new();
+    }
+
+    pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
+        if crate::aff::parameters_match(self.space(), model) {
+            return self;
+        }
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.align_params_to_mut(model);
+        for disjunct in &mut core.disjuncts {
+            crate::cow::make_mut(disjunct).align_params_to_mut(model);
+        }
+        core.invalidate_after_parameter_alignment();
         self
     }
 
@@ -1979,36 +1954,36 @@ impl<'id, S: TupleSpec> Point<'id, S> {
     }
 
     #[must_use]
-    pub fn insert_params(self, position: usize, count: usize) -> Self {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
-        core.space = core.space.insert_dims(SpaceDim::Param, position, count);
+    pub fn insert_params(mut self, position: usize, count: usize) -> Self {
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.insert_dims_mut(SpaceDim::Param, position, count);
         if let PointRepr::Coordinates { numerators, .. } = &mut core.repr {
             numerators
-                .splice(position..position, std::iter::repeat_n(Int::zero(), count))
+                .splice(
+                    position..position,
+                    std::iter::repeat_with(Int::zero).take(count),
+                )
                 .for_each(drop);
         }
-        Self {
-            core: crate::cow::new(core),
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
-    pub fn insert_set_dims(self, position: usize, count: usize) -> Point<'id, S::Weakened> {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
+    pub fn insert_set_dims(mut self, position: usize, count: usize) -> Point<'id, S::Weakened> {
+        let core = crate::cow::make_mut(&mut self.core);
         let parameter_count = core.space.n_param();
-        core.space = core.space.insert_dims(SpaceDim::Set, position, count);
+        core.space.insert_dims_mut(SpaceDim::Set, position, count);
         if let PointRepr::Coordinates { numerators, .. } = &mut core.repr {
             let coordinate_position = parameter_count + position;
             numerators
                 .splice(
                     coordinate_position..coordinate_position,
-                    std::iter::repeat_n(Int::zero(), count),
+                    std::iter::repeat_with(Int::zero).take(count),
                 )
                 .for_each(drop);
         }
         Point {
-            core: crate::cow::new(core),
+            core: self.core,
             marker: PhantomData,
         }
     }
@@ -2017,29 +1992,26 @@ impl<'id, S: TupleSpec> Point<'id, S> {
     /// # Panics
     ///
     /// Panics if the parameter range overflows or is out of bounds.
-    pub fn drop_params(self, position: usize, count: usize) -> Self {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
-        core.space = core.space.drop_dims(SpaceDim::Param, position, count);
+    pub fn drop_params(mut self, position: usize, count: usize) -> Self {
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space.drop_dims_mut(SpaceDim::Param, position, count);
         if let PointRepr::Coordinates { numerators, .. } = &mut core.repr {
             let end = position
                 .checked_add(count)
                 .expect("point parameter range overflow");
             numerators.drain(position..end).for_each(drop);
         }
-        Self {
-            core: crate::cow::new(core),
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
     /// # Panics
     ///
     /// Panics if the set-dimension range overflows or is out of bounds.
-    pub fn drop_set_dims(self, position: usize, count: usize) -> Point<'id, S::Weakened> {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
+    pub fn drop_set_dims(mut self, position: usize, count: usize) -> Point<'id, S::Weakened> {
+        let core = crate::cow::make_mut(&mut self.core);
         let parameter_count = core.space.n_param();
-        core.space = core.space.drop_dims(SpaceDim::Set, position, count);
+        core.space.drop_dims_mut(SpaceDim::Set, position, count);
         if let PointRepr::Coordinates { numerators, .. } = &mut core.repr {
             let coordinate_position = parameter_count + position;
             let end = coordinate_position
@@ -2048,31 +2020,33 @@ impl<'id, S: TupleSpec> Point<'id, S> {
             numerators.drain(coordinate_position..end).for_each(drop);
         }
         Point {
-            core: crate::cow::new(core),
+            core: self.core,
             marker: PhantomData,
         }
     }
 
     #[must_use]
-    pub fn align_params(self, model: &Space<'id>) -> Self {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
+    pub fn align_params(mut self, model: &Space<'id>) -> Self {
+        let core = crate::cow::make_mut(&mut self.core);
         let source_parameters = core.space.n_param();
-        let (space, reordering) = core.space.align_params_to(model);
+        let reordering = core.space.align_params_to_mut(model);
         if let PointRepr::Coordinates { numerators, .. } = &mut core.repr {
-            let coordinates = numerators[source_parameters..].to_vec();
-            let mut reordered = reordering.apply(&numerators[..source_parameters], Int::zero());
-            reordered.extend(coordinates);
-            *numerators = reordered;
+            realign_values(
+                numerators,
+                0,
+                source_parameters,
+                reordering.destination_len,
+                &reordering.positions,
+            );
         }
-        core.space = space;
-        Self {
-            core: crate::cow::new(core),
-            marker: PhantomData,
-        }
+        self
     }
 
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        if Rc::ptr_eq(&self.core, &other.core) {
+            return true;
+        }
         if self.space() != other.space() {
             return false;
         }
@@ -2150,6 +2124,8 @@ fn gcd(mut left: Integer, mut right: Integer) -> Integer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cow::{iterator_items, reset_iterator_items};
+    use crate::storage::{int_clones, reset_int_clones};
 
     fn one_dimensional_set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id, Dyn> {
         SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space")
@@ -2326,7 +2302,9 @@ mod tests {
                 Memo::NotComputed
             ));
             let coefficients = aligned
-                .basic_set(0)
+                .basic_sets()
+                .next()
+                .expect("aligned basic set")
                 .constraints()
                 .into_iter()
                 .next()
@@ -2367,6 +2345,74 @@ mod tests {
             let dropped = point.drop_set_dims(1, 1);
             assert_eq!(dropped.coordinate(SetDim::Set, 0).to_i64(), Some(30));
             assert_eq!(dropped.coordinate(SetDim::Set, 1).to_i64(), Some(50));
+        });
+    }
+    #[test]
+    fn owned_relation_iterators_construct_only_yielded_handles() {
+        Context::with(|ctx| {
+            let set_space = one_dimensional_set_space(&ctx);
+            let basic_set = BasicSet::<Dyn>::universe(set_space);
+            let set = Set::from_basic_set(basic_set.clone())
+                .add_basic_set(basic_set.clone())
+                .add_basic_set(basic_set);
+
+            reset_iterator_items();
+            let mut basic_sets = set.basic_sets();
+            assert_eq!(iterator_items(), 0);
+            assert_eq!(basic_sets.len(), 3);
+            let first = basic_sets.next().expect("first basic set");
+            assert_eq!(iterator_items(), 1);
+            assert!(first.is_universe());
+            assert_eq!(basic_sets.count(), 2);
+            assert_eq!(iterator_items(), 3);
+            drop(set);
+            assert!(first.is_universe());
+
+            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+            let basic_map = BasicMap::<Dyn, Dyn>::universe(map_space);
+            let map = Map::from_basic_map(basic_map.clone())
+                .add_basic_map(basic_map.clone())
+                .add_basic_map(basic_map);
+
+            reset_iterator_items();
+            let mut basic_maps = map.basic_maps();
+            assert_eq!(iterator_items(), 0);
+            assert_eq!(basic_maps.len(), 3);
+            let first_map = basic_maps.next().expect("first basic map");
+            assert!(first_map.is_universe());
+            assert_eq!(iterator_items(), 1);
+            assert_eq!(basic_maps.count(), 2);
+            assert_eq!(iterator_items(), 3);
+            drop(map);
+            assert!(first_map.is_universe());
+        });
+    }
+
+    #[test]
+    fn unique_relation_column_surgery_does_not_clone_integer_payloads() {
+        Context::with(|ctx| {
+            let runtime = ctx
+                .set_space(2, 2)
+                .set_dim_name(SpaceDim::Param, 0, "a")
+                .set_dim_name(SpaceDim::Param, 1, "b");
+            let local = LocalSpace::from_space(runtime);
+            let constraint = Constraint::equality(local.clone(), ctx.int_vec([1, 2, 3, 4, 5]));
+            let basic = BasicSet::<Dyn>::from_constraints(local, vec![constraint]);
+
+            reset_int_clones();
+            let basic = basic
+                .insert_params(2, 1)
+                .remove_params(2..3)
+                .insert_set_dims(1, 1)
+                .remove_set_dims(1..2)
+                .move_dims((SetDim::Set, 2), (SetDim::Set, 0), 1);
+            assert_eq!(int_clones(), 0);
+            assert_eq!(basic.space().n_param(), 2);
+            assert_eq!(basic.space().tuple_dim(SpaceTuple::Set), Some(2));
+
+            let constraints = basic.constraints();
+            assert_eq!(constraints.len(), 1);
+            assert_eq!(constraints[0].coefficients().len(), 5);
         });
     }
 }

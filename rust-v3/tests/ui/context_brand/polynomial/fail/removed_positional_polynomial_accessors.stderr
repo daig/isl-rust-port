@@ -1,0 +1,51 @@
+error[E0599]: no method named `at` found for reference `&QPolynomialFold<'id>` in the current scope
+  --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:13:18
+   |
+13 |     let _ = fold.at(0);
+   |                  ^^
+   |
+help: there is a method `az` with a similar name, but with different arguments
+  --> $CARGO/az-$VERSION/src/lib.rs
+   |
+   | /     fn az<Dst>(self) -> Dst
+   | |     where
+   | |         Self: Cast<Dst>;
+   | |________________________^
+
+error[E0599]: no method named `piece` found for reference `&PwQPolynomial<'id>` in the current scope
+  --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:14:23
+   |
+14 |     let _ = piecewise.piece(0);
+   |                       ^^^^^
+   |
+help: there is a method `pieces` with a similar name, but with different arguments
+  --> src/polynomial.rs
+   |
+   |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id, D>, QPolynomial<'id, D>)> + '_ {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `piece` found for reference `&PwQPolynomialFold<'id>` in the current scope
+  --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:15:28
+   |
+15 |     let _ = piecewise_fold.piece(0);
+   |                            ^^^^^
+   |
+help: there is a method `pieces` with a similar name, but with different arguments
+  --> src/polynomial.rs
+   |
+   | /     pub fn pieces(
+   | |         &self,
+   | |     ) -> impl ExactSizeIterator<Item = (Set<'id, D>, QPolynomialFold<'id, D>)> + '_ {
+   | |___________________________________________________________________________________^
+
+error[E0599]: no method named `entry` found for reference `&UnionPwQPolynomial<'id>` in the current scope
+  --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:16:19
+   |
+16 |     let _ = union.entry(0);
+   |                   ^^^^^ method not found in `&UnionPwQPolynomial<'id>`
+
+error[E0599]: no method named `entry` found for reference `&UnionPwQPolynomialFold<'id>` in the current scope
+  --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:17:24
+   |
+17 |     let _ = union_fold.entry(0);
+   |                        ^^^^^ method not found in `&UnionPwQPolynomialFold<'id>`

@@ -6,6 +6,27 @@ use crate::{
 use core::fmt;
 use std::rc::Rc;
 
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static CURRENT_SUBTREE_READS: Cell<usize> = const { Cell::new(0) };
+    static CURSOR_PATH_STEPS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[inline]
+fn record_current_subtree_read() {
+    #[cfg(test)]
+    CURRENT_SUBTREE_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+#[inline]
+fn record_cursor_path_step() {
+    #[cfg(test)]
+    CURSOR_PATH_STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
 /// Loop-generation policy attached to one schedule-band member.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum AstLoopType {
@@ -254,12 +275,12 @@ impl<'id, S: TupleSpec> Schedule<'id, S> {
         &self.0.domain
     }
 
-    #[must_use]
     pub fn root(&self) -> ScheduleNode<'id, S> {
-        ScheduleNode {
+        ScheduleNode(crate::cow::new(CursorState {
             schedule: self.clone(),
-            path: crate::cow::new(CursorPath::Root),
-        }
+            current: CursorSubtree::Explicit(Rc::clone(&self.0.root)),
+            path: None,
+        }))
     }
 
     fn with_root(&self, root: Rc<ScheduleTree<'id>>) -> Self {
@@ -279,74 +300,81 @@ impl<S> fmt::Debug for Schedule<'_, S> {
     }
 }
 
-#[derive(Debug)]
-enum CursorPath {
-    Root,
-    Child {
-        parent: Rc<CursorPath>,
-        index: usize,
-        depth: usize,
-    },
+#[derive(Clone)]
+enum CursorSubtree<'id> {
+    Explicit(Rc<ScheduleTree<'id>>),
+    ImplicitLeaf,
 }
 
-impl CursorPath {
-    fn depth(&self) -> usize {
+impl<'id> CursorSubtree<'id> {
+    fn resolved(&self) -> ResolvedNode<'_, 'id> {
         match self {
-            Self::Root => 0,
-            Self::Child { depth, .. } => *depth,
+            Self::Explicit(tree) => ResolvedNode::Explicit(tree),
+            Self::ImplicitLeaf => ResolvedNode::ImplicitLeaf,
         }
     }
 
-    fn parent(&self) -> Option<Rc<Self>> {
+    fn explicit(&self) -> Option<Rc<ScheduleTree<'id>>> {
         match self {
-            Self::Root => None,
-            Self::Child { parent, .. } => Some(Rc::clone(parent)),
+            Self::Explicit(tree) => Some(Rc::clone(tree)),
+            Self::ImplicitLeaf => None,
         }
-    }
-
-    fn index(&self) -> Option<usize> {
-        match self {
-            Self::Root => None,
-            Self::Child { index, .. } => Some(*index),
-        }
-    }
-
-    fn indices(&self) -> Vec<usize> {
-        let mut result = Vec::with_capacity(self.depth());
-        let mut current = self;
-        while let Self::Child { parent, index, .. } = current {
-            result.push(*index);
-            current = parent;
-        }
-        result.reverse();
-        result
     }
 }
 
-/// An O(1)-clone cursor whose persistent path distinguishes equal/reused subtrees.
-pub struct ScheduleNode<'id, S = Dyn> {
+struct CursorFrame<'id> {
+    parent: Option<Rc<CursorFrame<'id>>>,
+    parent_tree: Rc<ScheduleTree<'id>>,
+    index: usize,
+    depth: usize,
+}
+
+impl<'id> Clone for CursorFrame<'id> {
+    fn clone(&self) -> Self {
+        Self {
+            parent: self.parent.clone(),
+            parent_tree: Rc::clone(&self.parent_tree),
+            index: self.index,
+            depth: self.depth,
+        }
+    }
+}
+
+struct CursorState<'id, S> {
     schedule: Schedule<'id, S>,
-    path: Rc<CursorPath>,
+    current: CursorSubtree<'id>,
+    path: Option<Rc<CursorFrame<'id>>>,
 }
 
-impl<'id, S> Clone for ScheduleNode<'id, S> {
+impl<'id, S> Clone for CursorState<'id, S> {
     fn clone(&self) -> Self {
         Self {
             schedule: self.schedule.clone(),
-            path: Rc::clone(&self.path),
+            current: self.current.clone(),
+            path: self.path.clone(),
         }
+    }
+}
+
+/// An O(1)-clone cursor retaining its schedule, exact zipper, and resolved current subtree.
+#[must_use]
+pub struct ScheduleNode<'id, S = Dyn>(Rc<CursorState<'id, S>>);
+
+impl<'id, S> Clone for ScheduleNode<'id, S> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
     }
 }
 
 impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
     #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
-        self.schedule.ctx()
+        self.0.schedule.ctx()
     }
 
     #[must_use]
     pub fn schedule(&self) -> &Schedule<'id, S> {
-        &self.schedule
+        &self.0.schedule
     }
 
     #[must_use]
@@ -356,7 +384,7 @@ impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
 
     #[must_use]
     pub fn depth(&self) -> usize {
-        self.path.depth()
+        self.0.path.as_ref().map_or(0, |frame| frame.depth)
     }
 
     #[must_use]
@@ -373,78 +401,205 @@ impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
     }
 
     #[must_use]
-    pub fn parent(&self) -> Option<Self> {
-        Some(Self {
-            schedule: self.schedule.clone(),
-            path: self.path.parent()?,
-        })
+    pub fn has_parent(&self) -> bool {
+        self.0.path.is_some()
     }
 
     #[must_use]
-    pub fn sibling_position(&self) -> Option<usize> {
-        self.path.index()
+    pub fn has_previous_sibling(&self) -> bool {
+        self.0.path.as_ref().is_some_and(|frame| frame.index > 0)
     }
 
     #[must_use]
-    pub fn sibling_count(&self) -> usize {
-        self.parent().map_or(1, |parent| parent.child_count())
+    pub fn has_next_sibling(&self) -> bool {
+        self.0
+            .path
+            .as_ref()
+            .is_some_and(|frame| frame.index + 1 < frame.parent_tree.kind.child_count())
     }
 
     #[must_use]
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if this cursor points at the root.
+    pub fn child_position(&self) -> usize {
+        self.0
+            .path
+            .as_ref()
+            .map(|frame| frame.index)
+            .expect("schedule root has no child position")
+    }
+
+    #[must_use]
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if this cursor points at the root.
+    pub fn parent_kind(&self) -> ScheduleNodeKind {
+        self.0
+            .path
+            .as_ref()
+            .map(|frame| frame.parent_tree.kind.kind())
+            .expect("schedule root has no parent")
+    }
+
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if this cursor points at the root.
+    pub fn parent(mut self) -> Self {
+        assert!(self.has_parent(), "schedule root has no parent");
+        record_cursor_path_step();
+        let state = crate::cow::make_mut(&mut self.0);
+        let frame = state.path.take().expect("checked parent");
+        let (path, parent_tree) = match Rc::try_unwrap(frame) {
+            Ok(frame) => (frame.parent, frame.parent_tree),
+            Err(frame) => (frame.parent.clone(), Rc::clone(&frame.parent_tree)),
+        };
+        state.path = path;
+        state.current = CursorSubtree::Explicit(parent_tree);
+        self
+    }
+
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if `generation` exceeds this cursor's depth.
+    pub fn ancestor(mut self, generation: usize) -> Self {
+        assert!(
+            generation <= self.depth(),
+            "schedule ancestor generation out of bounds"
+        );
+        for _ in 0..generation {
+            self = self.parent();
+        }
+        self
+    }
+
+    pub fn root(self) -> Self {
+        let depth = self.depth();
+        self.ancestor(depth)
+    }
+
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if this cursor has fewer than two ancestors.
+    pub fn grandparent(self) -> Self {
+        self.ancestor(2)
+    }
+
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `index` is outside this node's children.
-    pub fn child(&self, index: usize) -> Self {
-        assert!(index < self.child_count(), "schedule child out of bounds");
-        Self {
-            schedule: self.schedule.clone(),
-            path: crate::cow::new(CursorPath::Child {
-                parent: Rc::clone(&self.path),
-                index,
-                depth: self.depth() + 1,
-            }),
-        }
+    pub fn child(mut self, index: usize) -> Self {
+        let parent_tree = match &self.0.current {
+            CursorSubtree::Explicit(tree) => Rc::clone(tree),
+            CursorSubtree::ImplicitLeaf => panic!("schedule child out of bounds"),
+        };
+        record_cursor_path_step();
+        let child = cursor_child(&parent_tree, index);
+        let state = crate::cow::make_mut(&mut self.0);
+        let parent = state.path.take();
+        let depth = parent.as_ref().map_or(1, |frame| frame.depth + 1);
+        state.path = Some(crate::cow::new(CursorFrame {
+            parent,
+            parent_tree,
+            index,
+            depth,
+        }));
+        state.current = child;
+        self
     }
 
-    #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the stored schedule path is internally inconsistent.
-    pub fn previous_sibling(&self) -> Option<Self> {
-        let position = self.sibling_position()?;
-        (position > 0).then(|| self.parent().expect("non-root").child(position - 1))
+    /// Panics if `index` is outside this node's children.
+    pub fn child_at(&self, index: usize) -> Self {
+        self.clone().child(index)
     }
 
-    #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the stored schedule path is internally inconsistent.
-    pub fn next_sibling(&self) -> Option<Self> {
-        let position = self.sibling_position()?;
-        (position + 1 < self.sibling_count())
-            .then(|| self.parent().expect("non-root").child(position + 1))
+    /// Panics if this node has no children.
+    pub fn first_child(self) -> Self {
+        self.child(0)
     }
 
-    #[must_use]
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if either child position is invalid.
+    pub fn grandchild(self, first: usize, second: usize) -> Self {
+        self.child(first).child(second)
+    }
+
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if this cursor has no previous sibling.
+    pub fn previous_sibling(mut self) -> Self {
+        assert!(
+            self.has_previous_sibling(),
+            "schedule node has no previous sibling"
+        );
+        let frame = self.0.path.as_ref().expect("checked sibling");
+        let index = frame.index - 1;
+        record_cursor_path_step();
+        let current = cursor_child(&frame.parent_tree, index);
+        let state = crate::cow::make_mut(&mut self.0);
+        crate::cow::make_mut(state.path.as_mut().expect("checked sibling")).index = index;
+        state.current = current;
+        self
+    }
+
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if this cursor has no next sibling.
+    pub fn next_sibling(mut self) -> Self {
+        assert!(self.has_next_sibling(), "schedule node has no next sibling");
+        let frame = self.0.path.as_ref().expect("checked sibling");
+        let index = frame.index + 1;
+        record_cursor_path_step();
+        let current = cursor_child(&frame.parent_tree, index);
+        let state = crate::cow::make_mut(&mut self.0);
+        crate::cow::make_mut(state.path.as_mut().expect("checked sibling")).index = index;
+        state.current = current;
+        self
+    }
+
     #[track_caller]
     pub fn replace_with(self, replacement: &Self) -> Self {
-        let replacement_tree =
-            subtree_at(&replacement.schedule.0.root, &replacement.path.indices());
-        let indices = self.path.indices();
-        let root = replace_at(&self.schedule.0.root, &indices, replacement_tree);
-        Self {
-            schedule: self.schedule.with_root(root),
-            path: self.path,
-        }
+        self.replace_current_subtree(replacement.0.current.clone())
     }
 
     #[must_use]
     pub fn same_position<T: TupleSpec>(&self, other: &ScheduleNode<'id, T>) -> bool {
-        Rc::as_ptr(&self.schedule.0).cast::<()>() == Rc::as_ptr(&other.schedule.0).cast::<()>()
-            && self.path.indices() == other.path.indices()
+        if Rc::as_ptr(&self.0.schedule.0).cast::<()>()
+            != Rc::as_ptr(&other.0.schedule.0).cast::<()>()
+            || self.depth() != other.depth()
+        {
+            return false;
+        }
+
+        let mut left = self.0.path.as_deref();
+        let mut right = other.0.path.as_deref();
+        loop {
+            match (left, right) {
+                (None, None) => return true,
+                (Some(left_frame), Some(right_frame)) if left_frame.index == right_frame.index => {
+                    record_cursor_path_step();
+                    left = left_frame.parent.as_deref();
+                    right = right_frame.parent.as_deref();
+                }
+                _ => return false,
+            }
+        }
     }
 
     #[track_caller]
@@ -457,7 +612,7 @@ impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
     ) -> BandNode<'id, S> {
         assert!(
             parameters_match(
-                self.schedule.domain().parameter_space(),
+                self.0.schedule.domain().parameter_space(),
                 partial_schedule.space(),
             ),
             "partial schedule has a different parameter space"
@@ -517,7 +672,7 @@ impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
 
     fn validate_parameter_payload(&self, payload_space: &Space<'id>, name: &str) {
         assert!(
-            parameters_match(self.schedule.domain().parameter_space(), payload_space),
+            parameters_match(self.0.schedule.domain().parameter_space(), payload_space),
             "schedule {name} has a different parameter space"
         );
     }
@@ -555,16 +710,61 @@ impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
     }
 
     fn current_subtree(&self) -> Option<Rc<ScheduleTree<'id>>> {
-        subtree_at(&self.schedule.0.root, &self.path.indices())
+        self.0.current.explicit()
     }
 
     fn replace_current(self, replacement: Rc<ScheduleTree<'id>>) -> Self {
-        let indices = self.path.indices();
-        let root = replace_at(&self.schedule.0.root, &indices, Some(replacement));
-        Self {
-            schedule: self.schedule.with_root(root),
-            path: self.path,
+        self.replace_current_subtree(CursorSubtree::Explicit(replacement))
+    }
+
+    fn replace_current_subtree(mut self, replacement: CursorSubtree<'id>) -> Self {
+        let mut ancestors = Vec::with_capacity(self.depth());
+        let mut path = self.0.path.as_deref();
+        while let Some(frame) = path {
+            record_cursor_path_step();
+            ancestors.push((Rc::clone(&frame.parent_tree), frame.index));
+            path = frame.parent.as_deref();
         }
+
+        let requires_explicit_leaf = ancestors.first().is_none_or(|(parent, _)| {
+            matches!(
+                parent.kind,
+                ScheduleTreeKind::Sequence(_) | ScheduleTreeKind::Set(_)
+            )
+        });
+        let replacement =
+            if requires_explicit_leaf && matches!(replacement, CursorSubtree::ImplicitLeaf) {
+                CursorSubtree::Explicit(ScheduleTree::new(ScheduleTreeKind::Leaf))
+            } else {
+                replacement
+            };
+
+        let mut child = replacement.explicit();
+        let mut rebuilt = Vec::with_capacity(ancestors.len());
+        for (parent, index) in ancestors {
+            record_cursor_path_step();
+            let parent = ScheduleTree::new(replace_child(&parent.kind, index, child));
+            child = Some(Rc::clone(&parent));
+            rebuilt.push((parent, index));
+        }
+        let root = child.unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf));
+        let schedule = self.0.schedule.with_root(Rc::clone(&root));
+
+        let mut path = None;
+        for (depth, (parent_tree, index)) in rebuilt.into_iter().rev().enumerate() {
+            path = Some(crate::cow::new(CursorFrame {
+                parent: path,
+                parent_tree,
+                index,
+                depth: depth + 1,
+            }));
+        }
+
+        let state = crate::cow::make_mut(&mut self.0);
+        state.schedule = schedule;
+        state.current = replacement;
+        state.path = path;
+        self
     }
 
     fn update_band_state(self, update: impl FnOnce(&mut BandState<'id>)) -> Self {
@@ -753,14 +953,18 @@ impl<'id, S: TupleSpec> ScheduleNode<'id, S> {
     }
 
     fn resolved(&self) -> ResolvedNode<'_, 'id> {
-        resolve_path(&self.schedule.0.root, &self.path.indices())
+        record_current_subtree_read();
+        self.0.current.resolved()
     }
 }
 
 impl<S> fmt::Debug for ScheduleNode<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScheduleNode")
-            .field("path", &self.path)
+            .field(
+                "depth",
+                &self.0.path.as_ref().map_or(0, |frame| frame.depth),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -787,94 +991,19 @@ impl ResolvedNode<'_, '_> {
     }
 }
 
-fn resolve_path<'a, 'id>(root: &'a ScheduleTree<'id>, indices: &[usize]) -> ResolvedNode<'a, 'id> {
-    let mut current = root;
-    for (offset, index) in indices.iter().copied().enumerate() {
-        match &current.kind {
-            ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => {
-                current = children
-                    .get(index)
-                    .expect("stored schedule path is invalid");
-            }
-            kind => {
-                assert_eq!(index, 0, "stored unary schedule path is invalid");
-                let child = kind
-                    .unary_child()
-                    .expect("stored leaf schedule path is invalid");
-                if let Some(child) = child {
-                    current = child;
-                } else {
-                    assert_eq!(
-                        offset + 1,
-                        indices.len(),
-                        "stored path descends below an implicit leaf"
-                    );
-                    return ResolvedNode::ImplicitLeaf;
-                }
-            }
-        }
-    }
-    ResolvedNode::Explicit(current)
-}
-
-fn replace_at<'id>(
-    tree: &Rc<ScheduleTree<'id>>,
-    path: &[usize],
-    replacement: Option<Rc<ScheduleTree<'id>>>,
-) -> Rc<ScheduleTree<'id>> {
-    if path.is_empty() {
-        return replacement.unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf));
-    }
-    let index = path[0];
-    let replacement = if path.len() == 1 {
-        replacement
-    } else {
-        let child = explicit_child(tree, index);
-        Some(replace_at(&child, &path[1..], replacement))
-    };
-    ScheduleTree::new(replace_child(&tree.kind, index, replacement))
-}
-
-fn subtree_at<'id>(tree: &Rc<ScheduleTree<'id>>, path: &[usize]) -> Option<Rc<ScheduleTree<'id>>> {
-    if path.is_empty() {
-        return Some(Rc::clone(tree));
-    }
-    let index = path[0];
+fn cursor_child<'id>(tree: &Rc<ScheduleTree<'id>>, index: usize) -> CursorSubtree<'id> {
+    assert!(
+        index < tree.kind.child_count(),
+        "schedule child out of bounds"
+    );
     match &tree.kind {
         ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => {
-            let child = children
-                .get(index)
-                .expect("stored schedule path is invalid");
-            subtree_at(child, &path[1..])
+            CursorSubtree::Explicit(Rc::clone(&children[index]))
         }
-        kind => {
-            assert_eq!(index, 0, "stored unary schedule path is invalid");
-            if let Some(child) = kind
-                .unary_child()
-                .expect("stored leaf schedule path is invalid")
-            {
-                subtree_at(child, &path[1..])
-            } else {
-                assert_eq!(path.len(), 1, "stored path descends below an implicit leaf");
-                None
-            }
-        }
-    }
-}
-
-fn explicit_child<'id>(tree: &ScheduleTree<'id>, index: usize) -> Rc<ScheduleTree<'id>> {
-    match &tree.kind {
-        ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => children
-            .get(index)
-            .cloned()
-            .expect("schedule child out of bounds"),
-        kind => {
-            assert_eq!(index, 0, "unary schedule child out of bounds");
-            kind.unary_child()
-                .expect("leaf has no children")
-                .clone()
-                .unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf))
-        }
+        kind => match kind.unary_child().expect("leaf has no children").as_ref() {
+            Some(child) => CursorSubtree::Explicit(Rc::clone(child)),
+            None => CursorSubtree::ImplicitLeaf,
+        },
     }
 }
 
@@ -928,7 +1057,6 @@ macro_rules! node_ref {
         }
 
         impl<'id, 'a, S> $name<'id, 'a, S> {
-            #[must_use]
             pub fn as_node(&self) -> &ScheduleNode<'id, S> {
                 self.node
             }
@@ -1146,12 +1274,10 @@ macro_rules! node_owned {
         pub struct $name<'id, S = Dyn>(ScheduleNode<'id, S>);
 
         impl<'id, S> $name<'id, S> {
-            #[must_use]
             pub fn as_node(&self) -> &ScheduleNode<'id, S> {
                 &self.0
             }
 
-            #[must_use]
             pub fn into_node(self) -> ScheduleNode<'id, S> {
                 self.0
             }
@@ -1463,6 +1589,19 @@ fn validate_constraint_relation<'id, S: TupleSpec>(
 mod tests {
     use super::*;
     use crate::UnionPwAff;
+    use crate::cow::{outer_allocations, reset_outer_allocations};
+
+    fn reset_cursor_costs() {
+        CURRENT_SUBTREE_READS.with(|reads| reads.set(0));
+        CURSOR_PATH_STEPS.with(|steps| steps.set(0));
+    }
+
+    fn cursor_costs() -> (usize, usize) {
+        (
+            CURRENT_SUBTREE_READS.with(Cell::get),
+            CURSOR_PATH_STEPS.with(Cell::get),
+        )
+    }
 
     fn parameters<'id>(ctx: &Context<'id>) -> Space<'id> {
         ctx.params_space(0)
@@ -1801,48 +1940,45 @@ mod tests {
             let marked = leaf(&base).insert_mark(ctx.id("shared")).into_node();
             let old_marked = marked.clone();
             let cloned_cursor = marked.clone();
-            assert!(Rc::ptr_eq(&marked.path, &cloned_cursor.path));
+            assert!(Rc::ptr_eq(&marked.0, &cloned_cursor.0));
 
             let params = parameters(&ctx);
             let sequence = marked
                 .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)])
                 .into_node();
-            let first_filter = sequence.child(0);
-            let second_filter = sequence.child(1);
-            assert!(first_filter.previous_sibling().is_none());
+            let first_filter = sequence.child_at(0);
+            let second_filter = sequence.child_at(1);
+            assert!(!first_filter.has_previous_sibling());
             assert!(
                 first_filter
+                    .clone()
                     .next_sibling()
-                    .expect("second filter")
                     .same_position(&second_filter)
             );
             assert!(
                 second_filter
+                    .clone()
                     .previous_sibling()
-                    .expect("first filter")
                     .same_position(&first_filter)
             );
-            assert!(second_filter.next_sibling().is_none());
-            assert!(
-                first_filter
-                    .parent()
-                    .expect("sequence parent")
-                    .same_position(&sequence)
-            );
-            let left = first_filter.child(0);
-            let right = second_filter.child(0);
+            assert!(!second_filter.has_next_sibling());
+            assert!(first_filter.clone().parent().same_position(&sequence));
+            let left = first_filter.child_at(0);
+            let right = second_filter.child_at(0);
             assert_eq!(left.kind(), ScheduleNodeKind::Mark);
             assert_eq!(right.kind(), ScheduleNodeKind::Mark);
             assert!(!left.same_position(&right));
 
-            let left_tree =
-                subtree_at(&sequence.schedule.0.root, &left.path.indices()).expect("left mark");
-            let right_tree =
-                subtree_at(&sequence.schedule.0.root, &right.path.indices()).expect("right mark");
-            assert!(Rc::ptr_eq(&left_tree, &right_tree));
+            let CursorSubtree::Explicit(left_tree) = &left.0.current else {
+                panic!("expected explicit shared mark")
+            };
+            let CursorSubtree::Explicit(right_tree) = &right.0.current else {
+                panic!("expected explicit shared mark")
+            };
+            assert!(Rc::ptr_eq(left_tree, right_tree));
 
             assert_eq!(old_marked.kind(), ScheduleNodeKind::Mark);
-            assert_eq!(old_marked.child(0).kind(), ScheduleNodeKind::Leaf);
+            assert_eq!(old_marked.child_at(0).kind(), ScheduleNodeKind::Leaf);
             assert_eq!(sequence.kind(), ScheduleNodeKind::Sequence);
             assert!(!old_marked.same_position(&sequence));
         });
@@ -1854,7 +1990,7 @@ mod tests {
             let base = schedule(&ctx);
             let anchored = leaf(&base).insert_context(zero_set(&ctx)).into_node();
             assert!(anchored.is_subtree_anchored());
-            assert!(anchored.schedule.root().is_subtree_anchored());
+            assert!(anchored.schedule().root().is_subtree_anchored());
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _ = leaf(&base).insert_sequence([]);
@@ -1892,7 +2028,14 @@ mod tests {
         Context::with(|ctx| {
             let domain = UnionSet::<Dyn>::empty(parameters(&ctx));
             let defaults = ScheduleConstraints::on_domain(domain);
-            assert!(defaults.context().basic_set(0).is_universe());
+            assert!(
+                defaults
+                    .context()
+                    .basic_sets()
+                    .next()
+                    .expect("default universe context")
+                    .is_universe()
+            );
             assert!(defaults.validity().is_empty());
             assert!(defaults.proximity().is_empty());
             assert!(defaults.coincidence().is_empty());
@@ -1925,7 +2068,135 @@ mod tests {
                 }))
                 .is_err()
             );
-            assert!(still_preserved.context().basic_set(0).is_universe());
+            assert!(
+                still_preserved
+                    .context()
+                    .basic_sets()
+                    .next()
+                    .expect("preserved universe context")
+                    .is_universe()
+            );
+        });
+    }
+
+    #[test]
+    fn deep_cursor_queries_read_the_retained_subtree_in_constant_work() {
+        const DEPTH: usize = 128;
+
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let mut cursor = leaf(&base);
+            for index in 0..DEPTH {
+                cursor = cursor
+                    .insert_mark(ctx.id(format!("depth-{index}")))
+                    .into_node();
+            }
+            for _ in 0..DEPTH {
+                cursor = cursor.child(0);
+            }
+            assert_eq!(cursor.depth(), DEPTH + 1);
+
+            reset_outer_allocations();
+            reset_cursor_costs();
+            assert_eq!(cursor.kind(), ScheduleNodeKind::Leaf);
+            assert_eq!(cursor.child_count(), 0);
+            assert!(!cursor.is_subtree_anchored());
+            assert!(matches!(cursor.view(), ScheduleNodeView::Leaf(_)));
+            assert_eq!(cursor_costs(), (4, 0));
+            assert_eq!(outer_allocations(), 0);
+
+            reset_outer_allocations();
+            let cloned = cursor.clone();
+            assert!(Rc::ptr_eq(&cursor.0, &cloned.0));
+            assert_eq!(outer_allocations(), 0);
+
+            reset_cursor_costs();
+            let changed = cloned.insert_mark(ctx.id("deep-replacement")).into_node();
+            assert_eq!(cursor_costs().1, 2 * cursor.depth());
+            assert_eq!(cursor.kind(), ScheduleNodeKind::Leaf);
+            assert_eq!(changed.kind(), ScheduleNodeKind::Mark);
+            assert_eq!(changed.depth(), cursor.depth());
+        });
+    }
+
+    #[test]
+    fn consuming_navigation_reuses_unique_cursor_and_zipper_storage() {
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let params = parameters(&ctx);
+            let unique = leaf(&base)
+                .insert_mark(ctx.id("unique-child"))
+                .into_node()
+                .insert_sequence([
+                    UnionSet::empty(params.clone()),
+                    UnionSet::empty(params.clone()),
+                ])
+                .into_node();
+
+            reset_outer_allocations();
+            let child = unique.child(0);
+            assert_eq!(
+                outer_allocations(),
+                1,
+                "only the new zipper frame allocates"
+            );
+
+            reset_outer_allocations();
+            let parent = child.parent();
+            assert_eq!(parent.kind(), ScheduleNodeKind::Sequence);
+            assert_eq!(outer_allocations(), 0);
+
+            let shared = leaf(&base)
+                .insert_mark(ctx.id("shared-child"))
+                .into_node()
+                .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)])
+                .into_node();
+            let preserved = shared.clone();
+            reset_outer_allocations();
+            let first = shared.child(0);
+            assert_eq!(
+                outer_allocations(),
+                2,
+                "shared descent forks the cursor and appends one zipper frame"
+            );
+            assert_eq!(preserved.kind(), ScheduleNodeKind::Sequence);
+
+            reset_outer_allocations();
+            let second = first.next_sibling();
+            assert_eq!(second.child_position(), 1);
+            assert_eq!(outer_allocations(), 0);
+
+            let first = preserved.child_at(0);
+            let retained_first = first.clone();
+            reset_outer_allocations();
+            let second = first.next_sibling();
+            assert_eq!(
+                outer_allocations(),
+                2,
+                "shared sibling movement forks only cursor and current zipper frame"
+            );
+            assert_eq!(retained_first.child_position(), 0);
+            assert_eq!(second.child_position(), 1);
+        });
+    }
+
+    #[test]
+    fn cursor_and_tree_ownership_have_no_parent_cycle() {
+        Context::with(|ctx| {
+            let schedule = schedule(&ctx);
+            let node = schedule.root().child(0);
+            let CursorSubtree::ImplicitLeaf = node.0.current else {
+                panic!("expected implicit leaf")
+            };
+            let root = node
+                .0
+                .path
+                .as_ref()
+                .map(|frame| Rc::downgrade(&frame.parent_tree))
+                .expect("leaf parent");
+            drop(node);
+            drop(schedule);
+            assert!(root.upgrade().is_none());
         });
     }
 }
