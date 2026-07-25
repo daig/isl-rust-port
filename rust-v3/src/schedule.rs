@@ -1404,17 +1404,22 @@ pub enum ScheduleNodeOwned<'id, S = Dyn> {
     Set(SetNode<'id, S>),
 }
 
-struct ScheduleConstraintsInner<'id, S> {
-    domain: UnionSet<'id, S>,
-    context: Set<'id, Dyn>,
-    validity: UnionMap<'id, S, S>,
-    proximity: UnionMap<'id, S, S>,
-    coincidence: UnionMap<'id, S, S>,
-    condition: UnionMap<'id, S, S>,
-    conditional_validity: UnionMap<'id, S, S>,
+/// Logical state of a [`ScheduleConstraints`] handle.
+///
+/// Pass to [`ScheduleConstraints::new`]. Prefer [`ScheduleConstraintsData::on_domain`] plus
+/// struct-update syntax for sparse construction.
+#[derive(Debug)]
+pub struct ScheduleConstraintsData<'id, S = Dyn> {
+    pub domain: UnionSet<'id, S>,
+    pub context: Set<'id, Dyn>,
+    pub validity: UnionMap<'id, S, S>,
+    pub proximity: UnionMap<'id, S, S>,
+    pub coincidence: UnionMap<'id, S, S>,
+    pub condition: UnionMap<'id, S, S>,
+    pub conditional_validity: UnionMap<'id, S, S>,
 }
 
-impl<'id, S> Clone for ScheduleConstraintsInner<'id, S> {
+impl<'id, S> Clone for ScheduleConstraintsData<'id, S> {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -1428,8 +1433,33 @@ impl<'id, S> Clone for ScheduleConstraintsInner<'id, S> {
     }
 }
 
+impl<'id, S: TupleSpec> ScheduleConstraintsData<'id, S> {
+    /// Default bag for a required domain: universe parameter context and empty relations.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the domain's parameter metadata cannot form a parameter context.
+    #[must_use]
+    pub fn on_domain(domain: UnionSet<'id, S>) -> Self {
+        let parameters = domain.parameter_space().clone();
+        let context = Set::universe(
+            SetSpace::<Dyn>::try_from_space(parameter_context_space(&parameters))
+                .expect("dynamic context space"),
+        );
+        Self {
+            domain,
+            context,
+            validity: UnionMap::empty(parameters.clone()),
+            proximity: UnionMap::empty(parameters.clone()),
+            coincidence: UnionMap::empty(parameters.clone()),
+            condition: UnionMap::empty(parameters.clone()),
+            conditional_validity: UnionMap::empty(parameters),
+        }
+    }
+}
+
 /// Persistent, always-valid input state for future schedule synthesis.
-pub struct ScheduleConstraints<'id, S = Dyn>(Rc<ScheduleConstraintsInner<'id, S>>);
+pub struct ScheduleConstraints<'id, S = Dyn>(Rc<ScheduleConstraintsData<'id, S>>);
 
 impl<'id, S> Clone for ScheduleConstraints<'id, S> {
     fn clone(&self) -> Self {
@@ -1445,31 +1475,15 @@ impl<'id, S: TupleSpec> ScheduleConstraints<'id, S> {
     /// Panics if `context` or any relation is incompatible with `domain`'s parameter space.
     #[must_use]
     #[track_caller]
-    pub fn new(
-        domain: UnionSet<'id, S>,
-        context: Set<'id, Dyn>,
-        validity: UnionMap<'id, S, S>,
-        proximity: UnionMap<'id, S, S>,
-        coincidence: UnionMap<'id, S, S>,
-        condition: UnionMap<'id, S, S>,
-        conditional_validity: UnionMap<'id, S, S>,
-    ) -> Self {
-        let parameters = domain.parameter_space();
-        validate_constraint_context(parameters, &context);
-        validate_constraint_relation(parameters, &validity);
-        validate_constraint_relation(parameters, &proximity);
-        validate_constraint_relation(parameters, &coincidence);
-        validate_constraint_relation(parameters, &condition);
-        validate_constraint_relation(parameters, &conditional_validity);
-        Self(crate::cow::new(ScheduleConstraintsInner {
-            domain,
-            context,
-            validity,
-            proximity,
-            coincidence,
-            condition,
-            conditional_validity,
-        }))
+    pub fn new(data: ScheduleConstraintsData<'id, S>) -> Self {
+        let parameters = data.domain.parameter_space();
+        validate_constraint_context(parameters, &data.context);
+        validate_constraint_relation(parameters, &data.validity);
+        validate_constraint_relation(parameters, &data.proximity);
+        validate_constraint_relation(parameters, &data.coincidence);
+        validate_constraint_relation(parameters, &data.condition);
+        validate_constraint_relation(parameters, &data.conditional_validity);
+        Self(crate::cow::new(data))
     }
 
     /// Minimal constructor: required domain, universe parameter context, empty relations.
@@ -1479,20 +1493,7 @@ impl<'id, S: TupleSpec> ScheduleConstraints<'id, S> {
     /// Panics if the domain's parameter metadata cannot form a parameter context.
     #[must_use]
     pub fn on_domain(domain: UnionSet<'id, S>) -> Self {
-        let parameters = domain.parameter_space().clone();
-        let context = Set::universe(
-            SetSpace::<Dyn>::try_from_space(parameter_context_space(&parameters))
-                .expect("dynamic context space"),
-        );
-        Self::new(
-            domain,
-            context,
-            UnionMap::empty(parameters.clone()),
-            UnionMap::empty(parameters.clone()),
-            UnionMap::empty(parameters.clone()),
-            UnionMap::empty(parameters.clone()),
-            UnionMap::empty(parameters),
-        )
+        Self::new(ScheduleConstraintsData::on_domain(domain))
     }
 
     #[must_use]
@@ -2078,15 +2079,10 @@ mod tests {
             assert!(defaults.condition().is_empty());
             assert!(defaults.conditional_validity().is_empty());
 
-            let via_new = ScheduleConstraints::new(
-                UnionSet::<Dyn>::empty(parameters(&ctx)),
-                defaults.context().clone(),
-                UnionMap::empty(parameters(&ctx)),
-                UnionMap::empty(parameters(&ctx)),
-                UnionMap::empty(parameters(&ctx)),
-                UnionMap::empty(parameters(&ctx)),
-                UnionMap::empty(parameters(&ctx)),
-            );
+            let via_new = ScheduleConstraints::new(ScheduleConstraintsData {
+                context: defaults.context().clone(),
+                ..ScheduleConstraintsData::on_domain(UnionSet::<Dyn>::empty(parameters(&ctx)))
+            });
             assert!(via_new.validity().is_empty());
             assert!(
                 via_new

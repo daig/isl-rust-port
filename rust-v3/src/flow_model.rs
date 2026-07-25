@@ -26,15 +26,20 @@ impl<S> fmt::Debug for ExecutionOrder<'_, S> {
     }
 }
 
-struct UnionAccessInfoInner<'id, S, A> {
-    sink: UnionMap<'id, S, A>,
-    must_source: UnionMap<'id, S, A>,
-    may_source: UnionMap<'id, S, A>,
-    kill: UnionMap<'id, S, A>,
-    order: ExecutionOrder<'id, S>,
+/// Logical state of a [`UnionAccessInfo`] handle.
+///
+/// Pass to [`UnionAccessInfo::new`]. Prefer [`UnionAccessInfoData::from_sink`] plus
+/// struct-update syntax for sparse construction.
+#[derive(Debug)]
+pub struct UnionAccessInfoData<'id, S = Dyn, A = Dyn> {
+    pub sink: UnionMap<'id, S, A>,
+    pub must_source: UnionMap<'id, S, A>,
+    pub may_source: UnionMap<'id, S, A>,
+    pub kill: UnionMap<'id, S, A>,
+    pub order: ExecutionOrder<'id, S>,
 }
 
-impl<'id, S, A> Clone for UnionAccessInfoInner<'id, S, A> {
+impl<'id, S, A> Clone for UnionAccessInfoData<'id, S, A> {
     fn clone(&self) -> Self {
         Self {
             sink: self.sink.clone(),
@@ -46,8 +51,23 @@ impl<'id, S, A> Clone for UnionAccessInfoInner<'id, S, A> {
     }
 }
 
+impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfoData<'id, S, A> {
+    /// Default bag for a required sink: empty sources/kill and an empty schedule map.
+    #[must_use]
+    pub fn from_sink(sink: UnionMap<'id, S, A>) -> Self {
+        let parameters = sink.parameter_space().clone();
+        Self {
+            sink,
+            must_source: UnionMap::empty(parameters.clone()),
+            may_source: UnionMap::empty(parameters.clone()),
+            kill: UnionMap::empty(parameters.clone()),
+            order: ExecutionOrder::ScheduleMap(UnionMap::empty(parameters)),
+        }
+    }
+}
+
 /// Persistent dependence-analysis input state; computation is intentionally absent.
-pub struct UnionAccessInfo<'id, S = Dyn, A = Dyn>(Rc<UnionAccessInfoInner<'id, S, A>>);
+pub struct UnionAccessInfo<'id, S = Dyn, A = Dyn>(Rc<UnionAccessInfoData<'id, S, A>>);
 
 impl<'id, S, A> Clone for UnionAccessInfo<'id, S, A> {
     fn clone(&self) -> Self {
@@ -63,13 +83,14 @@ impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
     /// Panics if any operand's parameter space disagrees with `sink`.
     #[must_use]
     #[track_caller]
-    pub fn new(
-        sink: UnionMap<'id, S, A>,
-        must_source: UnionMap<'id, S, A>,
-        may_source: UnionMap<'id, S, A>,
-        kill: UnionMap<'id, S, A>,
-        order: ExecutionOrder<'id, S>,
-    ) -> Self {
+    pub fn new(data: UnionAccessInfoData<'id, S, A>) -> Self {
+        let UnionAccessInfoData {
+            sink,
+            must_source,
+            may_source,
+            kill,
+            order,
+        } = data;
         let parameters = sink.parameter_space();
         validate_parameters(parameters, must_source.parameter_space());
         validate_parameters(parameters, may_source.parameter_space());
@@ -84,7 +105,7 @@ impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
                 ExecutionOrder::ScheduleMap(schedule.erase_range())
             }
         };
-        Self(crate::cow::new(UnionAccessInfoInner {
+        Self(crate::cow::new(UnionAccessInfoData {
             sink,
             must_source,
             may_source,
@@ -96,14 +117,7 @@ impl<'id, S: TupleSpec, A: TupleSpec> UnionAccessInfo<'id, S, A> {
     /// Minimal constructor: required sink, empty sources/kill, empty schedule map.
     #[must_use]
     pub fn from_sink(sink: UnionMap<'id, S, A>) -> Self {
-        let parameters = sink.parameter_space().clone();
-        Self::new(
-            sink,
-            UnionMap::empty(parameters.clone()),
-            UnionMap::empty(parameters.clone()),
-            UnionMap::empty(parameters.clone()),
-            ExecutionOrder::ScheduleMap(UnionMap::empty(parameters)),
-        )
+        Self::new(UnionAccessInfoData::from_sink(sink))
     }
 
     #[must_use]
@@ -328,13 +342,13 @@ mod tests {
                 .set_may_source(may.clone())
                 .set_kill(kill.clone())
                 .set_schedule(schedule.clone());
-            let via_new = UnionAccessInfo::new(
-                sink,
-                must.clone(),
-                may.clone(),
-                kill.clone(),
-                ExecutionOrder::Schedule(schedule),
-            );
+            let via_new = UnionAccessInfo::new(UnionAccessInfoData {
+                must_source: must.clone(),
+                may_source: may.clone(),
+                kill: kill.clone(),
+                order: ExecutionOrder::Schedule(schedule),
+                ..UnionAccessInfoData::from_sink(sink)
+            });
             assert!(via_new
                 .must_source()
                 .plain_is_equal(via_setters.must_source()));

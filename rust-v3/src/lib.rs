@@ -110,11 +110,11 @@ mod val;
 
 pub use aff::{Aff, Constraint, ConstraintKind, MultiAff, MultiId, MultiVal};
 pub use ast_model::{
-    AstBlockOwned, AstBlockRef, AstBuild, AstExpr, AstExprKind, AstExprOwned, AstExprView,
-    AstForOwned, AstForRef, AstIdentifierOwned, AstIdentifierRef, AstIfOwned, AstIfRef,
-    AstIntegerOwned, AstIntegerRef, AstMarkOwned, AstMarkRef, AstNode, AstNodeKind, AstNodeOwned,
-    AstNodeView, AstOp, AstOperationOwned, AstOperationRef, AstPrintOptions, AstUserOwned,
-    AstUserRef,
+    AstBlockOwned, AstBlockRef, AstBuild, AstBuildData, AstExpr, AstExprKind, AstExprOwned,
+    AstExprView, AstForOwned, AstForRef, AstIdentifierOwned, AstIdentifierRef, AstIfOwned,
+    AstIfRef, AstIntegerOwned, AstIntegerRef, AstMarkOwned, AstMarkRef, AstNode, AstNodeKind,
+    AstNodeOwned, AstNodeView, AstOp, AstOperationOwned, AstOperationRef, AstPrintOptions,
+    AstPrintOptionsData, AstUserOwned, AstUserRef,
 };
 pub use context::{
     CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions, ScopeError,
@@ -130,7 +130,7 @@ pub use error::KindDowncastError;
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
-pub use flow_model::{ExecutionOrder, UnionAccessInfo, UnionFlow};
+pub use flow_model::{ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
 pub use id::{Id, IdArg, IdUser, IntoIdArg, IntoName};
 pub use local_space::LocalSpace;
 #[cfg(feature = "polynomial")]
@@ -143,8 +143,8 @@ pub use schedule::{
     AstLoopType, BandNode, BandNodeRef, ContextNode, ContextNodeRef, DomainNode, DomainNodeRef,
     ExpansionNode, ExpansionNodeRef, ExtensionNode, ExtensionNodeRef, FilterNode, FilterNodeRef,
     GuardNode, GuardNodeRef, LeafNode, LeafNodeRef, MarkNode, MarkNodeRef, Schedule,
-    ScheduleConstraints, ScheduleNode, ScheduleNodeKind, ScheduleNodeOwned, ScheduleNodeView,
-    SequenceNode, SequenceNodeRef, SetNode, SetNodeRef,
+    ScheduleConstraints, ScheduleConstraintsData, ScheduleNode, ScheduleNodeKind,
+    ScheduleNodeOwned, ScheduleNodeView, SequenceNode, SequenceNodeRef, SetNode, SetNodeRef,
 };
 pub use space::{AffCoeffDim, MapDim, MapSpace, SetDim, SetSpace, Space, SpaceDim, SpaceTuple};
 pub use storage::{IntMat, IntVec};

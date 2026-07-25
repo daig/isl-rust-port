@@ -25,6 +25,15 @@ fn lifecycle_counts() -> (usize, usize) {
     )
 }
 
+/// Context-wide option knobs.
+///
+/// Start from [`Default`] and override with `with_*`:
+///
+/// ```
+/// use isl::ContextOptions;
+///
+/// let opts = ContextOptions::default().with_schedule_serialize_sccs(true);
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContextOptions {
     schedule_serialize_sccs: bool,
@@ -32,18 +41,6 @@ pub struct ContextOptions {
 }
 
 impl ContextOptions {
-    /// Builds context options from their full logical state.
-    #[must_use]
-    pub const fn new(
-        schedule_serialize_sccs: bool,
-        ast_build_atomic_upper_bound: bool,
-    ) -> Self {
-        Self {
-            schedule_serialize_sccs,
-            ast_build_atomic_upper_bound,
-        }
-    }
-
     #[must_use]
     pub fn with_schedule_serialize_sccs(mut self, value: bool) -> Self {
         self.schedule_serialize_sccs = value;
@@ -59,7 +56,10 @@ impl ContextOptions {
 
 impl Default for ContextOptions {
     fn default() -> Self {
-        Self::new(false, true)
+        Self {
+            schedule_serialize_sccs: false,
+            ast_build_atomic_upper_bound: true,
+        }
     }
 }
 
@@ -68,20 +68,24 @@ mod options_tests {
     use super::{Context, ContextOptions};
 
     #[test]
-    fn full_constructor_matches_default_and_withers() {
-        assert_eq!(ContextOptions::new(false, true), ContextOptions::default());
-        let custom = ContextOptions::new(true, false);
-        let via_with = ContextOptions::default()
+    fn default_and_withers_round_trip_through_context() {
+        let opts = ContextOptions::default()
             .with_schedule_serialize_sccs(true)
             .with_ast_build_atomic_upper_bound(false);
-        assert_eq!(custom, via_with);
-        let observed = Context::with_options(custom, |ctx| {
+        let observed = Context::with_options(opts, |ctx| {
             (
                 ctx.schedule_serialize_sccs(),
                 ctx.ast_build_atomic_upper_bound(),
             )
         });
         assert_eq!(observed, (true, false));
+        assert_eq!(
+            ContextOptions::default(),
+            ContextOptions {
+                schedule_serialize_sccs: false,
+                ast_build_atomic_upper_bound: true,
+            }
+        );
     }
 }
 

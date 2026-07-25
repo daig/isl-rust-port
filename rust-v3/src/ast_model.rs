@@ -1,7 +1,6 @@
-#[cfg(test)]
-use crate::ScheduleNodeKind;
 use crate::{
-    Context, Dyn, Id, KindDowncastError, ScheduleNode, Set, SpaceDim, SpaceTuple, UnionMap, Val,
+    Context, Dyn, Id, KindDowncastError, ScheduleNode, ScheduleNodeKind, Set, SpaceDim, SpaceTuple,
+    UnionMap, Val,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -823,23 +822,47 @@ pub enum AstNodeOwned<'id> {
     Mark(AstMarkOwned<'id>),
 }
 
+/// Logical state of an [`AstBuild`] handle.
+///
+/// Pass to [`AstBuild::new`]. Prefer [`AstBuildData::from_context`] plus struct-update syntax
+/// for sparse construction. `schedule_node` is retained for internal/test use and defaults to
+/// `None` from [`AstBuildData::from_context`].
 #[derive(Clone, Debug)]
-struct AstBuildInner<'id> {
-    context: Set<'id, Dyn>,
-    options: UnionMap<'id, Dyn, Dyn>,
-    iterators: Vec<Id<'id>>,
-    schedule_node: Option<ScheduleNode<'id, Dyn>>,
+pub struct AstBuildData<'id> {
+    pub context: Set<'id, Dyn>,
+    pub options: UnionMap<'id, Dyn, Dyn>,
+    pub iterators: Vec<Id<'id>>,
+    pub schedule_node: Option<ScheduleNode<'id, Dyn>>,
+}
+
+impl<'id> AstBuildData<'id> {
+    /// Default bag for a required context: empty options and default outer iterators.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context set is not set-shaped (iterator defaults need a set tuple).
+    #[must_use]
+    #[track_caller]
+    pub fn from_context(context: Set<'id, Dyn>) -> Self {
+        let iterators = default_iterators(&context);
+        let parameters = parameter_space_from(context.space());
+        Self {
+            context,
+            options: UnionMap::empty(parameters),
+            iterators,
+            schedule_node: None,
+        }
+    }
 }
 
 /// Persistent AST-build state without stored callbacks or generation algorithms.
 #[derive(Clone)]
-pub struct AstBuild<'id>(Rc<AstBuildInner<'id>>);
+pub struct AstBuild<'id>(Rc<AstBuildData<'id>>);
 
 impl<'id> AstBuild<'id> {
     /// Builds AST-build state from its full logical state.
     ///
-    /// `iterators` is the complete iterator id list retained by the build (outer schedule
-    /// dimensions first). It must contain at least as many entries as the context set arity.
+    /// `iterators` must contain at least as many entries as the context set arity.
     ///
     /// # Panics
     ///
@@ -847,34 +870,37 @@ impl<'id> AstBuild<'id> {
     /// fewer iterators than outer dimensions, or `options` fails AST option validation.
     #[must_use]
     #[track_caller]
-    pub fn new(
-        context: Set<'id, Dyn>,
-        options: UnionMap<'id, Dyn, Dyn>,
-        iterators: impl IntoIterator<Item = Id<'id>>,
-    ) -> Self {
+    pub fn new(data: AstBuildData<'id>) -> Self {
         assert!(
-            context.basic_sets().all(|basic| {
+            data.context.basic_sets().all(|basic| {
                 (0..basic.local_space().n_div())
                     .all(|position| basic.local_space().div_is_known(position))
             }),
             "AST build context contains unknown local divisions"
         );
-        let depth = context
+        let depth = data
+            .context
             .space()
             .tuple_dim(SpaceTuple::Set)
             .expect("AST build context must be set-shaped");
-        let iterators = iterators.into_iter().collect::<Vec<_>>();
         assert!(
-            iterators.len() >= depth,
+            data.iterators.len() >= depth,
             "AST build has fewer iterators than outer schedule dimensions"
         );
-        validate_ast_options(&options);
-        Self(crate::cow::new(AstBuildInner {
-            context,
-            options,
-            iterators,
-            schedule_node: None,
-        }))
+        validate_ast_options(&data.options);
+        if let Some(node) = &data.schedule_node {
+            assert_eq!(
+                node.kind(),
+                ScheduleNodeKind::Band,
+                "AST build schedule node must be a band"
+            );
+            assert_eq!(
+                &parameter_space_from(data.context.space()),
+                node.schedule().domain().parameter_space(),
+                "AST build schedule node has incompatible parameters"
+            );
+        }
+        Self(crate::cow::new(data))
     }
 
     /// Minimal constructor: required context, empty options, default outer iterators.
@@ -885,9 +911,7 @@ impl<'id> AstBuild<'id> {
     #[must_use]
     #[track_caller]
     pub fn from_context(context: Set<'id, Dyn>) -> Self {
-        let iterators = default_iterators(&context);
-        let parameters = parameter_space_from(context.space());
-        Self::new(context, UnionMap::empty(parameters), iterators)
+        Self::new(AstBuildData::from_context(context))
     }
 
     #[must_use]
@@ -1017,34 +1041,43 @@ fn validate_ast_options(options: &UnionMap<'_, Dyn, Dyn>) {
     }
 }
 
+/// Logical state of an [`AstPrintOptions`] handle.
 #[derive(Clone, Debug)]
-struct AstPrintOptionsInner<'id> {
-    ctx: Context<'id>,
-    print_outermost_block: bool,
-    print_macro_once: bool,
+pub struct AstPrintOptionsData<'id> {
+    pub ctx: Context<'id>,
+    pub print_outermost_block: bool,
+    pub print_macro_once: bool,
+}
+
+impl<'id> AstPrintOptionsData<'id> {
+    /// Default print options for `ctx`.
+    #[must_use]
+    pub fn default_for(ctx: &Context<'id>) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            print_outermost_block: true,
+            print_macro_once: false,
+        }
+    }
 }
 
 /// Persistent callback-free AST formatting options.
 #[derive(Clone, Debug)]
-pub struct AstPrintOptions<'id>(Rc<AstPrintOptionsInner<'id>>);
+pub struct AstPrintOptions<'id>(Rc<AstPrintOptionsData<'id>>);
 
 impl<'id> Context<'id> {
     /// Default AST print options for this context.
     #[must_use]
     pub fn ast_print_options(&self) -> AstPrintOptions<'id> {
-        AstPrintOptions::new(self, true, false)
+        AstPrintOptions::new(AstPrintOptionsData::default_for(self))
     }
 }
 
 impl<'id> AstPrintOptions<'id> {
     /// Builds AST print options from their full logical state.
     #[must_use]
-    pub fn new(ctx: &Context<'id>, print_outermost_block: bool, print_macro_once: bool) -> Self {
-        Self(crate::cow::new(AstPrintOptionsInner {
-            ctx: ctx.clone(),
-            print_outermost_block,
-            print_macro_once,
-        }))
+    pub fn new(data: AstPrintOptionsData<'id>) -> Self {
+        Self(crate::cow::new(data))
     }
 
     #[must_use]
@@ -1123,16 +1156,19 @@ mod tests {
             assert_eq!(unnamed.0.iterators[0].name(), Some("c0"));
             assert_eq!(unnamed.0.iterators[1].name(), Some("c1"));
 
-            let via_new = AstBuild::new(
-                Set::universe(set_space(ctx.set_space(0, 2))),
-                UnionMap::empty(ctx.params_space(0)),
-                [ctx.id("c0"), ctx.id("c1")],
-            );
+            let via_new = AstBuild::new(AstBuildData {
+                iterators: vec![ctx.id("c0"), ctx.id("c1")],
+                ..AstBuildData::from_context(Set::universe(set_space(ctx.set_space(0, 2))))
+            });
             assert_eq!(via_new.0.iterators.len(), 2);
             assert_eq!(via_new.0.iterators[0].name(), Some("c0"));
             assert!(via_new.0.options.is_empty());
 
-            let print = AstPrintOptions::new(&ctx, false, true);
+            let print = AstPrintOptions::new(AstPrintOptionsData {
+                print_outermost_block: false,
+                print_macro_once: true,
+                ..AstPrintOptionsData::default_for(&ctx)
+            });
             assert!(!print.print_outermost_block());
             assert!(print.print_macro_once());
 
