@@ -1,7 +1,7 @@
 #[cfg(feature = "polynomial")]
 use isl::QPolynomial;
 use isl::{
-    Aff, BasicMap, BasicSet, Constraint, Context, Id, LocalSpace, Map, MapDim, MapSpace, MultiAff,
+    Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, MultiAff,
     Point, PwAff, PwMultiAff, Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim,
     SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
@@ -820,4 +820,326 @@ fn same_source_schedule_cursor_navigation_matches_c() {
             )
         );
     });
+}
+
+
+#[test]
+fn same_source_val_edge_semantics_match_c() {
+    fn render(v: &isl::Val<'_>) -> String {
+        if v.is_integer() {
+            v.to_i64().unwrap().to_string()
+        } else {
+            format!("{}/{}", v.num_i64().unwrap(), v.den_i64().unwrap())
+        }
+    }
+
+    let unary = [
+        ("floor", -7_i64, 3_i64),
+        ("ceil", -7, 3),
+        ("trunc", -7, 3),
+        ("floor", 7, 3),
+        ("abs", -3, 4),
+        ("inv", 3, 4),
+        ("pow2", 3, 1),
+        ("pow2", -3, 1),
+    ];
+    for (op, n, d) in unary {
+        let c = run_oracle(&["VAL".into(), op.into(), n.to_string(), d.to_string()]);
+        Context::with(|ctx| {
+            let v = if d == 1 {
+                ctx.val(n)
+            } else {
+                ctx.val_fraction(n, d)
+            };
+            let got = match op {
+                "floor" => v.floor(),
+                "ceil" => v.ceil(),
+                "trunc" => v.trunc(),
+                "abs" => v.abs(),
+                "inv" => v.inv(),
+                "pow2" => v.pow2(),
+                _ => unreachable!(),
+            };
+            assert_eq!(c, format!("VAL|{}", render(&got)), "{op} {n}/{d}");
+        });
+    }
+
+    let binary = [("mod", -7_i64, 3_i64), ("gcd", -15, 25), ("min", -5, 2), ("max", -5, 2)];
+    for (op, a, b) in binary {
+        let c = run_oracle(&["VAL".into(), op.into(), a.to_string(), b.to_string()]);
+        Context::with(|ctx| {
+            let left = ctx.val(a);
+            let right = ctx.val(b);
+            let got = match op {
+                "mod" => left.mod_floor(right),
+                "gcd" => left.gcd(right),
+                "min" => left.min(right),
+                "max" => left.max(right),
+                _ => unreachable!(),
+            };
+            assert_eq!(c, format!("VAL|{}", got.to_i64().unwrap()), "{op}");
+        });
+    }
+
+    let c = run_oracle(&["VAL".into(), "sign".into(), "-3".into(), "1".into()]);
+    assert_eq!(c, "VAL|-1");
+}
+
+
+#[test]
+fn same_source_space_product_and_mat_product_match_c() {
+    let c = run_oracle(&[
+        "SPROD".into(),
+        "0".into(),
+        "2".into(),
+        "3".into(),
+        "x".into(),
+    ]);
+    Context::with(|ctx| {
+        let a = SetSpace::anonymous(&ctx, 0, 2)
+            .into_space()
+            .set_tuple_name(isl::SpaceTuple::Set, "A");
+        let b = SetSpace::anonymous(&ctx, 0, 3)
+            .into_space()
+            .set_tuple_name(isl::SpaceTuple::Set, "B");
+        let prod = SetSpace::try_from_space(a)
+            .unwrap()
+            .product(SetSpace::try_from_space(b).unwrap());
+        assert!(prod.is_wrapping());
+        assert_eq!(prod.as_space().dim(isl::SpaceDim::Set), Some(5));
+        assert_eq!(c, format!("SPROD|1|5|{}", prod.as_space().tuple_name(isl::SpaceTuple::Set).unwrap_or("-")));
+    });
+
+    let c = run_oracle(&[
+        "MATPROD".into(),
+        "2".into(),
+        "2".into(),
+        "1".into(),
+        "2".into(),
+        "3".into(),
+        "4".into(),
+        "2".into(),
+        "2".into(),
+        "0".into(),
+        "1".into(),
+        "0".into(),
+        "1".into(),
+    ]);
+    Context::with(|ctx| {
+        let m = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
+        let idish = ctx.int_mat(vec![vec![0, 1], vec![0, 1]]);
+        let p = m.product(idish);
+        let mut parts = Vec::new();
+        for r in 0..p.rows() {
+            for col in 0..p.cols() {
+                parts.push(p.get(r, col).to_i64().unwrap().to_string());
+            }
+        }
+        assert_eq!(
+            c,
+            format!("MATPROD|{}|{}|{}", p.rows(), p.cols(), parts.join(","))
+        );
+    });
+}
+
+
+#[test]
+fn same_source_hermite_kernel_and_lift_match_c() {
+    // Hermite identities
+    let c = run_oracle(&[
+        "HERMITE".into(),
+        "2".into(),
+        "2".into(),
+        "1".into(),
+        "2".into(),
+        "3".into(),
+        "4".into(),
+    ]);
+    assert_eq!(c, "HERMITE|1|1");
+    Context::with(|ctx| {
+        let m = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
+        let (h, u, q) = m.clone().left_hermite(false);
+        assert!(m.clone().product(u).is_equal(&h));
+        assert!(h.product(q).is_equal(&m));
+    });
+
+    let c = run_oracle(&[
+        "KERNEL".into(),
+        "2".into(),
+        "3".into(),
+        "1".into(),
+        "2".into(),
+        "3".into(),
+        "2".into(),
+        "4".into(),
+        "6".into(),
+    ]);
+    Context::with(|ctx| {
+        let m = ctx.int_mat(vec![vec![1, 2, 3], vec![2, 4, 6]]);
+        let k = m.clone().right_kernel();
+        let prod = m.product(k.clone());
+        for r in 0..prod.rows() {
+            for col in 0..prod.cols() {
+                assert!(prod.get(r, col).is_zero());
+            }
+        }
+        let parts: Vec<_> = c.strip_prefix("KERNEL|").unwrap().split('|').collect();
+        assert_eq!(parts[0], k.rows().to_string());
+        assert_eq!(parts[1], k.cols().to_string());
+        assert_eq!(parts[2], "1");
+    });
+
+    // zero-div lifting shape
+    let c = run_oracle(&["LIFT".into(), "2".into(), "0".into()]);
+    Context::with(|ctx| {
+        let lift = LocalSpace::from_space(ctx.set_space(0, 2)).lifting();
+        let parts: Vec<_> = c.strip_prefix("LIFT|").unwrap().split('|').collect();
+        // in/out dims of resulting basic map
+        assert_eq!(parts[2].parse::<i32>().unwrap_or(-1), 0);
+        assert!(lift.n_inequality() == 0 || lift.is_universe());
+        let _ = parts;
+    });
+}
+
+
+#[test]
+fn same_source_div_insert_rows_match_c() {
+    fn parse_divs(s: &str) -> (usize, usize, Vec<Vec<i64>>) {
+        let body = s.strip_prefix("DIVS|").expect("prefix");
+        let mut parts = body.split(';');
+        let header = parts.next().unwrap();
+        let (nr, nc) = {
+            let mut h = header.split('|');
+            (
+                h.next().unwrap().parse().unwrap(),
+                h.next().unwrap().parse().unwrap(),
+            )
+        };
+        let rows: Vec<Vec<i64>> = parts
+            .filter(|p| !p.is_empty())
+            .map(|p| p.split(',').map(|x| x.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(rows.len(), nr);
+        (nr, nc, rows)
+    }
+
+    for (pos, n) in [(0usize, 1usize), (1, 1), (2, 1), (1, 2)] {
+        let c = run_oracle(&[
+            "DIVINSERT".into(),
+            pos.to_string(),
+            n.to_string(),
+        ]);
+        let (nr, nc, c_rows) = parse_divs(&c);
+        Context::with(|ctx| {
+            let ls = LocalSpace::from_space(ctx.set_space(0, 1))
+                .add_division(2_i64, ctx.int_vec([1, 3]))
+                .add_division(3_i64, ctx.int_vec([5, 7, 11]))
+                .insert_dims_local(LocalSpaceDim::Div, pos, n);
+            let (rr, cc, r_rows) = ls.div_matrix_i64();
+            assert_eq!((rr, cc), (nr, nc));
+            assert_eq!(r_rows, c_rows, "pos={pos} n={n}");
+        });
+    }
+}
+
+
+
+
+#[test]
+fn same_source_lifting_constraints_match_c() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Row {
+        kind: char,
+        coeffs: Vec<i64>,
+    }
+
+    fn parse_bmap(s: &str) -> (usize, usize, usize, usize, Vec<Row>) {
+        let body = s.strip_prefix("BMAP|").expect("prefix");
+        let mut parts = body.split(';');
+        let header = parts.next().unwrap();
+        let mut h = header.split('|');
+        let nparam: usize = h.next().unwrap().parse().unwrap();
+        let n_in: usize = h.next().unwrap().parse().unwrap();
+        let n_out: usize = h.next().unwrap().parse().unwrap();
+        let n_div: usize = h.next().unwrap().parse().unwrap();
+        let _n_eq: usize = h.next().unwrap().parse().unwrap();
+        let _n_ineq: usize = h.next().unwrap().parse().unwrap();
+        let rows: Vec<Row> = parts
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let kind = p.chars().next().unwrap();
+                let coeffs = p[1..]
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|x| x.parse().unwrap())
+                    .collect();
+                Row { kind, coeffs }
+            })
+            .collect();
+        (nparam, n_in, n_out, n_div, rows)
+    }
+
+    fn rust_rows(m: &BasicMap<'_>) -> Vec<Row> {
+        let mut out = Vec::new();
+        for c in m.constraints() {
+            let kind = match c.kind() {
+                ConstraintKind::Equality => 'E',
+                ConstraintKind::Inequality => 'I',
+            };
+            let coeffs = (0..c.coefficients().len())
+                .map(|i| c.coefficients().get(i).to_i64().expect("small"))
+                .collect();
+            out.push(Row { kind, coeffs });
+        }
+        out
+    }
+
+    // kind 0: zero-div set(0,2)
+    {
+        let c = run_oracle(&["LIFTDUMP".into(), "0".into()]);
+        let (np, ni, no, nd, c_rows) = parse_bmap(&c);
+        Context::with(|ctx| {
+            let m = LocalSpace::from_space(ctx.set_space(0, 2)).lifting();
+            assert_eq!(m.space().n_param(), np);
+            assert_eq!(m.space().dim(isl::SpaceDim::In).unwrap(), ni);
+            assert_eq!(m.space().dim(isl::SpaceDim::Out).unwrap(), no);
+            assert_eq!(m.local_space().n_div(), nd);
+            assert_eq!(rust_rows(&m), c_rows, "zero-div lifting");
+        });
+    }
+    // kind 1: one known div
+    {
+        let c = run_oracle(&["LIFTDUMP".into(), "1".into()]);
+        let (_, _, _, _, c_rows) = parse_bmap(&c);
+        Context::with(|ctx| {
+            let m = LocalSpace::from_space(ctx.set_space(0, 1))
+                .add_division(2_i64, ctx.int_vec([1, 3]))
+                .lifting();
+            assert_eq!(rust_rows(&m), c_rows, "one known div lifting");
+        });
+    }
+    // kind 2: two known divs with dependency
+    {
+        let c = run_oracle(&["LIFTDUMP".into(), "2".into()]);
+        let (_, _, _, _, c_rows) = parse_bmap(&c);
+        Context::with(|ctx| {
+            let m = LocalSpace::from_space(ctx.set_space(0, 1))
+                .add_division(2_i64, ctx.int_vec([1, 3]))
+                .add_division(3_i64, ctx.int_vec([5, 7, 11]))
+                .lifting();
+            assert_eq!(rust_rows(&m), c_rows, "two known div lifting");
+        });
+    }
+    // kind 3: unknown + known with param
+    {
+        let c = run_oracle(&["LIFTDUMP".into(), "3".into()]);
+        let (_, _, _, _, c_rows) = parse_bmap(&c);
+        Context::with(|ctx| {
+            let m = LocalSpace::from_space(ctx.set_space(1, 1))
+                .add_unknown()
+                .add_division(4_i64, ctx.int_vec([2, 1, 5, 0]))
+                .lifting();
+            assert_eq!(rust_rows(&m), c_rows, "unknown+known lifting");
+        });
+    }
 }

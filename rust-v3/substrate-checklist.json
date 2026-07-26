@@ -1,0 +1,3530 @@
+[
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_abs",
+    "rust_item": "abs",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_abs_eq",
+    "rust_item": "abs_eq",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_add",
+    "rust_item": "Add::add",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_ceil",
+    "rust_item": "ceil",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_div",
+    "rust_item": "Div::div",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O out of scope",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_eq",
+    "rust_item": "PartialEq::eq",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_floor",
+    "rust_item": "floor",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_gcd",
+    "rust_item": "gcd",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_gcdext",
+    "rust_item": "gcdext",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_ge",
+    "rust_item": "PartialOrd::ge",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_get_abs_num_chunks",
+    "rust_item": "abs_num_chunks",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_get_d",
+    "rust_item": "to_f64",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_get_den_si",
+    "rust_item": "den_i64",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_get_den_val",
+    "rust_item": "denominator",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_get_num_si",
+    "rust_item": "num_i64",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_gt",
+    "rust_item": "PartialOrd::gt",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_infty",
+    "rust_item": "infty",
+    "disposition": "excluded_plan",
+    "notes": "Context::val_infty; name is_infinity not is_infty",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_int_from_chunks",
+    "rust_item": "from_chunks",
+    "disposition": "implement",
+    "notes": "Context::val_from_chunks",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_int_from_si",
+    "rust_item": "from_i64; IntoVal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_inv",
+    "rust_item": "inv",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_divisible_by",
+    "rust_item": "is_divisible_by",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_infty",
+    "rust_item": "is_infinity/is_pos_infinity/is_neg_infinity",
+    "disposition": "implement",
+    "notes": "plan names",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_int",
+    "rust_item": "is_integer",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_nan",
+    "rust_item": "is_nan",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_neg",
+    "rust_item": "is_negative",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_neginfty",
+    "rust_item": "is_infinity/is_pos_infinity/is_neg_infinity",
+    "disposition": "implement",
+    "notes": "plan names",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_negone",
+    "rust_item": "is_neg_one",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_nonneg",
+    "rust_item": "is_non_negative",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_nonpos",
+    "rust_item": "is_non_positive",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_one",
+    "rust_item": "is_one",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_pos",
+    "rust_item": "is_positive",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_rat",
+    "rust_item": "is_rational",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_is_zero",
+    "rust_item": "is_zero",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_le",
+    "rust_item": "PartialOrd::le",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_lt",
+    "rust_item": "PartialOrd::lt",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_max",
+    "rust_item": "max",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_min",
+    "rust_item": "min",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_mod",
+    "rust_item": "mod_floor",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_mul",
+    "rust_item": "Mul::mul",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_nan",
+    "rust_item": "nan",
+    "disposition": "excluded_plan",
+    "notes": "root construction on Context, no Val:: aliases",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_ne",
+    "rust_item": "PartialEq::ne",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_neg",
+    "rust_item": "Neg::neg",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_neginfty",
+    "rust_item": "neg_infty",
+    "disposition": "excluded_plan",
+    "notes": "root construction on Context, no Val:: aliases",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_negone",
+    "rust_item": "neg_one",
+    "disposition": "excluded_plan",
+    "notes": "root construction on Context, no Val:: aliases",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_one",
+    "rust_item": "one",
+    "disposition": "excluded_plan",
+    "notes": "root construction on Context, no Val:: aliases",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_pow2",
+    "rust_item": "pow2",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_read_from_str",
+    "rust_item": "parse_prefix",
+    "disposition": "excluded_plan",
+    "notes": "text I/O out of scope",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_sgn",
+    "rust_item": "sign",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_sub",
+    "rust_item": "Sub::sub",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_to_str",
+    "rust_item": "Display::fmt",
+    "disposition": "excluded_plan",
+    "notes": "text I/O out of scope",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_trunc",
+    "rust_item": "trunc",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 1,
+    "c_symbol": "isl_val_zero",
+    "rust_item": "zero",
+    "disposition": "excluded_plan",
+    "notes": "root construction on Context, no Val:: aliases",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_always_print_block",
+    "rust_item": "ast_always_print_block",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_always_print_block",
+    "rust_item": "set_ast_always_print_block/with_ast_always_print_block",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_allow_else",
+    "rust_item": "ast_build_allow_else",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_allow_else",
+    "rust_item": "set_ast_build_allow_else/with_ast_build_allow_else",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_allow_or",
+    "rust_item": "ast_build_allow_or",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_allow_or",
+    "rust_item": "set_ast_build_allow_or/with_ast_build_allow_or",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_atomic_upper_bound",
+    "rust_item": "ast_build_atomic_upper_bound",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_atomic_upper_bound",
+    "rust_item": "set_ast_build_atomic_upper_bound/with_ast_build_atomic_upper_bound",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_detect_min_max",
+    "rust_item": "ast_build_detect_min_max",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_detect_min_max",
+    "rust_item": "set_ast_build_detect_min_max/with_ast_build_detect_min_max",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_exploit_nested_bounds",
+    "rust_item": "ast_build_exploit_nested_bounds",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_exploit_nested_bounds",
+    "rust_item": "set_ast_build_exploit_nested_bounds/with_ast_build_exploit_nested_bounds",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_group_coscheduled",
+    "rust_item": "ast_build_group_coscheduled",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_group_coscheduled",
+    "rust_item": "set_ast_build_group_coscheduled/with_ast_build_group_coscheduled",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_prefer_pdiv",
+    "rust_item": "ast_build_prefer_pdiv",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_prefer_pdiv",
+    "rust_item": "set_ast_build_prefer_pdiv/with_ast_build_prefer_pdiv",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_scale_strides",
+    "rust_item": "ast_build_scale_strides",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_scale_strides",
+    "rust_item": "set_ast_build_scale_strides/with_ast_build_scale_strides",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_print_macro_once",
+    "rust_item": "ast_print_macro_once",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_print_macro_once",
+    "rust_item": "set_ast_print_macro_once/with_ast_print_macro_once",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_print_outermost_block",
+    "rust_item": "ast_print_outermost_block",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_print_outermost_block",
+    "rust_item": "set_ast_print_outermost_block/with_ast_print_outermost_block",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_coalesce_bounded_wrapping",
+    "rust_item": "coalesce_bounded_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_coalesce_bounded_wrapping",
+    "rust_item": "set_coalesce_bounded_wrapping/with_coalesce_bounded_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_coalesce_preserve_locals",
+    "rust_item": "coalesce_preserve_locals",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_coalesce_preserve_locals",
+    "rust_item": "set_coalesce_preserve_locals/with_coalesce_preserve_locals",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_gbr_only_first",
+    "rust_item": "gbr_only_first",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_gbr_only_first",
+    "rust_item": "set_gbr_only_first/with_gbr_only_first",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_pip_symmetry",
+    "rust_item": "pip_symmetry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_pip_symmetry",
+    "rust_item": "set_pip_symmetry/with_pip_symmetry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_carry_self_first",
+    "rust_item": "schedule_carry_self_first",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_carry_self_first",
+    "rust_item": "set_schedule_carry_self_first/with_schedule_carry_self_first",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_maximize_band_depth",
+    "rust_item": "schedule_maximize_band_depth",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_maximize_band_depth",
+    "rust_item": "set_schedule_maximize_band_depth/with_schedule_maximize_band_depth",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_maximize_coincidence",
+    "rust_item": "schedule_maximize_coincidence",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_maximize_coincidence",
+    "rust_item": "set_schedule_maximize_coincidence/with_schedule_maximize_coincidence",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_outer_coincidence",
+    "rust_item": "schedule_outer_coincidence",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_outer_coincidence",
+    "rust_item": "set_schedule_outer_coincidence/with_schedule_outer_coincidence",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_separate_components",
+    "rust_item": "schedule_separate_components",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_separate_components",
+    "rust_item": "set_schedule_separate_components/with_schedule_separate_components",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_serialize_sccs",
+    "rust_item": "schedule_serialize_sccs",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_serialize_sccs",
+    "rust_item": "set_schedule_serialize_sccs/with_schedule_serialize_sccs",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_split_scaled",
+    "rust_item": "schedule_split_scaled",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_split_scaled",
+    "rust_item": "set_schedule_split_scaled/with_schedule_split_scaled",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_treat_coalescing",
+    "rust_item": "schedule_treat_coalescing",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_treat_coalescing",
+    "rust_item": "set_schedule_treat_coalescing/with_schedule_treat_coalescing",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_whole_component",
+    "rust_item": "schedule_whole_component",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_whole_component",
+    "rust_item": "set_schedule_whole_component/with_schedule_whole_component",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_tile_scale_tile_loops",
+    "rust_item": "tile_scale_tile_loops",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_tile_scale_tile_loops",
+    "rust_item": "set_tile_scale_tile_loops/with_tile_scale_tile_loops",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_tile_shift_point_loops",
+    "rust_item": "tile_shift_point_loops",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_tile_shift_point_loops",
+    "rust_item": "set_tile_shift_point_loops/with_tile_shift_point_loops",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_build_separation_bounds",
+    "rust_item": "ast_build_separation_bounds",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_build_separation_bounds",
+    "rust_item": "set_ast_build_separation_bounds/with_ast_build_separation_bounds",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_bound_algorithm",
+    "rust_item": "bound_algorithm",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_bound_algorithm",
+    "rust_item": "set_bound_algorithm/with_bound_algorithm",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_algorithm",
+    "rust_item": "schedule_algorithm",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_algorithm",
+    "rust_item": "set_schedule_algorithm/with_schedule_algorithm",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_max_coefficient",
+    "rust_item": "schedule_max_coefficient",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_max_coefficient",
+    "rust_item": "set_schedule_max_coefficient/with_schedule_max_coefficient",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_schedule_max_constant_term",
+    "rust_item": "schedule_max_constant_term",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_schedule_max_constant_term",
+    "rust_item": "set_schedule_max_constant_term/with_schedule_max_constant_term",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_get_ast_iterator_type",
+    "rust_item": "ast_iterator_type",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 2,
+    "c_symbol": "isl_options_set_ast_iterator_type",
+    "rust_item": "set_ast_iterator_type/with_ast_iterator_type",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 3,
+    "c_symbol": "isl_list_foreach_scc / tarjan",
+    "rust_item": "sccs_by",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 3,
+    "c_symbol": "isl_list_foreach_scc / tarjan",
+    "rust_item": "try_sccs_by",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit/differential",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_add_dims",
+    "rust_item": "add_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_add_named_tuple_id_ui",
+    "rust_item": "add_named_tuple",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_add_param_id",
+    "rust_item": "add_param",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_add_unnamed_tuple_ui",
+    "rust_item": "add_unnamed_tuple",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_align_params",
+    "rust_item": "align_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_alloc",
+    "rust_item": "MapSpace::anonymous",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_can_curry",
+    "rust_item": "can_curry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_can_range_curry",
+    "rust_item": "can_range_curry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_can_uncurry",
+    "rust_item": "can_uncurry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_can_zip",
+    "rust_item": "can_zip",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_curry",
+    "rust_item": "curry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_dim",
+    "rust_item": "dim; total_dim",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain",
+    "rust_item": "domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_factor_domain",
+    "rust_item": "domain_factor_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_factor_range",
+    "rust_item": "domain_factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_is_wrapping",
+    "rust_item": "domain_is_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_map",
+    "rust_item": "domain_map",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_product",
+    "rust_item": "domain_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_reverse",
+    "rust_item": "domain_reverse",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_wrapped_domain",
+    "rust_item": "domain_wrapped_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_domain_wrapped_range",
+    "rust_item": "domain_wrapped_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_drop_all_params",
+    "rust_item": "project_out_all_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_drop_dims",
+    "rust_item": "drop_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_factor_domain",
+    "rust_item": "factor_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_factor_range",
+    "rust_item": "factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_find_dim_by_id",
+    "rust_item": "find_dim_by_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_find_dim_by_name",
+    "rust_item": "find_dim_by_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_flatten_domain",
+    "rust_item": "flatten_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_flatten_range",
+    "rust_item": "flatten_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_from_domain",
+    "rust_item": "from_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_from_range",
+    "rust_item": "from_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_dim_id",
+    "rust_item": "dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_dim_name",
+    "rust_item": "dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_domain_tuple_id",
+    "rust_item": "domain_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_range_tuple_id",
+    "rust_item": "range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_tuple_id",
+    "rust_item": "tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_get_tuple_name",
+    "rust_item": "tuple_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_dim_id",
+    "rust_item": "has_dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_dim_name",
+    "rust_item": "has_dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_domain_tuple_id",
+    "rust_item": "has_domain_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_equal_params",
+    "rust_item": "has_equal_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_equal_tuples",
+    "rust_item": "has_equal_tuples",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_range_tuple_id",
+    "rust_item": "has_range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_tuple_id",
+    "rust_item": "has_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_has_tuple_name",
+    "rust_item": "has_tuple_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_insert_dims",
+    "rust_item": "insert_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_domain",
+    "rust_item": "is_domain_of",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_equal",
+    "rust_item": "PartialEq::eq; Eq",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_map",
+    "rust_item": "is_map; try_into_map; MapSpace refinements",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_params",
+    "rust_item": "is_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_product",
+    "rust_item": "is_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_range",
+    "rust_item": "is_range_of",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_set",
+    "rust_item": "is_set; try_into_set; TupleSpec vocabulary; SetSpace refinements",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_is_wrapping",
+    "rust_item": "is_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_join",
+    "rust_item": "join",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_map_from_domain_and_range",
+    "rust_item": "MapSpace::from_domain_and_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_map_from_set",
+    "rust_item": "MapSpace::from_set",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_move_dims",
+    "rust_item": "move_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_params",
+    "rust_item": "params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_params_alloc",
+    "rust_item": "parameter_space",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_product",
+    "rust_item": "product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range",
+    "rust_item": "range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_curry",
+    "rust_item": "range_curry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_factor_domain",
+    "rust_item": "range_factor_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_factor_range",
+    "rust_item": "range_factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_is_wrapping",
+    "rust_item": "range_is_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_map",
+    "rust_item": "range_map",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_product",
+    "rust_item": "range_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_reverse",
+    "rust_item": "range_reverse",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_wrapped_domain",
+    "rust_item": "range_wrapped_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_range_wrapped_range",
+    "rust_item": "range_wrapped_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_read_from_str",
+    "rust_item": "parse_prefix",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_reset_tuple_id",
+    "rust_item": "reset_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_reverse",
+    "rust_item": "reverse",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_alloc",
+    "rust_item": "SetSpace::anonymous",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_dim_id",
+    "rust_item": "set_dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_dim_name",
+    "rust_item": "set_dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_domain_tuple_id",
+    "rust_item": "set_domain_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_from_params",
+    "rust_item": "set_from_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_range_tuple_id",
+    "rust_item": "set_range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_tuple_id",
+    "rust_item": "set_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_set_tuple_name",
+    "rust_item": "set_tuple_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_to_str",
+    "rust_item": "Display::fmt",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_tuple_is_equal",
+    "rust_item": "tuple_is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_uncurry",
+    "rust_item": "uncurry",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_unit",
+    "rust_item": "unit",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_unwrap",
+    "rust_item": "unwrap",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_wrap",
+    "rust_item": "wrap",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_wrapped_reverse",
+    "rust_item": "wrapped_reverse",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 4,
+    "c_symbol": "isl_space_zip",
+    "rust_item": "zip",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+oracle surgery/product",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_add_zero_cols",
+    "rust_item": "append_zero_cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_add_zero_rows",
+    "rust_item": "append_zero_rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_aff_direct_sum",
+    "rust_item": "affine_direct_sum",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_alloc",
+    "rust_item": "zero",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_cols",
+    "rust_item": "cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_concat",
+    "rust_item": "concat_rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_diagonal",
+    "rust_item": "block_diagonal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_drop_cols",
+    "rust_item": "drop_cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_drop_rows",
+    "rust_item": "drop_rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_from_row_vec",
+    "rust_item": "from_row",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_get_element_val",
+    "rust_item": "element",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_has_linearly_independent_rows",
+    "rust_item": "has_linearly_independent_rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_identity",
+    "rust_item": "identity",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_initial_non_zero_cols",
+    "rust_item": "initial_non_zero_cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_insert_zero_cols",
+    "rust_item": "insert_zero_cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_insert_zero_rows",
+    "rust_item": "insert_zero_rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_inverse_product",
+    "rust_item": "solve_matrix",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit contracts (rank/inverse/hermite/kernel/basis)",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_is_equal",
+    "rust_item": "is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_left_hermite",
+    "rust_item": "left_hermite",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "C-port+unit identities+oracle HERMITE/KERNEL",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_lin_to_aff",
+    "rust_item": "linear_to_affine",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_move_cols",
+    "rust_item": "move_cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_normalize",
+    "rust_item": "normalize",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_normalize_row",
+    "rust_item": "normalize_row",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_product",
+    "rust_item": "product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_rank",
+    "rust_item": "rank",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "C-port+unit identities+oracle HERMITE/KERNEL",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_right_inverse",
+    "rust_item": "right_inverse",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "C-port+unit identities+oracle HERMITE/KERNEL",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_right_kernel",
+    "rust_item": "right_kernel",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "C-port+unit identities+oracle HERMITE/KERNEL",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_row_basis",
+    "rust_item": "row_basis",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit contracts (rank/inverse/hermite/kernel/basis)",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_row_basis_extension",
+    "rust_item": "row_basis_extension",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit contracts (rank/inverse/hermite/kernel/basis)",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_rows",
+    "rust_item": "rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_set_element_val",
+    "rust_item": "set_element",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_swap_cols",
+    "rust_item": "swap_cols",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_swap_rows",
+    "rust_item": "swap_rows",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_transpose",
+    "rust_item": "transpose",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_unimodular_complete",
+    "rust_item": "unimodular_complete",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "C-port+unit identities+oracle HERMITE/KERNEL",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_vec_concat",
+    "rust_item": "append_row",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_vec_inverse_product",
+    "rust_item": "solve_vector",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit contracts (rank/inverse/hermite/kernel/basis)",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_mat_vec_product",
+    "rust_item": "mul_vector",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_printer_print_vec",
+    "rust_item": "Display::fmt",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_add",
+    "rust_item": "Add::add",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_ceil",
+    "rust_item": "ceil",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_clr",
+    "rust_item": "clear",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_cmp_element",
+    "rust_item": "cmp_element",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_concat",
+    "rust_item": "concat",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_drop_els",
+    "rust_item": "drop",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_get_element_val",
+    "rust_item": "element",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_insert_zero_els",
+    "rust_item": "insert_zeros",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_is_equal",
+    "rust_item": "is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_mat_product",
+    "rust_item": "mul_matrix",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_move_els",
+    "rust_item": "move_elements",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_neg",
+    "rust_item": "Neg::neg",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_normalize",
+    "rust_item": "normalize",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_set_element_val",
+    "rust_item": "set_element",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_set_val",
+    "rust_item": "fill",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_size",
+    "rust_item": "len",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_sort",
+    "rust_item": "sort",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_zero",
+    "rust_item": "zero",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 5,
+    "c_symbol": "isl_vec_zero_extend",
+    "rust_item": "resize_zeroed",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit+mat product oracle",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_add_dims",
+    "rust_item": "add_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_dim",
+    "rust_item": "dim",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_domain",
+    "rust_item": "domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_drop_dims",
+    "rust_item": "drop_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_find_dim_by_name",
+    "rust_item": "find_dim_by_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_flatten_domain",
+    "rust_item": "flatten_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_flatten_range",
+    "rust_item": "flatten_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_from_domain",
+    "rust_item": "from_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_from_space",
+    "rust_item": "from",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_get_dim_id",
+    "rust_item": "dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_get_dim_name",
+    "rust_item": "dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_get_div",
+    "rust_item": "div",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_get_space",
+    "rust_item": "space",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_has_dim_id",
+    "rust_item": "has_dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_has_dim_name",
+    "rust_item": "has_dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_insert_dims",
+    "rust_item": "insert_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "middle div insert unit+COW",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_intersect",
+    "rust_item": "intersect",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "merge div tables unit",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_is_equal",
+    "rust_item": "is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_is_params",
+    "rust_item": "is_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_is_set",
+    "rust_item": "is_set",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_lifting",
+    "rust_item": "lifting",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "floor constraints+lift space pipeline+unit",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_range",
+    "rust_item": "range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_set_dim_id",
+    "rust_item": "set_dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_set_dim_name",
+    "rust_item": "set_dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_set_from_params",
+    "rust_item": "set_from_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_set_tuple_id",
+    "rust_item": "set_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_local_space_wrap",
+    "rust_item": "wrap",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+div unit test",
+    "status": "done"
+  },
+  {
+    "packet": 6,
+    "c_symbol": "isl_printer_print_local_space",
+    "rust_item": "Display::fmt",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_align_params",
+    "rust_item": "align_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_factor_range",
+    "rust_item": "factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_flat_range_product",
+    "rust_item": "flat_range_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_flatten_range",
+    "rust_item": "flatten_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_from_id_list",
+    "rust_item": "from_iter",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_from_range",
+    "rust_item": "from_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_get_at",
+    "rust_item": "at",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_get_domain_space",
+    "rust_item": "domain_space",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_get_list",
+    "rust_item": "iter",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_get_space",
+    "rust_item": "space",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_plain_is_equal",
+    "rust_item": "plain_is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_range_factor_domain",
+    "rust_item": "range_factor_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_range_factor_range",
+    "rust_item": "range_factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_range_is_wrapping",
+    "rust_item": "range_is_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_range_product",
+    "rust_item": "range_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_range_splice",
+    "rust_item": "range_splice",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_read_from_str",
+    "rust_item": "parse_prefix",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_reset_user",
+    "rust_item": "",
+    "disposition": "excluded_plan",
+    "notes": "identity-only Id; no reset_user",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_set_at",
+    "rust_item": "set_at",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_size",
+    "rust_item": "len; is_empty",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_id_to_str",
+    "rust_item": "Display::fmt",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_add",
+    "rust_item": "add",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_add_dims",
+    "rust_item": "add_params; add_domain_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_add_val",
+    "rust_item": "add_constant",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_align_params",
+    "rust_item": "align_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_dim",
+    "rust_item": "dim; total_dim",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_drop_dims",
+    "rust_item": "project_out_params; project_out_domain; project_out_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_dump",
+    "rust_item": "dump",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_factor_range",
+    "rust_item": "factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_find_dim_by_id",
+    "rust_item": "find_dim_by_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_find_dim_by_name",
+    "rust_item": "find_dim_by_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_flat_range_product",
+    "rust_item": "flat_range_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_flatten_range",
+    "rust_item": "flatten_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_from_range",
+    "rust_item": "from_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_from_val_list",
+    "rust_item": "from_iter",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_at",
+    "rust_item": "at",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_ctx",
+    "rust_item": "ctx",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_dim_id",
+    "rust_item": "dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_domain_space",
+    "rust_item": "domain_space",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_list",
+    "rust_item": "iter",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_range_tuple_id",
+    "rust_item": "range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_space",
+    "rust_item": "space",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_tuple_id",
+    "rust_item": "tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_get_tuple_name",
+    "rust_item": "tuple_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_has_range_tuple_id",
+    "rust_item": "has_range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_has_tuple_id",
+    "rust_item": "has_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_insert_dims",
+    "rust_item": "insert_params; insert_domain_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_involves_dims",
+    "rust_item": "involves_dims",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_involves_nan",
+    "rust_item": "involves_nan",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_is_equal",
+    "rust_item": "is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_is_zero",
+    "rust_item": "is_zero",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_max",
+    "rust_item": "max",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_min",
+    "rust_item": "min",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_mod_multi_val",
+    "rust_item": "mod_floor_multi",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_mod_val",
+    "rust_item": "mod_floor",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_neg",
+    "rust_item": "neg",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_plain_is_equal",
+    "rust_item": "plain_is_equal",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_product",
+    "rust_item": "product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_project_domain_on_params",
+    "rust_item": "project_domain_on_params",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_range_factor_domain",
+    "rust_item": "range_factor_domain",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_range_factor_range",
+    "rust_item": "range_factor_range",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_range_is_wrapping",
+    "rust_item": "range_is_wrapping",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_range_product",
+    "rust_item": "range_product",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_range_splice",
+    "rust_item": "range_splice",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_read_from_str",
+    "rust_item": "parse_prefix",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_reset_range_tuple_id",
+    "rust_item": "reset_range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_reset_tuple_id",
+    "rust_item": "reset_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_reset_user",
+    "rust_item": "",
+    "disposition": "excluded_plan",
+    "notes": "identity-only Id; no reset_user",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_scale_down_multi_val",
+    "rust_item": "scale_down_multi",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_scale_down_val",
+    "rust_item": "scale_down",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_scale_multi_val",
+    "rust_item": "scale_multi",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_scale_val",
+    "rust_item": "scale",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_set_at",
+    "rust_item": "set_at",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_set_dim_id",
+    "rust_item": "set_dim_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_set_dim_name",
+    "rust_item": "set_dim_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_set_range_tuple_id",
+    "rust_item": "set_range_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_set_tuple_id",
+    "rust_item": "set_tuple_id",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_set_tuple_name",
+    "rust_item": "set_tuple_name",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_size",
+    "rust_item": "len; is_empty",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_splice",
+    "rust_item": "splice",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_sub",
+    "rust_item": "sub",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_to_str",
+    "rust_item": "Display::fmt",
+    "disposition": "excluded_plan",
+    "notes": "text I/O",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 7,
+    "c_symbol": "isl_multi_val_zero",
+    "rust_item": "zero",
+    "disposition": "implement",
+    "notes": "",
+    "proof": "impl+unit arithmetic/product",
+    "status": "done"
+  },
+  {
+    "packet": 0,
+    "c_symbol": "isl_id_get_hash",
+    "rust_item": "Id::hash32",
+    "disposition": "excluded_plan",
+    "notes": "identity Hash only",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 0,
+    "c_symbol": "*_reset_user",
+    "rust_item": "reset_user",
+    "disposition": "excluded_plan",
+    "notes": "no user payload",
+    "proof": "plan disposition",
+    "status": "done"
+  },
+  {
+    "packet": 0,
+    "c_symbol": "on_error/max_operations",
+    "rust_item": "error slot",
+    "disposition": "excluded_plan",
+    "notes": "not options",
+    "proof": "plan disposition",
+    "status": "done"
+  }
+]

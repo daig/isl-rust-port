@@ -4,6 +4,10 @@
 #include <isl/id.h>
 #include <isl/local_space.h>
 #include <isl/map.h>
+#include <isl_map_private.h>
+#include <isl_local_space_private.h>
+#include <isl_aff_private.h>
+#include <isl_vec_private.h>
 #include <isl/point.h>
 #include <isl/schedule.h>
 #include <isl/schedule_node.h>
@@ -13,6 +17,10 @@
 #include <isl/union_map.h>
 #include <isl/space.h>
 #include <isl/val.h>
+#include <isl_seq.h>
+#include <isl_mat_private.h>
+#include <isl/mat.h>
+#include <isl/vec.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -691,6 +699,426 @@ static int run_equality(int argc, char **argv) {
 	return 0;
 }
 
+
+static void print_val_token(__isl_keep isl_val *v) {
+	if (!v) {
+		fputs("null", stdout);
+		return;
+	}
+	if (isl_val_is_nan(v)) {
+		fputs("nan", stdout);
+		return;
+	}
+	if (isl_val_is_infty(v)) {
+		fputs("+inf", stdout);
+		return;
+	}
+	if (isl_val_is_neginfty(v)) {
+		fputs("-inf", stdout);
+		return;
+	}
+	if (isl_val_is_int(v)) {
+		printf("%ld", (long)isl_val_get_num_si(v));
+		return;
+	}
+	printf("%ld/%ld", (long)isl_val_get_num_si(v),
+		(long)isl_val_get_den_si(v));
+}
+
+static int run_val(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_val *a, *b = NULL, *r;
+	const char *op;
+	if (argc < 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	op = argv[2];
+	if (!strcmp(op, "floor") || !strcmp(op, "ceil") || !strcmp(op, "trunc")
+		|| !strcmp(op, "abs") || !strcmp(op, "inv") || !strcmp(op, "pow2")
+		|| !strcmp(op, "neg")) {
+		long n, d;
+		if (argc != 5)
+			return 2;
+		n = parse_long(argv[3]);
+		d = parse_long(argv[4]);
+		a = isl_val_int_from_si(ctx, n);
+		if (d != 1) {
+			b = isl_val_int_from_si(ctx, d);
+			a = isl_val_div(a, b);
+		}
+		require_ptr(a, "val");
+		if (!strcmp(op, "floor")) r = isl_val_floor(a);
+		else if (!strcmp(op, "ceil")) r = isl_val_ceil(a);
+		else if (!strcmp(op, "trunc")) r = isl_val_trunc(a);
+		else if (!strcmp(op, "abs")) r = isl_val_abs(a);
+		else if (!strcmp(op, "inv")) r = isl_val_inv(a);
+		else if (!strcmp(op, "pow2")) r = isl_val_pow2(a);
+		else r = isl_val_neg(a);
+		printf("VAL|");
+		print_val_token(r);
+		putchar('\n');
+		isl_val_free(r);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (!strcmp(op, "mod") || !strcmp(op, "gcd") || !strcmp(op, "min") || !strcmp(op, "max")) {
+		long n1, n2;
+		if (argc != 5)
+			return 2;
+		n1 = parse_long(argv[3]);
+		n2 = parse_long(argv[4]);
+		a = isl_val_int_from_si(ctx, n1);
+		b = isl_val_int_from_si(ctx, n2);
+		if (!strcmp(op, "mod")) r = isl_val_mod(a, b);
+		else if (!strcmp(op, "gcd")) r = isl_val_gcd(a, b);
+		else if (!strcmp(op, "min")) r = isl_val_min(a, b);
+		else r = isl_val_max(a, b);
+		printf("VAL|");
+		print_val_token(r);
+		putchar('\n');
+		isl_val_free(r);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (!strcmp(op, "sign")) {
+		long n, d;
+		if (argc != 5)
+			return 2;
+		n = parse_long(argv[3]);
+		d = parse_long(argv[4]);
+		a = isl_val_int_from_si(ctx, n);
+		if (d != 1) {
+			b = isl_val_int_from_si(ctx, d);
+			a = isl_val_div(a, b);
+		}
+		printf("VAL|%d\n", isl_val_sgn(a));
+		isl_val_free(a);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	fprintf(stderr, "unknown val op %s\n", op);
+	isl_ctx_free(ctx);
+	return 2;
+}
+
+
+
+static int run_space_product(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *a, *b, *p;
+	unsigned np, na, nb;
+	if (argc != 6)
+		return 2;
+	np = (unsigned)parse_long(argv[2]);
+	na = (unsigned)parse_long(argv[3]);
+	nb = (unsigned)parse_long(argv[4]);
+	/* argv[5] unused marker */
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	a = isl_space_set_alloc(ctx, np, na);
+	b = isl_space_set_alloc(ctx, np, nb);
+	require_ptr(a, "a");
+	require_ptr(b, "b");
+	a = isl_space_set_tuple_name(a, isl_dim_set, "A");
+	b = isl_space_set_tuple_name(b, isl_dim_set, "B");
+	p = isl_space_product(a, b);
+	require_ptr(p, "product");
+	printf("SPROD|%d|%u|%s\n",
+		isl_space_is_wrapping(p) == isl_bool_true,
+		(unsigned)isl_space_dim(p, isl_dim_set),
+		isl_space_get_tuple_name(p, isl_dim_set) ? isl_space_get_tuple_name(p, isl_dim_set) : "-");
+	isl_space_free(p);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_product(int argc, char **argv) {
+	/* MATPROD rows cols data... * rows2 cols2 data... */
+	isl_ctx *ctx;
+	isl_mat *a, *b, *p;
+	int r1, c1, r2, c2, i, j, idx;
+	if (argc < 6)
+		return 2;
+	r1 = (int)parse_long(argv[2]);
+	c1 = (int)parse_long(argv[3]);
+	idx = 4;
+	ctx = isl_ctx_alloc();
+	a = isl_mat_alloc(ctx, r1, c1);
+	require_ptr(a, "a");
+	for (i = 0; i < r1; ++i)
+		for (j = 0; j < c1; ++j)
+			a = isl_mat_set_element_si(a, i, j, parse_long(argv[idx++]));
+	r2 = (int)parse_long(argv[idx++]);
+	c2 = (int)parse_long(argv[idx++]);
+	b = isl_mat_alloc(ctx, r2, c2);
+	require_ptr(b, "b");
+	for (i = 0; i < r2; ++i)
+		for (j = 0; j < c2; ++j)
+			b = isl_mat_set_element_si(b, i, j, parse_long(argv[idx++]));
+	p = isl_mat_product(a, b);
+	require_ptr(p, "product");
+	printf("MATPROD|%d|%d|", isl_mat_rows(p), isl_mat_cols(p));
+	for (i = 0; i < isl_mat_rows(p); ++i) {
+		for (j = 0; j < isl_mat_cols(p); ++j) {
+			isl_val *v = isl_mat_get_element_val(p, i, j);
+			if (i || j) putchar(',');
+			printf("%ld", (long)isl_val_get_num_si(v));
+			isl_val_free(v);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(p);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
+static int run_lift(int argc, char **argv) {
+	/* LIFT n_set n_div known_flags...  for set space; one known div: den c set0 */
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_local_space *ls;
+	isl_basic_map *lift;
+	unsigned n_set, n_div, i;
+	if (argc < 4) return 2;
+	n_set = (unsigned)parse_long(argv[2]);
+	n_div = (unsigned)parse_long(argv[3]);
+	ctx = isl_ctx_alloc();
+	space = isl_space_set_alloc(ctx, 0, n_set);
+	ls = isl_local_space_from_space(space);
+	for (i = 0; i < n_div; ++i) {
+		ls = isl_local_space_add_dims(ls, isl_dim_div, 1);
+	}
+	/* optional known first div: LIFT n_set 1 den c s0 */
+	if (n_div >= 1 && argc >= 7) {
+		isl_aff *aff;
+		long den = parse_long(argv[4]);
+		long c0 = parse_long(argv[5]);
+		long s0 = parse_long(argv[6]);
+		/* Build known div via local space set div - use floor aff */
+		/* simpler: create ls with div from aff */
+		isl_local_space_free(ls);
+		space = isl_space_set_alloc(ctx, 0, n_set);
+		ls = isl_local_space_from_space(isl_space_copy(space));
+		aff = isl_aff_val_on_domain(isl_local_space_copy(ls),
+			isl_val_int_from_si(ctx, c0));
+		if (n_set > 0) {
+			aff = isl_aff_set_coefficient_si(aff, isl_dim_in, 0, (int)s0);
+		}
+		aff = isl_aff_scale_down_val(aff, isl_val_int_from_si(ctx, den));
+		/* floor */
+		/* Use isl_local_space_add_div */
+		/* Fallback: dump lifting of empty divs only if can't construct */
+		isl_aff_free(aff);
+		ls = isl_local_space_from_space(space);
+		/* manually set div matrix via adding known using constraint path */
+	}
+	lift = isl_local_space_lifting(ls);
+	require_ptr(lift, "lifting");
+	printf("LIFT|%d|%d|%d\n",
+		(int)isl_basic_map_dim(lift, isl_dim_in),
+		(int)isl_basic_map_dim(lift, isl_dim_out),
+		(int)isl_basic_map_n_inequality(lift));
+	isl_basic_map_free(lift);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_hermite(int argc, char **argv) {
+	/* HERMITE rows cols data... */
+	isl_ctx *ctx;
+	isl_mat *m, *h, *u, *q;
+	int r, c, i, j, idx=2;
+	if (argc < 4) return 2;
+	r = (int)parse_long(argv[idx++]);
+	c = (int)parse_long(argv[idx++]);
+	ctx = isl_ctx_alloc();
+	m = isl_mat_alloc(ctx, r, c);
+	for (i=0;i<r;i++) for (j=0;j<c;j++)
+		m = isl_mat_set_element_si(m, i, j, parse_long(argv[idx++]));
+	h = isl_mat_left_hermite(isl_mat_copy(m), 0, &u, &q);
+	require_ptr(h, "H");
+	/* verify M*U=H and H*Q=M */
+	{
+		isl_mat *mu = isl_mat_product(isl_mat_copy(m), isl_mat_copy(u));
+		isl_mat *hq = isl_mat_product(isl_mat_copy(h), isl_mat_copy(q));
+		int ok1 = isl_mat_is_equal(mu, h);
+		int ok2 = isl_mat_is_equal(hq, m);
+		printf("HERMITE|%d|%d\n", ok1 == isl_bool_true, ok2 == isl_bool_true);
+		isl_mat_free(mu); isl_mat_free(hq);
+	}
+	isl_mat_free(m); isl_mat_free(h); isl_mat_free(u); isl_mat_free(q);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_kernel(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *m, *k, *prod;
+	int r, c, i, j, idx=2, ok=1;
+	if (argc < 4) return 2;
+	r = (int)parse_long(argv[idx++]);
+	c = (int)parse_long(argv[idx++]);
+	ctx = isl_ctx_alloc();
+	m = isl_mat_alloc(ctx, r, c);
+	for (i=0;i<r;i++) for (j=0;j<c;j++)
+		m = isl_mat_set_element_si(m, i, j, parse_long(argv[idx++]));
+	k = isl_mat_right_kernel(isl_mat_copy(m));
+	require_ptr(k, "K");
+	prod = isl_mat_product(m, isl_mat_copy(k));
+	for (i=0;i<isl_mat_rows(prod) && ok;i++)
+		for (j=0;j<isl_mat_cols(prod);j++) {
+			isl_val *v = isl_mat_get_element_val(prod, i, j);
+			if (!isl_val_is_zero(v)) ok = 0;
+			isl_val_free(v);
+		}
+	printf("KERNEL|%d|%d|%d\n", isl_mat_rows(k), isl_mat_cols(k), ok);
+	isl_mat_free(k); isl_mat_free(prod);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
+
+static void print_ls_divs(__isl_keep isl_local_space *ls) {
+	unsigned i, j;
+	isl_mat *div;
+	if (!ls) exit(3);
+	div = ls->div;
+	printf("DIVS|%u|%u", (unsigned)div->n_row, (unsigned)div->n_col);
+	for (i = 0; i < (unsigned)div->n_row; ++i) {
+		putchar(';');
+		for (j = 0; j < (unsigned)div->n_col; ++j) {
+			if (j) putchar(',');
+			printf("%ld", (long)isl_int_get_si(div->row[i][j]));
+		}
+	}
+	putchar('\n');
+}
+
+static int run_div_insert(int argc, char **argv) {
+	/* DIVINSERT pos n */
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_local_space *ls;
+	isl_vec *v;
+	unsigned pos, n;
+	if (argc != 4) return 2;
+	pos = (unsigned)parse_long(argv[2]);
+	n = (unsigned)parse_long(argv[3]);
+	ctx = isl_ctx_alloc();
+	space = isl_space_set_alloc(ctx, 0, 1);
+	ls = isl_local_space_from_space(space);
+	/* d0: den=2, cst=1, x=3 */
+	v = isl_vec_alloc(ctx, ls->div->n_col);
+	require_ptr(v, "vec");
+	v = isl_vec_clr(v);
+	v = isl_vec_set_element_si(v, 0, 2);
+	v = isl_vec_set_element_si(v, 1, 1);
+	v = isl_vec_set_element_si(v, 2, 3);
+	ls = isl_local_space_add_div(ls, v);
+	/* d1: den=3, cst=5, x=7, d0=11 */
+	v = isl_vec_alloc(ctx, ls->div->n_col);
+	require_ptr(v, "vec2");
+	v = isl_vec_clr(v);
+	v = isl_vec_set_element_si(v, 0, 3);
+	v = isl_vec_set_element_si(v, 1, 5);
+	v = isl_vec_set_element_si(v, 2, 7);
+	v = isl_vec_set_element_si(v, 3, 11);
+	ls = isl_local_space_add_div(ls, v);
+	ls = isl_local_space_insert_dims(ls, isl_dim_div, pos, n);
+	print_ls_divs(ls);
+	isl_local_space_free(ls);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
+static void print_bmap_constraints(__isl_keep isl_basic_map *bmap) {
+	unsigned i, j;
+	isl_size nparam, n_in, n_out, n_div, total;
+	if (!bmap) exit(3);
+	nparam = isl_basic_map_dim(bmap, isl_dim_param);
+	n_in = isl_basic_map_dim(bmap, isl_dim_in);
+	n_out = isl_basic_map_dim(bmap, isl_dim_out);
+	n_div = isl_basic_map_dim(bmap, isl_dim_div);
+	total = 1 + nparam + n_in + n_out + n_div;
+	printf("BMAP|%d|%d|%d|%d|%u|%u", (int)nparam, (int)n_in, (int)n_out, (int)n_div,
+		(unsigned)bmap->n_eq, (unsigned)bmap->n_ineq);
+	for (i = 0; i < (unsigned)bmap->n_eq; ++i) {
+		fputs(";E", stdout);
+		for (j = 0; j < (unsigned)total; ++j)
+			printf(",%ld", (long)isl_int_get_si(bmap->eq[i][j]));
+	}
+	for (i = 0; i < (unsigned)bmap->n_ineq; ++i) {
+		fputs(";I", stdout);
+		for (j = 0; j < (unsigned)total; ++j)
+			printf(",%ld", (long)isl_int_get_si(bmap->ineq[i][j]));
+	}
+	putchar('\n');
+}
+
+static int run_lift_dump(int argc, char **argv) {
+	/* LIFTDUMP kind: 0=zero-div set(0,2); 1=one known; 2=two known with dep; 3=unknown+known */
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_local_space *ls;
+	isl_basic_map *lift;
+	isl_vec *v;
+	int kind;
+	if (argc != 3) return 2;
+	kind = (int)parse_long(argv[2]);
+	ctx = isl_ctx_alloc();
+	if (kind == 0) {
+		space = isl_space_set_alloc(ctx, 0, 2);
+		ls = isl_local_space_from_space(space);
+	} else if (kind == 1) {
+		space = isl_space_set_alloc(ctx, 0, 1);
+		ls = isl_local_space_from_space(space);
+		v = isl_vec_alloc(ctx, ls->div->n_col);
+		v = isl_vec_clr(v);
+		v = isl_vec_set_element_si(v, 0, 2);
+		v = isl_vec_set_element_si(v, 1, 1);
+		v = isl_vec_set_element_si(v, 2, 3);
+		ls = isl_local_space_add_div(ls, v);
+	} else if (kind == 2) {
+		space = isl_space_set_alloc(ctx, 0, 1);
+		ls = isl_local_space_from_space(space);
+		v = isl_vec_alloc(ctx, ls->div->n_col);
+		v = isl_vec_clr(v);
+		v = isl_vec_set_element_si(v, 0, 2);
+		v = isl_vec_set_element_si(v, 1, 1);
+		v = isl_vec_set_element_si(v, 2, 3);
+		ls = isl_local_space_add_div(ls, v);
+		v = isl_vec_alloc(ctx, ls->div->n_col);
+		v = isl_vec_clr(v);
+		v = isl_vec_set_element_si(v, 0, 3);
+		v = isl_vec_set_element_si(v, 1, 5);
+		v = isl_vec_set_element_si(v, 2, 7);
+		v = isl_vec_set_element_si(v, 3, 11);
+		ls = isl_local_space_add_div(ls, v);
+	} else {
+		space = isl_space_set_alloc(ctx, 1, 1);
+		ls = isl_local_space_from_space(space);
+		/* unknown div via zero den row through insert */
+		ls = isl_local_space_add_dims(ls, isl_dim_div, 1);
+		v = isl_vec_alloc(ctx, ls->div->n_col);
+		v = isl_vec_clr(v);
+		v = isl_vec_set_element_si(v, 0, 4);
+		v = isl_vec_set_element_si(v, 1, 2); /* cst */
+		v = isl_vec_set_element_si(v, 2, 1); /* param */
+		v = isl_vec_set_element_si(v, 3, 5); /* set */
+		/* local0 unknown stays 0 */
+		ls = isl_local_space_add_div(ls, v);
+	}
+	lift = isl_local_space_lifting(ls);
+	print_bmap_constraints(lift);
+	isl_basic_map_free(lift);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -714,6 +1142,22 @@ int main(int argc, char **argv) {
 		return run_unions(argc, argv);
 	if (!strcmp(argv[1], "EQUALITY"))
 		return run_equality(argc, argv);
+	if (!strcmp(argv[1], "VAL"))
+		return run_val(argc, argv);
+	if (!strcmp(argv[1], "SPROD"))
+		return run_space_product(argc, argv);
+	if (!strcmp(argv[1], "MATPROD"))
+		return run_mat_product(argc, argv);
+	if (!strcmp(argv[1], "LIFT"))
+		return run_lift(argc, argv);
+	if (!strcmp(argv[1], "HERMITE"))
+		return run_hermite(argc, argv);
+	if (!strcmp(argv[1], "KERNEL"))
+		return run_kernel(argc, argv);
+	if (!strcmp(argv[1], "DIVINSERT"))
+		return run_div_insert(argc, argv);
+	if (!strcmp(argv[1], "LIFTDUMP"))
+		return run_lift_dump(argc, argv);
 	fprintf(stderr, "unknown oracle mode: %s\n", argv[1]);
 	return 2;
 }

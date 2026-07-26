@@ -1,7 +1,7 @@
 use crate::aff::parameters_match;
 use crate::{
-    Context, Id, KindDowncastError, MultiUnionPwAff, Set, SetSpace, Space, SpaceDim, SpaceTuple,
-    UnionMap, UnionPwMultiAff, UnionSet,
+    Context, Id, KindDowncastError, MapSpace, MultiUnionPwAff, Set, SetSpace, Space, SpaceDim,
+    SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -1920,8 +1920,10 @@ mod tests {
 
             let isolate = Set::universe(
                 SetSpace::try_from_space(
-                    ctx.map_space(0, 0, 1)
+                    MapSpace::try_from_space(ctx.map_space(0, 0, 1))
+                        .expect("map space")
                         .wrap()
+                        .into_space()
                         .set_tuple_name(SpaceTuple::Set, "isolate"),
                 )
                 .expect("wrapped isolate option space"),

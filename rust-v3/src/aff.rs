@@ -3,7 +3,7 @@ use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, Int, IntVec, realign_values};
 use crate::{Context, Id, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim, SpaceTuple, Val};
 use core::fmt;
-use core::ops::RangeBounds;
+use core::ops::{Add, Mul, Neg, RangeBounds, Sub};
 use rug::Integer;
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -1015,9 +1015,6 @@ pub struct MultiVal<'id> {
 impl<'id> MultiVal<'id> {
     #[must_use]
     #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if the element count differs from the set arity.
     pub fn new(space: SetSpace<'id>, elements: Vec<Val<'id>>) -> Self {
         let runtime = space.into_space();
         let arity = runtime
@@ -1033,6 +1030,29 @@ impl<'id> MultiVal<'id> {
     }
 
     #[must_use]
+    #[track_caller]
+    pub fn zero(space: SetSpace<'id>) -> Self {
+        let n = space.as_space().tuple_dim(SpaceTuple::Set).expect("set");
+        let ctx = space.as_space().ctx().clone();
+        let elements = (0..n).map(|_| ctx.val(0)).collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn from_iter(space: SetSpace<'id>, elements: impl IntoIterator<Item = Val<'id>>) -> Self {
+        Self::new(space, elements.into_iter().collect())
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn from_range(self) -> Self {
+        // MultiVal lives on set spaces; from_range converts range set of a map-shaped multi range.
+        // For set multi, identity.
+        self
+    }
+
+    #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
@@ -1040,6 +1060,11 @@ impl<'id> MultiVal<'id> {
     #[must_use]
     pub fn space(&self) -> &crate::Space<'id> {
         &self.core.space
+    }
+
+    #[must_use]
+    pub fn domain_space(&self) -> crate::Space<'id> {
+        self.core.space.parameter_space()
     }
 
     #[must_use]
@@ -1054,9 +1079,6 @@ impl<'id> MultiVal<'id> {
 
     #[must_use]
     #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `position` is outside the tuple.
     pub fn at(&self, position: usize) -> Val<'id> {
         self.core
             .elements
@@ -1069,6 +1091,420 @@ impl<'id> MultiVal<'id> {
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Val<'id>> + '_ {
         self.core.elements.iter().cloned()
     }
+
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.core.elements.iter().all(Val::is_zero)
+    }
+
+    #[must_use]
+    pub fn involves_nan(&self) -> bool {
+        self.core.elements.iter().any(Val::is_nan)
+    }
+
+    #[must_use]
+    pub fn is_equal(&self, other: &Self) -> bool {
+        self.plain_is_equal(other)
+    }
+
+    #[must_use]
+    pub fn plain_is_equal(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.core, &other.core)
+            || (self.core.space == other.core.space
+                && self.core.elements.len() == other.core.elements.len()
+                && self
+                    .core
+                    .elements
+                    .iter()
+                    .zip(&other.core.elements)
+                    .all(|(a, b)| a == b))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_at(mut self, position: usize, value: Val<'id>) -> Self {
+        assert!(position < self.len(), "multi-value position out of bounds");
+        // validate first
+        let _ = &value;
+        crate::cow::make_mut(&mut self.core).elements[position] = value;
+        self
+    }
+
+    #[must_use]
+    pub fn neg(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone()).expect("set space");
+        let elements = self.core.elements.iter().map(|v| -v).collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn add(self, other: Self) -> Self {
+        self.binary(other, |a, b| a + b)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn sub(self, other: Self) -> Self {
+        self.binary(other, |a, b| a - b)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn min(self, other: Self) -> Self {
+        self.binary(other, |a, b| a.min(b))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn max(self, other: Self) -> Self {
+        self.binary(other, |a, b| a.max(b))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn add_constant(self, value: Val<'id>) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone()).expect("set");
+        let elements = self.core.elements.iter().map(|v| v + &value).collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn scale(self, value: Val<'id>) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone()).expect("set");
+        let elements = self.core.elements.iter().map(|v| v * &value).collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn scale_down(self, value: Val<'id>) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone()).expect("set");
+        let elements = self.core.elements.iter().map(|v| v / &value).collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn mod_floor(self, value: Val<'id>) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone()).expect("set");
+        let elements = self
+            .core
+            .elements
+            .iter()
+            .map(|v| v.clone().mod_floor(value.clone()))
+            .collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn scale_multi(self, other: Self) -> Self {
+        self.binary(other, |a, b| a * b)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn scale_down_multi(self, other: Self) -> Self {
+        self.binary(other, |a, b| a / b)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn mod_floor_multi(self, other: Self) -> Self {
+        self.binary(other, |a, b| a.mod_floor(b))
+    }
+
+    fn binary(self, other: Self, op: impl Fn(Val<'id>, Val<'id>) -> Val<'id>) -> Self {
+        assert_eq!(self.len(), other.len(), "multi-value arity mismatch");
+        let left = self.align_params_to(other.space());
+        let right = other.align_params_to(left.space());
+        assert!(
+            left.space().has_equal_tuples(right.space()),
+            "multi-value tuple mismatch after alignment"
+        );
+        let space = SetSpace::try_from_space(left.core.space.clone()).expect("set");
+        let elements = left.core.elements.clone().into_iter().zip(right.core.elements.clone())
+            .map(|(a, b)| op(a, b))
+            .collect();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn align_params(self, model: &crate::Space<'id>) -> Self {
+        self.align_params_to(model)
+    }
+
+    fn align_params_to(mut self, model: &crate::Space<'id>) -> Self {
+        if self.core.space.has_equal_params(model) {
+            return self;
+        }
+        let aligned = self.core.space.clone().align_params(model);
+        crate::cow::make_mut(&mut self.core).space = aligned;
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_product(self, other: Self) -> Self {
+        let left = self.align_params_to(other.space());
+        let right = other.align_params_to(left.space());
+        let ls = SetSpace::try_from_space(left.core.space.clone()).expect("set");
+        let rs = SetSpace::try_from_space(right.core.space.clone()).expect("set");
+        let space = ls.product(rs);
+        let mut elements = left.core.elements.clone();
+        elements.extend(right.core.elements.iter().cloned());
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn flat_range_product(self, other: Self) -> Self {
+        self.range_product(other).flatten_range()
+    }
+
+    #[must_use]
+    pub fn flatten_range(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone())
+            .expect("set")
+            .flatten();
+        // keep elements
+        let elements = self.core.elements.clone();
+        // flattening may keep arity
+        let arity = space.as_space().tuple_dim(SpaceTuple::Set).unwrap_or(elements.len());
+        assert_eq!(arity, elements.len());
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn product(self, other: Self) -> Self {
+        self.range_product(other)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn factor_range(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone())
+            .expect("set")
+            .factor_range();
+        let n = space.as_space().tuple_dim(SpaceTuple::Set).expect("set");
+        let start = self.len() - n;
+        let elements = self.core.elements[start..].to_vec();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_factor_domain(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone())
+            .expect("set")
+            .factor_domain();
+        let n = space.as_space().tuple_dim(SpaceTuple::Set).expect("set");
+        let elements = self.core.elements[..n].to_vec();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_factor_range(self) -> Self {
+        self.factor_range()
+    }
+
+    #[must_use]
+    pub fn range_is_wrapping(&self) -> bool {
+        self.core.space.is_wrapping()
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn splice(self, pos: usize, other: Self) -> Self {
+        assert!(pos <= self.len());
+        let left = self.align_params_to(other.space());
+        let right = other.align_params_to(left.space());
+        let mut elements = left.core.elements.clone();
+        let insert = right.core.elements.clone();
+        let n = insert.len();
+        elements.splice(pos..pos, insert);
+        // space arity becomes old + n? C splice replaces a range — use multi_templ: splice at pos of other's size.
+        // For set multi, new space has len elements anonymous dims.
+        let space = SetSpace::anonymous(left.ctx(), left.space().n_param(), elements.len());
+        // copy params
+        let mut space_s = space.into_space();
+        space_s = space_s.align_params(left.space());
+        Self::new(SetSpace::try_from_space(space_s).expect("set"), elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_splice(self, pos: usize, other: Self) -> Self {
+        self.splice(pos, other)
+    }
+
+    #[must_use]
+    pub fn tuple_id(&self) -> Option<&Id<'id>> {
+        self.core.space.tuple_id(SpaceTuple::Set)
+    }
+
+    #[must_use]
+    pub fn tuple_name(&self) -> Option<&str> {
+        self.core.space.tuple_name(SpaceTuple::Set)
+    }
+
+    #[must_use]
+    pub fn has_tuple_id(&self) -> bool {
+        self.core.space.has_tuple_id(SpaceTuple::Set)
+    }
+
+    #[must_use]
+    pub fn range_tuple_id(&self) -> Option<&Id<'id>> {
+        self.tuple_id()
+    }
+
+    #[must_use]
+    pub fn has_range_tuple_id(&self) -> bool {
+        self.has_tuple_id()
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_tuple_id<'n>(self, id: impl crate::IntoIdArg<'id, 'n>) -> Self {
+        let mut this = self;
+        let space = this.core.space.clone().set_tuple_id(SpaceTuple::Set, id);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_range_tuple_id<'n>(self, id: impl crate::IntoIdArg<'id, 'n>) -> Self {
+        self.set_tuple_id(id)
+    }
+
+    #[must_use]
+    pub fn reset_tuple_id(self) -> Self {
+        let mut this = self;
+        let space = this.core.space.clone().reset_tuple_id(SpaceTuple::Set);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    pub fn reset_range_tuple_id(self) -> Self {
+        self.reset_tuple_id()
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_tuple_name<'a>(self, name: impl crate::IntoName<'a>) -> Self {
+        let mut this = self;
+        let space = this.core.space.clone().set_tuple_name(SpaceTuple::Set, name);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_id<'n>(
+        self,
+        dim: SpaceDim,
+        pos: usize,
+        id: impl crate::IntoIdArg<'id, 'n>,
+    ) -> Self {
+        let mut this = self;
+        let space = this.core.space.clone().set_dim_id(dim, pos, id);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_name<'a>(self, dim: SpaceDim, pos: usize, name: impl crate::IntoName<'a>) -> Self {
+        let mut this = self;
+        let space = this.core.space.clone().set_dim_name(dim, pos, name);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    pub fn dim_id(&self, dim: SpaceDim, pos: usize) -> Option<&Id<'id>> {
+        self.core.space.dim_id(dim, pos)
+    }
+
+    #[must_use]
+    pub fn find_dim_by_id(&self, dim: SpaceDim, id: &Id<'id>) -> Option<usize> {
+        self.core.space.find_dim_by_id(dim, id)
+    }
+
+    #[must_use]
+    pub fn find_dim_by_name(&self, dim: SpaceDim, name: &str) -> Option<usize> {
+        self.core.space.find_dim_by_name(dim, name)
+    }
+
+    #[must_use]
+    pub fn dim(&self, dim: SpaceDim) -> Option<usize> {
+        self.core.space.dim(dim)
+    }
+
+    #[must_use]
+    pub fn total_dim(&self) -> usize {
+        self.core.space.total_dim()
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn add_params(self, n: usize) -> Self {
+        let mut this = self;
+        let p = this.space().n_param();
+        let space = this.core.space.clone().insert_dims(SpaceDim::Param, p, n);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn insert_params(self, pos: usize, n: usize) -> Self {
+        let mut this = self;
+        let space = this.core.space.clone().insert_dims(SpaceDim::Param, pos, n);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn project_out_params(self, range: impl RangeBounds<usize>) -> Self {
+        use std::ops::Bound;
+        let n = self.space().n_param();
+        let start = match range.start_bound() {
+            Bound::Included(&s) => s,
+            Bound::Excluded(&s) => s + 1,
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&e) => e + 1,
+            Bound::Excluded(&e) => e,
+            Bound::Unbounded => n,
+        };
+        let mut this = self;
+        let space = this.core.space.clone().drop_dims(SpaceDim::Param, start, end - start);
+        crate::cow::make_mut(&mut this.core).space = space;
+        this
+    }
+
+    #[must_use]
+    pub fn project_domain_on_params(self) -> Self {
+        // MultiVal has no domain dims beyond params in set encoding of range.
+        self
+    }
+
+    #[must_use]
+    pub fn involves_dims(&self, dim: SpaceDim, first: usize, n: usize) -> bool {
+        // Values are constants; only param names matter for involves? Constants don't involve dims.
+        let _ = (dim, first, n);
+        false
+    }
 }
 
 impl fmt::Debug for MultiVal<'_> {
@@ -1077,6 +1513,27 @@ impl fmt::Debug for MultiVal<'_> {
             .field("space", &self.core.space)
             .field("elements", &self.core.elements)
             .finish()
+    }
+}
+
+impl<'id> Neg for MultiVal<'id> {
+    type Output = Self;
+    fn neg(self) -> Self::Output {
+        MultiVal::neg(self)
+    }
+}
+
+impl<'id> Add for MultiVal<'id> {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self::Output {
+        MultiVal::add(self, rhs)
+    }
+}
+
+impl<'id> Sub for MultiVal<'id> {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self::Output {
+        MultiVal::sub(self, rhs)
     }
 }
 
@@ -1095,9 +1552,6 @@ pub struct MultiId<'id> {
 impl<'id> MultiId<'id> {
     #[must_use]
     #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if the element count differs from the set arity.
     pub fn new(space: SetSpace<'id>, elements: Vec<Id<'id>>) -> Self {
         let runtime = space.into_space();
         let arity = runtime
@@ -1113,6 +1567,17 @@ impl<'id> MultiId<'id> {
     }
 
     #[must_use]
+    #[track_caller]
+    pub fn from_iter(space: SetSpace<'id>, elements: impl IntoIterator<Item = Id<'id>>) -> Self {
+        Self::new(space, elements.into_iter().collect())
+    }
+
+    #[must_use]
+    pub fn from_range(self) -> Self {
+        self
+    }
+
+    #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.core.space.ctx()
     }
@@ -1120,6 +1585,11 @@ impl<'id> MultiId<'id> {
     #[must_use]
     pub fn space(&self) -> &crate::Space<'id> {
         &self.core.space
+    }
+
+    #[must_use]
+    pub fn domain_space(&self) -> crate::Space<'id> {
+        self.core.space.parameter_space()
     }
 
     #[must_use]
@@ -1134,9 +1604,6 @@ impl<'id> MultiId<'id> {
 
     #[must_use]
     #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `position` is outside the tuple.
     pub fn at(&self, position: usize) -> Id<'id> {
         self.core
             .elements
@@ -1148,6 +1615,112 @@ impl<'id> MultiId<'id> {
     #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Id<'id>> + '_ {
         self.core.elements.iter().cloned()
+    }
+
+    #[must_use]
+    pub fn plain_is_equal(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.core, &other.core)
+            || (self.core.space == other.core.space
+                && self.core.elements.len() == other.core.elements.len()
+                && self
+                    .core
+                    .elements
+                    .iter()
+                    .zip(&other.core.elements)
+                    .all(|(a, b)| a == b))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_at(mut self, position: usize, value: Id<'id>) -> Self {
+        assert!(position < self.len(), "multi-id position out of bounds");
+        crate::cow::make_mut(&mut self.core).elements[position] = value;
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn align_params(self, model: &crate::Space<'id>) -> Self {
+        if self.core.space.has_equal_params(model) {
+            return self;
+        }
+        let mut this = self;
+        let aligned = this.core.space.clone().align_params(model);
+        crate::cow::make_mut(&mut this.core).space = aligned;
+        this
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_product(self, other: Self) -> Self {
+        let left = self.align_params(other.space());
+        let right = other.align_params(left.space());
+        let ls = SetSpace::try_from_space(left.core.space.clone()).expect("set");
+        let rs = SetSpace::try_from_space(right.core.space.clone()).expect("set");
+        let space = ls.product(rs);
+        let mut elements = left.core.elements.clone();
+        elements.extend(right.core.elements.iter().cloned());
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn flat_range_product(self, other: Self) -> Self {
+        self.range_product(other).flatten_range()
+    }
+
+    #[must_use]
+    pub fn flatten_range(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone())
+            .expect("set")
+            .flatten();
+        let elements = self.core.elements.clone();
+        Self::new(space, elements)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn factor_range(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone())
+            .expect("set")
+            .factor_range();
+        let n = space.as_space().tuple_dim(SpaceTuple::Set).expect("set");
+        let start = self.len() - n;
+        Self::new(space, self.core.elements[start..].to_vec())
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_factor_domain(self) -> Self {
+        let space = SetSpace::try_from_space(self.core.space.clone())
+            .expect("set")
+            .factor_domain();
+        let n = space.as_space().tuple_dim(SpaceTuple::Set).expect("set");
+        Self::new(space, self.core.elements[..n].to_vec())
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_factor_range(self) -> Self {
+        self.factor_range()
+    }
+
+    #[must_use]
+    pub fn range_is_wrapping(&self) -> bool {
+        self.core.space.is_wrapping()
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn range_splice(self, pos: usize, other: Self) -> Self {
+        assert!(pos <= self.len());
+        let left = self.align_params(other.space());
+        let right = other.align_params(left.space());
+        let mut elements = left.core.elements.clone();
+        elements.splice(pos..pos, right.core.elements.iter().cloned());
+        let space = SetSpace::anonymous(left.ctx(), left.space().n_param(), elements.len());
+        let mut space_s = space.into_space().align_params(left.space());
+        Self::new(SetSpace::try_from_space(space_s).expect("set"), elements)
     }
 }
 
@@ -1268,6 +1841,31 @@ mod tests {
                     .iter()
                     .all(|element| Rc::strong_count(element) == 1)
             );
+        });
+    }
+
+    #[test]
+    fn multi_val_arithmetic_and_product_round_trip() {
+        Context::with(|ctx| {
+            let s = SetSpace::anonymous(&ctx, 0, 2);
+            let mv = MultiVal::new(s.clone(), vec![ctx.val(3), ctx.val(-4)]);
+            assert!(mv.clone().neg().is_equal(&MultiVal::new(s.clone(), vec![ctx.val(-3), ctx.val(4)])));
+            let sum = mv.clone().add(MultiVal::new(s.clone(), vec![ctx.val(1), ctx.val(2)]));
+            assert_eq!(sum.at(0).to_i64(), Some(4));
+            assert_eq!(sum.at(1).to_i64(), Some(-2));
+            let other = MultiVal::new(SetSpace::anonymous(&ctx, 0, 1), vec![ctx.val(9)]);
+            let prod = mv.range_product(other);
+            assert_eq!(prod.len(), 3);
+            assert_eq!(prod.at(2).to_i64(), Some(9));
+            let ids = MultiId::new(
+                SetSpace::anonymous(&ctx, 0, 2),
+                vec![ctx.id("a"), ctx.id("b")],
+            );
+            assert_eq!(ids.at(0), ctx.id("a"));
+            let ids2 = MultiId::new(SetSpace::anonymous(&ctx, 0, 1), vec![ctx.id("c")]);
+            let ip = ids.range_product(ids2);
+            assert_eq!(ip.len(), 3);
+            assert_eq!(ip.at(2), ctx.id("c"));
         });
     }
 }

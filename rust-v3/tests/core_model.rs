@@ -254,7 +254,14 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
             nested.dim_id(SpaceDim::Param, 1),
             wrapped.dim_id(SpaceDim::Param, 1)
         );
-        assert_eq!(wrapped.clone().unwrap().wrap(), wrapped);
+        assert_eq!(
+            SetSpace::try_from_space(wrapped.clone())
+                .expect("wrapping set")
+                .unwrap()
+                .wrap()
+                .into_space(),
+            wrapped
+        );
 
         assert!(SetSpace::try_from_space(anonymous).is_ok());
         assert!(MapSpace::try_from_space(ctx.set_space(0, 0)).is_err());

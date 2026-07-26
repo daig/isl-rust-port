@@ -1,7 +1,8 @@
 use crate::Context;
 use core::cmp::Ordering;
 use core::fmt;
-use rug::ops::NegAssign;
+use rug::integer::Order;
+use rug::ops::{DivRoundingAssign, NegAssign, RemRounding, RemRoundingAssign};
 use rug::{Assign, Integer};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::rc::Rc;
@@ -136,6 +137,66 @@ impl<'id> Context<'id> {
         );
         Val::from_integers(self, Integer::from(numerator), Integer::from(denominator))
     }
+
+    /// Build a non-negative integer from least-significant-first absolute chunks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `chunk_bytes` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn val_from_chunks(&self, chunk_bytes: usize, chunks: &[u8]) -> Val<'id> {
+        assert_ne!(chunk_bytes, 0, "chunk width must be nonzero");
+        self.checkpoint();
+        if chunks.is_empty() {
+            return Val::from_integer(self, Integer::new());
+        }
+        assert_eq!(
+            chunks.len() % chunk_bytes,
+            0,
+            "chunk buffer length must be a multiple of the chunk width"
+        );
+        let n_chunks = chunks.len() / chunk_bytes;
+        // GMP mpz_import with order -1: least-significant chunk first.
+        let value = match chunk_bytes {
+            1 => Integer::from_digits(chunks, Order::Lsf),
+            2 => {
+                let mut digits = Vec::with_capacity(n_chunks);
+                for chunk in chunks.chunks_exact(2) {
+                    digits.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+                Integer::from_digits(&digits, Order::Lsf)
+            }
+            4 => {
+                let mut digits = Vec::with_capacity(n_chunks);
+                for chunk in chunks.chunks_exact(4) {
+                    digits.push(u32::from_le_bytes([
+                        chunk[0], chunk[1], chunk[2], chunk[3],
+                    ]));
+                }
+                Integer::from_digits(&digits, Order::Lsf)
+            }
+            8 => {
+                let mut digits = Vec::with_capacity(n_chunks);
+                for chunk in chunks.chunks_exact(8) {
+                    digits.push(u64::from_le_bytes([
+                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                        chunk[7],
+                    ]));
+                }
+                Integer::from_digits(&digits, Order::Lsf)
+            }
+            _ => {
+                // General little-endian limb packing into bytes, LSF chunk order.
+                let mut bytes = Vec::with_capacity(chunks.len());
+                for chunk in chunks.chunks_exact(chunk_bytes) {
+                    bytes.extend_from_slice(chunk);
+                }
+                Integer::from_digits(&bytes, Order::Lsf)
+            }
+        };
+        Val::from_integer(self, value)
+    }
 }
 
 impl<'id> Val<'id> {
@@ -236,6 +297,423 @@ impl<'id> Val<'id> {
         }
     }
 
+    #[must_use]
+    pub fn is_rational(&self) -> bool {
+        matches!(self.0.kind, ValKind::Finite(_))
+    }
+
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        matches!(&self.0.kind, ValKind::Finite(value) if value.numerator == 0)
+    }
+
+    #[must_use]
+    pub fn is_one(&self) -> bool {
+        matches!(&self.0.kind, ValKind::Finite(value) if value.numerator == 1 && value.denominator == 1)
+    }
+
+    #[must_use]
+    pub fn is_neg_one(&self) -> bool {
+        matches!(&self.0.kind, ValKind::Finite(value) if value.numerator == -1 && value.denominator == 1)
+    }
+
+    #[must_use]
+    pub fn is_positive(&self) -> bool {
+        match &self.0.kind {
+            ValKind::Finite(value) => value.numerator > 0,
+            ValKind::PosInfinity => true,
+            ValKind::NegInfinity | ValKind::NaN => false,
+        }
+    }
+
+    #[must_use]
+    pub fn is_negative(&self) -> bool {
+        match &self.0.kind {
+            ValKind::Finite(value) => value.numerator < 0,
+            ValKind::NegInfinity => true,
+            ValKind::PosInfinity | ValKind::NaN => false,
+        }
+    }
+
+    #[must_use]
+    pub fn is_non_negative(&self) -> bool {
+        !self.is_nan() && !self.is_negative()
+    }
+
+    #[must_use]
+    pub fn is_non_positive(&self) -> bool {
+        !self.is_nan() && !self.is_positive()
+    }
+
+    /// Sign of this value, or `None` for NaN.
+    #[must_use]
+    pub fn sign(&self) -> Option<Ordering> {
+        if self.is_nan() {
+            None
+        } else if self.is_zero() {
+            Some(Ordering::Equal)
+        } else if self.is_positive() {
+            Some(Ordering::Greater)
+        } else {
+            Some(Ordering::Less)
+        }
+    }
+
+    #[must_use]
+    pub fn num_i64(&self) -> Option<i64> {
+        match &self.0.kind {
+            ValKind::Finite(value) => value.numerator.to_i64(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn den_i64(&self) -> Option<i64> {
+        match &self.0.kind {
+            ValKind::Finite(value) => value.denominator.to_i64(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn numerator(&self) -> Option<Val<'id>> {
+        match &self.0.kind {
+            ValKind::Finite(value) => Some(Val::from_integer(self.ctx(), clone_integer(&value.numerator))),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn denominator(&self) -> Option<Val<'id>> {
+        match &self.0.kind {
+            ValKind::Finite(value) => {
+                Some(Val::from_integer(self.ctx(), clone_integer(&value.denominator)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Approximate a rational as `f64`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this value is not rational.
+    #[must_use]
+    #[track_caller]
+    pub fn to_f64(&self) -> f64 {
+        match &self.0.kind {
+            ValKind::Finite(value) => value.numerator.to_f64() / value.denominator.to_f64(),
+            _ => panic!("to_f64 requires a rational value"),
+        }
+    }
+
+    #[must_use]
+    pub fn abs_eq(&self, other: &Val<'_>) -> bool {
+        match (&self.0.kind, &other.0.kind) {
+            (ValKind::NaN, _) | (_, ValKind::NaN) => false,
+            (ValKind::PosInfinity | ValKind::NegInfinity, ValKind::PosInfinity | ValKind::NegInfinity) => {
+                true
+            }
+            (ValKind::Finite(left), ValKind::Finite(right)) => {
+                left.numerator.cmp_abs(&right.numerator) == Ordering::Equal
+                    && left.denominator == right.denominator
+            }
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn is_divisible_by(&self, other: &Val<'_>) -> bool {
+        match (&self.0.kind, &other.0.kind) {
+            (ValKind::Finite(left), ValKind::Finite(right))
+                if left.denominator == 1 && right.denominator == 1 =>
+            {
+                left.numerator.is_divisible(&right.numerator)
+            }
+            _ => panic!("is_divisible_by requires two integers"),
+        }
+    }
+
+    /// Absolute value of the numerator exported as least-significant-first chunks.
+    ///
+    /// Returns `None` for non-rationals. Zero yields a single zero chunk, matching C.
+    #[must_use]
+    #[track_caller]
+    pub fn abs_num_chunks(&self, chunk_bytes: usize) -> Option<Vec<u8>> {
+        assert_ne!(chunk_bytes, 0, "chunk width must be nonzero");
+        let ValKind::Finite(value) = &self.0.kind else {
+            return None;
+        };
+        let bits = usize::try_from(value.numerator.significant_bits()).expect("bit width");
+        let chunk_bits = chunk_bytes.checked_mul(8).expect("chunk width overflow");
+        let n_chunks = if value.numerator == 0 {
+            1
+        } else {
+            bits.div_ceil(chunk_bits).max(1)
+        };
+        let mut out = vec![0u8; n_chunks.checked_mul(chunk_bytes).expect("chunk buffer overflow")];
+        if value.numerator != 0 {
+            let abs = value.numerator.clone().abs();
+            // write_digits is available without rug's `std` feature; LSF matches GMP order -1.
+            match chunk_bytes {
+                1 => {
+                    let mut digits = vec![0u8; n_chunks];
+                    abs.write_digits(&mut digits, Order::Lsf);
+                    out.copy_from_slice(&digits);
+                }
+                2 => {
+                    let mut digits = vec![0u16; n_chunks];
+                    abs.write_digits(&mut digits, Order::Lsf);
+                    for (dst, digit) in out.chunks_exact_mut(2).zip(digits.iter().copied()) {
+                        dst.copy_from_slice(&digit.to_le_bytes());
+                    }
+                }
+                4 => {
+                    let mut digits = vec![0u32; n_chunks];
+                    abs.write_digits(&mut digits, Order::Lsf);
+                    for (dst, digit) in out.chunks_exact_mut(4).zip(digits.iter().copied()) {
+                        dst.copy_from_slice(&digit.to_le_bytes());
+                    }
+                }
+                8 => {
+                    let mut digits = vec![0u64; n_chunks];
+                    abs.write_digits(&mut digits, Order::Lsf);
+                    for (dst, digit) in out.chunks_exact_mut(8).zip(digits.iter().copied()) {
+                        dst.copy_from_slice(&digit.to_le_bytes());
+                    }
+                }
+                _ => {
+                    let total_bytes = n_chunks * chunk_bytes;
+                    let mut digits = vec![0u8; total_bytes];
+                    abs.write_digits(&mut digits, Order::Lsf);
+                    out.copy_from_slice(&digits);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    #[must_use]
+    pub fn abs(self) -> Self {
+        if self.is_nan() || self.is_non_negative() {
+            self
+        } else {
+            self.negate_owned()
+        }
+    }
+
+    #[must_use]
+    pub fn floor(self) -> Self {
+        self.unary_owned(UnaryOperation::Floor)
+    }
+
+    #[must_use]
+    pub fn ceil(self) -> Self {
+        self.unary_owned(UnaryOperation::Ceil)
+    }
+
+    #[must_use]
+    pub fn trunc(self) -> Self {
+        self.unary_owned(UnaryOperation::Trunc)
+    }
+
+    #[must_use]
+    pub fn inv(self) -> Self {
+        self.unary_owned(UnaryOperation::Inv)
+    }
+
+    /// Compute `2^self` for an integer exponent that fits in `u32`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the exponent is not an integer or does not fit in `u32`.
+    #[must_use]
+    #[track_caller]
+    pub fn pow2(self) -> Self {
+        self.ctx().checkpoint();
+        let mut this = self;
+        let kind = &mut crate::cow::make_mut(&mut this.0).kind;
+        match kind {
+            ValKind::Finite(value) if value.denominator == 1 => {
+                let mut exp = clone_integer(&value.numerator);
+                let negative = exp < 0;
+                if negative {
+                    exp.neg_assign();
+                }
+                let exp_u32 = exp
+                    .to_u32()
+                    .unwrap_or_else(|| panic!("pow2 exponent too large"));
+                if negative {
+                    value.numerator.assign(1);
+                    value.denominator = Integer::from(1) << exp_u32;
+                } else {
+                    // C: isl_int_mul_2exp(v->n, v->d, exp) with d == 1 for integers.
+                    value.numerator = Integer::from(1) << exp_u32;
+                    value.denominator.assign(1);
+                }
+            }
+            _ => panic!("pow2 requires an integer exponent"),
+        }
+        this
+    }
+
+    #[must_use]
+    pub fn min(self, other: Self) -> Self {
+        self.binary_select(other, SelectOperation::Min)
+    }
+
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        self.binary_select(other, SelectOperation::Max)
+    }
+
+    /// Floored modulo of two integers (`isl_int_fdiv_r`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if either operand is not an integer.
+    #[must_use]
+    pub fn mod_floor(self, other: Self) -> Self {
+        self.ctx().checkpoint();
+        match (&self.0.kind, &other.0.kind) {
+            (ValKind::Finite(left), ValKind::Finite(right))
+                if left.denominator == 1 && right.denominator == 1 =>
+            {
+                if left.numerator >= 0 && self < other && right.numerator > 0 {
+                    return self;
+                }
+                let left_unique = Rc::strong_count(&self.0) == 1 && Rc::weak_count(&self.0) == 0;
+                if left_unique {
+                    let mut this = self;
+                    let divisor = match &other.0.kind {
+                        ValKind::Finite(value) => clone_integer(&value.numerator),
+                        _ => unreachable!(),
+                    };
+                    match &mut crate::cow::make_mut(&mut this.0).kind {
+                        ValKind::Finite(value) => {
+                            mutate_finite(value, |value| {
+                                value.numerator.rem_floor_assign(&divisor);
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                    this
+                } else {
+                    let (dividend, divisor) = match (&self.0.kind, &other.0.kind) {
+                        (ValKind::Finite(l), ValKind::Finite(r)) => (&l.numerator, &r.numerator),
+                        _ => unreachable!(),
+                    };
+                    Val::from_integer(self.ctx(), dividend.clone().rem_floor(divisor))
+                }
+            }
+            _ => panic!("mod_floor requires two integers"),
+        }
+    }
+
+    /// Greatest common divisor of two integers.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either operand is not an integer.
+    #[must_use]
+    #[track_caller]
+    pub fn gcd(self, other: Self) -> Self {
+        self.ctx().checkpoint();
+        match (&self.0.kind, &other.0.kind) {
+            (ValKind::Finite(left), ValKind::Finite(right))
+                if left.denominator == 1 && right.denominator == 1 =>
+            {
+                if self == other || self.is_one() {
+                    return self;
+                }
+                if other.is_one() {
+                    return other;
+                }
+                let mut this = self;
+                let left_unique = Rc::strong_count(&this.0) == 1 && Rc::weak_count(&this.0) == 0;
+                if left_unique {
+                    let other_n = match &other.0.kind {
+                        ValKind::Finite(value) => clone_integer(&value.numerator),
+                        _ => unreachable!(),
+                    };
+                    match &mut crate::cow::make_mut(&mut this.0).kind {
+                        ValKind::Finite(value) => {
+                            mutate_finite(value, |value| {
+                                value.numerator.gcd_mut(&other_n);
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                    this
+                } else {
+                    let (a, b) = match (&this.0.kind, &other.0.kind) {
+                        (ValKind::Finite(l), ValKind::Finite(r)) => (&l.numerator, &r.numerator),
+                        _ => unreachable!(),
+                    };
+                    Val::from_integer(this.ctx(), Integer::from(a.gcd_ref(b)))
+                }
+            }
+            _ => panic!("gcd requires two integers"),
+        }
+    }
+
+    /// Extended gcd: returns `(g, x, y)` with `g = gcd(self, other)` and `x*self + y*other = g`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either operand is not an integer.
+    #[must_use]
+    #[track_caller]
+    pub fn gcdext(self, other: Self) -> (Self, Self, Self) {
+        self.ctx().checkpoint();
+        match (&self.0.kind, &other.0.kind) {
+            (ValKind::Finite(left), ValKind::Finite(right))
+                if left.denominator == 1 && right.denominator == 1 =>
+            {
+                let a = clone_integer(&left.numerator);
+                let b = clone_integer(&right.numerator);
+                let (g, x, y) = a.extended_gcd(b, Integer::new());
+                let ctx = self.ctx();
+                (
+                    Val::from_integer(ctx, g),
+                    Val::from_integer(ctx, x),
+                    Val::from_integer(ctx, y),
+                )
+            }
+            _ => panic!("gcdext requires two integers"),
+        }
+    }
+
+    /// Extract the integer payload, moving when uniquely owned and cloning when shared.
+    pub(crate) fn into_integer(self) -> Integer {
+        match Rc::try_unwrap(self.0).map(|inner| inner.kind).unwrap_or_else(|shared| shared.kind.clone()) {
+            ValKind::Finite(value) if value.denominator == 1 => value.numerator,
+            ValKind::Finite(value) => panic!(
+                "into_integer requires an integer value, got {}/{}",
+                value.numerator, value.denominator
+            ),
+            ValKind::PosInfinity => panic!("into_integer requires an integer value, got +∞"),
+            ValKind::NegInfinity => panic!("into_integer requires an integer value, got -∞"),
+            ValKind::NaN => panic!("into_integer requires an integer value, got NaN"),
+        }
+    }
+
+    /// Extract a finite integer for storage element setters.
+    pub(crate) fn into_storage_integer(self) -> Integer {
+        assert!(
+            core::ptr::eq(
+                self.ctx() as *const _ as *const (),
+                self.ctx() as *const _ as *const ()
+            )
+        );
+        match &self.0.kind {
+            ValKind::Finite(value) if value.denominator == 1 => {}
+            _ => panic!("storage element values must be finite integers"),
+        }
+        self.into_integer()
+    }
+
     pub(crate) fn finite_parts(&self) -> Option<(&Integer, &Integer)> {
         match &self.0.kind {
             ValKind::Finite(value) => Some((&value.numerator, &value.denominator)),
@@ -254,6 +732,27 @@ impl<'id> Val<'id> {
             ValKind::NaN => ValOwned::NaN,
         }
     }
+    fn unary_owned(mut self, operation: UnaryOperation) -> Self {
+        self.ctx().checkpoint();
+        apply_unary(&mut crate::cow::make_mut(&mut self.0).kind, operation);
+        self
+    }
+
+    fn binary_select(self, other: Self, operation: SelectOperation) -> Self {
+        self.ctx().checkpoint();
+        if self.is_nan() {
+            return self;
+        }
+        if other.is_nan() {
+            return other;
+        }
+        let take_self = match operation {
+            SelectOperation::Min => self <= other,
+            SelectOperation::Max => self >= other,
+        };
+        if take_self { self } else { other }
+    }
+
     fn binary_owned(mut self, mut other: Self, operation: BinaryOperation) -> Self {
         self.ctx().checkpoint();
         let left_is_unique = Rc::strong_count(&self.0) == 1 && Rc::weak_count(&self.0) == 0;
@@ -290,6 +789,67 @@ enum BinaryOperation {
     Sub,
     Mul,
     Div,
+}
+
+#[derive(Clone, Copy)]
+enum UnaryOperation {
+    Floor,
+    Ceil,
+    Trunc,
+    Inv,
+}
+
+#[derive(Clone, Copy)]
+enum SelectOperation {
+    Min,
+    Max,
+}
+
+fn apply_unary(value: &mut ValKind, operation: UnaryOperation) {
+    match operation {
+        UnaryOperation::Floor => {
+            if let ValKind::Finite(finite) = value {
+                if finite.denominator != 1 {
+                    mutate_finite(finite, |finite| {
+                        finite.numerator.div_floor_assign(&finite.denominator);
+                        finite.denominator.assign(1);
+                    });
+                }
+            }
+        }
+        UnaryOperation::Ceil => {
+            if let ValKind::Finite(finite) = value {
+                if finite.denominator != 1 {
+                    mutate_finite(finite, |finite| {
+                        finite.numerator.div_ceil_assign(&finite.denominator);
+                        finite.denominator.assign(1);
+                    });
+                }
+            }
+        }
+        UnaryOperation::Trunc => {
+            if let ValKind::Finite(finite) = value {
+                if finite.denominator != 1 {
+                    mutate_finite(finite, |finite| {
+                        // Truncate toward zero.
+                        finite.numerator /= &finite.denominator;
+                        finite.denominator.assign(1);
+                    });
+                }
+            }
+        }
+        UnaryOperation::Inv => match value {
+            ValKind::NaN => {}
+            ValKind::Finite(finite) if finite.numerator == 0 => *value = ValKind::NaN,
+            ValKind::PosInfinity | ValKind::NegInfinity => *value = zero_kind(),
+            ValKind::Finite(finite) => {
+                mutate_finite(finite, |finite| {
+                    std::mem::swap(&mut finite.numerator, &mut finite.denominator);
+                    normalize_finite(finite);
+                });
+            }
+        },
+    }
 }
 
 fn infinity_kind(negative: bool) -> ValKind {
@@ -554,8 +1114,19 @@ impl fmt::Debug for Val<'_> {
     }
 }
 
+mod private {
+    pub trait Sealed {}
+
+    impl<'id> Sealed for super::Val<'id> {}
+    impl<'id> Sealed for &super::Val<'id> {}
+    macro_rules! seal_int {
+        ($($t:ty),+ $(,)?) => { $(impl Sealed for $t {})+ };
+    }
+    seal_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+}
+
 /// Converts a scalar argument into an exact value in a target context.
-pub trait IntoVal<'id> {
+pub trait IntoVal<'id>: private::Sealed {
     fn into_val(self, ctx: &Context<'id>) -> Val<'id>;
 }
 
@@ -680,6 +1251,82 @@ mod tests {
             assert_eq!(value, original);
             assert_eq!(outer_allocations(), 1);
             assert_eq!(integer_costs(), (2, 0));
+        });
+    }
+
+    #[test]
+    fn unary_ops_match_c_floor_semantics_and_reuse_unique_storage() {
+        use core::cmp::Ordering;
+        Context::with(|ctx| {
+            assert_eq!(ctx.val_fraction(-7, 3).floor(), ctx.val(-3));
+            assert_eq!(ctx.val_fraction(-7, 3).ceil(), ctx.val(-2));
+            assert_eq!(ctx.val_fraction(-7, 3).trunc(), ctx.val(-2));
+            assert_eq!(ctx.val_fraction(7, 3).floor(), ctx.val(2));
+            assert_eq!(ctx.val_fraction(7, 3).ceil(), ctx.val(3));
+            assert_eq!(ctx.val_fraction(7, 3).trunc(), ctx.val(2));
+            assert_eq!(ctx.val_fraction(-3, 4).abs(), ctx.val_fraction(3, 4));
+            assert_eq!(ctx.val_fraction(3, 4).inv(), ctx.val_fraction(4, 3));
+            assert_eq!(ctx.val(0).inv().is_nan(), true);
+            assert_eq!(ctx.val_infty().inv(), ctx.val(0));
+            assert_eq!(ctx.val(-3).pow2(), ctx.val_fraction(1, 8));
+            assert_eq!(ctx.val(3).pow2(), ctx.val(8));
+            assert_eq!(ctx.val(-5).min(ctx.val(2)), ctx.val(-5));
+            assert_eq!(ctx.val(-5).max(ctx.val(2)), ctx.val(2));
+            assert!(ctx.val_nan().min(ctx.val(1)).is_nan());
+            assert_eq!(ctx.val(-7).mod_floor(ctx.val(3)), ctx.val(2));
+            assert_eq!(ctx.val(7).mod_floor(ctx.val(3)), ctx.val(1));
+            assert_eq!(ctx.val(-15).gcd(ctx.val(25)), ctx.val(5));
+            let (g, x, y) = ctx.val(240).gcdext(ctx.val(46));
+            assert_eq!(g, ctx.val(2));
+            assert_eq!(x * 240 + y * 46, g);
+
+            assert_eq!(ctx.val(-3).sign(), Some(Ordering::Less));
+            assert_eq!(ctx.val(0).sign(), Some(Ordering::Equal));
+            assert_eq!(ctx.val_nan().sign(), None);
+            assert!(ctx.val_fraction(3, 2).is_rational());
+            assert!(ctx.val(1).is_one());
+            assert!(ctx.val(-1).is_neg_one());
+            assert!(ctx.val(0).is_zero());
+            assert!(ctx.val_infty().is_positive());
+            assert!(ctx.val_neg_infty().is_non_positive());
+            assert_eq!(ctx.val_fraction(-6, 4).num_i64(), Some(-3));
+            assert_eq!(ctx.val_fraction(-6, 4).den_i64(), Some(2));
+            assert_eq!(
+                ctx.val_fraction(3, 2).numerator().unwrap(),
+                ctx.val(3)
+            );
+            assert_eq!(
+                ctx.val_fraction(3, 2).denominator().unwrap(),
+                ctx.val(2)
+            );
+            assert_eq!(ctx.val_fraction(1, 2).to_f64(), 0.5);
+            assert!(ctx.val(-3).abs_eq(&ctx.val(3)));
+            assert!(ctx.val(6).is_divisible_by(&ctx.val(3)));
+            assert!(!ctx.val(6).is_divisible_by(&ctx.val(4)));
+
+            let chunks = ctx.val(0x01020304u32).abs_num_chunks(1).unwrap();
+            assert_eq!(chunks, vec![0x04, 0x03, 0x02, 0x01]);
+            assert_eq!(ctx.val(0).abs_num_chunks(4).unwrap(), vec![0, 0, 0, 0]);
+            let rebuilt = ctx.val_from_chunks(1, &chunks);
+            assert_eq!(rebuilt, ctx.val(0x01020304u32));
+
+            let unique = ctx.val_fraction(-7, 3);
+            let expected_floor = ctx.val(-3);
+            reset_outer_allocations();
+            reset_integer_costs();
+            let floored = unique.floor();
+            assert_eq!(outer_allocations(), 0);
+            assert_eq!(floored, expected_floor);
+
+            let shared = ctx.val_fraction(-7, 3);
+            let preserved = shared.clone();
+            let expected_floor = ctx.val(-3);
+            let expected_preserved = ctx.val_fraction(-7, 3);
+            reset_outer_allocations();
+            let floored = shared.floor();
+            assert_eq!(outer_allocations(), 1);
+            assert_eq!(floored, expected_floor);
+            assert_eq!(preserved, expected_preserved);
         });
     }
 }
