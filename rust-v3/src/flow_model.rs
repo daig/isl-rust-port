@@ -340,12 +340,16 @@ mod tests {
                 order: ExecutionOrder::Schedule(schedule),
                 ..UnionAccessInfoData::from_sink(sink)
             });
-            assert!(via_new
-                .must_source()
-                .plain_is_equal(via_setters.must_source()));
-            assert!(via_new
-                .may_source()
-                .plain_is_equal(via_setters.may_source()));
+            assert!(
+                via_new
+                    .must_source()
+                    .plain_is_equal(via_setters.must_source())
+            );
+            assert!(
+                via_new
+                    .may_source()
+                    .plain_is_equal(via_setters.may_source())
+            );
             assert!(via_new.kill().plain_is_equal(via_setters.kill()));
             assert!(matches!(
                 via_new.execution_order(),
@@ -398,10 +402,12 @@ mod tests {
             let access = UnionAccessInfo::from_sink(UnionMap::empty(parameters.clone()));
             let original = access.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = access.set_must_source(mismatched);
-            }))
-            .is_err());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = access.set_must_source(mismatched);
+                }))
+                .is_err()
+            );
             assert!(original.must_source().is_empty());
             assert_eq!(original.parameter_space(), &parameters);
         });
@@ -428,15 +434,17 @@ mod tests {
 
             let preserved = flow.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = UnionFlow::from_parts(
-                    mismatched,
-                    may_dependence,
-                    must_no_source,
-                    may_no_source,
-                );
-            }))
-            .is_err());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = UnionFlow::from_parts(
+                        mismatched,
+                        may_dependence,
+                        must_no_source,
+                        may_no_source,
+                    );
+                }))
+                .is_err()
+            );
             assert!(preserved.must_dependence().plain_is_equal(&must_dependence));
         });
     }

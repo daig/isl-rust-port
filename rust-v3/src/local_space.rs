@@ -447,10 +447,12 @@ mod tests {
         let mut coefficients = (0..6).map(Int::from_i64).collect::<Vec<_>>();
         move_coefficients(&mut coefficients, 6, 1, 2);
         assert_eq!(values(&coefficients), [0, 3, 4, 5, 1, 2]);
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            move_coefficients(&mut coefficients.clone(), 2, 1, 2);
-        }))
-        .is_err());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                move_coefficients(&mut coefficients.clone(), 2, 1, 2);
+            }))
+            .is_err()
+        );
 
         assert_eq!(integer_gcd(6.into(), 4.into()), 2);
         assert_eq!(floor_div(&5.into(), &2.into()), 2);

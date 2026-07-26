@@ -461,7 +461,7 @@ APIs.
 isl/                       (single crate; names below are modules, all core types re-exported at root)
 ├── ctx        Context, cancellation scopes/tokens, focused error types
 ├── val        Val, IntoVal
-├── id         Id, IdArg, IntoIdArg (+ typed user payloads)
+├── id         Id, IdToken, IdArg, IntoIdArg, IntoName
 ├── space      Space, SetSpace, MapSpace, SetDim, MapDim, SpaceDim, SpaceTuple, LocalSpace
 ├── tuple      Dyn, Role, Fixed, Exact, Pair, Anonymous, TupleSpec, TupleSchema
 ├── set        BasicSet, Set, Point, FixedBox, StrideInfo
@@ -1075,64 +1075,70 @@ node.try_foreach_descendant(|view| -> Result<Descend, E> { /* … */ });
 An optional future C ABI wrapper must catch/resume panics at its extern boundary, as the C++ binding
 does; that compatibility concern is not part of the native Rust callback contract.
 
-## 2.11 IDs, names, and user payloads
+## 2.11 IDs, names, and owner-scoped data
 
-Standard `Into<Id>` cannot accept `&str`: creating an interned ID needs a target `Context`, and name
-validation/context mismatch may fail as a contract. Use a sealed, context-resolved argument:
+Standard `Into<Id>` cannot accept `&str`: creating an interned ID needs a target `Context`, and
+context mismatch is a contract failure. Use sealed, context-resolved name and ID arguments:
 
 ```rust
-pub enum IdArg<'a> {
-    Id(Id),
-    Name(Cow<'a, str>),
+pub enum IdArg<'id, 'name> {
+    Id(Id<'id>),
+    Name(Cow<'name, str>),
 }
-pub trait IntoIdArg<'a>: private::Sealed {
-    fn into_id_arg(self) -> IdArg<'a>;
+pub trait IntoIdArg<'id, 'name>: private::Sealed {
+    fn into_id_arg(self) -> IdArg<'id, 'name>;
 }
-// Implemented for Id, &Id, &str, &String, String, and Cow<str>.
-
-pub trait IntoName<'a>: private::Sealed {
-    fn into_name(self) -> Cow<'a, str>;
+pub trait IntoName<'name>: private::Sealed {
+    fn into_name(self) -> Cow<'name, str>;
 }
 
-pub struct IdUser<T: Any> { /* reusable typed payload identity */ }
+#[repr(transparent)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub struct IdToken(NonZeroU64); // private value
 
-impl Id {
-    pub fn new<'a>(ctx: &Context, name: impl IntoName<'a>) -> Id;
-    pub fn anonymous(ctx: &Context) -> Id;
-    pub fn with_user<'a, T: Any>(
-        ctx: &Context,
-        name: impl IntoName<'a>,
-        user: &IdUser<T>,
-    ) -> Id;
-    pub fn anonymous_with_user<T: Any>(ctx: &Context, user: &IdUser<T>) -> Id;
-    pub fn ctx(&self) -> &Context;
+impl IdToken {
+    pub fn fresh() -> Self;
+}
+
+impl<'id> Context<'id> {
+    pub fn id<'name>(&self, name: impl IntoName<'name>) -> Id<'id>;
+    pub fn anonymous_id(&self) -> Id<'id>;
+    pub fn id_with_token<'name>(
+        &self,
+        name: impl IntoName<'name>,
+        token: IdToken,
+    ) -> Id<'id>;
+    pub fn anonymous_id_with_token(&self, token: IdToken) -> Id<'id>;
+}
+
+impl<'id> Id<'id> {
+    pub fn ctx(&self) -> &Context<'id>;
     pub fn name(&self) -> Option<&str>;
-    pub fn user<T: Any>(&self) -> Option<&T>;
-    pub fn hash32(&self) -> u32;
+    pub fn token(&self) -> Option<IdToken>;
 }
-impl PartialEq/Eq/Hash for Id { /* interned pointer identity */ }
-
-impl Space {
-    pub fn set_range_tuple_id<'a>(self, id: impl IntoIdArg<'a>) -> Space;
-}
+impl PartialEq/Eq/Hash for Id<'_> { /* interned allocation identity */ }
 ```
 
-`IdArg::Name` is validated where the C name setter validates it, then interned in the receiver's
-context. `IdArg::Id` preserves payload identity and must already belong to that context; mixing
-contexts panics rather than silently re-interning by spelling. Associated functions without a
-receiver accept `Id` only or take an explicit `&Context`.
+`IdToken` is an opaque, process-unique identity salt backed by a private `NonZeroU64`. Minting uses
+a non-wrapping atomic counter; the token is `Copy + Send + Sync`, but branded `Id` and `Context`
+remain `!Send + !Sync`. There is no numeric accessor, ordering, display, serialization, default, or
+text syntax.
 
-Exact identity is `(Context, name, user-allocation)`, observed as pointer equality. Within one
-context, repeated null-payload `Id::new(ctx, "S")` and `Id::anonymous(ctx)` return the same
-respective identities. `IdUser<T>` is the safe typed equivalent of a stable C user pointer:
-reusing one token with `with_user` or `anonymous_with_user` returns the same interned ID, while
-distinct tokens remain distinct even when their payload values compare equal. The ID retains the
-token payload; `Any` downcast replaces untyped pointer access. Display/dump include C's `@pointer`
-suffix for payload IDs, and `hash32` returns the exact `isl_id_get_hash` value.
+Within one context, `ctx.id(name)` weak-interns by name, tokenized named IDs by `(name, token)`, and
+tokenized anonymous IDs by token. `ctx.anonymous_id()` is fresh on every call. Plain and tokenized
+IDs are distinct; reusing a token with different names or contexts creates distinct IDs. `Id`
+equality and hashing remain interned-allocation identity.
 
-`Id` does not implement `Ord` or `Borrow<str>`: spelling is not equality when contexts or payloads
-differ. `HashMap<Id, T>` is an inert dictionary and may temporarily contain mixed-context values;
-an isl operation consuming it validates every key and value against its target context.
+An `Id` owns only its context, optional name, and optional token. Application data belongs in an
+owner-scoped `HashMap<IdToken, T>` and is recovered with `id.token().and_then(|key| map.get(&key))`.
+`T` may contain host borrows and has no `'static` bound. The registry, not the ID, owns and drops
+the data. AST annotations and schedule marks continue to store `Id`; typed owner data is recovered
+through the token. Bindings that round-trip unknown foreign values may own their own erased map,
+but core never stores `dyn Any` or a global typemap.
+
+`Id` does not implement `Ord` or `Borrow<str>` because spelling is not identity. ID dump/string/
+parser APIs and C pointer hashes are excluded until an independent external text-key contract is
+defined.
 
 ## 2.12 Parsing and printing
 
@@ -1607,7 +1613,7 @@ The API above is shaped so a port can keep every performance property the C libr
 | `isl_dim_all` / `isl_dim_cst` | `total_dim()` / `constant()` or validated matrix order | semantic APIs |
 | `isl_X_n_Y(x)` | `x.ys().len()` | iterator idiom |
 | `isl_val_2exp` | `pow2` (already the C canonical name) | — |
-| `isl_id_alloc` | `Id::new` / `Id::anonymous` / reusable `IdUser` constructors | preserves nullable name and user identity without raw pointers |
+| `isl_id_alloc` | `Context::id` / `anonymous_id` / tokenized variants plus `IdToken` | owner registries replace C payload ownership; no raw pointers |
 | ID/name overload pair | `impl IntoIdArg<'_>` resolved in receiver/explicit context | context-aware conversion |
 
 - **Kept despite temptation:** `unwrap` (`Set::unwrap() -> Map`) — it is the domain term for
@@ -1897,11 +1903,13 @@ aff = isl_aff_set_tuple_id(aff, isl_dim_in, id);
 ... if (isl_id_get_user(id2) == stmt_ptr) ...
 ```
 ```rust
-let user = IdUser::new(stmt);
-let id = Id::with_user(&ctx, "S", &user);        // same token => same interned ID
+let token = IdToken::fresh();
+let mut statements = HashMap::new();
+statements.insert(token, stmt);
+let id = ctx.id_with_token("S", token);
 let aff = aff.set_domain_tuple_id(&id);          // O(1) handle clone
 let map = map.set_range_tuple_id("A");           // interns in map.ctx()
-... if let Some(stmt) = id2.user::<Stmt>() { ... }
+... if let Some(stmt) = id2.token().and_then(|key| statements.get(&key)) { ... }
 
 // Passing an Id from another Context panics; it is never silently re-interned.
 ```

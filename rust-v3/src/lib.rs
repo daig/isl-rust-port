@@ -130,7 +130,7 @@ pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
 pub use flow_model::{ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
-pub use id::{Id, IdArg, IdUser, IntoIdArg, IntoName};
+pub use id::{Id, IdArg, IdToken, IntoIdArg, IntoName};
 pub use local_space::LocalSpace;
 #[cfg(feature = "polynomial")]
 pub use polynomial::{

@@ -82,7 +82,7 @@ COLUMNS = [
     "rationale",
 ]
 CLASSIFICATIONS = {"exact-now", "rephased", "api-redesign"}
-EXPECTED_PHASE_COUNTS = Counter({"0": 79, "1": 268, "2": 436})
+EXPECTED_PHASE_COUNTS = Counter({"0": 74, "1": 265, "2": 433})
 
 
 def read_tsv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -183,8 +183,8 @@ def review(*, allow_incomplete: bool) -> list[str]:
         errors.append(f"{AUDIT_PATH}: missing rows: {', '.join(missing[:10])}")
     if extra:
         errors.append(f"{AUDIT_PATH}: unexpected rows: {', '.join(extra[:10])}")
-    if len(actual) != 783:
-        errors.append(f"{AUDIT_PATH}: expected 783 rows, found {len(actual)}")
+    if len(actual) != 772:
+        errors.append(f"{AUDIT_PATH}: expected 772 rows, found {len(actual)}")
 
     _, node_rows = read_tsv(NODE_PATH)
     nodes = {row["symbol"]: row for row in node_rows}

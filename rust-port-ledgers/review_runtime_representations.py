@@ -197,35 +197,34 @@ ENTRIES = [
     entry(
         "Id",
         "id",
-        "pointer identity of IdData; identity includes Context, optional name, and fresh user-allocation identity",
-        "CowHandle<IdData> with Context, Option<Box<str>>, and Option<Box<dyn Any>>; null-payload names are weak-interned by Context through private weak-handle support",
-        context_ownership="IdData owns a cloned Context",
+        "interned allocation identity; interning keys include Context, optional name, and optional IdToken",
+        "Rc<IdInner> containing Context, Option<Rc<str>>, and Option<IdToken>; no application payload or type erasure",
+        context_ownership="IdInner owns a cloned Context",
         cow_clone_for_write="immutable Rc handle; Clone is O(1), no mutation or clone-for-write path",
-        caches="Context holds weak entries for null-payload named IDs; dead entries are removed opportunistically",
-        mutation_validity="IdData is immutable; each with_user call allocates a fresh identity and Drop destroys its typed payload exactly once",
-        send_sync="!Send + !Sync through Context and unconstrained Any payload",
-        equality="PartialEq/Eq use pointer identity; false across contexts even for equal spelling",
+        caches="Context holds weak entries keyed by name, (name, token), or anonymous token; dead entries never keep an Id alive",
+        mutation_validity="IdInner is immutable; plain anonymous construction is fresh and weak intern entries may be replaced after drop",
+        send_sync="!Send + !Sync through branded Context and Rc",
+        equality="PartialEq/Eq use pointer identity; false across contexts even for equal spelling and token",
         hashing="hash the same allocation identity used by Eq",
-        parse_owner="not independently parsed; family parsers intern names in their target Context",
-        format_owner="id module writes the optional spelling; no payload formatting",
-        rationale="Stable Rc storage permits borrowed typed Any downcasts and faithfully distinguishes interned names from fresh user payload identities.",
+        parse_owner="not independently parsed; family parsers intern plain names in their target Context",
+        format_owner="id module owns opaque Debug only; there is no ID Display or external text contract",
+        rationale="Compact identity-only storage preserves native interning while owner-scoped HashMap<IdToken, T> registries own application data.",
     ),
     entry(
-        "IdUser<T>",
+        "IdToken",
         "id",
-        "allocation identity of the reusable typed user token; each identity corresponds to C's stable void *user key",
-        "Rc<T> where T: Any; Id erases cloned ownership to Rc<dyn Any> only after interning",
-        public_generics="T: Any",
-        cow_clone_for_write="not a COW handle; the token is borrowed for construction and its Rc<T> payload is immutable",
-        mutation_validity="construction allocates one stable identity; get only borrows T; interning clones the same Rc allocation and never substitutes value equality for pointer identity",
-        send_sync="!Send + !Sync through Rc regardless of T",
-        variance="covariant in T",
-        equality="no public value equality; identity is observed only through Id interning",
-        hashing="no public Hash; the private pointer identity keys the Context user interner",
-        iterator_lifetimes="get returns a borrow tied to &self",
-        parse_owner="not parseable",
-        format_owner="not formatted; Id formatting emits only the C-compatible payload identity suffix",
-        rationale="The explicit token preserves C user-pointer identity without manufacturing a fresh payload identity on every Id construction.",
+        "opaque process-unique context-free identity salt with no public numeric access",
+        "private NonZeroU64 minted by a process-global AtomicU64 using non-wrapping checked fetch_update",
+        cow_clone_for_write="not a COW handle; Copy duplicates the scalar value with no allocation",
+        mutation_validity="fresh advances the identity counter once; exhaustion panics permanently rather than wrapping",
+        send_sync="Send + Sync; contains no Context or owner data",
+        variance="not generic",
+        equality="Eq compares the opaque identity token value",
+        hashing="Hash uses the same opaque identity token value as Eq",
+        iterator_lifetimes="not applicable",
+        parse_owner="not parseable and not deserializable",
+        format_owner="custom opaque Debug emits IdToken(..); no Display",
+        rationale="The NonZeroU64 niche keeps Option<IdToken> scalar-sized while owner registries recover concrete data without core erasure.",
     ),
     entry(
         "IdArg<'a> / IntoIdArg<'a> / IntoName<'a>",
@@ -313,7 +312,7 @@ ENTRIES = [
 ]
 
 EXPECTED_TYPES = [item["type"] for item in ENTRIES]
-REPLACED_TYPES = {"FormatSink<'a>", "Lexer<'input> / Parser<'input>"}
+REPLACED_TYPES = {"FormatSink<'a>", "Lexer<'input> / Parser<'input>", "IdUser<T>"}
 
 
 def validate(entries: list[dict[str, str]]) -> list[str]:
@@ -345,10 +344,21 @@ def validate(entries: list[dict[str, str]]) -> list[str]:
         errors.append("Val: explicit normalized finite rational payload is missing")
     if "pointer identity" not in by_type["Id"]["equality"]:
         errors.append("Id: pointer-identity equality is missing")
-    if "CowHandle<IdData>" not in by_type["Id"]["private_payload"] or "dyn Any" not in by_type["Id"]["private_payload"]:
-        errors.append("Id: universal handle and typed Any payload storage are required")
-    if "Rc<T>" not in by_type["IdUser<T>"]["private_payload"] or "pointer identity" not in by_type["IdUser<T>"]["hashing"]:
-        errors.append("IdUser<T>: reusable typed pointer-identity storage is required")
+    id_payload = by_type["Id"]["private_payload"]
+    if "Rc<IdInner>" not in id_payload or "Option<IdToken>" not in id_payload:
+        errors.append("Id: Rc<IdInner> and optional token storage are required")
+    token = by_type["IdToken"]
+    if "NonZeroU64" not in token["private_payload"] or "niche" not in token["rationale"]:
+        errors.append("IdToken: NonZeroU64 niche representation is required")
+    if "opaque" not in token["public_identity"] or "numeric access" not in token["public_identity"]:
+        errors.append("IdToken: public scalar opacity is required")
+    if token["send_sync"] != "Send + Sync; contains no Context or owner data":
+        errors.append("IdToken: Send + Sync contract differs")
+    if "Eq" not in token["equality"] or "Hash" not in token["hashing"]:
+        errors.append("IdToken: Eq/Hash identity contract is missing")
+    serialized_entries = json.dumps(entries)
+    if "IdUser" in serialized_entries or "dyn Any" in serialized_entries:
+        errors.append("runtime representations retain stale IdUser or dyn Any claims")
     if "invariant" not in by_type["CancelScope<'scope>"]["variance"]:
         errors.append("CancelScope: invariant lifetime is missing")
     context_payload = by_type["Context"]["private_payload"]

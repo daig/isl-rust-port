@@ -1,5 +1,5 @@
 use crate::aff::{domains_match, parameters_match};
-use crate::space::{normalize_range, TupleKey};
+use crate::space::{TupleKey, normalize_range};
 use crate::{Aff, Context, MapSpace, MultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple};
 use core::cell::OnceCell;
 use core::fmt;
@@ -2102,28 +2102,36 @@ mod tests {
 
             let zero_result = ctx.map_space(0, 1, 0);
             validate_explicit_domain(&zero_result, Some(&domain));
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_explicit_domain(&zero_result, None);
-            }))
-            .is_err());
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_explicit_domain(
-                    &zero_result,
-                    Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
-                );
-            }))
-            .is_err());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_explicit_domain(&zero_result, None);
+                }))
+                .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_explicit_domain(
+                        &zero_result,
+                        Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
+                    );
+                }))
+                .is_err()
+            );
             let one_result = ctx.map_space(0, 1, 1);
             validate_explicit_domain(&one_result, None);
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_explicit_domain(&one_result, Some(&domain));
-            }))
-            .is_err());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_explicit_domain(&one_result, Some(&domain));
+                }))
+                .is_err()
+            );
 
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
-            }))
-            .is_err());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
+                }))
+                .is_err()
+            );
         });
     }
 
@@ -2578,12 +2586,14 @@ mod tests {
             let zero_union =
                 UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(zero_result);
             assert_eq!(zero_union.len(), 1);
-            assert!(zero_union
-                .entries()
-                .next()
-                .expect("zero-result entry")
-                .explicit_domain()
-                .is_some());
+            assert!(
+                zero_union
+                    .entries()
+                    .next()
+                    .expect("zero-result entry")
+                    .explicit_domain()
+                    .is_some()
+            );
         });
     }
 

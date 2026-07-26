@@ -1,12 +1,11 @@
 use isl::{
-    Aff, BasicMap, BasicSet, CancelKind, Constraint, Context, Id,
-    IdUser, IntVec, IntoVal, LocalSpace, Map, MapDim, MapSpace, Set, SetDim, SetSpace,
-    Space, SpaceDim, SpaceTuple, Val };
+    Aff, BasicMap, BasicSet, CancelKind, Constraint, Context, Id, IdToken, IntVec, IntoVal,
+    LocalSpace, Map, MapDim, MapSpace, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
+};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-
 
 fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
@@ -51,6 +50,7 @@ fn ownership_threading_and_context_lifecycle_contracts() {
     #[cfg(feature = "polynomial")]
     assert_not_impl_any!(isl::QPolynomial: Send, Sync);
     assert_impl_all!(isl::CancelToken: Send, Sync, Clone);
+    assert_impl_all!(IdToken: Send, Sync, Clone, Copy, Eq, Hash);
 
     Context::with(|ctx| {
         let value = ctx.val(7);
@@ -61,7 +61,7 @@ fn ownership_threading_and_context_lifecycle_contracts() {
 }
 
 #[test]
-fn identifiers_intern_by_identity_and_user_tokens() {
+fn identifiers_intern_by_identity_and_tokens() {
     Context::with(|ctx| {
         let first = ctx.id("S");
         let second = ctx.id(String::from("S"));
@@ -69,23 +69,29 @@ fn identifiers_intern_by_identity_and_user_tokens() {
         assert_eq!(hash(&first), hash(&second));
         assert_eq!(first.name(), Some("S"));
 
-        let token = IdUser::new(String::from("payload"));
-        let payload = ctx.id_with_user("S", &token);
-        let same_payload = ctx.id_with_user("S", &token);
-        let other_payload = ctx.id_with_user("S", &IdUser::new(String::from("payload")));
+        let token = IdToken::fresh();
+        let other_token = IdToken::fresh();
+        let mut payloads = HashMap::new();
+        payloads.insert(token, String::from("payload"));
+        payloads.insert(other_token, String::from("payload"));
+        let payload = ctx.id_with_token("S", token);
+        let same_payload = ctx.id_with_token("S", token);
+        let other_payload = ctx.id_with_token("S", other_token);
         assert_eq!(payload, same_payload);
         assert_ne!(payload, first);
         assert_ne!(payload, other_payload);
         assert_eq!(
-            payload.user::<String>().map(String::as_str),
-            Some("payload")
+            payload.token().and_then(|token| payloads.get(&token)),
+            Some(&String::from("payload"))
         );
-        assert!(payload.user::<u64>().is_none());
 
-        let number = IdUser::new(42_u64);
-        let anonymous = ctx.anonymous_id_with_user(&number);
+        let anonymous = ctx.anonymous_id_with_token(token);
         assert_eq!(anonymous.name(), None);
-        assert_eq!(anonymous.user::<u64>(), Some(&42));
+        assert_eq!(anonymous.token(), Some(token));
+        assert_eq!(
+            anonymous.token().and_then(|key| payloads.get(&key)),
+            payloads.get(&token)
+        );
 
         Context::with(|other_ctx| {
             assert_ne!(first, other_ctx.id("S"));
@@ -391,9 +397,8 @@ fn assert_basic_map_row_surgery(ctx: &Context) {
 }
 
 fn assert_basic_set_surgery(ctx: &Context) {
-    let basic_set = BasicSet::from_local_space(
-        LocalSpace::from_space(ctx.set_space(1, 2)).add_unknown(),
-    );
+    let basic_set =
+        BasicSet::from_local_space(LocalSpace::from_space(ctx.set_space(1, 2)).add_unknown());
     assert_eq!(basic_set.clone().add_params(1).space().n_param(), 2);
     assert_eq!(
         basic_set.clone().add_set_dims(1).space().dim(SpaceDim::Set),
@@ -435,9 +440,8 @@ fn assert_basic_set_surgery(ctx: &Context) {
 }
 
 fn assert_basic_map_surgery(ctx: &Context) {
-    let basic_map = BasicMap::from_local_space(
-        LocalSpace::from_space(ctx.map_space(1, 2, 2)).add_unknown(),
-    );
+    let basic_map =
+        BasicMap::from_local_space(LocalSpace::from_space(ctx.map_space(1, 2, 2)).add_unknown());
     assert_eq!(basic_map.clone().add_params(1).space().n_param(), 2);
     assert_eq!(
         basic_map

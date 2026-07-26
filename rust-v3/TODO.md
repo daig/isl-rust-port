@@ -294,197 +294,37 @@ parallelizing tiny binary algebra; parallel pretty-print of one object.
 
 ## Id payloads: drop `dyn Any`, split identity from data
 
-**Status:** design proposal — not started. Replaces the C-shaped “`void *user` on every
-`isl_id`” model currently spelled as `IdUser<T>` + `IdInner.payload: Option<Rc<dyn Any>>`.
-Pure-Rust library (no FFI obligation) does not need type erasure on the universal `Id`.
+**Status:** complete — implementation, behavioral coverage, generated ledgers, and authorities verified.
 
-### Problem with today
-
-C `isl_id = (name?, user?)` makes **one pointer do three jobs**: identity salt, ambient
-back-reference (`isl_id_get_user`), and optional ownership (`free_user`). Rust inherited
-that bundle:
-
-- `IdUser<T>` = reusable identity token **and** `Rc<T>` payload
-- `IdInner.token` = allocation identity (`usize` from `Rc` ptr)
-- `IdInner.payload` = `Option<Rc<dyn Any>>` so `id.user::<T>()` can downcast
-- `Id` stays monomorphic; every payload-bearing id pays fat-Rc layout; name-only ids still
-  carry an empty fat optional slot in the struct
-
-That matches ISL/bindings, but for in-process Rust consumers the erasure is optional sugar
-paid at the root of the type system.
-
-### What reference consumers actually put in `user`
-
-Inside ISL itself, almost all `isl_id_alloc` pass `user = NULL` (names only). Non-null uses:
-
-| Kind | Example | Owned by id? |
-|---|---|---|
-| Borrowed IR back-pointer | pet: `ValueDecl*`; Polly: `ScopStmt*` / `ScopArrayInfo*` / `SCEV*` on domain/array/param ids | no |
-| Owned annotation bag | Polly `IslAstUserPayload*` on AST for-node annotation; PPCG `ppcg_kernel_stmt*` / kernel on annotation/mark | yes (`free_user`) |
-| Dummy uniqueness | scheduler `static char dummy` | n/a (unread) |
-| Binding value | C++ `std::any*`; Python `PyObject*` | yes |
-
-Tiramisu is mostly name-only. Data never is “polyhedral math”; it is host IR or codegen
-metadata.
-
-### Recovery shapes in Polly / pet / PPCG (usage check)
-
-1. **Have the AST/schedule node already → annotation** (Polly `getNodePayload`, PPCG
-   annotation/mark). Cursor is the node. **Proposal: field on the node** — no map, better
-   than id-as-bag.
-2. **Domain/tuple/param id → host object** (Polly `createUser`: AST user call id →
-   `ScopStmt*`; schedule domain sets → stmt; param id → `SCEV*`; array id → `SAI*`; pet
-   `pet_id_get_decl`). True ambient id→host join after ISL round-trips the id through
-   schedule/AST. **Proposal: owner-local registry** (`Scop` / pet extractor / `prog`).
-3. **Name-only marks** (`"SIMD"`, `"thread"`, …). Unchanged.
-
-Call sites for (2) already run with the owner in hand (`IslNodeBuilder` has `Scop &`,
-PPCG has `prog`, pet has the extractor). Polly also already keeps side tables
-(`IDToValue`, `ParameterIds`). PPCG has `find_stmt(prog, id)` alongside `get_user`.
-
-These joins are **codegen/analysis frequency** (per AST stmt leaf / param / array), not
-inner solver traffic. Solver paths treat ids as names/identity with `user == NULL`.
-
-### Proposal (original / preferred — not the “Context typemap” middle ground)
-
-**Split identity from data. `Id` stores no `T`.**
+Core `Id` now contains identity and name data only:
 
 ```text
-IdInner { ctx, name, token: Option<IdToken> }   // no payload, no Any
-IdToken                          // context-free identity salt only
-App owner (Scop / extractor):    Id or IdToken → Rc/host object   // rare join
-AST / schedule node:             ann: Payload                     // hot annotation path
+IdInner { ctx, name, token: Option<IdToken> }
+IdToken                                      // opaque context-free identity salt
+application owner                           // HashMap<IdToken, T>
+AST annotation / schedule mark              // stores Id unchanged
 ```
 
-Sketch:
+`IdToken` is a `Copy + Send + Sync` private `NonZeroU64` minted by a non-wrapping process-global
+atomic counter. Plain IDs weak-intern by name, named token IDs by `(name, token)`, anonymous token
+IDs by token, and plain anonymous IDs remain fresh. `Id` equality and hashing remain allocation
+identity.
+
+Payload ownership is explicit and owner-scoped:
 
 ```rust
-/// Context-free identity salt. No payload.
-#[derive(Clone, Eq, PartialEq, Hash)]
-pub struct IdToken(/* NonZeroU64 counter preferred; or Rc<()> */);
-
-// factories
-ctx.id("S")
-ctx.id_with_token("S", &token)
-ctx.anonymous_id_with_token(&token)
-// gone: IdUser<T>, id.user::<T>(), IdInner.payload
+let token = IdToken::fresh();
+payloads.insert(token, payload);
+let annotation = ctx.id_with_token("loop metadata", token);
+let payload = annotation.token().and_then(|key| payloads.get(&key));
 ```
 
-Token representation preference:
+The registry value can be `T`, `Rc<T>`, or a host borrow such as `&'host T`; core introduces no
+`'static` bound. Dropping a registry entry drops its value without invalidating the ID or token.
+AST annotations and schedule marks remain monomorphic `Id` fields and recover typed data through
+the registry. Core has no global registry or context typemap.
 
-- **`NonZeroU64` / packed counter** (best density; `Option` niches; zero token heap)
-- `Rc<()>` acceptable but extra small alloc per distinct token
-
-### Where data lives instead
-
-| C / today | Proposal |
-|---|---|
-| AST annotation id + `free_user` payload | `AstFor { ann: Payload }` (or enum slot on the node) |
-| Domain id `user = ScopStmt*` | `ScopStmt` owned by `Scop`; `Scop` reverse index `Id → &ScopStmt` (or store `Id` on stmt and join only when needed) |
-| Param id `user = SCEV*` | `Scop` param registry (forward already exists) |
-| Array id `user = SAI*` | same, on `Scop` |
-| pet `user = ValueDecl*` | extractor map / wrapper; Clang/ARCs outlive ids as today |
-| PPCG kernel stmt on annotation | node annotation field; kernel on mark field |
-
-**Design rule:** Id = identity (+ name). Hot association = structural field on the object
-you already traverse. Side map = rare join only, scoped to the owner that understands `T`.
-
-### Data / performance implications
-
-**Monomorphism**
-
-- Core `Id` / `Space` / `Set` / `Map`: still monomorphic (same as today).
-- Recovery becomes statically typed (`map.get`, field load) — no `Any` downcast.
-- Optional extra mono only if annotations are generic `AstNode<A>` with many `A`; prefer
-  concrete payload types on nodes.
-
-**Bytes / object count**
-
-- Name-only majority: **win** — drop fat `Option<Rc<dyn Any>>` from every `IdInner`
-  (~16–24B class savings per id + denser tables). Today the empty payload slot still
-  widens the struct.
-- Distinct tokens: counter token ≈ free; `Rc<()>` ≈ small header per token.
-- Owned AST annotations: **win** if moved onto the node (delete annotation-id object +
-  free_user chain).
-- IR back-refs via `HashMap<Id, T>` only: slight **loss** vs embedded pointer (map
-  overhead); prefer inverse structure (host owns `Id`) or a tight owner-local map.
-- Embedding never gave payload cache locality: `T` was already out-of-line (`void*` /
-  separate `RcBox<T>`).
-
-**Indirection / locality**
-
-| Path | Today | Proposal |
-|---|---|---|
-| Id clone / `==` / hash | Rc ptr identity | unchanged |
-| Space/map dim naming walks | larger `IdInner` | tighter inners; slight win |
-| AST annotation walk | node → id → payload | node → field (**best**) |
-| id → stmt/SCEV/SAI at codegen | load user ptr | owner map probe (**slightly more**; O(stmts/params), IR emit dominates) |
-| Intern miss with payload | install fat Rc | token only; less work |
-
-**Not the pathological case:** cold `HashMap` inside coalesce/tableau. Usage check says
-consumer `get_user` is outer codegen/analysis. Mild probes next to an existing `Scop` are
-acceptable.
-
-### API / semantics changes
-
-Break / remove:
-
-- `IdUser<T>`, `ctx.id_with_user` / `anonymous_id_with_user`
-- `Id::user::<T>()`
-- `IdInner.payload` and any Display/dump that prints C `@pointer` payload identity as if
-  it were a heap user pointer (revisit dump parity: token identity may need a stable
-  printable salt, or dump stays name-only)
-
-Add:
-
-- `IdToken` (+ factories above)
-- Annotation fields on AST (and schedule marks if they carry host data)
-- Documented pattern: owner-local reverse index for domain/param/array round-trips
-
-Keep:
-
-- Per-context weak interning of name-only ids
-- Intern by `(name?, token?)` for salted ids
-- Pointer/allocation identity for `Id` `Eq`/`Hash` (interned object identity)
-- Same name + different token ⇒ distinct ids; token reuse + same name ⇒ same interned id
-- Context brand on `Id<'id>`; `IdToken` context-free
-- `isl_space_reset_user`-shaped ops become “strip tokens / re-bind names only” (re-spec)
-
-### Tradeoffs (honest)
-
-| Give up | Gain |
-|---|---|
-| Ambient `id.user::<T>()` with only an `Id` in hand | No `dyn Any` on the universal handle |
-| Exact C annotation-as-id shape | Data on the type that needs it; clearer ownership |
-| One-call attach identity+payload | Explicit token mint + owner insert (harder to forget? or easier to misuse if insert skipped) |
-| `free_user` lifetime coupling on ids | RAII on node fields / `Rc` on host IR |
-
-Library-as-opaque-middleware that must round-trip **unknown** client `T` through pure `Id`
-with no owner registry would still need erasure *somewhere*. Pure-Rust apps driven by a
-`Scop`/frontend should not need that on every id. Opt-in Context typemap is a possible
-later escape hatch — **not** part of this proposal’s default.
-
-### Implementation sketch (when scheduled)
-
-1. Introduce `IdToken`; wire intern keys to token identity; stop storing payload.
-2. Migrate factories; delete `IdUser` / `user::<T>` / `Any` imports from `id.rs`.
-3. Shrink `IdInner`; update dump/debug/tests (`core_model`, id cost tests, UI foreign id).
-4. AST: replace annotation-id pattern with typed node fields as AST lands/hardens.
-5. Document owner-registry pattern for stmt/param/array in design notes / examples.
-6. Ledger/API rows: retarget `isl_id_alloc` user and `isl_id_get_user` /
-   `isl_id_set_free_user` dispositions (supported-via-token+registry / excluded-as-C-shape).
-7. Single dirty cut — no long dual API (`IdUser` + `IdToken` together).
-
-### Non-goals
-
-- `Id<'id, T>` infecting `Space`/`Set`/`Map`
-- Global `HashMap` as the primary home for all payloads
-- Keeping `dyn Any` “just for C dump parity”
-- Blocking algebra/parse on this; can land as its own id-subsystem pass
-
-### Keep regardless
-
-- Context-branded `Id<'id>` and weak per-context intern tables
-- Name-only intern path as the common case
-- Explicit identity salt when two ids must differ without relying on string inequality
-- Owner-scoped associations for host IR (not a type-erased blob on every identifier)
+Removed in the clean cutover: `IdUser<T>`, `id_with_user`, `anonymous_id_with_user`,
+`Id::user::<T>()`, `IdInner.payload`, and ID-owned `dyn Any`. There are no compatibility aliases.
+C `free_user`, raw pointer hash, pointer dump/string parsing, and all `reset_user` operations are
+excluded rather than emulated or reinterpreted as token stripping.

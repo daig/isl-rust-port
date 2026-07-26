@@ -1,5 +1,5 @@
 use crate::space::normalize_range;
-use crate::storage::{realign_values, CoeffCategory, DenseRows, Int, IntVec};
+use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
 use crate::{
     Constraint, ConstraintKind, Context, IntoVal, LocalSpace, MapDim, MapSpace, MultiVal, SetDim,
     SetSpace, Space, SpaceDim, SpaceTuple, Val,

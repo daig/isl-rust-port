@@ -1,9 +1,10 @@
 #[cfg(feature = "polynomial")]
 use isl::QPolynomial;
 use isl::{
-    Aff, BasicMap, BasicSet, Constraint, Context, Id, LocalSpace, Map, MapDim, MapSpace,
-    MultiAff, Point, PwAff, PwMultiAff, Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space,
-    SpaceDim, SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet };
+    Aff, BasicMap, BasicSet, Constraint, Context, Id, LocalSpace, Map, MapDim, MapSpace, MultiAff,
+    Point, PwAff, PwMultiAff, Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim,
+    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
+};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -315,10 +316,7 @@ fn remove_basic_map<'id>(
     }
 }
 
-fn apply_basic_map<'id>(
-    basic: BasicMap<'id>,
-    case: SurgeryCase,
-) -> BasicMap<'id> {
+fn apply_basic_map<'id>(basic: BasicMap<'id>, case: SurgeryCase) -> BasicMap<'id> {
     match case.operation {
         "N" => basic,
         "I" => insert_basic_map(
@@ -538,8 +536,7 @@ fn same_source_parameter_reordering_matches_c() {
                         format!("p{source_position}"),
                     );
                 }
-                let aligned =
-                    UnionMap::empty(model).add_map(Map::from_basic_map(source));
+                let aligned = UnionMap::empty(model).add_map(Map::from_basic_map(source));
                 let rust_map = aligned.entries().next().expect("aligned map");
                 let rust_basic = rust_map.basic_maps().next().expect("aligned basic map");
                 assert_eq!(
@@ -634,10 +631,8 @@ fn same_source_pointer_fast_path_semantics_match_c() {
         let nan_clone = nan.clone();
         let separate_left = Aff::zero_on_domain(local.clone());
         let separate_right = Aff::zero_on_domain(local.clone());
-        let different_left =
-            Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 1]));
-        let different_right =
-            Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 2]));
+        let different_left = Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 1]));
+        let different_right = Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 2]));
         let piecewise_nan = PwAff::from_aff(Aff::nan_on_domain(local.clone()));
         let piecewise_nan_clone = piecewise_nan.clone();
         #[cfg(feature = "polynomial")]
@@ -708,9 +703,8 @@ fn same_source_semantic_union_insertion_matches_c() {
             let set_space = ctx
                 .set_space(0, 1)
                 .set_tuple_id(SpaceTuple::Set, set_id.clone());
-            let set = Set::universe(
-                SetSpace::try_from_space(set_space.clone()).expect("set space"),
-            );
+            let set =
+                Set::universe(SetSpace::try_from_space(set_space.clone()).expect("set space"));
             if position == 0 {
                 union_set = union_set.add_set(set.clone());
             }
@@ -721,9 +715,8 @@ fn same_source_semantic_union_insertion_matches_c() {
                 .map_space(0, 1, 1)
                 .set_tuple_id(SpaceTuple::In, domain_id.clone())
                 .set_tuple_id(SpaceTuple::Out, ctx.id("R"));
-            let map = Map::universe(
-                MapSpace::try_from_space(map_runtime.clone()).expect("map space"),
-            );
+            let map =
+                Map::universe(MapSpace::try_from_space(map_runtime.clone()).expect("map space"));
             if position == 0 {
                 union_map = union_map.add_map(map.clone());
             }

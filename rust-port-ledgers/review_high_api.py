@@ -1529,15 +1529,9 @@ schedule_model(
     parameter_alignment="explicitly aligns every tree node to the model parameter order",
     rationale="Keep caller-controlled parameter ordering while semantic binary operations align automatically.",
 )
-schedule_model(
+add(
     "isl_schedule_reset_user",
-    "Schedule<S = Dyn>",
-    "reset_user",
-    "pub fn reset_user(self) -> Schedule<S>",
-    receiver="self",
-    ownership="consumes and returns the rewritten schedule",
-    tuple_equation="preserves the semantic tuple descriptor S while clearing Id payload pointers",
-    rationale="Clear user payload identity across all parameter and tuple identifiers in the tree.",
+    excluded("Removing identity tokens creates different IDs and discards owner associations; schedule reset_user is explicitly excluded, not token stripping."),
 )
 schedule_model(
     "isl_schedule_intersect_domain",
@@ -2089,15 +2083,9 @@ schedule_model(
     error_type="panic(context/prefix-schedule contract); Cancelled at the active Context scope",
     rationale="Grouping rewrites ancestors but preserves the cursor's complete schedule-domain contract.",
 )
-schedule_model(
+add(
     "isl_schedule_node_reset_user",
-    "ScheduleNode<S = Dyn>",
-    "reset_user",
-    "pub fn reset_user(self) -> ScheduleNode<S>",
-    receiver="self",
-    ownership="consumes and returns the rewritten cursor",
-    tuple_equation="preserves semantic descriptor S while clearing Id payload pointers",
-    rationale="Clear user payload identity throughout the cursor's persistent schedule tree.",
+    excluded("Removing identity tokens creates different IDs and discards owner associations; schedule-node reset_user is explicitly excluded, not token stripping."),
 )
 schedule_model(
     "isl_schedule_node_align_params",
@@ -3661,15 +3649,9 @@ polynomial(
     tuple_equation="preserves S; tuple facts ignore parameter list",
     rationale="Remove unused parameters without altering the set tuple descriptor.",
 )
-polynomial(
+add(
     "isl_pw_qpolynomial_reset_user",
-    "PwQPolynomial<S = Dyn>",
-    "reset_user",
-    "pub fn reset_user(self) -> PwQPolynomial<S>",
-    receiver="self",
-    ownership="consumes and returns the function",
-    tuple_equation="preserves semantic S while clearing Id payload pointers",
-    rationale="Clear user payload identity across the homogeneous space.",
+    excluded("Removing identity tokens creates different IDs and discards owner associations; polynomial reset_user is explicitly excluded, not token stripping."),
 )
 polynomial(
     "isl_pw_qpolynomial_domain",
@@ -4175,7 +4157,7 @@ polynomial(
     tuple_equation="Pair<D, R> -> R",
     rationale="Extract the wrapped range as the new fold domain.",
 )
-for suffix in ("drop_unused_params", "reset_user", "coalesce"):
+for suffix in ("drop_unused_params", "coalesce"):
     polynomial(
         f"isl_pw_qpolynomial_fold_{suffix}",
         "PwQPolynomialFold<S = Dyn>",
@@ -4188,6 +4170,10 @@ for suffix in ("drop_unused_params", "reset_user", "coalesce"):
         error_type="Cancelled at the active Context scope" if suffix == "coalesce" else "Never",
         rationale="This normalization changes representation/metadata without changing tuple shape.",
     )
+add(
+    "isl_pw_qpolynomial_fold_reset_user",
+    excluded("Removing identity tokens creates different IDs and discards owner associations; polynomial-fold reset_user is explicitly excluded, not token stripping."),
+)
 polynomial(
     "isl_pw_qpolynomial_fold_domain",
     "PwQPolynomialFold<S = Dyn>",
@@ -4550,7 +4536,7 @@ polynomial(
     error_type="panic(range contract); Cancelled at the active Context scope",
     rationale="The C union primitive accepts parameter dimensions only, so the Rust name states that constraint.",
 )
-for suffix, item in (("drop_unused_params", "drop_unused_params"), ("reset_user", "reset_user"), ("coalesce", "coalesce")):
+for suffix, item in (("drop_unused_params", "drop_unused_params"), ("coalesce", "coalesce")):
     polynomial(
         f"isl_union_pw_qpolynomial_{suffix}",
         "UnionPwQPolynomial<S = Dyn>",
@@ -4563,6 +4549,10 @@ for suffix, item in (("drop_unused_params", "drop_unused_params"), ("reset_user"
         error_type="Cancelled at the active Context scope" if suffix == "coalesce" else "Never",
         rationale="Normalization or metadata cleanup does not change member-domain roles.",
     )
+add(
+    "isl_union_pw_qpolynomial_reset_user",
+    excluded("Removing identity tokens creates different IDs and discards owner associations; union polynomial reset_user is explicitly excluded, not token stripping."),
+)
 polynomial(
     "isl_union_pw_qpolynomial_domain_reverse",
     "UnionPwQPolynomial<Pair<D, R>>",
@@ -4925,7 +4915,7 @@ polynomial(
     error_type="panic(range contract); Cancelled at the active Context scope",
     rationale="The C union primitive accepts parameter dimensions only.",
 )
-for suffix, item in (("drop_unused_params", "drop_unused_params"), ("reset_user", "reset_user"), ("coalesce", "coalesce")):
+for suffix, item in (("drop_unused_params", "drop_unused_params"), ("coalesce", "coalesce")):
     polynomial(
         f"isl_union_pw_qpolynomial_fold_{suffix}",
         "UnionPwQPolynomialFold<S = Dyn>",
@@ -4938,6 +4928,10 @@ for suffix, item in (("drop_unused_params", "drop_unused_params"), ("reset_user"
         error_type="Cancelled at the active Context scope" if suffix == "coalesce" else "Never",
         rationale="Normalization or metadata cleanup does not change member-domain roles.",
     )
+add(
+    "isl_union_pw_qpolynomial_fold_reset_user",
+    excluded("Removing identity tokens creates different IDs and discards owner associations; union polynomial-fold reset_user is explicitly excluded, not token stripping."),
+)
 polynomial(
     "isl_union_pw_qpolynomial_fold_domain",
     "UnionPwQPolynomialFold<S = Dyn>",
@@ -5136,10 +5130,10 @@ REVIEWED_FAMILIES = {
     "stream": (38, Counter({"SUPPORTED": 1, "EXCLUDED": 37})),
     "id_to_ast_expr": (15, Counter({"EXCLUDED": 15})),
     "ast": (155, Counter({"SUPPORTED": 74, "EXCLUDED": 81})),
-    "schedule": (73, Counter({"SUPPORTED": 64, "EXCLUDED": 9})),
-    "schedule_node": (98, Counter({"SUPPORTED": 95, "EXCLUDED": 3})),
+    "schedule": (73, Counter({"SUPPORTED": 63, "EXCLUDED": 10})),
+    "schedule_node": (98, Counter({"SUPPORTED": 94, "EXCLUDED": 4})),
     "ast_build": (43, Counter({"SUPPORTED": 40, "EXCLUDED": 3})),
-    "polynomial": (382, Counter({"SUPPORTED": 266, "EXCLUDED": 116})),
+    "polynomial": (382, Counter({"SUPPORTED": 262, "EXCLUDED": 120})),
 }
 
 
@@ -5176,6 +5170,17 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         statuses = Counter(DECISIONS[row["c_symbol"]]["status"] for row in family_rows)
         if statuses != expected_statuses:
             errors.append(f"{family}: expected statuses {expected_statuses!r}, found {statuses!r}")
+
+    reset_user_symbols = {
+        "isl_schedule_reset_user",
+        "isl_schedule_node_reset_user",
+        "isl_pw_qpolynomial_reset_user",
+        "isl_pw_qpolynomial_fold_reset_user",
+        "isl_union_pw_qpolynomial_reset_user",
+        "isl_union_pw_qpolynomial_fold_reset_user",
+    }
+    if any(DECISIONS[symbol]["status"] != "EXCLUDED" for symbol in reset_user_symbols):
+        errors.append("all high reset_user operations must remain excluded, not token stripping")
 
     migration = json.loads(MIGRATION_PATH.read_text(encoding="utf-8"))
     component_phases = {

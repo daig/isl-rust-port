@@ -1,7 +1,8 @@
 use crate::Context;
-use core::any::Any;
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::num::NonZeroU64;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -37,8 +38,8 @@ fn record_id_allocation() {
 #[derive(Default)]
 pub(crate) struct IdTable<'id> {
     plain: HashMap<Rc<str>, Weak<IdInner<'id>>>,
-    named_users: HashMap<usize, HashMap<Rc<str>, Weak<IdInner<'id>>>>,
-    anonymous_users: HashMap<usize, Weak<IdInner<'id>>>,
+    named_tokens: HashMap<IdToken, HashMap<Rc<str>, Weak<IdInner<'id>>>>,
+    anonymous_tokens: HashMap<IdToken, Weak<IdInner<'id>>>,
 }
 
 impl<'id> IdTable<'id> {
@@ -47,14 +48,14 @@ impl<'id> IdTable<'id> {
         self.plain.get(name).and_then(Weak::upgrade)
     }
 
-    fn user(&self, name: Option<&str>, token: usize) -> Option<Rc<IdInner<'id>>> {
+    fn token(&self, name: Option<&str>, token: IdToken) -> Option<Rc<IdInner<'id>>> {
         record_key_probe();
         match name {
-            Some(name) => self.named_users.get(&token).and_then(|ids| {
+            Some(name) => self.named_tokens.get(&token).and_then(|ids| {
                 record_key_probe();
                 ids.get(name).and_then(Weak::upgrade)
             }),
-            None => self.anonymous_users.get(&token).and_then(Weak::upgrade),
+            None => self.anonymous_tokens.get(&token).and_then(Weak::upgrade),
         }
     }
 
@@ -67,19 +68,19 @@ impl<'id> IdTable<'id> {
             }
             (Some(name), Some(token)) => {
                 record_key_probe();
-                let ids = self.named_users.entry(token).or_default();
+                let ids = self.named_tokens.entry(token).or_default();
                 record_key_probe();
                 ids.insert(Rc::clone(name), weak);
             }
             (None, Some(token)) => {
                 record_key_probe();
-                self.anonymous_users.insert(token, weak);
+                self.anonymous_tokens.insert(token, weak);
             }
             (None, None) => {}
         }
     }
 
-    fn remove(&mut self, name: Option<&str>, token: Option<usize>, inner: *const IdInner<'id>) {
+    fn remove(&mut self, name: Option<&str>, token: Option<IdToken>, inner: *const IdInner<'id>) {
         match (name, token) {
             (Some(name), None) => {
                 record_key_probe();
@@ -93,7 +94,7 @@ impl<'id> IdTable<'id> {
             }
             (Some(name), Some(token)) => {
                 record_key_probe();
-                let remove_bucket = self.named_users.get_mut(&token).is_some_and(|ids| {
+                let remove_bucket = self.named_tokens.get_mut(&token).is_some_and(|ids| {
                     record_key_probe();
                     if ids.get(name).is_some_and(|weak| weak.as_ptr() == inner) {
                         ids.remove(name);
@@ -101,17 +102,17 @@ impl<'id> IdTable<'id> {
                     ids.is_empty()
                 });
                 if remove_bucket {
-                    self.named_users.remove(&token);
+                    self.named_tokens.remove(&token);
                 }
             }
             (None, Some(token)) => {
                 record_key_probe();
                 if self
-                    .anonymous_users
+                    .anonymous_tokens
                     .get(&token)
                     .is_some_and(|weak| weak.as_ptr() == inner)
                 {
-                    self.anonymous_users.remove(&token);
+                    self.anonymous_tokens.remove(&token);
                 }
             }
             (None, None) => {}
@@ -121,16 +122,15 @@ impl<'id> IdTable<'id> {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.plain.len()
-            + self.named_users.values().map(HashMap::len).sum::<usize>()
-            + self.anonymous_users.len()
+            + self.named_tokens.values().map(HashMap::len).sum::<usize>()
+            + self.anonymous_tokens.len()
     }
 }
 
 pub(crate) struct IdInner<'id> {
     ctx: Context<'id>,
     name: Option<Rc<str>>,
-    token: Option<usize>,
-    payload: Option<Rc<dyn Any>>,
+    token: Option<IdToken>,
 }
 
 impl Drop for IdInner<'_> {
@@ -142,73 +142,48 @@ impl Drop for IdInner<'_> {
     }
 }
 
-/// A context-free ownership and identity token for an ID user payload.
-pub struct IdUser<T: Any>(Rc<T>);
+static NEXT_ID_TOKEN: AtomicU64 = AtomicU64::new(1);
 
-impl<T: Any> IdUser<T> {
+/// An opaque, context-free identity token for owner-scoped ID data.
+#[repr(transparent)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub struct IdToken(NonZeroU64);
+
+impl IdToken {
+    /// Mints an identity token that is never reused during this process.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the process exhausts the token identity space.
     #[must_use]
-    pub fn new(payload: T) -> Self {
-        Self(Rc::new(payload))
-    }
-
-    #[must_use]
-    pub fn payload(&self) -> &T {
-        &self.0
-    }
-
-    fn key(&self) -> usize {
-        Rc::as_ptr(&self.0).cast::<()>() as usize
-    }
-
-    fn erased(&self) -> Rc<dyn Any> {
-        self.0.clone()
+    pub fn fresh() -> Self {
+        let value = NEXT_ID_TOKEN
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .unwrap_or_else(|_| panic!("IdToken identity space exhausted"));
+        Self(NonZeroU64::new(value).expect("IdToken counter starts nonzero"))
     }
 }
 
-impl<T: Any> Clone for IdUser<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T: Any> PartialEq for IdUser<T> {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl<T: Any> Eq for IdUser<T> {}
-
-impl<T: Any> Hash for IdUser<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.0).cast::<()>().hash(state);
-    }
-}
-
-impl<T: Any> fmt::Debug for IdUser<T> {
+impl fmt::Debug for IdToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IdUser").finish_non_exhaustive()
+        f.write_str("IdToken(..)")
     }
 }
 
-/// An interned or payload-bearing identifier with allocation identity.
+/// An interned identifier with allocation identity and an optional owner token.
 #[derive(Clone)]
 pub struct Id<'id>(pub(crate) Rc<IdInner<'id>>);
 
 impl<'id> Id<'id> {
-    fn allocate(
-        ctx: &Context<'id>,
-        name: Option<Rc<str>>,
-        token: Option<usize>,
-        payload: Option<Rc<dyn Any>>,
-    ) -> Self {
+    fn allocate(ctx: &Context<'id>, name: Option<Rc<str>>, token: Option<IdToken>) -> Self {
         ctx.checkpoint();
         record_id_allocation();
         Self(crate::cow::new(IdInner {
             ctx: ctx.clone(),
             name,
             token,
-            payload,
         }))
     }
 
@@ -225,29 +200,24 @@ impl<'id> Id<'id> {
             return Self(existing);
         }
 
-        let id = Self::allocate(ctx, Some(Self::owned_name(name)), None, None);
+        let id = Self::allocate(ctx, Some(Self::owned_name(name)), None);
         ctx.0.ids.borrow_mut().insert(&id.0);
         id
     }
 
-    fn intern_user(
-        ctx: &Context<'id>,
-        name: Option<Cow<'_, str>>,
-        user: usize,
-        payload: impl FnOnce() -> Rc<dyn Any>,
-    ) -> Self {
-        if let Some(existing) = ctx.0.ids.borrow().user(name.as_deref(), user) {
+    fn intern_token(ctx: &Context<'id>, name: Option<Cow<'_, str>>, token: IdToken) -> Self {
+        if let Some(existing) = ctx.0.ids.borrow().token(name.as_deref(), token) {
             return Self(existing);
         }
 
         let name = name.map(Self::owned_name);
-        let id = Self::allocate(ctx, name, Some(user), Some(payload()));
+        let id = Self::allocate(ctx, name, Some(token));
         ctx.0.ids.borrow_mut().insert(&id.0);
         id
     }
 
     fn anonymous(ctx: &Context<'id>) -> Self {
-        Self::allocate(ctx, None, None, None)
+        Self::allocate(ctx, None, None)
     }
 
     #[must_use]
@@ -261,8 +231,8 @@ impl<'id> Id<'id> {
     }
 
     #[must_use]
-    pub fn user<T: Any>(&self) -> Option<&T> {
-        self.0.payload.as_deref()?.downcast_ref()
+    pub fn token(&self) -> Option<IdToken> {
+        self.0.token
     }
 }
 
@@ -287,7 +257,7 @@ impl fmt::Debug for Id<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Id")
             .field("name", &self.name())
-            .field("has_user", &self.0.payload.is_some())
+            .field("has_token", &self.0.token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -304,17 +274,13 @@ impl<'id> Context<'id> {
     }
 
     #[must_use]
-    pub fn id_with_user<'name, T: Any>(
-        &self,
-        name: impl IntoName<'name>,
-        user: &IdUser<T>,
-    ) -> Id<'id> {
-        Id::intern_user(self, Some(name.into_name()), user.key(), || user.erased())
+    pub fn id_with_token<'name>(&self, name: impl IntoName<'name>, token: IdToken) -> Id<'id> {
+        Id::intern_token(self, Some(name.into_name()), token)
     }
 
     #[must_use]
-    pub fn anonymous_id_with_user<T: Any>(&self, user: &IdUser<T>) -> Id<'id> {
-        Id::intern_user(self, None, user.key(), || user.erased())
+    pub fn anonymous_id_with_token(&self, token: IdToken) -> Id<'id> {
+        Id::intern_token(self, None, token)
     }
 }
 
@@ -419,8 +385,11 @@ impl<'id> IdArg<'id, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::collections::{HashMap, HashSet};
+    use std::mem::size_of;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
 
     fn reset_cost_counts() {
         KEY_PROBES.with(|probes| probes.set(0));
@@ -445,27 +414,91 @@ mod tests {
     }
 
     #[test]
+    fn token_values_are_opaque_copyable_hash_keys_with_a_niche() {
+        let first = IdToken::fresh();
+        let copied = first;
+        let second = IdToken::fresh();
+        assert_eq!(first, copied);
+        assert_ne!(first, second);
+        assert_eq!(format!("{first:?}"), "IdToken(..)");
+        assert_eq!(size_of::<Option<IdToken>>(), size_of::<IdToken>());
+
+        let mut owners = HashMap::new();
+        owners.insert(first, "first");
+        owners.insert(second, "second");
+        assert_eq!(owners[&copied], "first");
+        assert_eq!(owners.len(), 2);
+    }
+
+    #[test]
+    fn concurrent_token_minting_has_no_duplicates() {
+        const THREADS: usize = 8;
+        const TOKENS_PER_THREAD: usize = 512;
+        let tokens = (0..THREADS)
+            .map(|_| {
+                thread::spawn(|| {
+                    (0..TOKENS_PER_THREAD)
+                        .map(|_| IdToken::fresh())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .flat_map(|thread| thread.join().expect("token minting thread"))
+            .collect::<HashSet<_>>();
+        assert_eq!(tokens.len(), THREADS * TOKENS_PER_THREAD);
+    }
+
+    #[test]
     fn token_interning_is_context_local_and_weak_table_is_cycle_free() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let token = IdUser::new(DropProbe(Arc::clone(&drops)));
+        let token = IdToken::fresh();
 
         Context::with(|left| {
-            let first = left.id_with_user("payload", &token);
-            let repeated = left.id_with_user("payload", &token);
+            let first = left.id_with_token("payload", token);
+            let repeated = left.id_with_token("payload", token);
+            let renamed = left.id_with_token("renamed", token);
+            let plain = left.id("payload");
+            let anonymous = left.anonymous_id_with_token(token);
             assert_eq!(first, repeated);
+            assert_ne!(first, renamed);
+            assert_ne!(first, plain);
+            assert_eq!(first.token(), Some(token));
+            assert_eq!(renamed.token(), Some(token));
+            assert_eq!(anonymous, left.anonymous_id_with_token(token));
+            assert_ne!(left.anonymous_id(), left.anonymous_id());
 
             Context::with(|right| {
-                let foreign = right.id_with_user("payload", &token);
+                let foreign = right.id_with_token("payload", token);
                 assert_ne!(first, foreign);
+                assert_eq!(foreign.token(), Some(token));
             });
 
+            let weak = Rc::downgrade(&first.0);
             drop(first);
             drop(repeated);
+            assert!(weak.upgrade().is_none());
+            let replacement = left.id_with_token("payload", token);
+            assert_eq!(replacement.token(), Some(token));
+        });
+    }
+
+    #[test]
+    fn registry_alone_owns_payload_lifecycle() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let token = IdToken::fresh();
+        let mut owners = HashMap::new();
+        owners.insert(token, DropProbe(Arc::clone(&drops)));
+
+        Context::with(|ctx| {
+            let id = ctx.id_with_token("payload", token);
+            assert!(owners.contains_key(&id.token().expect("tokenized ID")));
             assert_eq!(drops.load(Ordering::Relaxed), 0);
+            owners.remove(&token);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert_eq!(id.name(), Some("payload"));
+            assert_eq!(id.token(), Some(token));
+            assert!(!owners.contains_key(&token));
         });
 
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
-        drop(token);
+        drop(owners);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 
@@ -519,15 +552,15 @@ mod tests {
     }
 
     #[test]
-    fn user_token_hits_do_not_clone_names_or_payload_storage() {
+    fn token_hits_do_not_clone_names_or_allocate_intern_storage() {
         Context::with(|ctx| {
-            let user = IdUser::new(String::from("payload"));
-            let named = ctx.id_with_user("named", &user);
-            let anonymous = ctx.anonymous_id_with_user(&user);
+            let token = IdToken::fresh();
+            let named = ctx.id_with_token("named", token);
+            let anonymous = ctx.anonymous_id_with_token(token);
 
             reset_cost_counts();
-            assert_eq!(ctx.id_with_user("named", &user), named);
-            assert_eq!(ctx.anonymous_id_with_user(&user), anonymous);
+            assert_eq!(ctx.id_with_token("named", token), named);
+            assert_eq!(ctx.anonymous_id_with_token(token), anonymous);
             assert_eq!(cost_counts(), (3, 0, 0));
         });
     }

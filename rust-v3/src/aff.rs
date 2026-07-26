@@ -1,6 +1,6 @@
 use crate::local_space::move_coefficients;
 use crate::space::normalize_range;
-use crate::storage::{realign_values, CoeffCategory, Int, IntVec};
+use crate::storage::{CoeffCategory, Int, IntVec, realign_values};
 use crate::{Context, Id, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim, SpaceTuple, Val};
 use core::fmt;
 use core::ops::RangeBounds;
@@ -1189,14 +1189,18 @@ mod tests {
         Context::with(|ctx| {
             let local = LocalSpace::from_space(ctx.set_space(0, 2));
             assert_eq!(affine_column(&local, SpaceDim::Set, 2), 3);
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_aff_domain(&LocalSpace::from_space(ctx.map_space(0, 1, 1)));
-            }))
-            .is_err());
-            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate_aff_domain(&LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown());
-            }))
-            .is_err());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_aff_domain(&LocalSpace::from_space(ctx.map_space(0, 1, 1)));
+                }))
+                .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_aff_domain(&LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown());
+                }))
+                .is_err()
+            );
         });
     }
     #[test]
@@ -1222,11 +1226,13 @@ mod tests {
             assert!(multi.plain_is_equal(&equal));
             assert!(multi.views.get().is_none());
             assert!(equal.views.get().is_none());
-            assert!(multi
-                .core
-                .elements
-                .iter()
-                .all(|element| Rc::strong_count(element) == 1));
+            assert!(
+                multi
+                    .core
+                    .elements
+                    .iter()
+                    .all(|element| Rc::strong_count(element) == 1)
+            );
 
             let element_pointers = multi
                 .core
@@ -1237,11 +1243,13 @@ mod tests {
             let first = multi.at(0);
             assert!(std::ptr::eq(first, multi.at(0)));
             assert_eq!(multi.views.get().map(Vec::len), Some(3));
-            assert!(multi
-                .core
-                .elements
-                .iter()
-                .all(|element| Rc::strong_count(element) == 2));
+            assert!(
+                multi
+                    .core
+                    .elements
+                    .iter()
+                    .all(|element| Rc::strong_count(element) == 2)
+            );
 
             let changed = multi.insert_params(0, 1);
             assert_eq!(
@@ -1253,11 +1261,13 @@ mod tests {
                     .map(Rc::as_ptr)
                     .collect::<Vec<_>>()
             );
-            assert!(changed
-                .core
-                .elements
-                .iter()
-                .all(|element| Rc::strong_count(element) == 1));
+            assert!(
+                changed
+                    .core
+                    .elements
+                    .iter()
+                    .all(|element| Rc::strong_count(element) == 1)
+            );
         });
     }
 }

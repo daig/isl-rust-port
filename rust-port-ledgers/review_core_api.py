@@ -4731,18 +4731,8 @@ for stem, target_type, signature, equation, component in (
     CORE_RESET_USER_SYMBOLS.append(symbol)
     add(
         symbol,
-        supported(
-            target_type,
-            "reset_user",
-            signature,
-            receiver="self",
-            ownership="consumes self and returns the owned value with payload-bearing Ids replaced",
-            tuple_equation=equation,
-            weakening="none; every tuple endpoint must already be Dyn through explicit caller erasure",
-            component=component,
-            phase="2" if component == "core-representations" else "3",
-            oracle_id="core.reset_user",
-            rationale="Exact schemas may inspect context-local tuple Id payloads, so recursively stripping user data requires explicit full erasure.",
+        excluded(
+            "Removing identity tokens creates different IDs and discards owner associations; the C reset_user operation is explicitly excluded, not token stripping."
         ),
     )
 
@@ -7976,7 +7966,7 @@ REVIEWED_SYMBOL_GROUPS = {
     ),
     "core_reset_user": (
         frozenset(CORE_RESET_USER_SYMBOLS),
-        Counter({"SUPPORTED": 11}),
+        Counter({"EXCLUDED": 11}),
     ),
     "core_artifact_exclusions": (
         frozenset(CORE_ARTIFACT_SYMBOLS),
@@ -8111,6 +8101,9 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             errors.append(
                 f"{group}: expected statuses {expected_statuses!r}, found {actual_statuses!r}"
             )
+
+    if any(DECISIONS[symbol]["status"] != "EXCLUDED" for symbol in CORE_RESET_USER_SYMBOLS):
+        errors.append("all core reset_user operations must remain excluded, not token stripping")
 
     migration = json.loads(MIGRATION_PATH.read_text(encoding="utf-8"))
     authoritative_components = {
@@ -9005,21 +8998,10 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         errors.append("isl_multi_pw_aff_involves_param_id_list: IdList must become an iterator of borrowed Ids")
     for symbol in CORE_RESET_USER_SYMBOLS:
         decision = DECISIONS[symbol]
-        signature = decision["target_signature"]
-        if (
-            " = Dyn" in decision["target_type"]
-            or "<D," in signature
-            or "<D>" in signature
-            or "<S>" in signature
-            or "TupleSpec" in signature
-        ):
-            errors.append(f"{symbol}: reset_user must require complete explicit Dyn erasure")
-        if decision["weakening"] != (
-            "none; every tuple endpoint must already be Dyn through explicit caller erasure"
-        ):
-            errors.append(f"{symbol}: reset_user lost its full-erasure contract")
-        if decision["target_item"] != "reset_user" or "impl" not in signature:
-            errors.append(f"{symbol}: reset_user must be an erasure-gated consuming method")
+        if decision["status"] != "EXCLUDED":
+            errors.append(f"{symbol}: reset_user must remain excluded")
+        if "not token stripping" not in decision["rationale"]:
+            errors.append(f"{symbol}: reset_user exclusion must reject token stripping")
     for symbol in CORE_ARTIFACT_SYMBOLS:
         if DECISIONS[symbol]["status"] != "EXCLUDED":
             errors.append(f"{symbol}: C representation/list/FILE artifact must be excluded")

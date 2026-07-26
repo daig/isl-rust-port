@@ -200,7 +200,7 @@
           "feature": "default"
         },
         {
-          "name": "IdUser",
+          "name": "IdToken",
           "kind": "type",
           "feature": "default"
         },
@@ -222,7 +222,7 @@
       ],
       "feature": "default",
       "status": "FROZEN",
-      "rationale": "Interned identifiers, typed payload ownership, and context-aware identifier/name conversion."
+      "rationale": "Interned identity-only identifiers, opaque tokens, and context-aware identifier/name conversion."
     },
     {
       "module": "val",

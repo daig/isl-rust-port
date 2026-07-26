@@ -2032,46 +2032,6 @@
       }
     },
     {
-      "case_id": "core.reset_user.contract-v1",
-      "oracle_id": "core.reset_user",
-      "covered_api_ids": [
-        "isl_map_reset_user",
-        "isl_multi_aff_reset_user",
-        "isl_multi_pw_aff_reset_user",
-        "isl_multi_union_pw_aff_reset_user",
-        "isl_pw_aff_reset_user",
-        "isl_pw_multi_aff_reset_user",
-        "isl_set_reset_user",
-        "isl_union_map_reset_user",
-        "isl_union_pw_aff_reset_user",
-        "isl_union_pw_multi_aff_reset_user",
-        "isl_union_set_reset_user"
-      ],
-      "covered_rust_ids": [],
-      "driver_kind": "parameterized-template",
-      "driver_operation": "differential-matrix-v1",
-      "transport_strategy": "eval-compare",
-      "fixture_paths": [
-        "port-completion/cases.json",
-        "test_inputs/",
-        "isl_test.c"
-      ],
-      "generator_id": "type-directed-semantic-cases-v1",
-      "result_kind": "semantic-value-or-structured-error",
-      "semantic_comparator": "type-directed-semantic",
-      "expected_contract": "success-and-focused-error-boundaries",
-      "feature_set": [
-        "default"
-      ],
-      "profiles": {
-        "allocation_cow": "representation-profile-v1",
-        "tuple_compile": "tuple-profile-v1",
-        "callback_panic": "bounded-callback-free-v1",
-        "cancellation": "bounded-structural-v1",
-        "error": "focused-class-and-boundary-v1"
-      }
-    },
-    {
       "case_id": "core.restriction_algebra.contract-v1",
       "oracle_id": "core.restriction_algebra",
       "covered_api_ids": [
@@ -3556,7 +3516,6 @@
         "isl_pw_qpolynomial_fold_project_domain_on_params",
         "isl_pw_qpolynomial_fold_read_from_str",
         "isl_pw_qpolynomial_fold_reset_space",
-        "isl_pw_qpolynomial_fold_reset_user",
         "isl_pw_qpolynomial_fold_scale_down_val",
         "isl_pw_qpolynomial_fold_scale_val",
         "isl_pw_qpolynomial_fold_set_dim_name",
@@ -3595,7 +3554,6 @@
         "isl_pw_qpolynomial_project_domain_on_params",
         "isl_pw_qpolynomial_read_from_str",
         "isl_pw_qpolynomial_reset_domain_space",
-        "isl_pw_qpolynomial_reset_user",
         "isl_pw_qpolynomial_scale_down_val",
         "isl_pw_qpolynomial_scale_val",
         "isl_pw_qpolynomial_set_dim_name",
@@ -3721,7 +3679,6 @@
         "isl_union_pw_qpolynomial_fold_involves_nan",
         "isl_union_pw_qpolynomial_fold_n_pw_qpolynomial_fold",
         "isl_union_pw_qpolynomial_fold_plain_is_equal",
-        "isl_union_pw_qpolynomial_fold_reset_user",
         "isl_union_pw_qpolynomial_fold_scale_down_val",
         "isl_union_pw_qpolynomial_fold_scale_val",
         "isl_union_pw_qpolynomial_fold_set_dim_name",
@@ -3746,7 +3703,6 @@
         "isl_union_pw_qpolynomial_neg",
         "isl_union_pw_qpolynomial_plain_is_equal",
         "isl_union_pw_qpolynomial_read_from_str",
-        "isl_union_pw_qpolynomial_reset_user",
         "isl_union_pw_qpolynomial_scale_down_val",
         "isl_union_pw_qpolynomial_scale_val",
         "isl_union_pw_qpolynomial_set_dim_name",
@@ -3955,13 +3911,8 @@
       "oracle_id": "runtime.id",
       "covered_api_ids": [
         "isl_id_alloc",
-        "isl_id_dump",
         "isl_id_get_ctx",
-        "isl_id_get_hash",
-        "isl_id_get_name",
-        "isl_id_get_user",
-        "isl_id_read_from_str",
-        "isl_id_to_str"
+        "isl_id_get_name"
       ],
       "covered_rust_ids": [],
       "driver_kind": "parameterized-template",
@@ -3971,9 +3922,9 @@
         "port-completion/cases.json",
         "isl_test.c"
       ],
-      "generator_id": "identity-and-text-cases-v1",
+      "generator_id": "identity-only-cases-v1",
       "result_kind": "semantic-value-or-structured-error",
-      "semantic_comparator": "identity-and-text",
+      "semantic_comparator": "identity-only",
       "expected_contract": "success-and-focused-error-boundaries",
       "feature_set": [
         "default"
@@ -4326,7 +4277,6 @@
         "isl_schedule_node_order_before",
         "isl_schedule_node_parent",
         "isl_schedule_node_previous_sibling",
-        "isl_schedule_node_reset_user",
         "isl_schedule_node_root",
         "isl_schedule_node_sequence_splice_child",
         "isl_schedule_node_sequence_splice_children",
@@ -4334,7 +4284,6 @@
         "isl_schedule_plain_is_equal",
         "isl_schedule_pullback_union_pw_multi_aff",
         "isl_schedule_read_from_str",
-        "isl_schedule_reset_user",
         "isl_schedule_sequence",
         "isl_schedule_set",
         "isl_schedule_to_str"
@@ -4493,7 +4442,6 @@
         "isl_space_range_wrapped_range",
         "isl_space_read_from_str",
         "isl_space_reset_tuple_id",
-        "isl_space_reset_user",
         "isl_space_reverse",
         "isl_space_set_alloc",
         "isl_space_set_dim_id",
@@ -4618,7 +4566,6 @@
         "isl_multi_id_range_product",
         "isl_multi_id_range_splice",
         "isl_multi_id_read_from_str",
-        "isl_multi_id_reset_user",
         "isl_multi_id_set_at",
         "isl_multi_id_size",
         "isl_multi_id_to_str"
@@ -4696,7 +4643,6 @@
         "isl_multi_val_read_from_str",
         "isl_multi_val_reset_range_tuple_id",
         "isl_multi_val_reset_tuple_id",
-        "isl_multi_val_reset_user",
         "isl_multi_val_scale_down_multi_val",
         "isl_multi_val_scale_down_val",
         "isl_multi_val_scale_multi_val",

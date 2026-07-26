@@ -1,7 +1,8 @@
 use isl::{
     Aff, BasicMap, Context, LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff,
     MultiUnionPwAff, MultiVal, Point, PwAff, PwMultiAff, Set, SetDim, SetSpace, Space, SpaceDim,
-    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet };
+    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
+};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
@@ -67,9 +68,8 @@ fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
         assert!(value.plain_is_equal(&affine));
         assert_eq!(piecewise.pieces().count(), 1);
 
-        let empty = PwAff::empty(
-            SetSpace::try_from_space(local.space().clone()).expect("set space"),
-        );
+        let empty =
+            PwAff::empty(SetSpace::try_from_space(local.space().clone()).expect("set space"));
         assert!(empty.is_empty());
         assert!(empty.is_disjoint());
         assert_eq!(empty.domain_space(), local.space());
@@ -99,11 +99,9 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
             .set_tuple_id(SpaceTuple::Set, tuple)
             .set_dim_name(SpaceDim::Set, 0, "other-name");
 
-        let first =
-            Set::universe(SetSpace::try_from_space(source_space).expect("set space"));
-        let second = Set::universe(
-            SetSpace::try_from_space(aligned_space.clone()).expect("set space"),
-        );
+        let first = Set::universe(SetSpace::try_from_space(source_space).expect("set space"));
+        let second =
+            Set::universe(SetSpace::try_from_space(aligned_space.clone()).expect("set space"));
         let union = UnionSet::empty(parameter_witness)
             .add_set(first)
             .add_set(second);

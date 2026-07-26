@@ -1,6 +1,7 @@
 use isl::{
-    Aff, BasicMap, Constraint, Context, Id, IdUser, LocalSpace, MapDim, MapSpace, Point,
-    SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val };
+    Aff, BasicMap, Constraint, Context, Id, IdToken, LocalSpace, MapDim, MapSpace, Point, SetDim,
+    SetSpace, Space, SpaceDim, SpaceTuple, Val,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{RngAlgorithm, RngSeed};
 use std::collections::hash_map::DefaultHasher;
@@ -398,11 +399,11 @@ proptest! {
         prop_assert_eq!(a == b, b == a);
         prop_assert!(a == b && b == c && a == c);
         prop_assert_eq!(hash(&a), hash(&b));
-        let first_user = IdUser::new(1_u8);
-        let second_user = IdUser::new(1_u8);
+        let first_token = IdToken::fresh();
+        let second_token = IdToken::fresh();
         prop_assert_ne!(
-            ctx.id_with_user(&name, &first_user),
-            ctx.id_with_user(&name, &second_user)
+            ctx.id_with_token(&name, first_token),
+            ctx.id_with_token(&name, second_token)
         );
 
         let mut first = ctx.set_space(parameters, dimensions);

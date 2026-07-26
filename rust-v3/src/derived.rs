@@ -432,7 +432,7 @@ fn validate_activity_domain<'id>(source: &Space<'id>, domain: &Space<'id>) {
 mod tests {
     use super::*;
     use crate::{Constraint, IntoVal, MapSpace, SetSpace};
-    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
@@ -491,15 +491,19 @@ mod tests {
                 vec![Aff::zero_on_domain(local.clone())],
             );
             let non_positive = MultiVal::new(set_space(&ctx, 1), vec![ctx.val(0)]);
-            assert!(catch_unwind(AssertUnwindSafe(|| {
-                let _ = FixedBox::new(offset, non_positive);
-            }))
-            .is_err());
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    let _ = FixedBox::new(offset, non_positive);
+                }))
+                .is_err()
+            );
 
-            assert!(catch_unwind(AssertUnwindSafe(|| {
-                let _ = StrideInfo::new(ctx.val(0), Aff::zero_on_domain(local));
-            }))
-            .is_err());
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    let _ = StrideInfo::new(ctx.val(0), Aff::zero_on_domain(local));
+                }))
+                .is_err()
+            );
         });
     }
 }

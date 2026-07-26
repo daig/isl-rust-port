@@ -329,7 +329,7 @@ includes:
 - `Dyn`, `Role`, `Fixed`, `Exact`, `Pair`, `Anonymous`, and `TupleSpec`;
 - dimension, tuple-side, dynamic-kind, format, YAML-style, and control-flow enums;
 - context-free focused errors such as `ParseError`, `ScheduleError`, and `UnsupportedError`;
-- `IdUser<T>`, whose allocation token may be reused in distinct contexts;
+- `IdToken`, whose opaque identity may be reused in distinct contexts;
 - `CancelToken`;
 - context-free application artifacts and transformation descriptions.
 
@@ -394,7 +394,7 @@ collisions in the larger `Context` namespace and cover low-level roots.
 | `Val::infty(&ctx)` | `ctx.val_infty()` |
 | `Id::new(&ctx, name)` | `ctx.id(name) -> Id<'id>` |
 | `Id::anonymous(&ctx)` | `ctx.anonymous_id()` |
-| `Id::with_user(&ctx, name, user)` | `ctx.id_with_user(name, user)` |
+| `Id::with_user(&ctx, name, user)` | removed; use `ctx.id_with_token(name, token)` and an owner registry |
 | context-rooted parameter/set/map spaces | `ctx.params_space(...)`, `ctx.set_space(...)`, `ctx.map_space(...)` |
 | `AstBuild::new(&ctx)` | `ctx.ast_build()` |
 | context-rooted AST print options | `ctx.ast_print_options()` |
@@ -538,21 +538,20 @@ pub trait IntoIdArg<'id, 'a>: private::Sealed {
 impl<'id> Context<'id> {
     pub fn id<'a>(&self, name: impl IntoName<'a>) -> Id<'id>;
     pub fn anonymous_id(&self) -> Id<'id>;
-    pub fn id_with_user<'a, T: Any>(
+    pub fn id_with_token<'a>(
         &self,
         name: impl IntoName<'a>,
-        user: &IdUser<T>,
+        token: IdToken,
     ) -> Id<'id>;
-    pub fn anonymous_id_with_user<T: Any>(
-        &self,
-        user: &IdUser<T>,
-    ) -> Id<'id>;
+    pub fn anonymous_id_with_token(&self, token: IdToken) -> Id<'id>;
 }
 ```
 
 A string is interned in the receiver context. A supplied `Id` must have the operation's brand.
-`IdUser<T>` remains unbranded; one token may intentionally create distinct IDs in distinct contexts.
-Identity remains `(context, name, user allocation)` as in core §2.11.
+`IdToken` is `Copy + Send + Sync` and unbranded; one token may intentionally create distinct IDs
+in distinct contexts. Identity remains interned allocation identity, with weak keys of `name`,
+`(name, token)`, or anonymous `token` as specified in core §2.11. Application data remains in an
+owner-scoped registry keyed by `IdToken`.
 
 ### U.6.4 Tuple schemas and spaces
 

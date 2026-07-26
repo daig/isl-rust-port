@@ -1,7 +1,9 @@
 use isl::{
     AstExpr, AstExprKind, AstExprOwned, AstExprView, AstNode, AstNodeKind, AstNodeOwned,
-    AstNodeView, AstOp, Context, ExecutionOrder, Id, Map, MapSpace, Schedule, Set,
-    SetSpace, UnionAccessInfo, UnionMap, UnionSet };
+    AstNodeView, AstOp, Context, ExecutionOrder, Id, IdToken, Map, MapSpace, Schedule,
+    ScheduleNodeView, Set, SetSpace, UnionAccessInfo, UnionMap, UnionSet,
+};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const AST_OPS: [AstOp; 26] = [
@@ -38,14 +40,16 @@ fn valid_arity(op: AstOp) -> usize {
         AstOp::Minus | AstOp::AddressOf => 1,
         AstOp::Conditional | AstOp::Select => 3,
         AstOp::Max | AstOp::Min | AstOp::Call | AstOp::Access => 4,
-        _ => 2 }
+        _ => 2,
+    }
 }
 
 fn invalid_arity(op: AstOp) -> usize {
     match op {
         AstOp::Minus | AstOp::AddressOf | AstOp::Conditional | AstOp::Select => 2,
         AstOp::Max | AstOp::Min | AstOp::Call | AstOp::Access => 0,
-        _ => 1 }
+        _ => 1,
+    }
 }
 
 fn integer<'id>(ctx: &Context<'id>, value: i64) -> AstExpr<'id> {
@@ -176,7 +180,8 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
             AstNodeView::If(view) => view.as_node().kind(),
             AstNodeView::For(view) => view.as_node().kind(),
             AstNodeView::User(view) => view.as_node().kind(),
-            AstNodeView::Mark(view) => view.as_node().kind() };
+            AstNodeView::Mark(view) => view.as_node().kind(),
+        };
         assert_eq!(borrowed_kind, node.kind());
 
         let owned_kind = match node.clone().into_owned() {
@@ -184,7 +189,8 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
             AstNodeOwned::If(value) => value.as_node().kind(),
             AstNodeOwned::For(value) => value.as_node().kind(),
             AstNodeOwned::User(value) => value.as_node().kind(),
-            AstNodeOwned::Mark(value) => value.as_node().kind() };
+            AstNodeOwned::Mark(value) => value.as_node().kind(),
+        };
         assert_eq!(owned_kind, node.kind());
 
         match node.kind() {
@@ -192,7 +198,8 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
             AstNodeKind::If => assert!(node.clone().try_into_if().is_ok()),
             AstNodeKind::For => assert!(node.clone().try_into_for().is_ok()),
             AstNodeKind::User => assert!(node.clone().try_into_user().is_ok()),
-            AstNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()) }
+            AstNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()),
+        }
 
         let failure = if node.kind() == AstNodeKind::Block {
             let Err(failure) = node.clone().try_into_user() else {
@@ -330,6 +337,43 @@ fn ast_node_matrix_covers_views_downcasts_optional_states_and_cow() {
         assert_node_kind_contracts(&ctx, &nodes);
         assert_block_and_if_cow(&block, &if_node, &replacement);
         assert_for_and_mark_cow(&normal_for, &degenerate_for, &mark, &mark_id, &replacement);
+
+        let ast_owner = String::from("borrowed AST owner");
+        let schedule_owner = String::from("borrowed schedule owner");
+        let ast_token = IdToken::fresh();
+        let schedule_token = IdToken::fresh();
+        let payloads = HashMap::from([
+            (ast_token, ast_owner.as_str()),
+            (schedule_token, schedule_owner.as_str()),
+        ]);
+        let annotated = user
+            .clone()
+            .with_annotation(Some(ctx.id_with_token("AST metadata", ast_token)));
+        assert_eq!(
+            annotated
+                .annotation()
+                .and_then(Id::token)
+                .and_then(|token| payloads.get(&token))
+                .copied(),
+            Some("borrowed AST owner")
+        );
+
+        let schedule_id = ctx.id_with_token("schedule metadata", schedule_token);
+        let schedule_mark = statement_schedule(&ctx)
+            .root()
+            .child_at(0)
+            .insert_mark(schedule_id)
+            .into_node();
+        let ScheduleNodeView::Mark(mark) = schedule_mark.view() else {
+            panic!("expected schedule mark")
+        };
+        assert_eq!(
+            mark.mark()
+                .token()
+                .and_then(|token| payloads.get(&token))
+                .copied(),
+            Some("borrowed schedule owner")
+        );
     });
 }
 
@@ -341,9 +385,7 @@ fn typed_map<'id>(ctx: &Context<'id>) -> UnionMap<'id> {
 
 fn statement_schedule<'id>(ctx: &Context<'id>) -> Schedule<'id> {
     let parameters = ctx.params_space(0);
-    let statement_space = SetSpace::try_from_space(ctx.set_space(0, 1))
-        .expect("set-shaped space")
-        ;
+    let statement_space = SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set-shaped space");
     let domain = UnionSet::empty(parameters).add_set(Set::universe(statement_space));
     Schedule::from_domain(domain)
 }
