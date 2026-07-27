@@ -1,7 +1,7 @@
 # Phase 0–2 C-exactness audit
 
 This directory is the durable behavioral proof for every Phase 0–2 row retained
-as `exact-now`. The machine-readable disposition of all 783 supported rows is
+as `exact-now`. The machine-readable disposition of all 771 supported rows is
 [`../../rust-port-ledgers/phase012_exactness.tsv`](../../rust-port-ledgers/phase012_exactness.tsv).
 The classifier is
 [`../../rust-port-ledgers/build_phase012_exactness.py`](../../rust-port-ledgers/build_phase012_exactness.py);
@@ -10,14 +10,16 @@ the independent closure reviewer is
 
 ## Current disposition
 
-- 596 rows are `exact-now` and have row-specific C/Rust differential proof.
-- 185 rows are `rephased` to Phase 4 because their real C call path reaches
+- 587 rows are `exact-now` and have row-specific C/Rust differential proof.
+- 183 rows are `rephased` to Phase 4 because their real C call path reaches
   normalization, equality, sampling, or tableau code. They are absent from the
   normal callable surface.
-- Two rows are absent API-redesign candidates pending explicit approval:
-  `isl_ctx_set_max_operations` and `isl_basic_map_get_div`.
-- Phase 3 remains frozen until the two pending dispositions are resolved and
-  the full closure matrix passes.
+- `isl_basic_map_get_div` is excluded: C always rejects a genuinely map-shaped
+  local space. The useful `isl_basic_set_get_div` operation remains supported.
+- `isl_ctx_set_max_operations` is the sole absent API-redesign candidate
+  pending explicit approval.
+- Phase 3 remains frozen until the pending disposition is resolved and the full
+  closure matrix passes.
 
 All Phase-2 types remain crate-private while closure is revoked. The
 differential runs through ignored, `cfg(test)` crate-internal drivers; it adds

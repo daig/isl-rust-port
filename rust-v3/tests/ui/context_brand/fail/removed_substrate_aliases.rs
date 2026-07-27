@@ -1,9 +1,14 @@
-use isl::{Context, LocalSpace, SpaceDim};
+use isl::{BasicMap, Context, LocalSpace, MapSpace, SpaceDim};
 
 fn main() {
     Context::with(|ctx| {
         let _ = ctx.int_vec_zero(1);
         let _ = ctx.int_mat_zero(1, 1);
+        let map_space =
+            MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map-shaped space");
+        let map = BasicMap::universe(map_space);
+        let _ = map.local_div(0);
+
 
         let local = LocalSpace::from(ctx.set_space(0, 1));
         let _ = local.dim(SpaceDim::Set);

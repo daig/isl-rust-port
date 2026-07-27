@@ -1505,7 +1505,6 @@
       "case_id": "core.local_inspection.contract-v1",
       "oracle_id": "core.local_inspection",
       "covered_api_ids": [
-        "isl_basic_map_get_div",
         "isl_basic_map_get_local_space",
         "isl_basic_map_involves_dims",
         "isl_basic_set_get_div",

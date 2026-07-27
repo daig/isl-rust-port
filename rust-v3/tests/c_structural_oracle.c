@@ -2388,6 +2388,57 @@ static int run_local_space_extract(int argc, char **argv) {
 	return 0;
 }
 
+static int run_basic_set_div(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_local_space *local_space;
+	isl_vec *division;
+	isl_basic_set *basic_set;
+	isl_aff *aff;
+	unsigned i;
+	int unknown_sibling;
+
+	if (argc != 3)
+		return 2;
+	unknown_sibling = (int)parse_long(argv[2]);
+	if (unknown_sibling != 0 && unknown_sibling != 1)
+		return 2;
+
+	ctx = isl_ctx_alloc();
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	space = isl_space_set_alloc(ctx, 1, 2);
+	local_space = isl_local_space_from_space(space);
+	division = isl_vec_alloc(ctx, local_space->div->n_col);
+	require_ptr(division, "isl_vec_alloc");
+	division = isl_vec_clr(division);
+	division = isl_vec_set_element_si(division, 0, 3);
+	division = isl_vec_set_element_si(division, 1, 1);
+	division = isl_vec_set_element_si(division, 2, 1);
+	division = isl_vec_set_element_si(division, 3, 1);
+	local_space = isl_local_space_add_div(local_space, division);
+	require_ptr(local_space, "isl_local_space_add_div");
+	if (unknown_sibling)
+		local_space = isl_local_space_add_dims(local_space, isl_dim_div, 1);
+	require_ptr(local_space, "isl_local_space_add_dims");
+
+	basic_set = isl_basic_map_from_local_space(local_space);
+	require_ptr(basic_set, "isl_basic_map_from_local_space");
+	aff = isl_basic_set_get_div(basic_set, 0);
+	if (!aff) {
+		puts("ERR");
+	} else {
+		fputs("AFF", stdout);
+		for (i = 0; i < aff->v->size; ++i)
+			printf("|%ld", (long)isl_int_get_si(aff->v->el[i]));
+		putchar('\n');
+	}
+
+	isl_aff_free(aff);
+	isl_basic_set_free(basic_set);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_div_insert(int argc, char **argv) {
 	/* DIVINSERT pos n */
 	isl_ctx *ctx;
@@ -4518,6 +4569,8 @@ int main(int argc, char **argv) {
 		return run_local_space_align(argc, argv);
 	if (!strcmp(argv[1], "LSMOVE"))
 		return run_local_space_move(argc, argv);
+	if (!strcmp(argv[1], "BSETDIV"))
+		return run_basic_set_div(argc, argv);
 	if (!strcmp(argv[1], "DIVINSERT"))
 		return run_div_insert(argc, argv);
 	if (!strcmp(argv[1], "LIFTDUMP"))

@@ -121,6 +121,17 @@ ENTRIES = [
         rationale="Final slots prevent later schedule/AST/polynomial phases from changing Context layout or reintroducing command-line option machinery.",
     ),
     entry(
+        "InactiveOptionError",
+        "ctx::options",
+        "the exact inactive Context option setter name exposed by setter()",
+        "one private &'static str naming the rejected setter",
+        mutation_validity="immutable Copy error value; construction records one static setter name and cannot mutate Context state",
+        send_sync="Send + Sync; contains only a static string reference",
+        equality="structural equality by setter name",
+        format_owner="Display reports that the named option is inactive until its consuming algorithm is implemented",
+        rationale="A focused error prevents inert option setters from appearing to succeed while preserving the rejected API name for callers.",
+    ),
+    entry(
         "ScheduleAlgorithm",
         "ctx::options",
         "closed typed schedule-algorithm option used by Context accessors",

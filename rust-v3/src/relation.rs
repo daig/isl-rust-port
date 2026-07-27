@@ -1,3 +1,4 @@
+use crate::aff::Aff;
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
 use crate::{
@@ -465,6 +466,24 @@ impl<'id> BasicSet<'id> {
     #[must_use]
     pub fn local_space(&self) -> &LocalSpace<'id> {
         &self.core.local_space
+    }
+    /// Returns the affine argument of a local integer division.
+    ///
+    /// This is the set-shaped `isl_basic_set_get_div` operation. Unlike
+    /// [`LocalSpace::div`], C requires every local division on a basic set to
+    /// have an explicit representation before extracting any one of them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any local division is unknown or `position` is out of bounds.
+    #[must_use]
+    #[track_caller]
+    pub fn local_div(&self, position: usize) -> Aff<'id> {
+        assert!(
+            self.local_space().divs_known(),
+            "some local division expressions are unknown"
+        );
+        self.local_space().div(position)
     }
 
     #[must_use]
@@ -1921,6 +1940,39 @@ mod tests {
 
     fn one_dimensional_set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space")
+    }
+    #[test]
+    fn basic_set_local_div_returns_the_exact_affine_argument() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(1, 2))
+                .add_division(3_i64, ctx.int_vec([1, 1, 1, 0]));
+            let retained = local.clone();
+            let set = BasicSet::from_local_space(local);
+
+            let div = set.local_div(0);
+            assert_eq!(div.denominator().and_then(|value| value.to_i64()), Some(3));
+            let coefficients = div.coefficients().expect("finite division");
+            assert_eq!(
+                (0..coefficients.len())
+                    .map(|position| coefficients.element(position).to_i64())
+                    .collect::<Vec<_>>(),
+                [Some(1), Some(1), Some(1), Some(0), Some(0)]
+            );
+            assert_eq!(div.local_space().n_div(), 1);
+            assert!(set.local_space().is_equal(&retained));
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "some local division expressions are unknown")]
+    fn basic_set_local_div_rejects_an_unknown_sibling() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2_i64, ctx.int_vec([1, 3]))
+                .add_unknown();
+            let set = BasicSet::from_local_space(local);
+            let _ = set.local_div(0);
+        });
     }
 
     #[test]

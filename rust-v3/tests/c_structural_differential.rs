@@ -3146,6 +3146,41 @@ fn same_source_hermite_kernel_and_lift_match_c() {
 }
 
 #[test]
+fn same_source_basic_set_local_div_matches_c() {
+    for unknown_sibling in [false, true] {
+        let c = run_oracle(&["BSETDIV".into(), usize::from(unknown_sibling).to_string()]);
+        let rust = Context::with(|ctx| {
+            let mut local = LocalSpace::from(ctx.set_space(1, 2))
+                .add_division(3_i64, ctx.int_vec([1, 1, 1, 0]));
+            if unknown_sibling {
+                local = local.add_unknown();
+            }
+            let set = BasicSet::from_local_space(local);
+            let extracted =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set.local_div(0)));
+            let Ok(div) = extracted else {
+                return "ERR".to_owned();
+            };
+            let denominator = div
+                .denominator()
+                .and_then(|value| value.to_i64())
+                .expect("small denominator");
+            let coefficients = div.coefficients().expect("finite division");
+            let mut fields = vec!["AFF".to_owned(), denominator.to_string()];
+            fields.extend((0..coefficients.len()).map(|position| {
+                coefficients
+                    .element(position)
+                    .to_i64()
+                    .expect("small coefficient")
+                    .to_string()
+            }));
+            fields.join("|")
+        });
+        assert_eq!(rust, c, "unknown_sibling={unknown_sibling}");
+    }
+}
+
+#[test]
 fn same_source_div_insert_rows_match_c() {
     fn parse_divs(s: &str) -> (usize, usize, Vec<Vec<i64>>) {
         let body = s.strip_prefix("DIVS|").expect("prefix");

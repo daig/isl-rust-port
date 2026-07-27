@@ -287,9 +287,9 @@ Defaults of note (from `ContextOptions::default`):
 
 ### Local space — `local_space.rs`
 
-- `LocalSpace<'id>`, `LocalDiv<'_, 'id>`, `LocalSpaceDim`
-- `From<Space>`, `space`, `is_set` / `is_params`, `n_div`, `local_div` / `divisions`,
-  `div_is_known`, `divs_known`
+- `LocalSpace<'id>`, `LocalSpaceDim`
+- `From<Space>`, `space`, `is_set` / `is_params`, `n_div`, `div_is_known`,
+  `divs_known`
 - `add_unknown`, `add_division`, `division` → `Option<(Val, IntVec)>`, `div` → `Aff`
 - dim surgery: `insert_dims`, `drop_unused_dims`, `move_dims`, local-aware variants
 - geometry: `domain` / `range` / `wrap` / `flatten_*` / `intersect` / `lifting`
@@ -336,6 +336,8 @@ Shared patterns:
 - views: `ctx`, `space`/`local_space`, constraint counts, `constraints()`,
   `is_rational`, `is_explicit_empty`, `is_universe`, `is_empty`, `n_basic_*`,
   `is_disjoint`, `basic_sets()` / `basic_maps()` iterators
+- local division extraction: `BasicSet::local_div`; map rows remain available
+  structurally through `BasicMap::local_space().division(position)`
 - edits: `add_constraint`, `set_rational`, `add_basic_*`, param/domain/range/set
   dim insert/remove/move, `plain_is_equal`
 - `Point`: `void`, `new`, `coordinate`/`coordinates`/`set_coordinate`,

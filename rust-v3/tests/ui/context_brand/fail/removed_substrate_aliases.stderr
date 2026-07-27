@@ -22,24 +22,36 @@ help: there is a method `int_mat` with a similar name, but with different argume
   |     pub fn int_mat(&self, rows: Vec<Vec<i64>>) -> IntMat<'id> {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error[E0308]: mismatched types
- --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:9:27
-  |
-9 |         let _ = local.dim(SpaceDim::Set);
-  |                       --- ^^^^^^^^^^^^^ expected `LocalSpaceDim`, found `SpaceDim`
-  |                       |
-  |                       arguments to this method are incorrect
-  |
-note: method defined here
- --> src/local_space.rs
-  |
-  |     pub fn dim(&self, dimension: LocalSpaceDim) -> usize {
-  |            ^^^
+error[E0599]: no method named `local_div` found for struct `BasicMap<'id>` in the current scope
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:10:21
+   |
+10 |         let _ = map.local_div(0);
+   |                     ^^^^^^^^^
+   |
+help: there is a method `remove_local_divs` with a similar name
+   |
+10 -         let _ = map.local_div(0);
+10 +         let _ = map.remove_local_divs(0);
+   |
 
 error[E0308]: mismatched types
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:10:43
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:14:27
    |
-10 |         let _ = local.clone().insert_dims(SpaceDim::Set, 0, 1);
+14 |         let _ = local.dim(SpaceDim::Set);
+   |                       --- ^^^^^^^^^^^^^ expected `LocalSpaceDim`, found `SpaceDim`
+   |                       |
+   |                       arguments to this method are incorrect
+   |
+note: method defined here
+  --> src/local_space.rs
+   |
+   |     pub fn dim(&self, dimension: LocalSpaceDim) -> usize {
+   |            ^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:15:43
+   |
+15 |         let _ = local.clone().insert_dims(SpaceDim::Set, 0, 1);
    |                               ----------- ^^^^^^^^^^^^^ expected `LocalSpaceDim`, found `SpaceDim`
    |                               |
    |                               arguments to this method are incorrect
@@ -51,9 +63,9 @@ note: method defined here
    |            ^^^^^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:11:41
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:16:41
    |
-11 |         let _ = local.clone().drop_dims(SpaceDim::Set, 0..1);
+16 |         let _ = local.clone().drop_dims(SpaceDim::Set, 0..1);
    |                               --------- ^^^^^^^^^^^^^ expected `LocalSpaceDim`, found `SpaceDim`
    |                               |
    |                               arguments to this method are incorrect
@@ -65,9 +77,9 @@ note: method defined here
    |            ^^^^^^^^^
 
 error[E0308]: arguments to this method are incorrect
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:14:14
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:19:14
    |
-14 |             .move_dims(SpaceDim::Set, 0, SpaceDim::Set, 0, 1);
+19 |             .move_dims(SpaceDim::Set, 0, SpaceDim::Set, 0, 1);
    |              ^^^^^^^^^ -------------     ------------- expected `LocalSpaceDim`, found `SpaceDim`
    |                        |
    |                        expected `LocalSpaceDim`, found `SpaceDim`
@@ -79,15 +91,15 @@ note: method defined here
    |            ^^^^^^^^^
 
 error[E0599]: no method named `div_matrix_i64` found for struct `LocalSpace<'id>` in the current scope
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:15:23
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:20:23
    |
-15 |         let _ = local.div_matrix_i64();
+20 |         let _ = local.div_matrix_i64();
    |                       ^^^^^^^^^^^^^^ method not found in `LocalSpace<'_>`
 
 error[E0624]: method `plain_is_equal` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:16:23
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:21:23
    |
-16 |         let _ = local.plain_is_equal(&local);
+21 |         let _ = local.plain_is_equal(&local);
    |                       ^^^^^^^^^^^^^^ private method
    |
   ::: src/local_space.rs
@@ -96,9 +108,9 @@ error[E0624]: method `plain_is_equal` is private
    |     --------------------------------------------------------- private method defined here
 
 error[E0624]: method `get` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:19:24
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:24:24
    |
-19 |         let _ = vector.get(0);
+24 |         let _ = vector.get(0);
    |                        ^^^ private method
    |
   ::: src/storage.rs
@@ -107,9 +119,9 @@ error[E0624]: method `get` is private
    |     ------------------------------------------ private method defined here
 
 error[E0624]: method `set` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:20:32
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:25:32
    |
-20 |         let _ = vector.clone().set(0, 3);
+25 |         let _ = vector.clone().set(0, 3);
    |                                ^^^ private method
    |
   ::: src/storage.rs
@@ -118,9 +130,9 @@ error[E0624]: method `set` is private
    |     ------------------------------------------------------------------- private method defined here
 
 error[E0624]: method `insert` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:21:32
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:26:32
    |
-21 |         let _ = vector.clone().insert(0, 1);
+26 |         let _ = vector.clone().insert(0, 1);
    |                                ^^^^^^ private method
    |
   ::: src/storage.rs
@@ -129,9 +141,9 @@ error[E0624]: method `insert` is private
    |     ---------------------------------------------------------- private method defined here
 
 error[E0624]: method `remove` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:22:24
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:27:24
    |
-22 |         let _ = vector.remove(0, 1);
+27 |         let _ = vector.remove(0, 1);
    |                        ^^^^^^ private method
    |
   ::: src/storage.rs
@@ -140,9 +152,9 @@ error[E0624]: method `remove` is private
    |     ---------------------------------------------------------- private method defined here
 
 error[E0624]: method `columns` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:25:24
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:30:24
    |
-25 |         let _ = matrix.columns();
+30 |         let _ = matrix.columns();
    |                        ^^^^^^^ private method
    |
   ::: src/storage.rs
@@ -151,9 +163,9 @@ error[E0624]: method `columns` is private
    |     -------------------------- private method defined here
 
 error[E0624]: method `get` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:26:24
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:31:24
    |
-26 |         let _ = matrix.get(0, 0);
+31 |         let _ = matrix.get(0, 0);
    |                        ^^^ private method
    |
   ::: src/storage.rs
@@ -162,9 +174,9 @@ error[E0624]: method `get` is private
    |     ---------------------------------------------------- private method defined here
 
 error[E0624]: method `set` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:27:32
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:32:32
    |
-27 |         let _ = matrix.clone().set(0, 0, 3);
+32 |         let _ = matrix.clone().set(0, 0, 3);
    |                                ^^^ private method
    |
   ::: src/storage.rs
@@ -173,9 +185,9 @@ error[E0624]: method `set` is private
    |     ----------------------------------------------------------------------------- private method defined here
 
 error[E0624]: method `plain_is_equal` is private
-  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:28:24
+  --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:33:24
    |
-28 |         let _ = matrix.plain_is_equal(&matrix);
+33 |         let _ = matrix.plain_is_equal(&matrix);
    |                        ^^^^^^^^^^^^^^ private method
    |
   ::: src/storage.rs

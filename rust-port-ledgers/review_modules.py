@@ -606,7 +606,7 @@ MODULES = [
 ADDITIONAL_EXPORTS = {
     "error": ("Parse", "ParseErrorKind"),
     "ctx::cancel": ("CancelKind", "ScopeError"),
-    "ctx::options": ("ScheduleAlgorithm", "BoundAlgorithm"),
+    "ctx::options": ("ScheduleAlgorithm", "BoundAlgorithm", "InactiveOptionError"),
     "tuple": ("TupleMismatch",),
     "set::algorithms": ("PointIter",),
     "printer::core": ("Printable",),

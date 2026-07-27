@@ -94,14 +94,6 @@ MANUAL_PHASE4 = {
 # translations that preserve the C operation's defined domain do not belong
 # here.
 API_REDESIGNS: dict[str, str] = {
-    "isl_basic_map_get_div": (
-        "C obtains the map-shaped local space and then calls "
-        "isl_local_space_get_div, which rejects map spaces because isl_aff "
-        "cannot represent a map-shaped domain. Rust had invented a successful "
-        "wrapped-domain Aff result. That extension is removed; the C row has "
-        "no callable Rust implementation pending explicit approval of a "
-        "different fallible return contract or exclusion."
-    ),
     "isl_ctx_set_max_operations": (
         "C mutates a persistent global limit over allocation and simplex-pivot "
         "events. Rust's lexical checkpoint budget counts different events and "

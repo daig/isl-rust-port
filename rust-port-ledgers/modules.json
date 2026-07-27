@@ -178,6 +178,11 @@
           "name": "BoundAlgorithm",
           "kind": "type",
           "feature": "polynomial"
+        },
+        {
+          "name": "InactiveOptionError",
+          "kind": "type",
+          "feature": "default"
         }
       ],
       "feature": "default",

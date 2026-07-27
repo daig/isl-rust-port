@@ -8,9 +8,9 @@
     "expected_candidates": 3433,
     "expected_binding_exports": 1112,
     "gate_a_counts": {
-      "supported_api": 2299,
-      "excluded_api": 1134,
-      "representations": 98,
+      "supported_api": 2298,
+      "excluded_api": 1135,
+      "representations": 99,
       "modules": 118,
       "oracles": 81,
       "oracle_templates": 81,
@@ -18,8 +18,8 @@
       "oracle_comparators": 17,
       "oracle_strategy_operations": 4,
       "migration_components": 16,
-      "public_export_owners": 155,
-      "public_export_names": 153,
+      "public_export_owners": 156,
+      "public_export_names": 154,
       "api_target_handle_names": 72,
       "rust_api_items": 33,
       "excluded_api_with_replacements": 982
