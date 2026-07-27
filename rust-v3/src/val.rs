@@ -109,7 +109,6 @@ impl<'id> Context<'id> {
     pub fn val(&self, value: impl IntoVal<'id>) -> Val<'id> {
         value.into_val(self)
     }
-
     #[must_use]
     pub fn val_nan(&self) -> Val<'id> {
         Val::nan(self)
@@ -125,6 +124,19 @@ impl<'id> Context<'id> {
         Val::neg_infinity(self)
     }
 
+    /// Build a non-negative integer from least-significant-first absolute chunks.
+    ///
+    /// Bytes use native endianness within each `chunk_bytes`-wide chunk.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `chunk_bytes` is zero or `chunks` contains a partial chunk.
+    #[must_use]
+    #[track_caller]
+    pub fn val_from_chunks(&self, chunk_bytes: usize, chunks: &[u8]) -> Val<'id> {
+        Val::from_chunks(self, chunk_bytes, chunks)
+    }
+
     #[must_use]
     #[track_caller]
     /// # Panics
@@ -137,19 +149,14 @@ impl<'id> Context<'id> {
         );
         Val::from_integers(self, Integer::from(numerator), Integer::from(denominator))
     }
+}
 
-    /// Build a non-negative integer from least-significant-first absolute chunks.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `chunk_bytes` is zero.
-    #[must_use]
-    #[track_caller]
-    pub fn val_from_chunks(&self, chunk_bytes: usize, chunks: &[u8]) -> Val<'id> {
+impl<'id> Val<'id> {
+    fn from_chunks(ctx: &Context<'id>, chunk_bytes: usize, chunks: &[u8]) -> Self {
         assert_ne!(chunk_bytes, 0, "chunk width must be nonzero");
-        self.checkpoint();
+        ctx.checkpoint();
         if chunks.is_empty() {
-            return Val::from_integer(self, Integer::new());
+            return Self::from_integer(ctx, Integer::new());
         }
         assert_eq!(
             chunks.len() % chunk_bytes,
@@ -157,29 +164,28 @@ impl<'id> Context<'id> {
             "chunk buffer length must be a multiple of the chunk width"
         );
         let n_chunks = chunks.len() / chunk_bytes;
-        // GMP mpz_import with order -1: least-significant chunk first.
+        // GMP mpz_import uses least-significant chunk first and native endian
+        // within each chunk.
         let value = match chunk_bytes {
             1 => Integer::from_digits(chunks, Order::Lsf),
             2 => {
                 let mut digits = Vec::with_capacity(n_chunks);
                 for chunk in chunks.chunks_exact(2) {
-                    digits.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                    digits.push(u16::from_ne_bytes([chunk[0], chunk[1]]));
                 }
                 Integer::from_digits(&digits, Order::Lsf)
             }
             4 => {
                 let mut digits = Vec::with_capacity(n_chunks);
                 for chunk in chunks.chunks_exact(4) {
-                    digits.push(u32::from_le_bytes([
-                        chunk[0], chunk[1], chunk[2], chunk[3],
-                    ]));
+                    digits.push(u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                 }
                 Integer::from_digits(&digits, Order::Lsf)
             }
             8 => {
                 let mut digits = Vec::with_capacity(n_chunks);
                 for chunk in chunks.chunks_exact(8) {
-                    digits.push(u64::from_le_bytes([
+                    digits.push(u64::from_ne_bytes([
                         chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
                         chunk[7],
                     ]));
@@ -187,19 +193,19 @@ impl<'id> Context<'id> {
                 Integer::from_digits(&digits, Order::Lsf)
             }
             _ => {
-                // General little-endian limb packing into bytes, LSF chunk order.
                 let mut bytes = Vec::with_capacity(chunks.len());
                 for chunk in chunks.chunks_exact(chunk_bytes) {
+                    #[cfg(target_endian = "little")]
                     bytes.extend_from_slice(chunk);
+                    #[cfg(target_endian = "big")]
+                    bytes.extend(chunk.iter().rev().copied());
                 }
                 Integer::from_digits(&bytes, Order::Lsf)
             }
         };
-        Val::from_integer(self, value)
+        Self::from_integer(ctx, value)
     }
-}
 
-impl<'id> Val<'id> {
     fn nan(ctx: &Context<'id>) -> Self {
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
@@ -378,7 +384,10 @@ impl<'id> Val<'id> {
     #[must_use]
     pub fn numerator(&self) -> Option<Val<'id>> {
         match &self.0.kind {
-            ValKind::Finite(value) => Some(Val::from_integer(self.ctx(), clone_integer(&value.numerator))),
+            ValKind::Finite(value) => Some(Val::from_integer(
+                self.ctx(),
+                clone_integer(&value.numerator),
+            )),
             _ => None,
         }
     }
@@ -386,9 +395,10 @@ impl<'id> Val<'id> {
     #[must_use]
     pub fn denominator(&self) -> Option<Val<'id>> {
         match &self.0.kind {
-            ValKind::Finite(value) => {
-                Some(Val::from_integer(self.ctx(), clone_integer(&value.denominator)))
-            }
+            ValKind::Finite(value) => Some(Val::from_integer(
+                self.ctx(),
+                clone_integer(&value.denominator),
+            )),
             _ => None,
         }
     }
@@ -411,9 +421,10 @@ impl<'id> Val<'id> {
     pub fn abs_eq(&self, other: &Val<'_>) -> bool {
         match (&self.0.kind, &other.0.kind) {
             (ValKind::NaN, _) | (_, ValKind::NaN) => false,
-            (ValKind::PosInfinity | ValKind::NegInfinity, ValKind::PosInfinity | ValKind::NegInfinity) => {
-                true
-            }
+            (
+                ValKind::PosInfinity | ValKind::NegInfinity,
+                ValKind::PosInfinity | ValKind::NegInfinity,
+            ) => true,
             (ValKind::Finite(left), ValKind::Finite(right)) => {
                 left.numerator.cmp_abs(&right.numerator) == Ordering::Equal
                     && left.denominator == right.denominator
@@ -452,7 +463,12 @@ impl<'id> Val<'id> {
         } else {
             bits.div_ceil(chunk_bits).max(1)
         };
-        let mut out = vec![0u8; n_chunks.checked_mul(chunk_bytes).expect("chunk buffer overflow")];
+        let mut out = vec![
+            0u8;
+            n_chunks
+                .checked_mul(chunk_bytes)
+                .expect("chunk buffer overflow")
+        ];
         if value.numerator != 0 {
             let abs = value.numerator.clone().abs();
             // write_digits is available without rug's `std` feature; LSF matches GMP order -1.
@@ -466,28 +482,38 @@ impl<'id> Val<'id> {
                     let mut digits = vec![0u16; n_chunks];
                     abs.write_digits(&mut digits, Order::Lsf);
                     for (dst, digit) in out.chunks_exact_mut(2).zip(digits.iter().copied()) {
-                        dst.copy_from_slice(&digit.to_le_bytes());
+                        dst.copy_from_slice(&digit.to_ne_bytes());
                     }
                 }
                 4 => {
                     let mut digits = vec![0u32; n_chunks];
                     abs.write_digits(&mut digits, Order::Lsf);
                     for (dst, digit) in out.chunks_exact_mut(4).zip(digits.iter().copied()) {
-                        dst.copy_from_slice(&digit.to_le_bytes());
+                        dst.copy_from_slice(&digit.to_ne_bytes());
                     }
                 }
                 8 => {
                     let mut digits = vec![0u64; n_chunks];
                     abs.write_digits(&mut digits, Order::Lsf);
                     for (dst, digit) in out.chunks_exact_mut(8).zip(digits.iter().copied()) {
-                        dst.copy_from_slice(&digit.to_le_bytes());
+                        dst.copy_from_slice(&digit.to_ne_bytes());
                     }
                 }
                 _ => {
                     let total_bytes = n_chunks * chunk_bytes;
                     let mut digits = vec![0u8; total_bytes];
                     abs.write_digits(&mut digits, Order::Lsf);
+                    #[cfg(target_endian = "little")]
                     out.copy_from_slice(&digits);
+                    #[cfg(target_endian = "big")]
+                    for (dst, src) in out
+                        .chunks_exact_mut(chunk_bytes)
+                        .zip(digits.chunks_exact(chunk_bytes))
+                    {
+                        dst.iter_mut()
+                            .zip(src.iter().rev())
+                            .for_each(|(dst, src)| *dst = *src);
+                    }
                 }
             }
         }
@@ -687,7 +713,10 @@ impl<'id> Val<'id> {
 
     /// Extract the integer payload, moving when uniquely owned and cloning when shared.
     pub(crate) fn into_integer(self) -> Integer {
-        match Rc::try_unwrap(self.0).map(|inner| inner.kind).unwrap_or_else(|shared| shared.kind.clone()) {
+        match Rc::try_unwrap(self.0)
+            .map(|inner| inner.kind)
+            .unwrap_or_else(|shared| shared.kind.clone())
+        {
             ValKind::Finite(value) if value.denominator == 1 => value.numerator,
             ValKind::Finite(value) => panic!(
                 "into_integer requires an integer value, got {}/{}",
@@ -701,12 +730,6 @@ impl<'id> Val<'id> {
 
     /// Extract a finite integer for storage element setters.
     pub(crate) fn into_storage_integer(self) -> Integer {
-        assert!(
-            core::ptr::eq(
-                self.ctx() as *const _ as *const (),
-                self.ctx() as *const _ as *const ()
-            )
-        );
         match &self.0.kind {
             ValKind::Finite(value) if value.denominator == 1 => {}
             _ => panic!("storage element values must be finite integers"),
@@ -1080,6 +1103,10 @@ impl<'left, 'right> PartialEq<Val<'right>> for Val<'left> {
             _ => false,
         }
     }
+
+    fn ne(&self, other: &Val<'right>) -> bool {
+        !self.is_nan() && !other.is_nan() && !self.eq(other)
+    }
 }
 
 impl<'left, 'right> PartialOrd<Val<'right>> for Val<'left> {
@@ -1122,7 +1149,9 @@ mod private {
     macro_rules! seal_int {
         ($($t:ty),+ $(,)?) => { $(impl Sealed for $t {})+ };
     }
-    seal_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+    seal_int!(
+        i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+    );
 }
 
 /// Converts a scalar argument into an exact value in a target context.
@@ -1291,14 +1320,8 @@ mod tests {
             assert!(ctx.val_neg_infty().is_non_positive());
             assert_eq!(ctx.val_fraction(-6, 4).num_i64(), Some(-3));
             assert_eq!(ctx.val_fraction(-6, 4).den_i64(), Some(2));
-            assert_eq!(
-                ctx.val_fraction(3, 2).numerator().unwrap(),
-                ctx.val(3)
-            );
-            assert_eq!(
-                ctx.val_fraction(3, 2).denominator().unwrap(),
-                ctx.val(2)
-            );
+            assert_eq!(ctx.val_fraction(3, 2).numerator().unwrap(), ctx.val(3));
+            assert_eq!(ctx.val_fraction(3, 2).denominator().unwrap(), ctx.val(2));
             assert_eq!(ctx.val_fraction(1, 2).to_f64(), 0.5);
             assert!(ctx.val(-3).abs_eq(&ctx.val(3)));
             assert!(ctx.val(6).is_divisible_by(&ctx.val(3)));
@@ -1309,6 +1332,15 @@ mod tests {
             assert_eq!(ctx.val(0).abs_num_chunks(4).unwrap(), vec![0, 0, 0, 0]);
             let rebuilt = ctx.val_from_chunks(1, &chunks);
             assert_eq!(rebuilt, ctx.val(0x01020304u32));
+            let chunk_value = ctx.val(0x0102030405060708_u64);
+            for chunk_bytes in [1, 2, 3, 4, 8] {
+                let chunks = chunk_value.abs_num_chunks(chunk_bytes).unwrap();
+                assert_eq!(
+                    ctx.val_from_chunks(chunk_bytes, &chunks),
+                    chunk_value,
+                    "chunk width {chunk_bytes}"
+                );
+            }
 
             let unique = ctx.val_fraction(-7, 3);
             let expected_floor = ctx.val(-3);

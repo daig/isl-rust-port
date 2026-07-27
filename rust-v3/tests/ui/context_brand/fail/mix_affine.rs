@@ -6,7 +6,7 @@ fn main() {
             MapSpace::try_from_space(left.map_space(0, 1, 1)).unwrap();
         Context::with(|right| {
             let affine =
-                Aff::zero_on_domain(LocalSpace::from_space(right.set_space(0, 1)));
+                Aff::zero_on_domain(LocalSpace::from(right.set_space(0, 1)));
             let _ = MultiAff::new(space, vec![affine]);
         });
     });

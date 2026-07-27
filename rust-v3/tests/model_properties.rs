@@ -1,6 +1,6 @@
 use isl::{
-    Aff, BasicMap, Constraint, Context, Id, IdToken, LocalSpace, MapDim, MapSpace, Point, SetDim,
-    SetSpace, Space, SpaceDim, SpaceTuple, Val,
+    Aff, BasicMap, Constraint, Context, Id, IdToken, IntMat, IntVec, LocalSpace, MapDim, MapSpace,
+    Point, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{RngAlgorithm, RngSeed};
@@ -160,22 +160,16 @@ proptest! {
                 continue;
             }
             for (destination_index, destination) in dimensions.into_iter().enumerate() {
+                if source == destination {
+                    continue;
+                }
                 let control = move_controls[source_index * 6 + destination_index * 2];
                 let side = move_controls[source_index * 6 + destination_index * 2 + 1];
                 let count = 1 + usize::from(control) % source_size;
                 let source_position = usize::from(side) % (source_size - count + 1);
                 let destination_size = base.dim(destination).expect("map dimension");
-                let destination_position = if source == destination {
-                    let before = source_position;
-                    let after = source_size - (source_position + count);
-                    if side & 1 == 0 {
-                        usize::from(control) % (before + 1)
-                    } else {
-                        source_position + count + usize::from(control) % (after + 1)
-                    }
-                } else {
-                    usize::from(control) % (destination_size + 1)
-                };
+                let destination_position =
+                    usize::from(control) % (destination_size + 1);
                 let moved = base.clone().move_dims(
                     destination,
                     destination_position,
@@ -246,7 +240,7 @@ proptest! {
                 .copied()
                 .map(i64::from),
         );
-        let local = LocalSpace::from_space(named_map(&ctx, parameters, input, output))
+        let local = LocalSpace::from(named_map(&ctx, parameters, input, output))
             .add_division(3_i64, division);
         let row_width = width_without_locals + 1;
         let constraint = Constraint::equality(
@@ -284,22 +278,16 @@ proptest! {
                 continue;
             }
             for (destination_index, destination) in dimensions.into_iter().enumerate() {
+                if source == destination {
+                    continue;
+                }
                 let control = controls[source_index * 6 + destination_index * 2];
                 let side = controls[source_index * 6 + destination_index * 2 + 1];
                 let count = 1 + usize::from(control) % source_size;
                 let source_position = usize::from(side) % (source_size - count + 1);
                 let destination_size = sizes[destination_index];
-                let destination_position = if source == destination {
-                    let before = source_position;
-                    let after = source_size - (source_position + count);
-                    if side & 1 == 0 {
-                        usize::from(control) % (before + 1)
-                    } else {
-                        source_position + count + usize::from(control) % (after + 1)
-                    }
-                } else {
-                    usize::from(control) % (destination_size + 1)
-                };
+                let destination_position =
+                    usize::from(control) % (destination_size + 1);
                 let source = map_dim(source);
                 let destination = map_dim(destination);
                 let moved = base.clone().move_dims(
@@ -457,7 +445,7 @@ proptest! {
     ) {
         Context::with(|ctx| {
         let width = 1 + parameters + dimensions;
-        let local = LocalSpace::from_space(ctx.set_space(parameters, dimensions));
+        let local = LocalSpace::from(ctx.set_space(parameters, dimensions));
         let aff = Aff::from_coefficients(
             local.clone(),
             1_i64,
@@ -474,20 +462,36 @@ proptest! {
 
         let vector = ctx.int_vec(values.iter().copied().map(i64::from));
         let vector_sibling = vector.clone();
-        let changed_vector = vector.clone().set(0, i64::from(values[0]) + 1);
-        prop_assert_eq!(val_i64(&vector.get(0)), i64::from(values[0]));
-        prop_assert_eq!(val_i64(&vector_sibling.get(0)), i64::from(values[0]));
-        prop_assert_eq!(val_i64(&changed_vector.get(0)), i64::from(values[0]) + 1);
+        let changed_vector = vector
+            .clone()
+            .set_element(0, i64::from(values[0]) + 1);
+        prop_assert_eq!(val_i64(&vector.element(0)), i64::from(values[0]));
+        prop_assert_eq!(
+            val_i64(&vector_sibling.element(0)),
+            i64::from(values[0])
+        );
+        prop_assert_eq!(
+            val_i64(&changed_vector.element(0)),
+            i64::from(values[0]) + 1
+        );
 
         let matrix = ctx.int_mat(vec![
             values[..3].iter().copied().map(i64::from).collect(),
             values[3..6].iter().copied().map(i64::from).collect(),
         ]);
         let matrix_sibling = matrix.clone();
-        let changed_matrix = matrix.clone().set(1, 2, i64::from(values[5]) + 1);
-        prop_assert!(matrix.plain_is_equal(&matrix_sibling));
-        prop_assert_eq!(val_i64(&matrix.get(1, 2)), i64::from(values[5]));
-        prop_assert_eq!(val_i64(&changed_matrix.get(1, 2)), i64::from(values[5]) + 1);
+        let changed_matrix = matrix
+            .clone()
+            .set_element(1, 2, i64::from(values[5]) + 1);
+        prop_assert!(matrix.is_equal(&matrix_sibling));
+        prop_assert_eq!(
+            val_i64(&matrix.element(1, 2)),
+            i64::from(values[5])
+        );
+        prop_assert_eq!(
+            val_i64(&changed_matrix.element(1, 2)),
+            i64::from(values[5]) + 1
+        );
 
         let space = ctx.set_space(parameters, dimensions);
         let retained_space = space.clone();
@@ -499,13 +503,13 @@ proptest! {
 
         let retained_vector = vector.clone();
         let invalid_vector = catch_unwind(AssertUnwindSafe(|| {
-            let _ = vector.clone().set(vector.len(), 0);
+            let _ = vector.clone().set_element(vector.len(), 0);
         }));
         prop_assert!(invalid_vector.is_err());
         for position in 0..vector.len() {
             prop_assert_eq!(
-                val_i64(&vector.get(position)),
-                val_i64(&retained_vector.get(position))
+                val_i64(&vector.element(position)),
+                val_i64(&retained_vector.element(position))
             );
         }
 
@@ -518,18 +522,18 @@ proptest! {
 #[test]
 fn empty_and_zero_arity_storage_matrix_is_semantically_stable() {
     Context::with(|ctx| {
-        let empty_vector = ctx.int_vec_zero(0);
+        let empty_vector = IntVec::zero(&ctx, 0);
         assert!(empty_vector.is_empty());
-        assert_eq!(empty_vector.clone().insert(0, 0).len(), 0);
+        assert_eq!(empty_vector.clone().insert_zeros(0, 0).len(), 0);
 
         for (rows, columns) in [(0, 0), (0, 3), (3, 0)] {
-            let matrix = ctx.int_mat_zero(rows, columns);
+            let matrix = IntMat::zero(&ctx, rows, columns);
             assert_eq!(matrix.rows(), rows);
-            assert_eq!(matrix.columns(), columns);
-            assert!(matrix.plain_is_equal(&matrix.clone()));
+            assert_eq!(matrix.cols(), columns);
+            assert!(matrix.is_equal(&matrix.clone()));
         }
 
-        let point = Point::new(set_space(&ctx, 0, 0), 1_i64, ctx.int_vec_zero(0));
+        let point = Point::new(set_space(&ctx, 0, 0), 1_i64, IntVec::zero(&ctx, 0));
         assert!(!point.is_void());
         assert_eq!(point.coordinates().len(), 0);
         assert!(Point::void(set_space(&ctx, 0, 0)).is_void());

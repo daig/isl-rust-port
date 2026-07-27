@@ -289,6 +289,213 @@ parallelizing tiny binary algebra; parallel pretty-print of one object.
 - `CancelToken: Send + Sync`  
 - Honest `!Send + !Sync` on branded graphs until an explicit freeze/snapshot layer exists
 
+### Foundation change (what “do now” actually means)
+
+**Not** “delete `ctx` from public objects” and **not** “make `Set: Send`.”
+
+**Yes** — split layers so heavy kernels don’t need a live universe:
+
+```text
+Public handles (unchanged contract)
+  Set/Map/Space/Val/Id/…  branded 'id, reach Context, !Send
+  ctx() / intern / options / empty anchors stay here
+
+Internal math (extract while writing engines)
+  rows, divs, disjunct lists, SpaceData (names/arities as data)
+  no Context, no IdTable, no Cell memos
+  unit-testable without Context::with
+
+(Later) freeze/export pieces → optional Send IR → owner absorb
+```
+
+Public methods stay thin wrappers: export/strip → pure kernel → import/rebuild on
+the same `Space`/`Context`. Job-level parallelism needs nothing else; algorithm
+parallelism later is `par_map` at that boundary only.
+
+Low-regret seams (even fully sequential):
+
+1. Context-free numeric/row kernels (`DenseRows` / `BasicMath`, not `IntVec` hot path).
+2. Memos/facts on the outer handle (or cleared on edit) — not on shareable math leaves.
+3. Private `export_math` / `import_*` (or freeze/thaw) choke points per family.
+4. Space as data vs handle: align/keys on `SpaceData`; `Space<'id>` still owns `ctx`.
+5. Capture options/cancel at engine entry; pass plain flags into kernels.
+6. Thread-local / stack scratch for bigint rows — no locked ctx block cache.
+
+---
+
+## When it is safe to omit a `Context` field
+
+`ctx` on a value pays for: universe identity, **liveness** (strong path to
+`CtxInner`), interning, options/abort/quota at edges, `ctx()` API, and **empty
+anchors**. Brands (`'id`) prove same-universe mixing only — they do **not** keep
+memory alive or replace intern/options.
+
+### Safe to omit storage when
+
+1. **Redundant field** — node always owns a ctx-bearing child (`LocalSpace` →
+   `Space` → ctx); implement `ctx()` by delegation; no empty-child state without
+   another anchor.
+2. **Private pure math / scratch** — `DenseRows`, tableau, `BasicMath`, temp
+   `Vec<Int>`; never a long-lived public handle without re-wrap.
+3. **Export piece IR inside a sealed protocol** — `export` → kernels →
+   `import(&Context, Space, pieces)`; names as data (or re-intern on absorb);
+   pieces are not fake `Set`s.
+4. **Moving memos off math leaves** — not removing context; removes `Cell` from
+   shareable cores.
+
+### Not safe
+
+- Public/persistent value with **no** remaining strong path to `CtxInner`.
+- **Empty witnesses** with zero children and no stored `Space`/`Context`
+  (empty union, empty AST block, bare `Val`/`Id` roots).
+- “Brand is enough” (zero-sized; no liveness).
+- Intern / `checkpoint` / live options inside ctx-free kernels.
+- Stripping ctx to claim `Send` while `Rc`/`RefCell` memos remain.
+- Long-lived stripped nodes treated as full universe members without absorb.
+
+### Checklist before deleting a `ctx` field on `T`
+
+1. Strong path: owned `T` still reaches `ContextState`?
+2. Empty cases: can `T` exist with zero ctx-bearing children? If yes, keep anchor.
+3. `T::ctx()` still correct and cheap?
+4. Drop/lifecycle + intern weak tables still sound?
+5. Alloc/intern only at edges that have `&Context` / parent handle?
+6. Public story still “isl value in a universe,” not a context-free lie?
+
+---
+
+## Safe function skeletons (engine layering)
+
+Illustrative private shapes — adjust names to modules; public API stays branded.
+
+### Types
+
+```text
+BasicMath / RelationMath     coeffs + layout (+ SpaceData); no Context, no memos
+SpaceData                    arities + name atoms as data; no Context
+Space<'id> / Set<'id>        handles; strong path to Context; memos on handle/core edge
+```
+
+### Pure kernel — no ctx
+
+```rust
+fn remove_redundant_inequalities(b: BasicMath) -> BasicMath { /* rows only */ }
+fn basic_is_empty_math(b: &BasicMath) -> bool { /* local tableau scratch */ }
+fn intersect_basic_math(a: &BasicMath, b: &BasicMath) -> BasicMath { /* … */ }
+```
+
+### Public op — ctx via `self` path only
+
+```rust
+impl Set {
+    fn detect_equalities(self) -> Self {
+        let space = self.space().clone();          // holds ctx
+        let pieces = self.export_math()
+            .into_iter()
+            .map(detect_equalities_math)
+            .collect();
+        rebuild_set(space, pieces)                 // clear memos on rebuild
+    }
+    fn ctx(&self) -> &Context { self.space().ctx() } // derived OK if path always exists
+}
+```
+
+### Binary op — same `'id`, ctx from receiver
+
+```rust
+fn intersect(self, other: Set<'id, S>) -> Set<'id, S> {
+    let space = align_set_spaces(self.space().clone(), other.space().clone());
+    // cartesian/pairwise math on export_math(); rebuild_set(space, out)
+}
+```
+
+### Export / import boundary
+
+```rust
+fn export_math(&self) -> Vec<BasicMath> { /* strip */ }
+
+fn import_set<'id, S>(
+    ctx: &Context<'id>,
+    space: Space<'id>,
+    pieces: Vec<BasicMath>,
+) -> Set<'id, S> {
+    debug_assert!(/* space.ctx same allocation as ctx */);
+    ctx.checkpoint();              // accounting at boundary, not per pivot
+    rebuild_set(space, pieces)
+}
+
+// later: pieces.par_iter().map(kernel).collect() only if BasicMath is Send
+```
+
+### Options / cancel — capture at edge
+
+```rust
+fn opts_from_ctx(ctx: &Context<'_>) -> SimplifyOpts { /* read once */ }
+fn simplify_basic_math(b: BasicMath, opts: SimplifyOpts) -> BasicMath { /* no ctx */ }
+
+fn coalesce(self) -> Self {
+    let opts = opts_from_ctx(self.ctx());
+    let space = self.space().clone();
+    let pieces = self.export_math()
+        .into_iter()
+        .map(|b| simplify_basic_math(b, opts))
+        .collect();
+    rebuild_set(space, pieces)
+}
+```
+
+### Empty witness — keep anchor
+
+```rust
+fn empty(space: SetSpace<'id, S>) -> Set<'id, S> {
+    rebuild_set(space.into_space(), Vec::new())  // space carries ctx
+}
+// never: empty with neither space nor ctx
+```
+
+### Redundant field drop (only if child always anchors)
+
+```text
+// before: AffInner { ctx, local_space, repr }
+// after:  AffInner { local_space, repr }   with ctx() -> local_space.ctx()
+```
+
+### Tier‑1 orchestration (flow sketch)
+
+```rust
+fn compute_flow_for_sink_math(sink, sources, sched, opts) -> FlowPieceMath { /* no ctx */ }
+
+fn compute_flow(self) -> UnionFlow {
+    let ctx = self.ctx().clone();
+    let opts = FlowOpts::from_ctx(&ctx);
+    let pieces = self.export_sink_math().iter()
+        .map(|s| compute_flow_for_sink_math(s, &sources, &sched, opts))
+        .collect(); // par_iter later over sinks
+    UnionFlow::import(&ctx, pieces)
+}
+```
+
+### Anti-patterns
+
+- Pure kernel calling `ctx.id` / `checkpoint` / options.
+- Public `fn simplify(rows) -> Set<'static>` (no universe).
+- Empty handle with no `Space`/`Context`.
+- `unsafe impl Send` after deleting only the `ctx` field.
+- Second long-lived public lattice of “ctx-free Sets.”
+
+### Skeleton cheat sheet
+
+| Shape | Ctx? |
+|---|---|
+| `fn kernel(math) -> math` | none |
+| `fn opts_from_ctx(ctx) -> Opts` | read once |
+| `fn export(&Handle) -> Math` | none on result |
+| `fn import(ctx, space, Math) -> Handle` | explicit |
+| `fn Handle::op(self, …)` | via space/children |
+| `fn empty(space)` | via `space` |
+| `fn Context::factory` | `self` |
+
+
 
 ---
 

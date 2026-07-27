@@ -301,6 +301,16 @@ impl<'id> RelationCore<'id> {
         source_position: usize,
         count: usize,
     ) {
+        if relation_move_is_identity(
+            self.local_space.space(),
+            destination,
+            destination_position,
+            source,
+            source_position,
+            count,
+        ) {
+            return;
+        }
         if count == 0 {
             self.local_space.move_dims_mut(
                 destination,
@@ -346,6 +356,30 @@ impl<'id> RelationCore<'id> {
     }
 }
 
+fn relation_move_is_identity(
+    space: &Space<'_>,
+    destination: SpaceDim,
+    destination_position: usize,
+    source: SpaceDim,
+    source_position: usize,
+    count: usize,
+) -> bool {
+    if count == 0 {
+        return false;
+    }
+    let source_end = source_position
+        .checked_add(count)
+        .expect("source dimension range overflow");
+    let source_size = space
+        .dim(source)
+        .expect("source dimension category is invalid for this relation");
+    assert!(
+        source_end <= source_size,
+        "source dimension range out of bounds"
+    );
+    destination == source && destination_position == source_position
+}
+
 fn set_dimension(dimension: SetDim) -> SpaceDim {
     match dimension {
         SetDim::Param => SpaceDim::Param,
@@ -382,12 +416,12 @@ pub struct BasicSet<'id> {
 impl<'id> BasicSet<'id> {
     #[must_use]
     pub fn universe(space: SetSpace<'id>) -> Self {
-        Self::from_local_space(LocalSpace::from_space(space.into_space()))
+        Self::from_local_space(LocalSpace::from(space.into_space()))
     }
 
     #[must_use]
     pub fn empty(space: SetSpace<'id>) -> Self {
-        let local_space = LocalSpace::from_space(space.into_space());
+        let local_space = LocalSpace::from(space.into_space());
         Self {
             core: crate::cow::new(RelationCore::empty(local_space)),
         }
@@ -590,12 +624,12 @@ pub struct BasicMap<'id> {
 impl<'id> BasicMap<'id> {
     #[must_use]
     pub fn universe(space: MapSpace<'id>) -> Self {
-        Self::from_local_space(LocalSpace::from_space(space.into_space()))
+        Self::from_local_space(LocalSpace::from(space.into_space()))
     }
 
     #[must_use]
     pub fn empty(space: MapSpace<'id>) -> Self {
-        let local_space = LocalSpace::from_space(space.into_space());
+        let local_space = LocalSpace::from(space.into_space());
         Self {
             core: crate::cow::new(RelationCore::empty(local_space)),
         }
@@ -1084,6 +1118,16 @@ impl<'id> Set<'id> {
     ) -> Self {
         let destination_dimension = set_dimension(destination.0);
         let source_dimension = set_dimension(source.0);
+        if relation_move_is_identity(
+            self.space(),
+            destination_dimension,
+            destination.1,
+            source_dimension,
+            source.1,
+            count,
+        ) {
+            return self;
+        }
         self.surgery(
             |space| {
                 space.move_dims_mut(
@@ -1432,6 +1476,16 @@ impl<'id> Map<'id> {
     ) -> Self {
         let destination_dimension = map_dimension(destination.0);
         let source_dimension = map_dimension(source.0);
+        if relation_move_is_identity(
+            self.space(),
+            destination_dimension,
+            destination.1,
+            source_dimension,
+            source.1,
+            count,
+        ) {
+            return self;
+        }
         self.surgery(
             |space| {
                 space.move_dims_mut(
@@ -1878,7 +1932,7 @@ mod tests {
             let sibling = basic.clone();
             let shared_core = Rc::as_ptr(&basic.core);
             let constraint = Constraint::inequality(
-                LocalSpace::from_space(space.as_space().clone()),
+                LocalSpace::from(space.as_space().clone()),
                 ctx.int_vec([0, 1]),
             );
 
@@ -1896,7 +1950,7 @@ mod tests {
             let unique = BasicSet::universe(space.clone());
             let unique_core = Rc::as_ptr(&unique.core);
             let constraint = Constraint::inequality(
-                LocalSpace::from_space(space.as_space().clone()),
+                LocalSpace::from(space.as_space().clone()),
                 ctx.int_vec([1, 0]),
             );
             let unique = unique.add_constraint(constraint);
@@ -1953,7 +2007,7 @@ mod tests {
     #[test]
     fn numeric_domain_changes_preserve_only_sound_empty_facts_and_samples() {
         Context::with(|ctx| {
-            let local = LocalSpace::from_space(ctx.set_space(0, 1));
+            let local = LocalSpace::from(ctx.set_space(0, 1));
 
             let mut widened = RelationCore::universe(local.clone());
             let mut facts = widened.facts.get();
@@ -2014,7 +2068,7 @@ mod tests {
                 .set_space(2, 1)
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
-            let local_space = LocalSpace::from_space(source);
+            let local_space = LocalSpace::from(source);
             let basic = BasicSet::from_constraints(
                 local_space.clone(),
                 vec![Constraint::equality(
@@ -2050,7 +2104,7 @@ mod tests {
                 .coefficients();
             assert_eq!(
                 (0..coefficients.len())
-                    .map(|position| coefficients.get(position).to_i64())
+                    .map(|position| coefficients.element(position).to_i64())
                     .collect::<Vec<_>>(),
                 [Some(10), Some(30), Some(20), Some(0), Some(40)]
             );
@@ -2133,7 +2187,7 @@ mod tests {
                 .set_space(2, 2)
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
-            let local = LocalSpace::from_space(runtime);
+            let local = LocalSpace::from(runtime);
             let constraint = Constraint::equality(local.clone(), ctx.int_vec([1, 2, 3, 4, 5]));
             let basic = BasicSet::from_constraints(local, vec![constraint]);
 
@@ -2143,7 +2197,8 @@ mod tests {
                 .remove_params(2..3)
                 .insert_set_dims(1, 1)
                 .remove_set_dims(1..2)
-                .move_dims((SetDim::Set, 2), (SetDim::Set, 0), 1);
+                .move_dims((SetDim::Param, 2), (SetDim::Set, 0), 1)
+                .move_dims((SetDim::Set, 0), (SetDim::Param, 2), 1);
             assert_eq!(int_clones(), 0);
             assert_eq!(basic.space().n_param(), 2);
             assert_eq!(basic.space().tuple_dim(SpaceTuple::Set), Some(2));
@@ -2151,6 +2206,27 @@ mod tests {
             let constraints = basic.constraints();
             assert_eq!(constraints.len(), 1);
             assert_eq!(constraints[0].coefficients().len(), 5);
+        });
+    }
+    #[test]
+    fn exact_relation_dimension_moves_preserve_tuple_metadata() {
+        Context::with(|ctx| {
+            let space = ctx
+                .map_space(1, 2, 2)
+                .set_tuple_name(SpaceTuple::In, "Domain")
+                .set_dim_name(SpaceDim::In, 0, "i")
+                .set_dim_name(SpaceDim::In, 1, "j");
+            let basic =
+                BasicMap::universe(MapSpace::try_from_space(space).expect("map-shaped test space"));
+            let basic = basic.move_dims((MapDim::In, 0), (MapDim::In, 0), 1);
+            assert_eq!(basic.space().tuple_name(SpaceTuple::In), Some("Domain"));
+            assert_eq!(basic.space().dim_name(SpaceDim::In, 0), Some("i"));
+            assert_eq!(basic.space().dim_name(SpaceDim::In, 1), Some("j"));
+
+            let map = Map::from_basic_map(basic).move_dims((MapDim::In, 0), (MapDim::In, 0), 1);
+            assert_eq!(map.space().tuple_name(SpaceTuple::In), Some("Domain"));
+            assert_eq!(map.space().dim_name(SpaceDim::In, 0), Some("i"));
+            assert_eq!(map.space().dim_name(SpaceDim::In, 1), Some("j"));
         });
     }
 }

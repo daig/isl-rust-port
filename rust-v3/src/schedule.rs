@@ -1,7 +1,7 @@
 use crate::aff::parameters_match;
 use crate::{
-    Context, Id, KindDowncastError, MapSpace, MultiUnionPwAff, Set, SetSpace, Space, SpaceDim,
-    SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
+    Context, Id, KindDowncastError, MultiUnionPwAff, Set, SetSpace, Space, SpaceDim, SpaceTuple,
+    UnionMap, UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -610,7 +610,7 @@ impl<'id> ScheduleNode<'id> {
             "partial schedule has a different parameter space"
         );
         let members = partial_schedule.len();
-        let ast_build_options = UnionSet::empty(partial_schedule.space().parameter_space());
+        let ast_build_options = UnionSet::empty(partial_schedule.space().clone().params());
         let state = BandState::new(
             partial_schedule,
             vec![false; members],
@@ -1603,8 +1603,8 @@ fn validate_constraint_relation<'id>(parameters: &Space<'id>, relation: &UnionMa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::UnionPwAff;
     use crate::cow::{outer_allocations, reset_outer_allocations};
+    use crate::{MapSpace, UnionPwAff};
 
     fn reset_cursor_costs() {
         CURRENT_SUBTREE_READS.with(|reads| reads.set(0));

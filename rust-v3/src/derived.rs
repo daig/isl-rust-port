@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn result_fixtures_validate_and_views_keep_backing_alive() {
         Context::with(|ctx| {
-            let domain_local = crate::LocalSpace::from_space(ctx.set_space(0, 1));
+            let domain_local = crate::LocalSpace::from(ctx.set_space(0, 1));
             let offset_element = Aff::zero_on_domain(domain_local.clone());
             let offset_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
             let offset = MultiAff::new(offset_space, vec![offset_element.clone()]);
@@ -458,7 +458,7 @@ mod tests {
             let vertex = BasicSet::from_constraints(
                 domain_local,
                 vec![Constraint::equality(
-                    crate::LocalSpace::from_space(ctx.set_space(0, 1)),
+                    crate::LocalSpace::from(ctx.set_space(0, 1)),
                     ctx.int_vec([0, 1]),
                 )],
             )
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn result_fixtures_reject_invalid_states() {
         Context::with(|ctx| {
-            let local = crate::LocalSpace::from_space(ctx.set_space(0, 1));
+            let local = crate::LocalSpace::from(ctx.set_space(0, 1));
             let offset = MultiAff::new(
                 MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space"),
                 vec![Aff::zero_on_domain(local.clone())],

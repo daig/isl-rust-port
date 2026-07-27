@@ -1,12 +1,12 @@
 use crate::aff::{Aff, Constraint};
-use crate::relation::{BasicMap, BasicSet};
+use crate::relation::BasicMap;
 use crate::space::{MapSpace, Reordering, SetSpace};
 use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, RowLayout};
 use crate::{Context, Id, IntoIdArg, IntoName, IntoVal, Space, SpaceDim, SpaceTuple, Val};
+use core::cmp::Ordering;
 use core::fmt;
-use std::ops::RangeBounds;
+use std::ops::{Bound, RangeBounds};
 use std::rc::Rc;
-
 
 /// Object-specific dimension selector for [`LocalSpace`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -42,7 +42,7 @@ pub struct LocalSpace<'id>(Rc<LocalSpaceInner<'id>>);
 
 impl<'id> LocalSpace<'id> {
     #[must_use]
-    pub fn from_space(space: Space<'id>) -> Self {
+    pub fn from(space: Space<'id>) -> Self {
         let columns = 2 + space.total_dim();
         Self(crate::cow::new(LocalSpaceInner {
             space,
@@ -76,12 +76,13 @@ impl<'id> LocalSpace<'id> {
     ///
     /// Panics if `position` is outside the local-division list.
     pub fn div_is_known(&self, position: usize) -> bool {
+        assert!(position < self.n_div(), "div position out of bounds");
         !self.0.divisions.row(position)[0].is_zero()
     }
 
     #[must_use]
     pub fn divs_known(&self) -> bool {
-        (0..self.n_div()).all(|position| self.div_is_known(position))
+        (0..self.n_div()).all(|position| !self.0.divisions.row(position)[0].is_zero())
     }
 
     #[must_use]
@@ -174,7 +175,7 @@ impl<'id> LocalSpace<'id> {
     }
 
     #[must_use]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub(crate) fn plain_is_equal(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
             || (self.space() == other.space() && self.0.divisions == other.0.divisions)
     }
@@ -189,6 +190,26 @@ impl<'id> LocalSpace<'id> {
         self.space().is_params()
     }
 
+    /// Remove every parameter dimension and its coefficient column.
+    #[must_use]
+    #[track_caller]
+    pub fn project_out_all_params(self) -> Self {
+        let count = self.dim(LocalSpaceDim::Param);
+        self.drop_dims(LocalSpaceDim::Param, 0..count)
+    }
+
+    /// Align named parameters to `model`, preserving division expressions.
+    #[must_use]
+    #[track_caller]
+    pub fn align_params(mut self, model: &Space<'id>) -> Self {
+        assert!(
+            self.space().has_named_params() && model.has_named_params(),
+            "align_params requires named parameters on both spaces"
+        );
+        self.align_params_to_mut(model);
+        self
+    }
+
     #[must_use]
     #[track_caller]
     pub fn dim(&self, dimension: LocalSpaceDim) -> usize {
@@ -199,6 +220,11 @@ impl<'id> LocalSpace<'id> {
                 .dim(other.to_space_dim().expect("space dim"))
                 .expect("dimension category invalid for this local space"),
         }
+    }
+    fn dimension_is_named_or_nested(&self, dimension: LocalSpaceDim) -> bool {
+        dimension
+            .to_space_dim()
+            .is_some_and(|dimension| self.space().is_named_or_nested(dimension))
     }
 
     #[must_use]
@@ -250,7 +276,10 @@ impl<'id> LocalSpace<'id> {
             LocalSpaceDim::Div => panic!("local divisions do not carry identifiers"),
             other => {
                 let mut this = self;
-                let space = this.space().clone().set_dim_id(other.to_space_dim().unwrap(), position, id);
+                let space =
+                    this.space()
+                        .clone()
+                        .set_dim_id(other.to_space_dim().unwrap(), position, id);
                 crate::cow::make_mut(&mut this.0).space = space;
                 this
             }
@@ -271,11 +300,7 @@ impl<'id> LocalSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_tuple_id<'name>(
-        self,
-        tuple: SpaceTuple,
-        id: impl IntoIdArg<'id, 'name>,
-    ) -> Self {
+    pub fn set_tuple_id<'name>(self, tuple: SpaceTuple, id: impl IntoIdArg<'id, 'name>) -> Self {
         let mut this = self;
         let space = this.space().clone().set_tuple_id(tuple, id);
         crate::cow::make_mut(&mut this.0).space = space;
@@ -295,105 +320,73 @@ impl<'id> LocalSpace<'id> {
             }
             other => {
                 let pos = self.dim(other);
-                self.insert_dims(other.to_space_dim().unwrap(), pos, n)
+                self.insert_dims(other, pos, n)
             }
         }
     }
 
     #[must_use]
     #[track_caller]
-    pub fn insert_dims_local(self, dimension: LocalSpaceDim, pos: usize, n: usize) -> Self {
+    pub fn insert_dims(self, dimension: LocalSpaceDim, position: usize, count: usize) -> Self {
+        let size = self.dim(dimension);
+        if count == 0 && !self.dimension_is_named_or_nested(dimension) {
+            return self;
+        }
+        assert!(position <= size, "dimension position out of bounds");
         match dimension {
             LocalSpaceDim::Div => {
-                assert!(pos <= self.n_div(), "div position out of bounds");
-                if n == 0 {
-                    return self;
-                }
-                // C: insert zero rows at `pos`, then zero columns at
-                // `pos + 1 + isl_local_space_offset(div)`.
-                // Division rows are `[den, cst, space…, locals…]`.
-                // `range(Local, 1).start` indexes the coeff vector (after den);
-                // matrix column is therefore `1 + local0 + pos`.
                 self.ctx().checkpoint();
                 let mut this = self;
-                let local0 = this.layout().range(CoeffCategory::Local, 1).start;
-                let col = 1 + local0 + pos;
-                let inner = crate::cow::make_mut(&mut this.0);
-                inner.divisions.insert_rows(pos, n);
-                inner.divisions.insert_columns(col, n);
+                this.insert_local_divs_mut(position, count);
                 this
             }
-            other => self.insert_dims(other.to_space_dim().unwrap(), pos, n),
+            other => self.insert_space_dims(
+                other.to_space_dim().expect("non-local dimension"),
+                position,
+                count,
+            ),
         }
     }
 
     #[must_use]
     #[track_caller]
-    pub fn drop_dims_local(self, dimension: LocalSpaceDim, range: impl RangeBounds<usize>) -> Self {
+    pub fn drop_dims(self, dimension: LocalSpaceDim, range: impl RangeBounds<usize>) -> Self {
+        let size = self.dim(dimension);
+        let position = match range.start_bound() {
+            Bound::Included(&position) => position,
+            Bound::Excluded(&position) => position.checked_add(1).expect("range start overflow"),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&position) => position.checked_add(1).expect("range end overflow"),
+            Bound::Excluded(&position) => position,
+            Bound::Unbounded => size,
+        };
+        assert!(position <= end, "range start exceeds range end");
+        let count = end - position;
+        if count == 0 && !self.dimension_is_named_or_nested(dimension) {
+            return self;
+        }
+        assert!(end <= size, "dimension range out of bounds");
         match dimension {
             LocalSpaceDim::Div => {
-                let n = self.n_div();
-                let (start, end) = {
-                    use std::ops::Bound;
-                    let start = match range.start_bound() {
-                        Bound::Included(&s) => s,
-                        Bound::Excluded(&s) => s + 1,
-                        Bound::Unbounded => 0,
-                    };
-                    let end = match range.end_bound() {
-                        Bound::Included(&e) => e + 1,
-                        Bound::Excluded(&e) => e,
-                        Bound::Unbounded => n,
-                    };
-                    assert!(start <= end && end <= n);
-                    (start, end)
-                };
+                self.ctx().checkpoint();
                 let mut this = self;
-                for pos in (start..end).rev() {
-                    this = this.drop_div(pos);
-                }
+                this.drop_local_divs_mut(position, count);
                 this
             }
-            other => {
-                let n = self.dim(other);
-                use std::ops::Bound;
-                let start = match range.start_bound() {
-                    Bound::Included(&s) => s,
-                    Bound::Excluded(&s) => s + 1,
-                    Bound::Unbounded => 0,
-                };
-                let end = match range.end_bound() {
-                    Bound::Included(&e) => e + 1,
-                    Bound::Excluded(&e) => e,
-                    Bound::Unbounded => n,
-                };
-                self.drop_dims(other.to_space_dim().unwrap(), start, end - start)
-            }
+            other => self.drop_space_dims(
+                other.to_space_dim().expect("non-local dimension"),
+                position,
+                count,
+            ),
         }
     }
 
     fn drop_div(mut self, position: usize) -> Self {
         assert!(position < self.n_div(), "div position out of bounds");
-        // Drop div row and its coefficient column via DenseRows helpers on SpaceDim path:
-        // Use existing drop for locals by manipulating divisions directly.
         self.ctx().checkpoint();
-        let layout = self.layout();
-        let col = layout.range(CoeffCategory::Local, 1).start + position;
-        let inner = crate::cow::make_mut(&mut self.0);
-        // remove coefficient column at col+1 in division matrix (row layout: [den, coeffs...])
-        inner.divisions.drop_columns(col + 1, 1);
-        // remove the division row
-        // DenseRows may not have drop_row - implement via rebuild
-        let rows = inner.divisions.rows();
-        let cols = inner.divisions.columns();
-        let mut next = DenseRows::empty(cols);
-        for r in 0..rows {
-            if r == position {
-                continue;
-            }
-            next.push(inner.divisions.row(r).to_vec());
-        }
-        inner.divisions = next;
+        self.drop_local_divs_mut(position, 1);
         self
     }
 
@@ -468,7 +461,7 @@ impl<'id> LocalSpace<'id> {
         let local = SetSpace::try_from_space(local_space_meta).expect("local");
         let nested = MapSpace::from_domain_and_range(domain.clone(), local).wrap();
         let final_map = MapSpace::from_domain_and_range(domain, nested);
-        let final_ls = LocalSpace::from_space(final_map.into_space());
+        let final_ls = LocalSpace::from(final_map.into_space());
         let width = final_ls.layout().constraint_width();
         // layout: [cst, params, in(n_set), out_D(n_set), out_local(n_div)]
         let in0 = 1 + n_param;
@@ -495,11 +488,17 @@ impl<'id> LocalSpace<'id> {
             let (upper, lower) = floor_div_coeffs_on_set(&self, div);
             constraints.push(Constraint::inequality(
                 final_ls.clone(),
-                IntVec::from_ints(self.ctx(), remap_set_div_to_lifting(&upper, n_param, n_set, n_div)),
+                IntVec::from_ints(
+                    self.ctx(),
+                    remap_set_div_to_lifting(&upper, n_param, n_set, n_div),
+                ),
             ));
             constraints.push(Constraint::inequality(
                 final_ls.clone(),
-                IntVec::from_ints(self.ctx(), remap_set_div_to_lifting(&lower, n_param, n_set, n_div)),
+                IntVec::from_ints(
+                    self.ctx(),
+                    remap_set_div_to_lifting(&lower, n_param, n_set, n_div),
+                ),
             ));
         }
 
@@ -510,11 +509,13 @@ impl<'id> LocalSpace<'id> {
     #[track_caller]
     pub fn domain(self) -> Self {
         assert!(self.space().is_map(), "domain requires map local space");
-        let mut this = self;
+        let output_dimensions = self
+            .space()
+            .dim(SpaceDim::Out)
+            .expect("map output dimensions");
+        let mut this = self.drop_space_dims(SpaceDim::Out, 0, output_dimensions);
         let space = this.space().clone().domain_raw();
         crate::cow::make_mut(&mut this.0).space = space;
-        // Drop input? domain extracts domain set — coefficient columns for out removed.
-        // Use space-only transform + drop out columns via rebuild for substrate completeness.
         this
     }
 
@@ -522,7 +523,11 @@ impl<'id> LocalSpace<'id> {
     #[track_caller]
     pub fn range(self) -> Self {
         assert!(self.space().is_map(), "range requires map local space");
-        let mut this = self;
+        let input_dimensions = self
+            .space()
+            .dim(SpaceDim::In)
+            .expect("map input dimensions");
+        let mut this = self.drop_space_dims(SpaceDim::In, 0, input_dimensions);
         let space = this.space().clone().range_raw();
         crate::cow::make_mut(&mut this.0).space = space;
         this
@@ -541,12 +546,13 @@ impl<'id> LocalSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn set_from_params(self) -> Self {
-        assert!(self.space().is_params() || self.is_set(), "set_from_params");
+        assert!(
+            self.space().is_params(),
+            "set_from_params requires a parameter local space"
+        );
         let mut this = self;
-        if this.space().is_params() {
-            let space = SetSpace::set_from_params(this.space().clone()).into_space();
-            crate::cow::make_mut(&mut this.0).space = space;
-        }
+        let space = SetSpace::set_from_params(this.space().clone()).into_space();
+        crate::cow::make_mut(&mut this.0).space = space;
         this
     }
 
@@ -578,13 +584,20 @@ impl<'id> LocalSpace<'id> {
     #[track_caller]
     pub fn flatten_range(self) -> Self {
         let mut this = self;
-        if this.space().is_map() {
-            let space = MapSpace::try_from_space(this.space().clone())
+        let space = if this.space().is_map() {
+            MapSpace::try_from_space(this.space().clone())
                 .expect("map")
                 .flatten_range()
-                .into_space();
-            crate::cow::make_mut(&mut this.0).space = space;
-        }
+                .into_space()
+        } else if this.space().is_set() {
+            SetSpace::try_from_space(this.space().clone())
+                .expect("set")
+                .flatten()
+                .into_space()
+        } else {
+            return this;
+        };
+        crate::cow::make_mut(&mut this.0).space = space;
         this
     }
 
@@ -604,43 +617,11 @@ impl<'id> LocalSpace<'id> {
         if self.plain_is_equal(&other) {
             return self;
         }
-        // C merges via isl_merge_divs (sorted structural merge). For equal spaces we build
-        // the union of division rows: start from empty, add each unique known/unknown row
-        // from both sides in order (self then other), expanding coefficient columns.
         self.ctx().checkpoint();
-        let space = self.space().clone();
-        let mut out = LocalSpace::from_space(space);
-        for src in [&self, &other] {
-            for j in 0..src.n_div() {
-                let row = src.0.divisions.row(j);
-                // Compare against existing ignoring trailing local-coeff padding differences by
-                // checking den + non-local coeffs + corresponding local deps among shared.
-                let duplicate = (0..out.n_div()).any(|i| {
-                    let er = out.0.divisions.row(i);
-                    er.len() == row.len() && er == row
-                });
-                if duplicate {
-                    continue;
-                }
-                if row[0].is_zero() {
-                    out = out.add_unknown();
-                } else {
-                    // known: coefficients are row[1..] but width must match out before adding
-                    // Align: take non-local part and local coeffs for deps in src; unknowns for new.
-                    let den = Val::from_integer(out.ctx(), row[0].0.clone());
-                    // Build coeff vector for current out width before push: 1+total+n_div
-                    let need = 1 + out.space().total_dim() + out.n_div();
-                    let mut coeffs = vec![Int::zero(); need];
-                    // copy overlapping prefix from row[1..]
-                    let src_coeffs = &row[1..];
-                    let n = coeffs.len().min(src_coeffs.len());
-                    coeffs[..n].clone_from_slice(&src_coeffs[..n]);
-                    let ctx = out.ctx().clone();
-                    out = out.add_division(den, IntVec::from_ints(self.ctx(), coeffs));
-                }
-            }
-        }
-        out
+        let divisions = merge_divisions(&self.0.divisions, &other.0.divisions);
+        let mut this = self;
+        crate::cow::make_mut(&mut this.0).divisions = divisions;
+        this
     }
 
     #[must_use]
@@ -648,7 +629,12 @@ impl<'id> LocalSpace<'id> {
     /// # Panics
     ///
     /// Panics if the dimension category or insertion range is invalid for this space, or the resulting layout overflows.
-    pub fn insert_dims(mut self, dimension: SpaceDim, position: usize, count: usize) -> Self {
+    pub(crate) fn insert_space_dims(
+        mut self,
+        dimension: SpaceDim,
+        position: usize,
+        count: usize,
+    ) -> Self {
         self.insert_dims_mut(dimension, position, count);
         self
     }
@@ -676,25 +662,44 @@ impl<'id> LocalSpace<'id> {
     /// # Panics
     ///
     /// Panics if the dimension category or range is invalid, or a removed dimension is used by a local division.
-    pub fn drop_unused_dims(self, dimension: SpaceDim, position: usize, count: usize) -> Self {
+    pub fn drop_unused_dims(self, dimension: LocalSpaceDim, position: usize, count: usize) -> Self {
+        let end = position
+            .checked_add(count)
+            .expect("dimension range overflow");
+        assert!(end <= self.dim(dimension), "dimension range out of bounds");
         if count != 0 {
-            let column = coefficient_column(self.space(), dimension, position, self.n_div());
-            let end_column = column.checked_add(count).expect("dimension range overflow");
+            let coefficient_start = match dimension {
+                LocalSpaceDim::Div => self.layout().range(CoeffCategory::Local, 1).start + position,
+                other => coefficient_column(
+                    self.space(),
+                    other.to_space_dim().expect("non-local dimension"),
+                    position,
+                    self.n_div(),
+                ),
+            };
             assert!(
-                (0..self.n_div()).all(|position| {
-                    self.0.divisions.row(position)[(1 + column)..=end_column]
+                (0..self.n_div())
+                    .filter(|row| {
+                        dimension != LocalSpaceDim::Div || *row < position || *row >= end
+                    })
+                    .all(|row| self.0.divisions.row(row)
+                        [(1 + coefficient_start)..(1 + coefficient_start + count)]
                         .iter()
-                        .all(Int::is_zero)
-                }),
+                        .all(Int::is_zero)),
                 "cannot structurally drop a dimension used by a local division"
             );
         }
-        self.drop_dims(dimension, position, count)
+        self.drop_dims(dimension, position..end)
     }
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn drop_dims(mut self, dimension: SpaceDim, position: usize, count: usize) -> Self {
+    pub(crate) fn drop_space_dims(
+        mut self,
+        dimension: SpaceDim,
+        position: usize,
+        count: usize,
+    ) -> Self {
         self.drop_dims_mut(dimension, position, count);
         self
     }
@@ -753,6 +758,55 @@ impl<'id> LocalSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn move_dims(
+        self,
+        destination: LocalSpaceDim,
+        destination_position: usize,
+        source: LocalSpaceDim,
+        source_position: usize,
+        count: usize,
+    ) -> Self {
+        let source_size = self.dim(source);
+        let destination_size = self.dim(destination);
+        if count == 0
+            && !self.dimension_is_named_or_nested(source)
+            && !self.dimension_is_named_or_nested(destination)
+        {
+            return self;
+        }
+        let source_end = source_position
+            .checked_add(count)
+            .expect("source dimension range overflow");
+        assert!(
+            source_end <= source_size,
+            "source dimension range out of bounds"
+        );
+        assert!(
+            destination_position <= destination_size,
+            "destination dimension position out of bounds"
+        );
+        assert!(
+            destination != LocalSpaceDim::Div && source != LocalSpaceDim::Div,
+            "cannot move local divisions"
+        );
+        let source = source.to_space_dim().expect("non-local dimension");
+        let destination = destination.to_space_dim().expect("non-local dimension");
+        if destination == source {
+            assert!(
+                destination_position == source_position,
+                "moving dimensions within the same type is unsupported"
+            );
+            return self;
+        }
+        self.move_space_dims(
+            destination,
+            destination_position,
+            source,
+            source_position,
+            count,
+        )
+    }
+
+    pub(crate) fn move_space_dims(
         mut self,
         destination: SpaceDim,
         destination_position: usize,
@@ -813,8 +867,8 @@ impl<'id> LocalSpace<'id> {
         layout_for_space(self.space(), self.n_div())
     }
 
-    /// Test/oracle helper: full division matrix as small integers.
-    pub fn div_matrix_i64(&self) -> (usize, usize, Vec<Vec<i64>>) {
+    #[cfg(test)]
+    fn div_matrix_i64(&self) -> (usize, usize, Vec<Vec<i64>>) {
         let rows = self.n_div();
         let cols = self.0.divisions.columns();
         let data = (0..rows)
@@ -841,6 +895,159 @@ impl<'id> LocalSpace<'id> {
         );
         reordering
     }
+}
+
+fn expand_division_row(
+    source: &DenseRows,
+    position: usize,
+    expansion: &[usize],
+    non_local: usize,
+    result_columns: usize,
+) -> Vec<Int> {
+    let source_row = source.row(position);
+    let mut result = vec![Int::zero(); result_columns];
+    result[..non_local].clone_from_slice(&source_row[..non_local]);
+    for prior in 0..position {
+        result[non_local + expansion[prior]] = source_row[non_local + prior].clone();
+    }
+    result
+}
+
+fn compare_division_rows(
+    left: &[Int],
+    left_position: usize,
+    right: &[Int],
+    right_position: usize,
+    comparison_offset: usize,
+) -> Ordering {
+    let left_last = if left[0].is_zero() {
+        comparison_offset + left_position
+    } else {
+        left.iter()
+            .rposition(|value| !value.is_zero())
+            .expect("known division has a nonzero denominator")
+    };
+    let right_last = if right[0].is_zero() {
+        comparison_offset + right_position
+    } else {
+        right
+            .iter()
+            .rposition(|value| !value.is_zero())
+            .expect("known division has a nonzero denominator")
+    };
+    left_last.cmp(&right_last).then_with(|| {
+        left.iter()
+            .zip(right)
+            .find_map(|(left, right)| {
+                let ordering = left.0.cmp(&right.0);
+                (ordering != Ordering::Equal).then_some(ordering)
+            })
+            .unwrap_or(Ordering::Equal)
+    })
+}
+
+fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
+    let left_count = left.rows();
+    let right_count = right.rows();
+    let non_local = left
+        .columns()
+        .checked_sub(left_count)
+        .expect("invalid local division matrix");
+    assert_eq!(
+        right.columns().checked_sub(right_count),
+        Some(non_local),
+        "local division matrix width mismatch"
+    );
+    let capacity = left_count
+        .checked_add(right_count)
+        .expect("local division count overflow");
+    let result_columns = non_local
+        .checked_add(capacity)
+        .expect("local division matrix width overflow");
+    let comparison_offset = non_local
+        .checked_sub(1)
+        .expect("local division matrix is missing a denominator");
+    let mut left_expansion = vec![usize::MAX; left_count];
+    let mut right_expansion = vec![usize::MAX; right_count];
+    let mut rows = Vec::with_capacity(capacity);
+    let (mut left_position, mut right_position) = (0, 0);
+
+    while left_position < left_count && right_position < right_count {
+        let left_row = expand_division_row(
+            left,
+            left_position,
+            &left_expansion,
+            non_local,
+            result_columns,
+        );
+        let right_row = expand_division_row(
+            right,
+            right_position,
+            &right_expansion,
+            non_local,
+            result_columns,
+        );
+        let result_position = rows.len();
+        match compare_division_rows(
+            &left_row,
+            result_position,
+            &right_row,
+            result_position + 1,
+            comparison_offset,
+        ) {
+            Ordering::Equal => {
+                left_expansion[left_position] = result_position;
+                right_expansion[right_position] = result_position;
+                left_position += 1;
+                right_position += 1;
+                rows.push(left_row);
+            }
+            Ordering::Less => {
+                left_expansion[left_position] = result_position;
+                left_position += 1;
+                rows.push(left_row);
+            }
+            Ordering::Greater => {
+                right_expansion[right_position] = result_position;
+                right_position += 1;
+                rows.push(right_row);
+            }
+        }
+    }
+    while left_position < left_count {
+        let result_position = rows.len();
+        rows.push(expand_division_row(
+            left,
+            left_position,
+            &left_expansion,
+            non_local,
+            result_columns,
+        ));
+        left_expansion[left_position] = result_position;
+        left_position += 1;
+    }
+    while right_position < right_count {
+        let result_position = rows.len();
+        rows.push(expand_division_row(
+            right,
+            right_position,
+            &right_expansion,
+            non_local,
+            result_columns,
+        ));
+        right_expansion[right_position] = result_position;
+        right_position += 1;
+    }
+
+    let final_columns = non_local
+        .checked_add(rows.len())
+        .expect("local division matrix width overflow");
+    let mut result = DenseRows::empty(final_columns);
+    for mut row in rows {
+        row.truncate(final_columns);
+        result.push(row);
+    }
+    result
 }
 
 pub(crate) fn move_coefficients(
@@ -932,7 +1139,6 @@ impl fmt::Debug for LocalSpace<'_> {
     }
 }
 
-
 /// Floor inequalities for div `d = floor(f/m)` on a set local space.
 /// Returns (upper, lower) coefficient rows in set+div layout `[cst, params, set, locals]`.
 /// upper: f - m d >= 0
@@ -1004,7 +1210,6 @@ fn remap_set_div_to_lifting(
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,8 +1224,78 @@ mod tests {
 
     fn vector_values(items: &IntVec) -> Vec<Option<i64>> {
         (0..items.len())
-            .map(|position| items.get(position).to_i64())
+            .map(|position| items.element(position).to_i64())
             .collect()
+    }
+
+    #[test]
+    fn frozen_local_space_surface_uses_canonical_selectors() {
+        Context::with(|ctx| {
+            let parameter = ctx.id("p");
+            let coordinate = ctx.id("x");
+            let tuple = ctx.id("S");
+            let local = LocalSpace::from(
+                ctx.set_space(1, 2)
+                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
+                    .set_dim_id(SpaceDim::Set, 0, coordinate.clone()),
+            )
+            .set_tuple_id(SpaceTuple::Set, tuple.clone());
+            assert!(local.ctx().same(&ctx));
+            assert!(local.is_set());
+            assert!(!local.is_params());
+            assert_eq!(local.dim(LocalSpaceDim::Param), 1);
+            assert_eq!(local.dim(LocalSpaceDim::Set), 2);
+            assert_eq!(local.dim(LocalSpaceDim::Div), 0);
+            assert_eq!(local.dim_id(LocalSpaceDim::Param, 0), Some(&parameter));
+            assert_eq!(local.dim_id(LocalSpaceDim::Set, 0), Some(&coordinate));
+            assert_eq!(local.dim_name(LocalSpaceDim::Set, 0), Some("x"));
+            assert!(local.has_dim_id(LocalSpaceDim::Set, 0));
+            assert!(local.has_dim_name(LocalSpaceDim::Set, 0));
+            assert_eq!(local.find_dim_by_name(LocalSpaceDim::Set, "x"), Some(0));
+            assert_eq!(local.space().tuple_id(SpaceTuple::Set), Some(&tuple));
+            assert!(local.is_equal(&local.clone()));
+
+            let renamed = local.clone().set_dim_name(LocalSpaceDim::Set, 1, "y");
+            assert_eq!(renamed.dim_name(LocalSpaceDim::Set, 1), Some("y"));
+            let added = local.clone().add_dims(LocalSpaceDim::Set, 1);
+            assert_eq!(added.dim(LocalSpaceDim::Set), 3);
+            let inserted = local.clone().insert_dims(LocalSpaceDim::Param, 1, 1);
+            assert_eq!(inserted.dim(LocalSpaceDim::Param), 2);
+            assert!(
+                inserted
+                    .drop_dims(LocalSpaceDim::Param, 1..2)
+                    .is_equal(&local)
+            );
+            assert_eq!(
+                local
+                    .clone()
+                    .add_dims(LocalSpaceDim::Div, 1)
+                    .dim(LocalSpaceDim::Div),
+                1
+            );
+
+            let moved = LocalSpace::from(ctx.map_space(1, 2, 1)).move_dims(
+                LocalSpaceDim::Out,
+                1,
+                LocalSpaceDim::In,
+                1,
+                1,
+            );
+            assert_eq!(moved.dim(LocalSpaceDim::In), 1);
+            assert_eq!(moved.dim(LocalSpaceDim::Out), 2);
+
+            let map = LocalSpace::from(ctx.map_space(1, 2, 3));
+            assert_eq!(map.clone().domain().dim(LocalSpaceDim::Set), 2);
+            assert_eq!(map.clone().range().dim(LocalSpaceDim::Set), 3);
+            assert!(map.clone().domain().from_domain().space().is_map());
+            assert!(map.wrap().space().is_wrapping());
+
+            let parameters = LocalSpace::from(ctx.params_space(2));
+            assert!(parameters.is_params());
+            let set = parameters.set_from_params();
+            assert!(set.is_set());
+            assert_eq!(set.dim(LocalSpaceDim::Set), 0);
+        });
     }
 
     #[test]
@@ -1046,9 +1321,9 @@ mod tests {
             assert_eq!(coefficient_column(&map, SpaceDim::In, 1, 2), 3);
             assert_eq!(coefficient_column(&map, SpaceDim::Out, 2, 2), 6);
 
-            let moved = LocalSpace::from_space(ctx.map_space(1, 2, 2))
+            let moved = LocalSpace::from(ctx.map_space(1, 2, 2))
                 .add_division(1_i64, ctx.int_vec([0, 10, 20, 21, 30, 31]))
-                .move_dims(SpaceDim::Out, 1, SpaceDim::In, 1, 1);
+                .move_dims(LocalSpaceDim::Out, 1, LocalSpaceDim::In, 1, 1);
             assert_eq!(moved.space().dim(SpaceDim::In), Some(1));
             assert_eq!(moved.space().dim(SpaceDim::Out), Some(3));
             let coefficients = moved.division(0).expect("moved division").1;
@@ -1057,7 +1332,7 @@ mod tests {
                 [Some(0), Some(10), Some(20), Some(30), Some(21), Some(31)]
             );
 
-            let mut dropped = LocalSpace::from_space(ctx.set_space(0, 1))
+            let mut dropped = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(1_i64, ctx.int_vec([0, 1]))
                 .add_division(1_i64, ctx.int_vec([0, 0, 1]));
             dropped.drop_local_divs_mut(0, 1);
@@ -1065,7 +1340,7 @@ mod tests {
             let coefficients = dropped.division(0).expect("remaining division").1;
             assert_eq!(vector_values(&coefficients), [Some(0), Some(0)]);
 
-            let mut dropped = LocalSpace::from_space(ctx.set_space(0, 1))
+            let mut dropped = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(1_i64, ctx.int_vec([0, 1]))
                 .add_division(1_i64, ctx.int_vec([0, 0, 1]))
                 .add_division(1_i64, ctx.int_vec([0, 0, 0, 1]));
@@ -1083,13 +1358,241 @@ mod tests {
                 .set_dim_name(SpaceDim::Param, 0, "b")
                 .set_dim_name(SpaceDim::Param, 1, "a")
                 .set_dim_name(SpaceDim::Param, 2, "c");
-            let mut aligned =
-                LocalSpace::from_space(source).add_division(1_i64, ctx.int_vec([0, 2, 3, 4]));
-            aligned.align_params_to_mut(&model);
+            let original = LocalSpace::from(source).add_division(1_i64, ctx.int_vec([0, 2, 3, 4]));
+            let aligned = original.clone().align_params(&model);
             let coefficients = aligned.division(0).expect("aligned division").1;
             assert_eq!(
                 vector_values(&coefficients),
                 [Some(0), Some(3), Some(2), Some(0), Some(4)]
+            );
+            assert_eq!(original.dim(LocalSpaceDim::Param), 2);
+            let projected = aligned.project_out_all_params();
+            assert_eq!(projected.dim(LocalSpaceDim::Param), 0);
+            assert_eq!(
+                vector_values(&projected.division(0).expect("projected division").1),
+                [Some(0), Some(4)]
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let anonymous = LocalSpace::from(ctx.set_space(1, 0));
+                    let _ = anonymous.clone().align_params(anonymous.space());
+                }))
+                .is_err()
+            );
+
+            let params = LocalSpace::from(ctx.params_space(2)).set_from_params();
+            assert!(params.is_set());
+            assert_eq!(params.dim(LocalSpaceDim::Set), 0);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = LocalSpace::from(ctx.set_space(0, 0)).set_from_params();
+                }))
+                .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn zero_count_surgery_matches_c_validation_and_metadata_rules() {
+        Context::with(|ctx| {
+            let anonymous = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
+            assert!(
+                anonymous
+                    .clone()
+                    .insert_dims(LocalSpaceDim::Set, usize::MAX, 0)
+                    .is_equal(&anonymous)
+            );
+            assert!(
+                anonymous
+                    .clone()
+                    .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX)
+                    .is_equal(&anonymous)
+            );
+            assert!(
+                anonymous
+                    .clone()
+                    .insert_dims(LocalSpaceDim::Div, usize::MAX, 0)
+                    .is_equal(&anonymous)
+            );
+            assert!(
+                anonymous
+                    .clone()
+                    .drop_dims(LocalSpaceDim::Div, usize::MAX..usize::MAX)
+                    .is_equal(&anonymous)
+            );
+            assert!(
+                anonymous
+                    .clone()
+                    .move_dims(
+                        LocalSpaceDim::Div,
+                        usize::MAX,
+                        LocalSpaceDim::Set,
+                        usize::MAX,
+                        0,
+                    )
+                    .is_equal(&anonymous)
+            );
+
+            let named =
+                LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "named"));
+            let inserted = named.clone().insert_dims(LocalSpaceDim::Set, 1, 0);
+            assert_eq!(inserted.space().tuple_name(SpaceTuple::Set), None);
+            let moved_identity =
+                named
+                    .clone()
+                    .move_dims(LocalSpaceDim::Set, 1, LocalSpaceDim::Set, 1, 0);
+            assert_eq!(
+                moved_identity.space().tuple_name(SpaceTuple::Set),
+                Some("named")
+            );
+            for operation in [
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = named.clone().insert_dims(LocalSpaceDim::Set, usize::MAX, 0);
+                })),
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = named
+                        .clone()
+                        .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX);
+                })),
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = named.clone().move_dims(
+                        LocalSpaceDim::Set,
+                        usize::MAX,
+                        LocalSpaceDim::Set,
+                        usize::MAX,
+                        0,
+                    );
+                })),
+            ] {
+                assert!(operation.is_err());
+            }
+        });
+    }
+
+    #[test]
+    fn domain_and_range_drop_removed_tuple_coefficients_before_reshaping() {
+        Context::with(|ctx| {
+            let source = LocalSpace::from(ctx.map_space(1, 2, 3))
+                .add_division(2_i64, ctx.int_vec([10, 11, 21, 22, 31, 32, 33]))
+                .add_unknown()
+                .add_division(5_i64, ctx.int_vec([40, 41, 51, 52, 61, 62, 63, 71, 0]));
+            let source_matrix = source.div_matrix_i64();
+            assert_eq!(source_matrix.1, 11);
+            let shared_core = Rc::as_ptr(&source.0);
+
+            let retained = source.clone();
+            let domain = source.clone().domain();
+            assert!(domain.is_set());
+            assert_ne!(Rc::as_ptr(&domain.0), shared_core);
+            assert_eq!(domain.space().dim(SpaceDim::Set), Some(2));
+            assert_eq!(
+                domain.div_matrix_i64(),
+                (
+                    3,
+                    8,
+                    vec![
+                        vec![2, 10, 11, 21, 22, 0, 0, 0],
+                        vec![0, 0, 0, 0, 0, 0, 0, 0],
+                        vec![5, 40, 41, 51, 52, 71, 0, 0],
+                    ],
+                )
+            );
+            assert_eq!(
+                domain.clone().div(0).denominator().and_then(|v| v.to_i64()),
+                Some(2)
+            );
+            assert_eq!(
+                domain.clone().div(2).denominator().and_then(|v| v.to_i64()),
+                Some(5)
+            );
+            let domain_surgery = domain
+                .clone()
+                .insert_dims(LocalSpaceDim::Set, 1, 1)
+                .drop_dims(LocalSpaceDim::Set, 1..2);
+            assert!(domain.plain_is_equal(&domain_surgery));
+            let domain_lift = domain.lifting();
+            assert_eq!(domain_lift.n_equality(), 2);
+            assert_eq!(domain_lift.n_inequality(), 4);
+
+            let range = source.range();
+            assert!(range.is_set());
+            assert_eq!(range.space().dim(SpaceDim::Set), Some(3));
+            assert_eq!(
+                range.div_matrix_i64(),
+                (
+                    3,
+                    9,
+                    vec![
+                        vec![2, 10, 11, 31, 32, 33, 0, 0, 0],
+                        vec![0, 0, 0, 0, 0, 0, 0, 0, 0],
+                        vec![5, 40, 41, 61, 62, 63, 71, 0, 0],
+                    ],
+                )
+            );
+            assert_eq!(
+                range.clone().div(0).denominator().and_then(|v| v.to_i64()),
+                Some(2)
+            );
+            assert_eq!(
+                range.clone().div(2).denominator().and_then(|v| v.to_i64()),
+                Some(5)
+            );
+            let range_lift = range.lifting();
+            assert_eq!(range_lift.n_equality(), 3);
+            assert_eq!(range_lift.n_inequality(), 4);
+
+            assert_eq!(retained.div_matrix_i64(), source_matrix);
+            assert!(retained.space().is_map());
+
+            let nested = ctx.map_space(0, 1, 1);
+            let flatten_source = LocalSpace::from(
+                ctx.map_space(0, 2, 2)
+                    .set_tuple_name(SpaceTuple::In, "Domain")
+                    .set_tuple_name(SpaceTuple::Out, "Range")
+                    .set_nested(SpaceTuple::In, nested.clone())
+                    .set_nested(SpaceTuple::Out, nested),
+            )
+            .add_division(2_i64, ctx.int_vec([1, 3, 5, 7, 9]));
+            let flatten_matrix = flatten_source.div_matrix_i64();
+            let flat_domain = flatten_source.clone().flatten_domain();
+            assert!(flat_domain.space().tuple_id(SpaceTuple::In).is_none());
+            assert!(flat_domain.space().nested(SpaceTuple::In).is_none());
+            assert_eq!(
+                flat_domain.space().tuple_name(SpaceTuple::Out),
+                Some("Range")
+            );
+            assert!(flat_domain.space().nested(SpaceTuple::Out).is_some());
+            assert_eq!(flat_domain.div_matrix_i64(), flatten_matrix);
+            let flat_range = flatten_source.flatten_range();
+            assert_eq!(
+                flat_range.space().tuple_name(SpaceTuple::In),
+                Some("Domain")
+            );
+            assert!(flat_range.space().nested(SpaceTuple::In).is_some());
+            assert!(flat_range.space().tuple_id(SpaceTuple::Out).is_none());
+            assert!(flat_range.space().nested(SpaceTuple::Out).is_none());
+            assert_eq!(flat_range.div_matrix_i64(), flatten_matrix);
+
+            let unique = LocalSpace::from(ctx.map_space(0, 1, 1))
+                .add_division(2_i64, ctx.int_vec([1, 3, 5]));
+            let unique_core = Rc::as_ptr(&unique.0);
+            let unique = unique.domain();
+            assert_eq!(Rc::as_ptr(&unique.0), unique_core);
+            assert_eq!(unique.div_matrix_i64(), (1, 4, vec![vec![2, 1, 3, 0]]));
+
+            let set =
+                LocalSpace::from(ctx.set_space(0, 1)).add_division(2_i64, ctx.int_vec([1, 3]));
+            let retained_set = set.clone();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = set.domain();
+                }))
+                .is_err()
+            );
+            assert!(retained_set.is_set());
+            assert_eq!(
+                retained_set.div_matrix_i64(),
+                (1, 4, vec![vec![2, 1, 3, 0]])
             );
         });
     }
@@ -1107,14 +1610,15 @@ mod tests {
                 .params_space(2)
                 .set_dim_name(SpaceDim::Param, 0, "b")
                 .set_dim_name(SpaceDim::Param, 1, "a");
-            let mut local = LocalSpace::from_space(source)
+            let mut local = LocalSpace::from(source)
                 .add_division(1_i64, ctx.int_vec([0, 10, 20, 30, 40]))
                 .add_unknown();
 
             reset_int_clones();
             local.insert_dims_mut(SpaceDim::Param, 2, 1);
             local.drop_dims_mut(SpaceDim::Param, 2, 1);
-            local.move_dims_mut(SpaceDim::Set, 2, SpaceDim::Set, 0, 1);
+            local.move_dims_mut(SpaceDim::Param, 2, SpaceDim::Set, 0, 1);
+            local.move_dims_mut(SpaceDim::Set, 0, SpaceDim::Param, 2, 1);
             local.align_params_to_mut(&model);
             assert_eq!(int_clones(), 0);
             assert!(local.div_is_known(0));
@@ -1123,7 +1627,7 @@ mod tests {
             let coefficients = local.division(0).expect("known division").1;
             assert_eq!(
                 vector_values(&coefficients),
-                [Some(0), Some(20), Some(10), Some(40), Some(30), Some(0)]
+                [Some(0), Some(20), Some(10), Some(30), Some(40), Some(0)]
             );
         });
     }
@@ -1131,7 +1635,7 @@ mod tests {
     #[test]
     fn div_extracts_known_after_dropping_unknowns() {
         Context::with(|ctx| {
-            let ls = LocalSpace::from_space(ctx.set_space(0, 1))
+            let ls = LocalSpace::from(ctx.set_space(0, 1))
                 .add_unknown()
                 .add_division(2_i64, ctx.int_vec([1, 3, 0]))
                 .add_unknown();
@@ -1141,7 +1645,7 @@ mod tests {
             assert!(!aff.is_nan());
             assert_eq!(aff.denominator().and_then(|v| v.to_i64()), Some(2));
             // lifting zero-div
-            let lift0 = LocalSpace::from_space(ctx.set_space(0, 2)).lifting();
+            let lift0 = LocalSpace::from(ctx.set_space(0, 2)).lifting();
             assert!(lift0.space().is_map());
         });
     }
@@ -1152,21 +1656,21 @@ mod tests {
             // Two known divs with cross-local dependency:
             // d0 = floor((1 + 3*x)/2)
             // d1 = floor((5 + 7*x + 11*d0)/3)
-            let ls = LocalSpace::from_space(ctx.set_space(0, 1))
+            let ls = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(2_i64, ctx.int_vec([1, 3]))
                 .add_division(3_i64, ctx.int_vec([5, 7, 11]));
             assert_eq!(ls.n_div(), 2);
             let row0 = division_row_i64(&ls, 0);
             let row1 = division_row_i64(&ls, 1);
             // before
-            let before = ls.clone().insert_dims_local(LocalSpaceDim::Div, 0, 1);
+            let before = ls.clone().insert_dims(LocalSpaceDim::Div, 0, 1);
             assert_eq!(before.n_div(), 3);
             assert!(!before.div_is_known(0));
             assert_eq!(division_row_i64(&before, 1), pad_local_zero_at(&row0, 0));
             // d1's local coeff for d0 shifts by +1 slot after leading insert
             assert_eq!(division_row_i64(&before, 2), pad_local_zero_at(&row1, 0));
             // middle
-            let mid = ls.clone().insert_dims_local(LocalSpaceDim::Div, 1, 1);
+            let mid = ls.clone().insert_dims(LocalSpaceDim::Div, 1, 1);
             assert_eq!(mid.n_div(), 3);
             assert!(mid.div_is_known(0));
             assert!(!mid.div_is_known(1));
@@ -1175,7 +1679,7 @@ mod tests {
             // original d1 moves to index 2; its dependency on d0 stays at local0, new local1 is 0
             assert_eq!(division_row_i64(&mid, 2), pad_local_zero_at(&row1, 1));
             // end
-            let end = ls.clone().insert_dims_local(LocalSpaceDim::Div, 2, 1);
+            let end = ls.clone().insert_dims(LocalSpaceDim::Div, 2, 1);
             assert_eq!(end.n_div(), 3);
             assert!(!end.div_is_known(2));
             assert_eq!(division_row_i64(&end, 0), pad_local_zero_at(&row0, 2));
@@ -1212,8 +1716,8 @@ mod tests {
     #[test]
     fn intersect_merges_division_tables_on_equal_spaces() {
         Context::with(|ctx| {
-            let a = LocalSpace::from_space(ctx.set_space(0, 1)).add_division(2_i64, ctx.int_vec([1, 3]));
-            let b = LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown();
+            let a = LocalSpace::from(ctx.set_space(0, 1)).add_division(2_i64, ctx.int_vec([1, 3]));
+            let b = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
             let i = a.clone().intersect(b.clone());
             assert!(i.n_div() >= 2);
             assert!(a.space() == i.space());
@@ -1223,14 +1727,13 @@ mod tests {
     #[test]
     fn lifting_adds_floor_constraints_for_known_divs() {
         Context::with(|ctx| {
-            let ls = LocalSpace::from_space(ctx.set_space(0, 1))
-                .add_division(2_i64, ctx.int_vec([1, 3]));
+            let ls = LocalSpace::from(ctx.set_space(0, 1)).add_division(2_i64, ctx.int_vec([1, 3]));
             let lift = ls.lifting();
             assert!(lift.space().is_map());
             assert_eq!(lift.n_equality(), 1);
             assert_eq!(lift.n_inequality(), 2);
             // multi-div with dependency
-            let multi = LocalSpace::from_space(ctx.set_space(0, 1))
+            let multi = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(2_i64, ctx.int_vec([1, 3]))
                 .add_division(3_i64, ctx.int_vec([5, 7, 11]))
                 .lifting();
@@ -1263,7 +1766,7 @@ mod tests {
                     ('I', vec![-3, -7, 0, -11, 3]),
                 ]
             );
-            let zero = LocalSpace::from_space(ctx.set_space(0, 2)).lifting();
+            let zero = LocalSpace::from(ctx.set_space(0, 2)).lifting();
             assert_eq!(zero.n_inequality(), 0);
             assert_eq!(zero.n_equality(), 2);
         });

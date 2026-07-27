@@ -63,8 +63,8 @@ pub(crate) fn iterator_items() -> usize {
 mod tests {
     use super::{outer_allocations, reset_outer_allocations};
     use crate::{
-        Aff, BasicSet, Context, LocalSpace, MapSpace, MultiAff, PwAff, PwMultiAff, Set, SetSpace,
-        SpaceDim, SpaceTuple,
+        Aff, BasicSet, Context, LocalSpace, LocalSpaceDim, MapSpace, MultiAff, PwAff, PwMultiAff,
+        Set, SetSpace, SpaceDim, SpaceTuple,
     };
 
     fn set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
@@ -116,16 +116,16 @@ mod tests {
             assert_eq!(space.n_param(), 1);
             assert_eq!(outer_allocations(), 0, "unique nested space");
 
-            let local = LocalSpace::from_space(ctx.set_space(1, 1))
-                .add_division(1_i64, ctx.int_vec([0, 0, 1]));
+            let local =
+                LocalSpace::from(ctx.set_space(1, 1)).add_division(1_i64, ctx.int_vec([0, 0, 1]));
             reset_outer_allocations();
             let local = local
-                .insert_dims(SpaceDim::Param, 1, 1)
-                .drop_dims(SpaceDim::Param, 1, 1);
+                .insert_dims(LocalSpaceDim::Param, 1, 1)
+                .drop_dims(LocalSpaceDim::Param, 1..2);
             assert_eq!(local.space().n_param(), 1);
             assert_eq!(outer_allocations(), 0, "unique local space");
 
-            let affine = Aff::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 1)));
+            let affine = Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 1)));
             reset_outer_allocations();
             let affine = affine.insert_params(1, 1).drop_params(1..2);
             assert_eq!(affine.local_space().space().n_param(), 1);
@@ -149,9 +149,7 @@ mod tests {
 
             let multi = MultiAff::new(
                 MapSpace::try_from_space(ctx.map_space(1, 1, 1)).expect("map space"),
-                vec![Aff::zero_on_domain(LocalSpace::from_space(
-                    ctx.set_space(1, 1),
-                ))],
+                vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 1)))],
             );
             reset_outer_allocations();
             let multi = multi.insert_params(1, 1).drop_params(1..2);
@@ -160,7 +158,7 @@ mod tests {
 
             let piecewise = PwAff::empty(set_space(&ctx)).add_piece(
                 Set::universe(set_space(&ctx)),
-                Aff::zero_on_domain(LocalSpace::from_space(ctx.set_space(1, 2))),
+                Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 2))),
             );
             reset_outer_allocations();
             let piecewise = piecewise.insert_params(1, 1).drop_params(1..2);
@@ -179,9 +177,7 @@ mod tests {
                 Set::universe(set_space(&ctx)),
                 MultiAff::new(
                     MapSpace::try_from_space(ctx.map_space(1, 2, 1)).expect("map space"),
-                    vec![Aff::zero_on_domain(LocalSpace::from_space(
-                        ctx.set_space(1, 2),
-                    ))],
+                    vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 2)))],
                 ),
             );
             reset_outer_allocations();

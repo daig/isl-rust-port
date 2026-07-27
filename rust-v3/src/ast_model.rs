@@ -1219,7 +1219,7 @@ mod tests {
     #[test]
     fn ast_build_rejects_unknown_context_divisions() {
         Context::with(|ctx| {
-            let local = LocalSpace::from_space(ctx.set_space(0, 1)).add_unknown();
+            let local = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
             let context = Set::from_basic_set(BasicSet::from_local_space(local));
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

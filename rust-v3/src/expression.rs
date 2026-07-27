@@ -1166,7 +1166,7 @@ impl<'id> UnionSet<'id> {
         }
         let set = set.align_params_to(self.parameter_space());
         if !parameters_match(self.parameter_space(), set.space()) {
-            let parameter_space = set.space().parameter_space();
+            let parameter_space = set.space().clone().params();
             let mut inner = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
             inner.entries = inner
                 .entries
@@ -1315,7 +1315,7 @@ impl<'id> UnionMap<'id> {
         }
         let map = map.align_params_to(self.parameter_space());
         if !parameters_match(self.parameter_space(), map.space()) {
-            let parameter_space = map.space().parameter_space();
+            let parameter_space = map.space().clone().params();
             let mut inner = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
             inner.entries = inner
                 .entries
@@ -1442,7 +1442,7 @@ impl<'id> UnionPwAff<'id> {
         }
         let value = value.align_params_to(self.parameter_space());
         if !parameters_match(self.parameter_space(), value.domain_space()) {
-            let parameter_space = value.domain_space().parameter_space();
+            let parameter_space = value.domain_space().clone().params();
             let mut inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
             inner.entries = inner
                 .entries
@@ -1657,7 +1657,7 @@ impl<'id> UnionPwMultiAff<'id> {
         }
         let value = value.align_params_to(self.parameter_space());
         if !parameters_match(self.parameter_space(), value.space()) {
-            let parameter_space = value.space().parameter_space();
+            let parameter_space = value.space().clone().params();
             let mut inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
             inner.groups = inner
                 .groups
@@ -1936,7 +1936,7 @@ impl<'id> MultiUnionPwAff<'id> {
         let mut elements = core.elements;
         elements.drain(position..position + count).for_each(drop);
         let explicit_domain = if count != 0 && size == count {
-            Some(UnionSet::empty(space.parameter_space()))
+            Some(UnionSet::empty(space.clone().params()))
         } else {
             core.explicit_domain
         };
@@ -2059,7 +2059,7 @@ mod tests {
     }
 
     fn singleton_set<'id>(ctx: &Context<'id>, space: Space<'id>, value: i64) -> Set<'id> {
-        let local = LocalSpace::from_space(space);
+        let local = LocalSpace::from(space);
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-value, 1]));
         Set::from_basic_set(BasicSet::from_local_space(local).add_constraint(equality))
     }
@@ -2147,7 +2147,7 @@ mod tests {
             assert_eq!(dropped.len(), 2);
             assert_eq!(dropped.space().tuple_dim(SpaceTuple::Set), Some(2));
 
-            let local = LocalSpace::from_space(ctx.set_space(0, 1));
+            let local = LocalSpace::from(ctx.set_space(0, 1));
             let affines = (0..4)
                 .map(|constant| {
                     Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]))
@@ -2168,7 +2168,7 @@ mod tests {
                     .at(1)
                     .coefficients()
                     .expect("finite affine")
-                    .get(0)
+                    .element(0)
                     .to_i64(),
                 Some(3)
             );
@@ -2178,7 +2178,7 @@ mod tests {
     #[test]
     fn owned_expression_iterators_construct_only_yielded_handles() {
         Context::with(|ctx| {
-            let local = LocalSpace::from_space(ctx.set_space(0, 1));
+            let local = LocalSpace::from(ctx.set_space(0, 1));
             let make_aff =
                 |constant| Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]));
             let domain_space = set_space(ctx.set_space(0, 1));
@@ -2197,7 +2197,7 @@ mod tests {
                 first_value
                     .coefficients()
                     .expect("finite affine")
-                    .get(0)
+                    .element(0)
                     .to_i64(),
                 Some(0)
             );
@@ -2283,7 +2283,7 @@ mod tests {
             assert_eq!(iterator_items(), 3);
 
             let make_pw_aff = |name| {
-                PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from_space(
+                PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
                     ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
                 )))
             };
@@ -2307,7 +2307,7 @@ mod tests {
     fn owned_grouped_expression_iterators_construct_only_yielded_handles() {
         Context::with(|ctx| {
             let make_pw_aff = |name| {
-                PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from_space(
+                PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
                     ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
                 )))
             };
@@ -2323,7 +2323,7 @@ mod tests {
                         .set_tuple_name(SpaceTuple::Out, range_name),
                 )
                 .expect("map space");
-                let affine = Aff::zero_on_domain(LocalSpace::from_space(
+                let affine = Aff::zero_on_domain(LocalSpace::from(
                     ctx.set_space(0, 1)
                         .set_tuple_name(SpaceTuple::Set, domain_name),
                 ));
@@ -2418,7 +2418,7 @@ mod tests {
 
             let affines = (0..COUNT)
                 .map(|position| {
-                    PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from_space(
+                    PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
                         ctx.set_space(0, 1)
                             .set_tuple_id(SpaceTuple::Set, ctx.id(format!("aff-{position}"))),
                     )))
@@ -2506,7 +2506,7 @@ mod tests {
                 assert_eq!(map_union.len(), 2);
 
                 let affine_for = |dimensions| {
-                    PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from_space(
+                    PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
                         ctx.set_space(0, dimensions)
                             .set_tuple_id(SpaceTuple::Set, ctx.id(format!("aff-{dimensions}"))),
                     )))
@@ -2524,7 +2524,7 @@ mod tests {
                             .set_tuple_id(SpaceTuple::Out, ctx.id("multi-range")),
                     )
                     .expect("map space");
-                    let affine = Aff::zero_on_domain(LocalSpace::from_space(
+                    let affine = Aff::zero_on_domain(LocalSpace::from(
                         ctx.set_space(0, dimensions)
                             .set_tuple_id(SpaceTuple::Set, domain_id),
                     ));
@@ -2603,7 +2603,7 @@ mod tests {
             let set_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
             let make_pw_aff = |point| {
                 let domain = singleton_set(&ctx, set_runtime.clone(), point);
-                let value = Aff::zero_on_domain(LocalSpace::from_space(set_runtime.clone()));
+                let value = Aff::zero_on_domain(LocalSpace::from(set_runtime.clone()));
                 PwAff::empty(set_space(set_runtime.clone()))
                     .add_piece(domain, value)
                     .mark_disjoint()
@@ -2626,7 +2626,7 @@ mod tests {
                 let domain = singleton_set(&ctx, domain_runtime.clone(), point);
                 let value = MultiAff::new(
                     map_space.clone(),
-                    vec![Aff::zero_on_domain(LocalSpace::from_space(
+                    vec![Aff::zero_on_domain(LocalSpace::from(
                         domain_runtime.clone(),
                     ))],
                 );
@@ -2662,7 +2662,7 @@ mod tests {
                 .set_dim_id(SpaceDim::Param, 1, p.clone())
                 .set_tuple_id(SpaceTuple::Set, tuple.clone());
             let affine = Aff::from_coefficients(
-                LocalSpace::from_space(source_set.clone()),
+                LocalSpace::from(source_set.clone()),
                 1_i64,
                 ctx.int_vec([7, 11, 13, 17]),
             );
@@ -2675,7 +2675,10 @@ mod tests {
             let coefficients = aligned.coefficients().expect("finite affine");
             assert_eq!(
                 (0..coefficients.len())
-                    .map(|position| coefficients.get(position).to_i64().expect("small integer"))
+                    .map(|position| coefficients
+                        .element(position)
+                        .to_i64()
+                        .expect("small integer"))
                     .collect::<Vec<_>>(),
                 vec![7, 13, 11, 17]
             );
@@ -2689,7 +2692,7 @@ mod tests {
                 .set_tuple_id(SpaceTuple::In, tuple)
                 .set_tuple_id(SpaceTuple::Out, ctx.id("R"));
             let map_affine = Aff::from_coefficients(
-                LocalSpace::from_space(source_set),
+                LocalSpace::from(source_set),
                 1_i64,
                 ctx.int_vec([19, 23, 29, 31]),
             );
@@ -2710,7 +2713,10 @@ mod tests {
             let coefficients = aligned_multi.at(0).coefficients().expect("finite affine");
             assert_eq!(
                 (0..coefficients.len())
-                    .map(|position| coefficients.get(position).to_i64().expect("small integer"))
+                    .map(|position| coefficients
+                        .element(position)
+                        .to_i64()
+                        .expect("small integer"))
                     .collect::<Vec<_>>(),
                 vec![19, 29, 23, 31]
             );
@@ -2722,7 +2728,7 @@ mod tests {
             let map_runtime = ctx.map_space(0, 1, 1);
             let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
             let domain_runtime = map_domain_space(&map_runtime);
-            let nan = Aff::nan_on_domain(LocalSpace::from_space(domain_runtime));
+            let nan = Aff::nan_on_domain(LocalSpace::from(domain_runtime));
             let piecewise = PwAff::from_aff(nan.clone());
             let multi = MultiAff::new(map_space.clone(), vec![nan]);
             let piecewise_multi = PwMultiAff::from_multi_aff(multi.clone());

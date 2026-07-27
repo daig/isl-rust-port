@@ -29,7 +29,7 @@ fn main() {
             .set_dim_name(SpaceDim::Set, 0, "i")
             .set_dim_name(SpaceDim::Set, 1, "j");
         let set_space = SetSpace::try_from_space(space).expect("set-shaped");
-        let local = LocalSpace::from_space(set_space.clone().into_space());
+        let local = LocalSpace::from(set_space.clone().into_space());
 
         // Constraint row layout for a set local space:
         //   [ constant, params..., set dims..., local divs... ]

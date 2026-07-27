@@ -57,8 +57,7 @@ fn multi_families_enforce_arity_and_keep_zero_result_spaces() {
 #[test]
 fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
     Context::with(|ctx| {
-        let local =
-            LocalSpace::from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S"));
+        let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S"));
         let affine = Aff::from_coefficients(local.clone(), 2_i64, ctx.int_vec([1, 3]));
         let piecewise = PwAff::from_aff(affine.clone());
         assert_eq!(piecewise.len(), 1);
@@ -137,8 +136,7 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
 fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
     Context::with(|ctx| {
         let parameters = ctx.params_space(0);
-        let local =
-            LocalSpace::from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A"));
+        let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A"));
         let pw_aff = PwAff::from_aff(Aff::zero_on_domain(local));
         let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
         assert_eq!(union.len(), 1);
@@ -163,7 +161,7 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
                     .set_tuple_name(SpaceTuple::Out, range),
             )
             .expect("map space");
-            let affine = Aff::zero_on_domain(LocalSpace::from_space(
+            let affine = Aff::zero_on_domain(LocalSpace::from(
                 ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, domain),
             ));
             PwMultiAff::from_multi_aff(MultiAff::new(space, vec![affine]))
@@ -255,7 +253,7 @@ fn assert_aff_surgery<'id>(affine: &Aff<'id>) {
     let coefficients = inserted.coefficients().expect("finite affine");
     assert_eq!(
         (0..coefficients.len())
-            .map(|position| coefficients.get(position).to_i64())
+            .map(|position| coefficients.element(position).to_i64())
             .collect::<Vec<_>>(),
         vec![Some(1), Some(2), Some(0), Some(3), Some(4), Some(5)]
     );
@@ -303,7 +301,7 @@ fn assert_aff_surgery<'id>(affine: &Aff<'id>) {
             .map(|position| moved
                 .coefficients()
                 .expect("finite affine")
-                .get(position)
+                .element(position)
                 .to_i64())
             .collect::<Vec<_>>(),
         [Some(1), Some(3), Some(4), Some(2), Some(5)]
@@ -316,7 +314,7 @@ fn assert_aff_surgery<'id>(affine: &Aff<'id>) {
             .map(|position| moved
                 .coefficients()
                 .expect("finite affine")
-                .get(position)
+                .element(position)
                 .to_i64())
             .collect::<Vec<_>>(),
         [Some(1), Some(2), Some(4), Some(3), Some(5)]
@@ -365,7 +363,7 @@ fn assert_multi_aff_surgery<'id>(
     let coefficients = moved_affine.coefficients().expect("finite affine");
     assert_eq!(
         (0..coefficients.len())
-            .map(|position| coefficients.get(position).to_i64())
+            .map(|position| coefficients.element(position).to_i64())
             .collect::<Vec<_>>(),
         [Some(1), Some(3), Some(2), Some(4), Some(5)]
     );
@@ -375,7 +373,7 @@ fn assert_multi_aff_surgery<'id>(
     let coefficients = moved_affine.coefficients().expect("finite affine");
     assert_eq!(
         (0..coefficients.len())
-            .map(|position| coefficients.get(position).to_i64())
+            .map(|position| coefficients.element(position).to_i64())
             .collect::<Vec<_>>(),
         [Some(1), Some(4), Some(2), Some(3), Some(5)]
     );
@@ -563,11 +561,11 @@ fn affine_lattice_dimension_surgery_updates_every_containing_family() {
         let runtime_map = ctx.map_space(2, 2, 2);
         let runtime_domain = ctx.set_space(2, 2);
         let affine = Aff::from_coefficients(
-            LocalSpace::from_space(runtime_domain.clone()),
+            LocalSpace::from(runtime_domain.clone()),
             1_i64,
             ctx.int_vec([1, 2, 3, 4, 5]),
         );
-        let other_affine = Aff::zero_on_domain(LocalSpace::from_space(runtime_domain));
+        let other_affine = Aff::zero_on_domain(LocalSpace::from(runtime_domain));
 
         assert_aff_surgery(&affine);
         let multi = assert_multi_aff_surgery(&runtime_map, &affine, other_affine);

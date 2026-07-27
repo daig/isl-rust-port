@@ -5,7 +5,7 @@ error: lifetime may not live long enough
   |                                   ---- return type of closure is PwAff<'2>
   |                                   |
   |                                   has type `isl::Context<'1>`
-5 |         let affine = Aff::zero_on_domain(LocalSpace::from_space(ctx.set_space(0, 1)));
+5 |         let affine = Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1)));
 6 |         PwAff::from_aff(affine)
   |         ^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
   |

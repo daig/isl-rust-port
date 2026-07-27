@@ -6,7 +6,7 @@ error: lifetime may not live long enough
   |                                     |
   |                                     has type `isl::Context<'1>`
 5 | /         QPolynomial::constant(
-6 | |             LocalSpace::from_space(ctx.set_space(0, 1)),
+6 | |             LocalSpace::from(ctx.set_space(0, 1)),
 7 | |             ctx.val(1),
 8 | |         )
   | |_________^ returning this value requires that `'1` must outlive `'2`

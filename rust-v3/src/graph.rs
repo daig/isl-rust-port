@@ -9,7 +9,9 @@ pub fn sccs_by<T>(
     items: impl IntoIterator<Item = T>,
     mut follows: impl FnMut(&T, &T) -> bool,
 ) -> Vec<Vec<T>> {
-    match try_sccs_by(items, |a, b| Ok::<bool, core::convert::Infallible>(follows(a, b))) {
+    match try_sccs_by(items, |a, b| {
+        Ok::<bool, core::convert::Infallible>(follows(a, b))
+    }) {
         Ok(groups) => groups,
         Err(never) => match never {},
     }
@@ -142,7 +144,9 @@ mod tests {
     fn chain_orders_dependents_after_dependencies() {
         // follows(a,b) means a follows b. Edge b -> a.
         // Items [0,1,2] with 1 follows 0 and 2 follows 1 => components {0},{1},{2}.
-        let groups = sccs_by(vec![0, 1, 2], |a, b| (*a == 1 && *b == 0) || (*a == 2 && *b == 1));
+        let groups = sccs_by(vec![0, 1, 2], |a, b| {
+            (*a == 1 && *b == 0) || (*a == 2 && *b == 1)
+        });
         assert_eq!(groups, vec![vec![0], vec![1], vec![2]]);
     }
 
@@ -155,9 +159,12 @@ mod tests {
         // Extraction pops stack; exact member order is deterministic.
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 2);
-        assert_eq!(groups, sccs_by(vec!['a', 'b'], |x, y| {
-            (*x == 'a' && *y == 'b') || (*x == 'b' && *y == 'a')
-        }));
+        assert_eq!(
+            groups,
+            sccs_by(vec!['a', 'b'], |x, y| {
+                (*x == 'a' && *y == 'b') || (*x == 'b' && *y == 'a')
+            })
+        );
     }
 
     #[test]

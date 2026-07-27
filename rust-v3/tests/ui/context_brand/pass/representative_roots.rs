@@ -10,7 +10,7 @@ fn main() {
         let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
         let runtime_space = ctx.set_space(0, 1).set_dim_id(isl::SpaceDim::Set, 0, id);
         let set_space = SetSpace::try_from_space(runtime_space.clone()).unwrap();
-        let local = LocalSpace::from_space(runtime_space);
+        let local = LocalSpace::from(runtime_space);
         let basic = BasicSet::from_local_space(local.clone());
         let set = Set::from_basic_set(basic);
         let union = UnionSet::empty(ctx.params_space(0)).add_set(set.clone());

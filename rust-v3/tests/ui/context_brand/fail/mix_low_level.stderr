@@ -1,7 +1,7 @@
 error[E0521]: borrowed data escapes outside of closure
  --> tests/ui/context_brand/fail/mix_low_level.rs:7:21
   |
-5 |         let local = LocalSpace::from_space(left.set_space(0, 1));
+5 |         let local = LocalSpace::from(left.set_space(0, 1));
   |             ----- `local` declared here, outside of the closure body
 6 |         Context::with(|right| {
   |                        ----- `right` is a reference that is only valid in the closure body

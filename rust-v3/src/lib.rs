@@ -95,9 +95,9 @@ mod decl;
 
 mod derived;
 mod error;
-mod graph;
 mod expression;
 mod flow_model;
+mod graph;
 mod id;
 mod local_space;
 #[cfg(feature = "polynomial")]
@@ -116,11 +116,12 @@ pub use ast_model::{
     AstNodeOwned, AstNodeView, AstOp, AstOperationOwned, AstOperationRef, AstPrintOptions,
     AstPrintOptionsData, AstUserOwned, AstUserRef,
 };
+#[cfg(feature = "polynomial")]
+pub use context::BoundAlgorithm;
 pub use context::{
-    BoundAlgorithm, CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions,
+    CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions, InactiveOptionError,
     ScheduleAlgorithm, ScopeError, SeparationBounds,
 };
-pub use graph::{sccs_by, try_sccs_by};
 pub use decl::{
     AstBuildDecl, AstForDecl, AstIfDecl, AstMarkDecl, AstNodeDecl, AstPrintOptionsDecl,
     BandMemberDecl, BandNodeDecl, BasicRelationDecl, ContextOptionsDecl, Declare, IntMatDecl,
@@ -133,6 +134,7 @@ pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
 pub use flow_model::{ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
+pub use graph::{sccs_by, try_sccs_by};
 pub use id::{Id, IdArg, IdToken, IntoIdArg, IntoName};
 pub use local_space::{LocalSpace, LocalSpaceDim};
 #[cfg(feature = "polynomial")]

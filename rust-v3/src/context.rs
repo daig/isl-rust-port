@@ -25,14 +25,53 @@ fn lifecycle_counts() -> (usize, usize) {
     )
 }
 
-/// Context-wide option knobs.
+/// Error returned when configuring an option whose consuming algorithm is not implemented.
 ///
-/// Start from [`Default`] and override with `with_*`:
+/// The option remains queryable at its C-compatible default, but accepting a changed value would
+/// create a silent no-op. Configuration is rejected until the corresponding scheduler, AST
+/// generator, coalescer, or polynomial-bound algorithm consumes it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InactiveOptionError {
+    setter: &'static str,
+}
+
+impl InactiveOptionError {
+    const fn new(setter: &'static str) -> Self {
+        Self { setter }
+    }
+
+    /// Name of the rejected builder or setter.
+    #[must_use]
+    pub const fn setter(self) -> &'static str {
+        self.setter
+    }
+}
+
+impl fmt::Display for InactiveOptionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "context option configuration through `{}` is inactive",
+            self.setter
+        )
+    }
+}
+
+impl std::error::Error for InactiveOptionError {}
+
+/// C-compatible context option defaults.
+///
+/// The native port does not yet contain the algorithms that consume these options. Each `with_*`
+/// builder and `Context::set_*` method therefore returns [`InactiveOptionError`] instead of
+/// accepting configuration that would silently do nothing.
 ///
 /// ```
 /// use isl::ContextOptions;
 ///
-/// let opts = ContextOptions::default().with_schedule_serialize_sccs(true);
+/// let error = ContextOptions::default()
+///     .with_schedule_serialize_sccs(true)
+///     .unwrap_err();
+/// assert_eq!(error.setter(), "with_schedule_serialize_sccs");
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContextOptions {
@@ -93,197 +132,251 @@ pub enum BoundAlgorithm {
 
 impl ContextOptions {
     #[must_use]
-    pub fn with_ast_always_print_block(mut self, value: bool) -> Self {
-        self.ast_always_print_block = value;
-        self
+    pub fn with_ast_always_print_block(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_always_print_block
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_allow_else(mut self, value: bool) -> Self {
-        self.ast_build_allow_else = value;
-        self
+    pub fn with_ast_build_allow_else(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_allow_else
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_allow_or(mut self, value: bool) -> Self {
-        self.ast_build_allow_or = value;
-        self
+    pub fn with_ast_build_allow_or(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_allow_or
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_atomic_upper_bound(mut self, value: bool) -> Self {
-        self.ast_build_atomic_upper_bound = value;
-        self
+    pub fn with_ast_build_atomic_upper_bound(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_atomic_upper_bound
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_detect_min_max(mut self, value: bool) -> Self {
-        self.ast_build_detect_min_max = value;
-        self
+    pub fn with_ast_build_detect_min_max(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_detect_min_max
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_exploit_nested_bounds(mut self, value: bool) -> Self {
-        self.ast_build_exploit_nested_bounds = value;
-        self
+    pub fn with_ast_build_exploit_nested_bounds(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_exploit_nested_bounds
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_group_coscheduled(mut self, value: bool) -> Self {
-        self.ast_build_group_coscheduled = value;
-        self
+    pub fn with_ast_build_group_coscheduled(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_group_coscheduled
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_prefer_pdiv(mut self, value: bool) -> Self {
-        self.ast_build_prefer_pdiv = value;
-        self
+    pub fn with_ast_build_prefer_pdiv(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_prefer_pdiv
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_scale_strides(mut self, value: bool) -> Self {
-        self.ast_build_scale_strides = value;
-        self
+    pub fn with_ast_build_scale_strides(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_scale_strides
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_print_macro_once(mut self, value: bool) -> Self {
-        self.ast_print_macro_once = value;
-        self
+    pub fn with_ast_print_macro_once(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_print_macro_once
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_print_outermost_block(mut self, value: bool) -> Self {
-        self.ast_print_outermost_block = value;
-        self
+    pub fn with_ast_print_outermost_block(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_print_outermost_block
+        )))
     }
 
     #[must_use]
-    pub fn with_coalesce_bounded_wrapping(mut self, value: bool) -> Self {
-        self.coalesce_bounded_wrapping = value;
-        self
+    pub fn with_coalesce_bounded_wrapping(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_coalesce_bounded_wrapping
+        )))
     }
 
     #[must_use]
-    pub fn with_coalesce_preserve_locals(mut self, value: bool) -> Self {
-        self.coalesce_preserve_locals = value;
-        self
+    pub fn with_coalesce_preserve_locals(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_coalesce_preserve_locals
+        )))
     }
 
     #[must_use]
-    pub fn with_gbr_only_first(mut self, value: bool) -> Self {
-        self.gbr_only_first = value;
-        self
+    pub fn with_gbr_only_first(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(with_gbr_only_first)))
     }
 
     #[must_use]
-    pub fn with_pip_symmetry(mut self, value: bool) -> Self {
-        self.pip_symmetry = value;
-        self
+    pub fn with_pip_symmetry(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(with_pip_symmetry)))
     }
 
     #[must_use]
-    pub fn with_schedule_carry_self_first(mut self, value: bool) -> Self {
-        self.schedule_carry_self_first = value;
-        self
+    pub fn with_schedule_carry_self_first(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_carry_self_first
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_maximize_band_depth(mut self, value: bool) -> Self {
-        self.schedule_maximize_band_depth = value;
-        self
+    pub fn with_schedule_maximize_band_depth(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_maximize_band_depth
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_maximize_coincidence(mut self, value: bool) -> Self {
-        self.schedule_maximize_coincidence = value;
-        self
+    pub fn with_schedule_maximize_coincidence(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_maximize_coincidence
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_outer_coincidence(mut self, value: bool) -> Self {
-        self.schedule_outer_coincidence = value;
-        self
+    pub fn with_schedule_outer_coincidence(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_outer_coincidence
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_separate_components(mut self, value: bool) -> Self {
-        self.schedule_separate_components = value;
-        self
+    pub fn with_schedule_separate_components(
+        self,
+        _value: bool,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_separate_components
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_serialize_sccs(mut self, value: bool) -> Self {
-        self.schedule_serialize_sccs = value;
-        self
+    pub fn with_schedule_serialize_sccs(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_serialize_sccs
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_split_scaled(mut self, value: bool) -> Self {
-        self.schedule_split_scaled = value;
-        self
+    pub fn with_schedule_split_scaled(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_split_scaled
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_treat_coalescing(mut self, value: bool) -> Self {
-        self.schedule_treat_coalescing = value;
-        self
+    pub fn with_schedule_treat_coalescing(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_treat_coalescing
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_whole_component(mut self, value: bool) -> Self {
-        self.schedule_whole_component = value;
-        self
+    pub fn with_schedule_whole_component(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_whole_component
+        )))
     }
 
     #[must_use]
-    pub fn with_tile_scale_tile_loops(mut self, value: bool) -> Self {
-        self.tile_scale_tile_loops = value;
-        self
+    pub fn with_tile_scale_tile_loops(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_tile_scale_tile_loops
+        )))
     }
 
     #[must_use]
-    pub fn with_tile_shift_point_loops(mut self, value: bool) -> Self {
-        self.tile_shift_point_loops = value;
-        self
+    pub fn with_tile_shift_point_loops(self, _value: bool) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_tile_shift_point_loops
+        )))
     }
 
     #[must_use]
-    pub fn with_ast_build_separation_bounds(mut self, value: SeparationBounds) -> Self {
-        self.ast_build_separation_bounds = value;
-        self
+    pub fn with_ast_build_separation_bounds(
+        self,
+        _value: SeparationBounds,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_ast_build_separation_bounds
+        )))
+    }
+
+    #[cfg(feature = "polynomial")]
+    #[must_use]
+    pub fn with_bound_algorithm(self, _value: BoundAlgorithm) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(with_bound_algorithm)))
     }
 
     #[must_use]
-    pub fn with_bound_algorithm(mut self, value: BoundAlgorithm) -> Self {
-        self.bound_algorithm = value;
-        self
+    pub fn with_schedule_algorithm(
+        self,
+        _value: ScheduleAlgorithm,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_algorithm
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_algorithm(mut self, value: ScheduleAlgorithm) -> Self {
-        self.schedule_algorithm = value;
-        self
+    pub fn with_schedule_max_coefficient(self, _value: i32) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_max_coefficient
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_max_coefficient(mut self, value: i32) -> Self {
-        self.schedule_max_coefficient = value;
-        self
+    pub fn with_schedule_max_constant_term(self, _value: i32) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            with_schedule_max_constant_term
+        )))
     }
 
     #[must_use]
-    pub fn with_schedule_max_constant_term(mut self, value: i32) -> Self {
-        self.schedule_max_constant_term = value;
-        self
+    pub fn with_ast_iterator_type(
+        self,
+        _value: impl Into<String>,
+    ) -> Result<Self, InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(with_ast_iterator_type)))
     }
-
-    #[must_use]
-    pub fn with_ast_iterator_type(mut self, value: impl Into<String>) -> Self {
-        self.ast_iterator_type = value.into();
-        self
-    }
-
 }
 
 impl Default for ContextOptions {
@@ -328,152 +421,315 @@ impl Default for ContextOptions {
 #[cfg(test)]
 mod options_tests {
     use super::{
-        BoundAlgorithm, Context, ContextOptions, ScheduleAlgorithm, SeparationBounds,
+        BoundAlgorithm, Context, ContextOptions, InactiveOptionError, ScheduleAlgorithm,
+        SeparationBounds,
     };
 
-    #[test]
-    fn defaults_builders_getters_setters_and_isolation() {
-        let d = ContextOptions::default();
-        assert_eq!(d.ast_always_print_block, false);
-        assert_eq!(d.ast_build_allow_else, true);
-        assert_eq!(d.ast_build_allow_or, true);
-        assert_eq!(d.ast_build_atomic_upper_bound, true);
-        assert_eq!(d.ast_build_detect_min_max, false);
-        assert_eq!(d.ast_build_exploit_nested_bounds, true);
-        assert_eq!(d.ast_build_group_coscheduled, false);
-        assert_eq!(d.ast_build_prefer_pdiv, true);
-        assert_eq!(d.ast_build_scale_strides, true);
-        assert_eq!(d.ast_print_macro_once, false);
-        assert_eq!(d.ast_print_outermost_block, true);
-        assert_eq!(d.coalesce_bounded_wrapping, true);
-        assert_eq!(d.coalesce_preserve_locals, false);
-        assert_eq!(d.gbr_only_first, false);
-        assert_eq!(d.pip_symmetry, true);
-        assert_eq!(d.schedule_carry_self_first, true);
-        assert_eq!(d.schedule_maximize_band_depth, false);
-        assert_eq!(d.schedule_maximize_coincidence, false);
-        assert_eq!(d.schedule_outer_coincidence, false);
-        assert_eq!(d.schedule_separate_components, true);
-        assert_eq!(d.schedule_serialize_sccs, false);
-        assert_eq!(d.schedule_split_scaled, true);
-        assert_eq!(d.schedule_treat_coalescing, true);
-        assert_eq!(d.schedule_whole_component, false);
-        assert_eq!(d.tile_scale_tile_loops, true);
-        assert_eq!(d.tile_shift_point_loops, true);
-        assert_eq!(d.ast_build_separation_bounds, SeparationBounds::Explicit);
-        assert_eq!(d.bound_algorithm, BoundAlgorithm::Bernstein);
-        assert_eq!(d.schedule_algorithm, ScheduleAlgorithm::Isl);
-        assert_eq!(d.schedule_max_coefficient, -1);
-        assert_eq!(d.schedule_max_constant_term, -1);
-        assert_eq!(d.ast_iterator_type, "int");
-
-        let opts = ContextOptions::default()
-            .with_ast_always_print_block(true)
-            .with_ast_build_allow_else(false)
-            .with_ast_build_allow_or(false)
-            .with_ast_build_atomic_upper_bound(false)
-            .with_ast_build_detect_min_max(true)
-            .with_ast_build_exploit_nested_bounds(false)
-            .with_ast_build_group_coscheduled(true)
-            .with_ast_build_prefer_pdiv(false)
-            .with_ast_build_scale_strides(false)
-            .with_ast_print_macro_once(true)
-            .with_ast_print_outermost_block(false)
-            .with_coalesce_bounded_wrapping(false)
-            .with_coalesce_preserve_locals(true)
-            .with_gbr_only_first(true)
-            .with_pip_symmetry(false)
-            .with_schedule_carry_self_first(false)
-            .with_schedule_maximize_band_depth(true)
-            .with_schedule_maximize_coincidence(true)
-            .with_schedule_outer_coincidence(true)
-            .with_schedule_separate_components(false)
-            .with_schedule_serialize_sccs(true)
-            .with_schedule_split_scaled(false)
-            .with_schedule_treat_coalescing(false)
-            .with_schedule_whole_component(true)
-            .with_tile_scale_tile_loops(false)
-            .with_tile_shift_point_loops(false)
-            .with_ast_build_separation_bounds(SeparationBounds::Implicit)
-            .with_bound_algorithm(BoundAlgorithm::Range)
-            .with_schedule_algorithm(ScheduleAlgorithm::Feautrier)
-            .with_schedule_max_coefficient(3)
-            .with_schedule_max_constant_term(4)
-            .with_ast_iterator_type("long");
-
-        Context::with_options(opts.clone(), |ctx| {
-            assert_eq!(ctx.ast_always_print_block(), true);
-            assert_eq!(ctx.ast_build_allow_else(), false);
-            assert_eq!(ctx.ast_build_allow_or(), false);
-            assert_eq!(ctx.ast_build_atomic_upper_bound(), false);
-            assert_eq!(ctx.ast_build_detect_min_max(), true);
-            assert_eq!(ctx.ast_build_exploit_nested_bounds(), false);
-            assert_eq!(ctx.ast_build_group_coscheduled(), true);
-            assert_eq!(ctx.ast_build_prefer_pdiv(), false);
-            assert_eq!(ctx.ast_build_scale_strides(), false);
-            assert_eq!(ctx.ast_print_macro_once(), true);
-            assert_eq!(ctx.ast_print_outermost_block(), false);
-            assert_eq!(ctx.coalesce_bounded_wrapping(), false);
-            assert_eq!(ctx.coalesce_preserve_locals(), true);
-            assert_eq!(ctx.gbr_only_first(), true);
-            assert_eq!(ctx.pip_symmetry(), false);
-            assert_eq!(ctx.schedule_carry_self_first(), false);
-            assert_eq!(ctx.schedule_maximize_band_depth(), true);
-            assert_eq!(ctx.schedule_maximize_coincidence(), true);
-            assert_eq!(ctx.schedule_outer_coincidence(), true);
-            assert_eq!(ctx.schedule_separate_components(), false);
-            assert_eq!(ctx.schedule_serialize_sccs(), true);
-            assert_eq!(ctx.schedule_split_scaled(), false);
-            assert_eq!(ctx.schedule_treat_coalescing(), false);
-            assert_eq!(ctx.schedule_whole_component(), true);
-            assert_eq!(ctx.tile_scale_tile_loops(), false);
-            assert_eq!(ctx.tile_shift_point_loops(), false);
-            assert_eq!(ctx.ast_build_separation_bounds(), SeparationBounds::Implicit);
-            assert_eq!(ctx.schedule_algorithm(), ScheduleAlgorithm::Feautrier);
-            assert_eq!(ctx.schedule_max_coefficient(), 3);
-            assert_eq!(ctx.schedule_max_constant_term(), 4);
-            assert_eq!(ctx.ast_iterator_type(), "long");
-            ctx.set_schedule_serialize_sccs(false);
-            assert!(!ctx.schedule_serialize_sccs());
-            ctx.set_ast_iterator_type("int");
-            assert_eq!(ctx.ast_iterator_type(), "int");
-            ctx.set_schedule_algorithm(ScheduleAlgorithm::Isl);
-            assert_eq!(ctx.schedule_algorithm(), ScheduleAlgorithm::Isl);
-            ctx.set_ast_build_separation_bounds(SeparationBounds::Explicit);
-            assert_eq!(ctx.ast_build_separation_bounds(), SeparationBounds::Explicit);
-            ctx.set_schedule_max_coefficient(-1);
-            assert_eq!(ctx.schedule_max_coefficient(), -1);
-        });
-
-        Context::with_options(
-            ContextOptions::default().with_schedule_serialize_sccs(true),
-            |left| {
-                Context::with(|right| {
-                    assert!(left.schedule_serialize_sccs());
-                    assert!(!right.schedule_serialize_sccs());
-                    right.set_schedule_serialize_sccs(true);
-                    assert!(right.schedule_serialize_sccs());
-                    // left unchanged by right
-                    assert!(left.schedule_serialize_sccs());
-                });
-            },
+    fn assert_inactive(error: InactiveOptionError, setter: &'static str) {
+        assert_eq!(error.setter(), setter);
+        assert_eq!(
+            error.to_string(),
+            format!("context option configuration through `{setter}` is inactive")
         );
     }
 
     #[test]
-    fn bound_algorithm_accessors_feature_gate() {
-        let opts = ContextOptions::default().with_bound_algorithm(BoundAlgorithm::Range);
-        assert_eq!(opts.bound_algorithm, BoundAlgorithm::Range);
-        Context::with_options(opts, |ctx| {
-            #[cfg(feature = "polynomial")]
-            {
-                assert_eq!(ctx.bound_algorithm(), BoundAlgorithm::Range);
-                ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
-                assert_eq!(ctx.bound_algorithm(), BoundAlgorithm::Bernstein);
+    fn c_defaults_and_inactive_mutations_are_exhaustive() {
+        let defaults = ContextOptions::default();
+        assert!(!defaults.ast_always_print_block);
+        assert!(defaults.ast_build_allow_else);
+        assert!(defaults.ast_build_allow_or);
+        assert!(defaults.ast_build_atomic_upper_bound);
+        assert!(!defaults.ast_build_detect_min_max);
+        assert!(defaults.ast_build_exploit_nested_bounds);
+        assert!(!defaults.ast_build_group_coscheduled);
+        assert!(defaults.ast_build_prefer_pdiv);
+        assert!(defaults.ast_build_scale_strides);
+        assert!(!defaults.ast_print_macro_once);
+        assert!(defaults.ast_print_outermost_block);
+        assert!(defaults.coalesce_bounded_wrapping);
+        assert!(!defaults.coalesce_preserve_locals);
+        assert!(!defaults.gbr_only_first);
+        assert!(defaults.pip_symmetry);
+        assert!(defaults.schedule_carry_self_first);
+        assert!(!defaults.schedule_maximize_band_depth);
+        assert!(!defaults.schedule_maximize_coincidence);
+        assert!(!defaults.schedule_outer_coincidence);
+        assert!(defaults.schedule_separate_components);
+        assert!(!defaults.schedule_serialize_sccs);
+        assert!(defaults.schedule_split_scaled);
+        assert!(defaults.schedule_treat_coalescing);
+        assert!(!defaults.schedule_whole_component);
+        assert!(defaults.tile_scale_tile_loops);
+        assert!(defaults.tile_shift_point_loops);
+        assert_eq!(
+            defaults.ast_build_separation_bounds,
+            SeparationBounds::Explicit
+        );
+        assert_eq!(defaults.bound_algorithm, BoundAlgorithm::Bernstein);
+        assert_eq!(defaults.schedule_algorithm, ScheduleAlgorithm::Isl);
+        assert_eq!(defaults.schedule_max_coefficient, -1);
+        assert_eq!(defaults.schedule_max_constant_term, -1);
+        assert_eq!(defaults.ast_iterator_type, "int");
+
+        macro_rules! builder_is_inactive {
+            ($method:ident, $value:expr) => {
+                assert_inactive(
+                    ContextOptions::default().$method($value).unwrap_err(),
+                    stringify!($method),
+                );
+            };
+        }
+        builder_is_inactive!(with_ast_always_print_block, true);
+        builder_is_inactive!(with_ast_build_allow_else, false);
+        builder_is_inactive!(with_ast_build_allow_or, false);
+        builder_is_inactive!(with_ast_build_atomic_upper_bound, false);
+        builder_is_inactive!(with_ast_build_detect_min_max, true);
+        builder_is_inactive!(with_ast_build_exploit_nested_bounds, false);
+        builder_is_inactive!(with_ast_build_group_coscheduled, true);
+        builder_is_inactive!(with_ast_build_prefer_pdiv, false);
+        builder_is_inactive!(with_ast_build_scale_strides, false);
+        builder_is_inactive!(with_ast_print_macro_once, true);
+        builder_is_inactive!(with_ast_print_outermost_block, false);
+        builder_is_inactive!(with_coalesce_bounded_wrapping, false);
+        builder_is_inactive!(with_coalesce_preserve_locals, true);
+        builder_is_inactive!(with_gbr_only_first, true);
+        builder_is_inactive!(with_pip_symmetry, false);
+        builder_is_inactive!(with_schedule_carry_self_first, false);
+        builder_is_inactive!(with_schedule_maximize_band_depth, true);
+        builder_is_inactive!(with_schedule_maximize_coincidence, true);
+        builder_is_inactive!(with_schedule_outer_coincidence, true);
+        builder_is_inactive!(with_schedule_separate_components, false);
+        builder_is_inactive!(with_schedule_serialize_sccs, true);
+        builder_is_inactive!(with_schedule_split_scaled, false);
+        builder_is_inactive!(with_schedule_treat_coalescing, false);
+        builder_is_inactive!(with_schedule_whole_component, true);
+        builder_is_inactive!(with_tile_scale_tile_loops, false);
+        builder_is_inactive!(with_tile_shift_point_loops, false);
+        builder_is_inactive!(with_ast_build_separation_bounds, SeparationBounds::Implicit);
+        #[cfg(feature = "polynomial")]
+        builder_is_inactive!(with_bound_algorithm, BoundAlgorithm::Range);
+        builder_is_inactive!(with_schedule_algorithm, ScheduleAlgorithm::Feautrier);
+        builder_is_inactive!(with_schedule_max_coefficient, 3);
+        builder_is_inactive!(with_schedule_max_constant_term, 4);
+        builder_is_inactive!(with_ast_iterator_type, "long");
+
+        Context::with_options(defaults, |ctx| {
+            macro_rules! getter {
+                ($method:ident, $expected:expr) => {
+                    assert_eq!(ctx.$method(), $expected, stringify!($method));
+                };
             }
-            // Unrelated options identical regardless of feature.
-            assert!(ctx.ast_build_atomic_upper_bound());
-            assert!(!ctx.schedule_serialize_sccs());
+            getter!(ast_always_print_block, false);
+            getter!(ast_build_allow_else, true);
+            getter!(ast_build_allow_or, true);
+            getter!(ast_build_atomic_upper_bound, true);
+            getter!(ast_build_detect_min_max, false);
+            getter!(ast_build_exploit_nested_bounds, true);
+            getter!(ast_build_group_coscheduled, false);
+            getter!(ast_build_prefer_pdiv, true);
+            getter!(ast_build_scale_strides, true);
+            getter!(ast_print_macro_once, false);
+            getter!(ast_print_outermost_block, true);
+            getter!(coalesce_bounded_wrapping, true);
+            getter!(coalesce_preserve_locals, false);
+            getter!(gbr_only_first, false);
+            getter!(pip_symmetry, true);
+            getter!(schedule_carry_self_first, true);
+            getter!(schedule_maximize_band_depth, false);
+            getter!(schedule_maximize_coincidence, false);
+            getter!(schedule_outer_coincidence, false);
+            getter!(schedule_separate_components, true);
+            getter!(schedule_serialize_sccs, false);
+            getter!(schedule_split_scaled, true);
+            getter!(schedule_treat_coalescing, true);
+            getter!(schedule_whole_component, false);
+            getter!(tile_scale_tile_loops, true);
+            getter!(tile_shift_point_loops, true);
+            getter!(ast_build_separation_bounds, SeparationBounds::Explicit);
+            #[cfg(feature = "polynomial")]
+            getter!(bound_algorithm, BoundAlgorithm::Bernstein);
+            getter!(schedule_algorithm, ScheduleAlgorithm::Isl);
+            getter!(schedule_max_coefficient, -1);
+            getter!(schedule_max_constant_term, -1);
+            getter!(ast_iterator_type, "int");
+
+            macro_rules! setter_is_inactive {
+                ($setter:ident, $value:expr, $getter:ident, $expected:expr) => {
+                    assert_inactive(ctx.$setter($value).unwrap_err(), stringify!($setter));
+                    assert_eq!(ctx.$getter(), $expected, stringify!($setter));
+                };
+            }
+            setter_is_inactive!(
+                set_ast_always_print_block,
+                true,
+                ast_always_print_block,
+                false
+            );
+            setter_is_inactive!(set_ast_build_allow_else, false, ast_build_allow_else, true);
+            setter_is_inactive!(set_ast_build_allow_or, false, ast_build_allow_or, true);
+            setter_is_inactive!(
+                set_ast_build_atomic_upper_bound,
+                false,
+                ast_build_atomic_upper_bound,
+                true
+            );
+            setter_is_inactive!(
+                set_ast_build_detect_min_max,
+                true,
+                ast_build_detect_min_max,
+                false
+            );
+            setter_is_inactive!(
+                set_ast_build_exploit_nested_bounds,
+                false,
+                ast_build_exploit_nested_bounds,
+                true
+            );
+            setter_is_inactive!(
+                set_ast_build_group_coscheduled,
+                true,
+                ast_build_group_coscheduled,
+                false
+            );
+            setter_is_inactive!(
+                set_ast_build_prefer_pdiv,
+                false,
+                ast_build_prefer_pdiv,
+                true
+            );
+            setter_is_inactive!(
+                set_ast_build_scale_strides,
+                false,
+                ast_build_scale_strides,
+                true
+            );
+            setter_is_inactive!(set_ast_print_macro_once, true, ast_print_macro_once, false);
+            setter_is_inactive!(
+                set_ast_print_outermost_block,
+                false,
+                ast_print_outermost_block,
+                true
+            );
+            setter_is_inactive!(
+                set_coalesce_bounded_wrapping,
+                false,
+                coalesce_bounded_wrapping,
+                true
+            );
+            setter_is_inactive!(
+                set_coalesce_preserve_locals,
+                true,
+                coalesce_preserve_locals,
+                false
+            );
+            setter_is_inactive!(set_gbr_only_first, true, gbr_only_first, false);
+            setter_is_inactive!(set_pip_symmetry, false, pip_symmetry, true);
+            setter_is_inactive!(
+                set_schedule_carry_self_first,
+                false,
+                schedule_carry_self_first,
+                true
+            );
+            setter_is_inactive!(
+                set_schedule_maximize_band_depth,
+                true,
+                schedule_maximize_band_depth,
+                false
+            );
+            setter_is_inactive!(
+                set_schedule_maximize_coincidence,
+                true,
+                schedule_maximize_coincidence,
+                false
+            );
+            setter_is_inactive!(
+                set_schedule_outer_coincidence,
+                true,
+                schedule_outer_coincidence,
+                false
+            );
+            setter_is_inactive!(
+                set_schedule_separate_components,
+                false,
+                schedule_separate_components,
+                true
+            );
+            setter_is_inactive!(
+                set_schedule_serialize_sccs,
+                true,
+                schedule_serialize_sccs,
+                false
+            );
+            setter_is_inactive!(
+                set_schedule_split_scaled,
+                false,
+                schedule_split_scaled,
+                true
+            );
+            setter_is_inactive!(
+                set_schedule_treat_coalescing,
+                false,
+                schedule_treat_coalescing,
+                true
+            );
+            setter_is_inactive!(
+                set_schedule_whole_component,
+                true,
+                schedule_whole_component,
+                false
+            );
+            setter_is_inactive!(
+                set_tile_scale_tile_loops,
+                false,
+                tile_scale_tile_loops,
+                true
+            );
+            setter_is_inactive!(
+                set_tile_shift_point_loops,
+                false,
+                tile_shift_point_loops,
+                true
+            );
+            setter_is_inactive!(
+                set_ast_build_separation_bounds,
+                SeparationBounds::Implicit,
+                ast_build_separation_bounds,
+                SeparationBounds::Explicit
+            );
+            #[cfg(feature = "polynomial")]
+            setter_is_inactive!(
+                set_bound_algorithm,
+                BoundAlgorithm::Range,
+                bound_algorithm,
+                BoundAlgorithm::Bernstein
+            );
+            setter_is_inactive!(
+                set_schedule_algorithm,
+                ScheduleAlgorithm::Feautrier,
+                schedule_algorithm,
+                ScheduleAlgorithm::Isl
+            );
+            setter_is_inactive!(
+                set_schedule_max_coefficient,
+                3,
+                schedule_max_coefficient,
+                -1
+            );
+            setter_is_inactive!(
+                set_schedule_max_constant_term,
+                4,
+                schedule_max_constant_term,
+                -1
+            );
+            setter_is_inactive!(set_ast_iterator_type, "long", ast_iterator_type, "int");
+        });
+
+        Context::with(|left| {
+            Context::with(|right| {
+                assert!(left.schedule_separate_components());
+                assert!(right.schedule_separate_components());
+            });
         });
     }
 }
@@ -482,7 +738,7 @@ pub(crate) type Invariant<'id> = PhantomData<Cell<&'id ()>>;
 
 pub(crate) struct CtxInner {
     identity: u64,
-    options: RefCell<ContextOptions>,
+    options: ContextOptions,
     aborted: Cell<bool>,
     frames: RefCell<Vec<OperationFrame>>,
     #[cfg(panic = "unwind")]
@@ -559,7 +815,7 @@ impl<'id> Context<'id> {
         let state = ContextState {
             inner: CtxInner {
                 identity: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
-                options: RefCell::new(options),
+                options: options,
                 aborted: Cell::new(false),
                 frames: RefCell::new(Vec::new()),
                 #[cfg(panic = "unwind")]
@@ -582,304 +838,368 @@ impl<'id> Context<'id> {
 
     #[must_use]
     pub fn ast_always_print_block(&self) -> bool {
-        self.0.inner.options.borrow().ast_always_print_block
+        self.0.inner.options.ast_always_print_block
     }
 
-    pub fn set_ast_always_print_block(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_always_print_block = value;
+    pub fn set_ast_always_print_block(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_always_print_block
+        )))
     }
 
     #[must_use]
     pub fn ast_build_allow_else(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_allow_else
+        self.0.inner.options.ast_build_allow_else
     }
 
-    pub fn set_ast_build_allow_else(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_allow_else = value;
+    pub fn set_ast_build_allow_else(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_allow_else
+        )))
     }
 
     #[must_use]
     pub fn ast_build_allow_or(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_allow_or
+        self.0.inner.options.ast_build_allow_or
     }
 
-    pub fn set_ast_build_allow_or(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_allow_or = value;
+    pub fn set_ast_build_allow_or(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(set_ast_build_allow_or)))
     }
 
     #[must_use]
     pub fn ast_build_atomic_upper_bound(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_atomic_upper_bound
+        self.0.inner.options.ast_build_atomic_upper_bound
     }
 
-    pub fn set_ast_build_atomic_upper_bound(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_atomic_upper_bound = value;
+    pub fn set_ast_build_atomic_upper_bound(
+        &self,
+        _value: bool,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_atomic_upper_bound
+        )))
     }
 
     #[must_use]
     pub fn ast_build_detect_min_max(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_detect_min_max
+        self.0.inner.options.ast_build_detect_min_max
     }
 
-    pub fn set_ast_build_detect_min_max(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_detect_min_max = value;
+    pub fn set_ast_build_detect_min_max(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_detect_min_max
+        )))
     }
 
     #[must_use]
     pub fn ast_build_exploit_nested_bounds(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_exploit_nested_bounds
+        self.0.inner.options.ast_build_exploit_nested_bounds
     }
 
-    pub fn set_ast_build_exploit_nested_bounds(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_exploit_nested_bounds = value;
+    pub fn set_ast_build_exploit_nested_bounds(
+        &self,
+        _value: bool,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_exploit_nested_bounds
+        )))
     }
 
     #[must_use]
     pub fn ast_build_group_coscheduled(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_group_coscheduled
+        self.0.inner.options.ast_build_group_coscheduled
     }
 
-    pub fn set_ast_build_group_coscheduled(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_group_coscheduled = value;
+    pub fn set_ast_build_group_coscheduled(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_group_coscheduled
+        )))
     }
 
     #[must_use]
     pub fn ast_build_prefer_pdiv(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_prefer_pdiv
+        self.0.inner.options.ast_build_prefer_pdiv
     }
 
-    pub fn set_ast_build_prefer_pdiv(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_prefer_pdiv = value;
+    pub fn set_ast_build_prefer_pdiv(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_prefer_pdiv
+        )))
     }
 
     #[must_use]
     pub fn ast_build_scale_strides(&self) -> bool {
-        self.0.inner.options.borrow().ast_build_scale_strides
+        self.0.inner.options.ast_build_scale_strides
     }
 
-    pub fn set_ast_build_scale_strides(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_build_scale_strides = value;
+    pub fn set_ast_build_scale_strides(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_scale_strides
+        )))
     }
 
     #[must_use]
     pub fn ast_print_macro_once(&self) -> bool {
-        self.0.inner.options.borrow().ast_print_macro_once
+        self.0.inner.options.ast_print_macro_once
     }
 
-    pub fn set_ast_print_macro_once(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_print_macro_once = value;
+    pub fn set_ast_print_macro_once(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_print_macro_once
+        )))
     }
 
     #[must_use]
     pub fn ast_print_outermost_block(&self) -> bool {
-        self.0.inner.options.borrow().ast_print_outermost_block
+        self.0.inner.options.ast_print_outermost_block
     }
 
-    pub fn set_ast_print_outermost_block(&self, value: bool) {
-        self.0.inner.options.borrow_mut().ast_print_outermost_block = value;
+    pub fn set_ast_print_outermost_block(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_print_outermost_block
+        )))
     }
 
     #[must_use]
     pub fn coalesce_bounded_wrapping(&self) -> bool {
-        self.0.inner.options.borrow().coalesce_bounded_wrapping
+        self.0.inner.options.coalesce_bounded_wrapping
     }
 
-    pub fn set_coalesce_bounded_wrapping(&self, value: bool) {
-        self.0.inner.options.borrow_mut().coalesce_bounded_wrapping = value;
+    pub fn set_coalesce_bounded_wrapping(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_coalesce_bounded_wrapping
+        )))
     }
 
     #[must_use]
     pub fn coalesce_preserve_locals(&self) -> bool {
-        self.0.inner.options.borrow().coalesce_preserve_locals
+        self.0.inner.options.coalesce_preserve_locals
     }
 
-    pub fn set_coalesce_preserve_locals(&self, value: bool) {
-        self.0.inner.options.borrow_mut().coalesce_preserve_locals = value;
+    pub fn set_coalesce_preserve_locals(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_coalesce_preserve_locals
+        )))
     }
 
     #[must_use]
     pub fn gbr_only_first(&self) -> bool {
-        self.0.inner.options.borrow().gbr_only_first
+        self.0.inner.options.gbr_only_first
     }
 
-    pub fn set_gbr_only_first(&self, value: bool) {
-        self.0.inner.options.borrow_mut().gbr_only_first = value;
+    pub fn set_gbr_only_first(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(set_gbr_only_first)))
     }
 
     #[must_use]
     pub fn pip_symmetry(&self) -> bool {
-        self.0.inner.options.borrow().pip_symmetry
+        self.0.inner.options.pip_symmetry
     }
 
-    pub fn set_pip_symmetry(&self, value: bool) {
-        self.0.inner.options.borrow_mut().pip_symmetry = value;
+    pub fn set_pip_symmetry(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(set_pip_symmetry)))
     }
 
     #[must_use]
     pub fn schedule_carry_self_first(&self) -> bool {
-        self.0.inner.options.borrow().schedule_carry_self_first
+        self.0.inner.options.schedule_carry_self_first
     }
 
-    pub fn set_schedule_carry_self_first(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_carry_self_first = value;
+    pub fn set_schedule_carry_self_first(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_carry_self_first
+        )))
     }
 
     #[must_use]
     pub fn schedule_maximize_band_depth(&self) -> bool {
-        self.0.inner.options.borrow().schedule_maximize_band_depth
+        self.0.inner.options.schedule_maximize_band_depth
     }
 
-    pub fn set_schedule_maximize_band_depth(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_maximize_band_depth = value;
+    pub fn set_schedule_maximize_band_depth(
+        &self,
+        _value: bool,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_maximize_band_depth
+        )))
     }
 
     #[must_use]
     pub fn schedule_maximize_coincidence(&self) -> bool {
-        self.0.inner.options.borrow().schedule_maximize_coincidence
+        self.0.inner.options.schedule_maximize_coincidence
     }
 
-    pub fn set_schedule_maximize_coincidence(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_maximize_coincidence = value;
+    pub fn set_schedule_maximize_coincidence(
+        &self,
+        _value: bool,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_maximize_coincidence
+        )))
     }
 
     #[must_use]
     pub fn schedule_outer_coincidence(&self) -> bool {
-        self.0.inner.options.borrow().schedule_outer_coincidence
+        self.0.inner.options.schedule_outer_coincidence
     }
 
-    pub fn set_schedule_outer_coincidence(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_outer_coincidence = value;
+    pub fn set_schedule_outer_coincidence(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_outer_coincidence
+        )))
     }
 
     #[must_use]
     pub fn schedule_separate_components(&self) -> bool {
-        self.0.inner.options.borrow().schedule_separate_components
+        self.0.inner.options.schedule_separate_components
     }
 
-    pub fn set_schedule_separate_components(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_separate_components = value;
+    pub fn set_schedule_separate_components(
+        &self,
+        _value: bool,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_separate_components
+        )))
     }
 
     #[must_use]
     pub fn schedule_serialize_sccs(&self) -> bool {
-        self.0.inner.options.borrow().schedule_serialize_sccs
+        self.0.inner.options.schedule_serialize_sccs
     }
 
-    pub fn set_schedule_serialize_sccs(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_serialize_sccs = value;
+    pub fn set_schedule_serialize_sccs(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_serialize_sccs
+        )))
     }
 
     #[must_use]
     pub fn schedule_split_scaled(&self) -> bool {
-        self.0.inner.options.borrow().schedule_split_scaled
+        self.0.inner.options.schedule_split_scaled
     }
 
-    pub fn set_schedule_split_scaled(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_split_scaled = value;
+    pub fn set_schedule_split_scaled(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_split_scaled
+        )))
     }
 
     #[must_use]
     pub fn schedule_treat_coalescing(&self) -> bool {
-        self.0.inner.options.borrow().schedule_treat_coalescing
+        self.0.inner.options.schedule_treat_coalescing
     }
 
-    pub fn set_schedule_treat_coalescing(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_treat_coalescing = value;
+    pub fn set_schedule_treat_coalescing(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_treat_coalescing
+        )))
     }
 
     #[must_use]
     pub fn schedule_whole_component(&self) -> bool {
-        self.0.inner.options.borrow().schedule_whole_component
+        self.0.inner.options.schedule_whole_component
     }
 
-    pub fn set_schedule_whole_component(&self, value: bool) {
-        self.0.inner.options.borrow_mut().schedule_whole_component = value;
+    pub fn set_schedule_whole_component(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_whole_component
+        )))
     }
 
     #[must_use]
     pub fn tile_scale_tile_loops(&self) -> bool {
-        self.0.inner.options.borrow().tile_scale_tile_loops
+        self.0.inner.options.tile_scale_tile_loops
     }
 
-    pub fn set_tile_scale_tile_loops(&self, value: bool) {
-        self.0.inner.options.borrow_mut().tile_scale_tile_loops = value;
+    pub fn set_tile_scale_tile_loops(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_tile_scale_tile_loops
+        )))
     }
 
     #[must_use]
     pub fn tile_shift_point_loops(&self) -> bool {
-        self.0.inner.options.borrow().tile_shift_point_loops
+        self.0.inner.options.tile_shift_point_loops
     }
 
-    pub fn set_tile_shift_point_loops(&self, value: bool) {
-        self.0.inner.options.borrow_mut().tile_shift_point_loops = value;
+    pub fn set_tile_shift_point_loops(&self, _value: bool) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_tile_shift_point_loops
+        )))
     }
 
     #[must_use]
     pub fn ast_build_separation_bounds(&self) -> SeparationBounds {
-        self.0.inner.options.borrow().ast_build_separation_bounds
+        self.0.inner.options.ast_build_separation_bounds
     }
 
-    pub fn set_ast_build_separation_bounds(&self, value: SeparationBounds) {
-        self.0.inner.options.borrow_mut().ast_build_separation_bounds = value;
+    pub fn set_ast_build_separation_bounds(
+        &self,
+        _value: SeparationBounds,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_ast_build_separation_bounds
+        )))
     }
 
     #[cfg(feature = "polynomial")]
     #[must_use]
     pub fn bound_algorithm(&self) -> BoundAlgorithm {
-        self.0.inner.options.borrow().bound_algorithm
+        self.0.inner.options.bound_algorithm
     }
 
     #[cfg(feature = "polynomial")]
-    pub fn set_bound_algorithm(&self, value: BoundAlgorithm) {
-        self.0.inner.options.borrow_mut().bound_algorithm = value;
-    }
-
-    #[cfg(not(feature = "polynomial"))]
-    #[allow(dead_code)]
-    pub(crate) fn bound_algorithm(&self) -> BoundAlgorithm {
-        self.0.inner.options.borrow().bound_algorithm
-    }
-
-    #[cfg(not(feature = "polynomial"))]
-    #[allow(dead_code)]
-    pub(crate) fn set_bound_algorithm(&self, value: BoundAlgorithm) {
-        self.0.inner.options.borrow_mut().bound_algorithm = value;
+    pub fn set_bound_algorithm(&self, _value: BoundAlgorithm) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(set_bound_algorithm)))
     }
 
     #[must_use]
     pub fn schedule_algorithm(&self) -> ScheduleAlgorithm {
-        self.0.inner.options.borrow().schedule_algorithm
+        self.0.inner.options.schedule_algorithm
     }
 
-    pub fn set_schedule_algorithm(&self, value: ScheduleAlgorithm) {
-        self.0.inner.options.borrow_mut().schedule_algorithm = value;
+    pub fn set_schedule_algorithm(
+        &self,
+        _value: ScheduleAlgorithm,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(set_schedule_algorithm)))
     }
 
     #[must_use]
     pub fn schedule_max_coefficient(&self) -> i32 {
-        self.0.inner.options.borrow().schedule_max_coefficient
+        self.0.inner.options.schedule_max_coefficient
     }
 
-    pub fn set_schedule_max_coefficient(&self, value: i32) {
-        self.0.inner.options.borrow_mut().schedule_max_coefficient = value;
+    pub fn set_schedule_max_coefficient(&self, _value: i32) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_max_coefficient
+        )))
     }
 
     #[must_use]
     pub fn schedule_max_constant_term(&self) -> i32 {
-        self.0.inner.options.borrow().schedule_max_constant_term
+        self.0.inner.options.schedule_max_constant_term
     }
 
-    pub fn set_schedule_max_constant_term(&self, value: i32) {
-        self.0.inner.options.borrow_mut().schedule_max_constant_term = value;
+    pub fn set_schedule_max_constant_term(&self, _value: i32) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(
+            set_schedule_max_constant_term
+        )))
     }
 
     #[must_use]
-    pub fn ast_iterator_type(&self) -> String {
-        self.0.inner.options.borrow().ast_iterator_type.clone()
+    pub fn ast_iterator_type(&self) -> &str {
+        &self.0.inner.options.ast_iterator_type
     }
 
-    pub fn set_ast_iterator_type(&self, value: impl Into<String>) {
-        self.0.inner.options.borrow_mut().ast_iterator_type = value.into();
+    pub fn set_ast_iterator_type(
+        &self,
+        _value: impl Into<String>,
+    ) -> Result<(), InactiveOptionError> {
+        Err(InactiveOptionError::new(stringify!(set_ast_iterator_type)))
     }
 
     pub fn abort(&self) {
@@ -1232,7 +1552,7 @@ mod tests {
         #[cfg(feature = "polynomial")]
         Context::with(|ctx| {
             assert_single_context_path(ctx, |ctx| {
-                QPolynomial::constant(LocalSpace::from_space(ctx.set_space(0, 1)), ctx.val(1))
+                QPolynomial::constant(LocalSpace::from(ctx.set_space(0, 1)), ctx.val(1))
             });
         });
 

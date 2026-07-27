@@ -55,7 +55,6 @@ impl<T, K: fmt::Debug> fmt::Display for KindDowncastError<T, K> {
 
 impl<T: fmt::Debug, K: fmt::Debug> std::error::Error for KindDowncastError<T, K> {}
 
-
 /// Algebraic failure categories for integer matrix operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum MatrixError {

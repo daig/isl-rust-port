@@ -1,6 +1,7 @@
 use isl::{
     Aff, BasicMap, BasicSet, CancelKind, Constraint, Context, Id, IdToken, IntVec, IntoVal,
-    LocalSpace, Map, MapDim, MapSpace, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
+    LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, Set, SetDim, SetSpace, Space, SpaceDim,
+    SpaceTuple, Val,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use std::collections::{HashMap, hash_map::DefaultHasher};
@@ -155,28 +156,28 @@ fn scalar_states_normalize_and_follow_extended_number_rules() {
 fn dense_storage_is_copy_on_write_and_validates_shapes() {
     Context::with(|ctx| {
         let original = ctx.int_vec([1, 2, 3, 4]);
-        let edited = original.clone().move_range(0, 2, 2).set(1, 9);
-        assert_eq!(original.get(0).to_i64(), Some(1));
-        assert_eq!(original.get(2).to_i64(), Some(3));
-        assert_eq!(edited.get(0).to_i64(), Some(3));
-        assert_eq!(edited.get(1).to_i64(), Some(9));
+        let edited = original.clone().move_elements(0, 2..4).set_element(1, 9);
+        assert_eq!(original.element(0).to_i64(), Some(1));
+        assert_eq!(original.element(2).to_i64(), Some(3));
+        assert_eq!(edited.element(0).to_i64(), Some(3));
+        assert_eq!(edited.element(1).to_i64(), Some(9));
 
-        let inserted = original.clone().insert(2, 2);
+        let inserted = original.clone().insert_zeros(2, 2);
         assert_eq!(inserted.len(), 6);
-        assert_eq!(inserted.get(1).to_i64(), Some(2));
-        assert_eq!(inserted.get(2).to_i64(), Some(0));
-        assert_eq!(inserted.get(3).to_i64(), Some(0));
-        assert_eq!(inserted.get(4).to_i64(), Some(3));
-        let moved_to_end = original.clone().move_range(4, 0, 1);
+        assert_eq!(inserted.element(1).to_i64(), Some(2));
+        assert_eq!(inserted.element(2).to_i64(), Some(0));
+        assert_eq!(inserted.element(3).to_i64(), Some(0));
+        assert_eq!(inserted.element(4).to_i64(), Some(3));
+        let moved_to_end = original.clone().move_elements(3, 0..1);
         for (position, expected) in [2, 3, 4, 1].into_iter().enumerate() {
-            assert_eq!(moved_to_end.get(position).to_i64(), Some(expected));
+            assert_eq!(moved_to_end.element(position).to_i64(), Some(expected));
         }
 
         let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
-        let matrix_edit = matrix.clone().set(1, 0, 8);
-        assert_eq!(matrix.get(1, 0).to_i64(), Some(3));
-        assert_eq!(matrix_edit.get(1, 0).to_i64(), Some(8));
-        assert!(!matrix.plain_is_equal(&matrix_edit));
+        let matrix_edit = matrix.clone().set_element(1, 0, 8);
+        assert_eq!(matrix.element(1, 0).to_i64(), Some(3));
+        assert_eq!(matrix_edit.element(1, 0).to_i64(), Some(8));
+        assert!(!matrix.is_equal(&matrix_edit));
 
         let ragged = catch_unwind(AssertUnwindSafe(|| {
             let _ = ctx.int_mat(vec![vec![1], vec![2, 3]]);
@@ -270,7 +271,7 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
 #[test]
 fn local_divisions_preserve_unknowns_normalize_and_track_surgery() {
     Context::with(|ctx| {
-        let base = LocalSpace::from_space(ctx.set_space(0, 1));
+        let base = LocalSpace::from(ctx.set_space(0, 1));
         let unknown = base.clone().add_unknown();
         assert_eq!(unknown.n_div(), 1);
         assert!(!unknown.div_is_known(0));
@@ -279,31 +280,31 @@ fn local_divisions_preserve_unknowns_normalize_and_track_surgery() {
         let known = base.add_division(6_i64, ctx.int_vec([-5, 12]));
         let (denominator, coefficients) = known.division(0).expect("known division");
         assert_eq!(denominator.to_i64(), Some(1));
-        assert_eq!(coefficients.get(0).to_i64(), Some(-1));
-        assert_eq!(coefficients.get(1).to_i64(), Some(2));
+        assert_eq!(coefficients.element(0).to_i64(), Some(-1));
+        assert_eq!(coefficients.element(1).to_i64(), Some(2));
 
         let positive_fraction =
-            LocalSpace::from_space(ctx.set_space(0, 1)).add_division(6_i64, ctx.int_vec([5, 12]));
+            LocalSpace::from(ctx.set_space(0, 1)).add_division(6_i64, ctx.int_vec([5, 12]));
         let (denominator, coefficients) = positive_fraction.division(0).expect("known division");
         assert_eq!(denominator.to_i64(), Some(1));
-        assert_eq!(coefficients.get(0).to_i64(), Some(0));
-        assert_eq!(coefficients.get(1).to_i64(), Some(2));
+        assert_eq!(coefficients.element(0).to_i64(), Some(0));
+        assert_eq!(coefficients.element(1).to_i64(), Some(2));
 
         let exact_negative =
-            LocalSpace::from_space(ctx.set_space(0, 1)).add_division(6_i64, ctx.int_vec([-12, 12]));
+            LocalSpace::from(ctx.set_space(0, 1)).add_division(6_i64, ctx.int_vec([-12, 12]));
         let (_, coefficients) = exact_negative.division(0).expect("known division");
-        assert_eq!(coefficients.get(0).to_i64(), Some(-2));
+        assert_eq!(coefficients.element(0).to_i64(), Some(-2));
 
         let negative_denominator =
-            LocalSpace::from_space(ctx.set_space(0, 1)).add_division(-6_i64, ctx.int_vec([5, -12]));
-        assert!(negative_denominator.plain_is_equal(&known));
+            LocalSpace::from(ctx.set_space(0, 1)).add_division(-6_i64, ctx.int_vec([5, -12]));
+        assert!(negative_denominator.is_equal(&known));
 
         let partial_reduction =
-            LocalSpace::from_space(ctx.set_space(0, 1)).add_division(6_i64, ctx.int_vec([5, 4]));
+            LocalSpace::from(ctx.set_space(0, 1)).add_division(6_i64, ctx.int_vec([5, 4]));
         let (denominator, coefficients) = partial_reduction.division(0).expect("known division");
         assert_eq!(denominator.to_i64(), Some(3));
-        assert_eq!(coefficients.get(0).to_i64(), Some(2));
-        assert_eq!(coefficients.get(1).to_i64(), Some(2));
+        assert_eq!(coefficients.element(0).to_i64(), Some(2));
+        assert_eq!(coefficients.element(1).to_i64(), Some(2));
 
         let chained = known.clone().add_division(1_i64, ctx.int_vec([0, 0, 1]));
         assert_eq!(chained.division(0).expect("first division").1.len(), 3);
@@ -312,33 +313,79 @@ fn local_divisions_preserve_unknowns_normalize_and_track_surgery() {
                 .division(0)
                 .expect("first division")
                 .1
-                .get(2)
+                .element(2)
                 .to_i64(),
             Some(0)
         );
-        let inserted = known.clone().insert_dims(SpaceDim::Set, 0, 1);
+        let inserted = known.clone().insert_dims(LocalSpaceDim::Set, 0, 1);
         let (_, coefficients) = inserted.division(0).expect("known division");
         assert_eq!(coefficients.len(), 3);
-        assert_eq!(coefficients.get(1).to_i64(), Some(0));
-        assert_eq!(coefficients.get(2).to_i64(), Some(2));
-        assert!(known.plain_is_equal(&inserted.drop_unused_dims(SpaceDim::Set, 0, 1)));
+        assert_eq!(coefficients.element(1).to_i64(), Some(0));
+        assert_eq!(coefficients.element(2).to_i64(), Some(2));
+        assert!(known.is_equal(&inserted.drop_unused_dims(LocalSpaceDim::Set, 0, 1)));
 
         let used_drop = catch_unwind(AssertUnwindSafe(|| {
-            let _ = known.clone().drop_unused_dims(SpaceDim::Set, 0, 1);
+            let _ = known.clone().drop_unused_dims(LocalSpaceDim::Set, 0, 1);
         }));
         assert!(used_drop.is_err());
     });
 }
 
 #[test]
+fn public_local_division_queries_are_exact_and_arbitrary_precision() {
+    Context::with(|ctx| {
+        let local = LocalSpace::from(ctx.set_space(1, 1))
+            .add_division(7_i64, ctx.int_vec([5, 2, 3]))
+            .add_unknown();
+
+        assert_eq!(local.n_div(), 2);
+        assert!(local.div_is_known(0));
+        assert!(!local.div_is_known(1));
+        assert!(!local.divs_known());
+        assert!(local.division(1).is_none());
+
+        let (denominator, coefficients) = local.division(0).expect("known division");
+        assert_eq!(denominator, ctx.val(7));
+        assert_eq!(coefficients.len(), 4);
+        assert_eq!(
+            (0..coefficients.len())
+                .map(|position| coefficients.element(position))
+                .collect::<Vec<_>>(),
+            [ctx.val(5), ctx.val(2), ctx.val(3), ctx.val(0)]
+        );
+
+        let huge = ctx.val(200).pow2();
+        let arbitrary = LocalSpace::from(ctx.set_space(0, 1)).add_division(
+            huge.clone() + 1,
+            IntVec::zero(&ctx, 2)
+                .set_element(0, 5)
+                .set_element(1, huge.clone()),
+        );
+        let (large_denominator, large_coefficients) =
+            arbitrary.division(0).expect("known arbitrary division");
+        assert_eq!(large_denominator, huge.clone() + 1);
+        assert_eq!(large_coefficients.element(0), ctx.val(5));
+        assert_eq!(large_coefficients.element(1), huge);
+
+        let extended = local.clone().add_unknown();
+        assert_eq!(extended.n_div(), 3);
+        assert_eq!(local.n_div(), 2);
+        assert_eq!(
+            local.division(0).expect("retained known division").0,
+            ctx.val(7)
+        );
+    });
+}
+
+#[test]
 fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
     Context::with(|ctx| {
-        let local = LocalSpace::from_space(ctx.set_space(0, 1));
+        let local = LocalSpace::from(ctx.set_space(0, 1));
         let aff = Aff::from_coefficients(local.clone(), -4_i64, ctx.int_vec([6, 10]));
         assert_eq!(aff.denominator().and_then(|value| value.to_i64()), Some(2));
         let coefficients = aff.coefficients().expect("finite affine");
-        assert_eq!(coefficients.get(0).to_i64(), Some(-3));
-        assert_eq!(coefficients.get(1).to_i64(), Some(-5));
+        assert_eq!(coefficients.element(0).to_i64(), Some(-3));
+        assert_eq!(coefficients.element(1).to_i64(), Some(-5));
         assert!(Aff::nan_on_domain(local.clone()).is_nan());
 
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-1, 1]));
@@ -384,7 +431,7 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
 }
 
 fn assert_basic_map_row_surgery(ctx: &Context) {
-    let local = LocalSpace::from_space(ctx.map_space(1, 2, 2));
+    let local = LocalSpace::from(ctx.map_space(1, 2, 2));
     let equality = Constraint::equality(local.clone(), ctx.int_vec([1, 2, 3, 4, 5, 6]));
     let original = BasicMap::from_constraints(local, vec![equality]);
     let moved = original
@@ -397,15 +444,14 @@ fn assert_basic_map_row_surgery(ctx: &Context) {
     let coefficients = moved.constraints()[0].coefficients();
     assert_eq!(
         (0..coefficients.len())
-            .map(|position| coefficients.get(position).to_i64())
+            .map(|position| coefficients.element(position).to_i64())
             .collect::<Vec<_>>(),
         vec![Some(1), Some(2), Some(4), Some(5), Some(3), Some(6)]
     );
 }
 
 fn assert_basic_set_surgery(ctx: &Context) {
-    let basic_set =
-        BasicSet::from_local_space(LocalSpace::from_space(ctx.set_space(1, 2)).add_unknown());
+    let basic_set = BasicSet::from_local_space(LocalSpace::from(ctx.set_space(1, 2)).add_unknown());
     assert_eq!(basic_set.clone().add_params(1).space().n_param(), 2);
     assert_eq!(
         basic_set.clone().add_set_dims(1).space().dim(SpaceDim::Set),
@@ -448,7 +494,7 @@ fn assert_basic_set_surgery(ctx: &Context) {
 
 fn assert_basic_map_surgery(ctx: &Context) {
     let basic_map =
-        BasicMap::from_local_space(LocalSpace::from_space(ctx.map_space(1, 2, 2)).add_unknown());
+        BasicMap::from_local_space(LocalSpace::from(ctx.map_space(1, 2, 2)).add_unknown());
     assert_eq!(basic_map.clone().add_params(1).space().n_param(), 2);
     assert_eq!(
         basic_map

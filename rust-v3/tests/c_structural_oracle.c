@@ -6,8 +6,10 @@
 #include <isl/map.h>
 #include <isl_map_private.h>
 #include <isl_local_space_private.h>
+#include <isl_space_private.h>
 #include <isl_aff_private.h>
 #include <isl_vec_private.h>
+#include <isl_reordering.h>
 #include <isl/point.h>
 #include <isl/schedule.h>
 #include <isl/schedule_node.h>
@@ -16,12 +18,17 @@
 #include <isl/union_set.h>
 #include <isl/union_map.h>
 #include <isl/space.h>
+#include <isl/options.h>
 #include <isl/val.h>
 #include <isl_seq.h>
 #include <isl_mat_private.h>
 #include <isl/mat.h>
 #include <isl/vec.h>
+#include <isl/ast.h>
+#include <isl/ast_build.h>
+#include <isl_tarjan.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +48,7 @@ static enum isl_dim_type dim_type(long code) {
 	case 0: return isl_dim_param;
 	case 1: return isl_dim_in;
 	case 2: return isl_dim_out;
+	case 3: return isl_dim_div;
 	default:
 		fprintf(stderr, "invalid dimension code: %ld\n", code);
 		exit(2);
@@ -356,6 +364,62 @@ static int run_align(int argc, char **argv) {
 	isl_ctx_free(ctx);
 	return 0;
 }
+
+static int run_align_duplicate(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space, *model;
+	isl_basic_map *basic;
+
+	(void)argv;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	space = named_map_space(ctx, 2, 1, 1);
+	space = isl_space_set_dim_name(space, isl_dim_param, 0, "x");
+	space = isl_space_set_dim_name(space, isl_dim_param, 1, "x");
+	require_ptr(space, "naming duplicate parameters");
+	basic = basic_map_with_equality(space);
+	model = isl_space_params_alloc(ctx, 1);
+	model = isl_space_set_dim_name(model, isl_dim_param, 0, "m");
+	require_ptr(model, "naming duplicate alignment model");
+	basic = isl_basic_map_align_params(basic, model);
+	require_ptr(basic, "aligning duplicate parameters");
+	print_basic_map(basic);
+	putchar('\n');
+	isl_basic_map_free(basic);
+	isl_ctx_free(ctx);
+	return 0;
+}
+static int run_space_add_param(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_id *x, *y;
+
+	(void)argv;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	x = isl_id_alloc(ctx, "x", NULL);
+	y = isl_id_alloc(ctx, "y", NULL);
+	require_ptr(x, "allocating x parameter");
+	require_ptr(y, "allocating y parameter");
+	space = isl_space_params_alloc(ctx, 1);
+	space = isl_space_set_dim_id(space, isl_dim_param, 0, isl_id_copy(x));
+	space = isl_space_add_param_id(space, isl_id_copy(x));
+	space = isl_space_add_param_id(space, isl_id_copy(y));
+	require_ptr(space, "adding parameter IDs");
+	printf("SPACEADDPARAM|%ld|", (long)isl_space_dim(space, isl_dim_param));
+	print_dim_names(space, isl_dim_param);
+	putchar('\n');
+	isl_space_free(space);
+	isl_id_free(x);
+	isl_id_free(y);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 
 static int run_point(int argc, char **argv) {
 	isl_ctx *ctx;
@@ -717,13 +781,209 @@ static void print_val_token(__isl_keep isl_val *v) {
 		fputs("-inf", stdout);
 		return;
 	}
-	if (isl_val_is_int(v)) {
-		printf("%ld", (long)isl_val_get_num_si(v));
+	if (isl_val_is_rat(v)) {
+		char *text = isl_val_to_str(v);
+		require_ptr(text, "isl_val_to_str");
+		fputs(text, stdout);
+		free(text);
 		return;
 	}
-	printf("%ld/%ld", (long)isl_val_get_num_si(v),
-		(long)isl_val_get_den_si(v));
+	fputs("non-rational", stdout);
 }
+
+static int is_named_val(const char *name) {
+	return !strcmp(name, "nan") || !strcmp(name, "pos_inf")
+		|| !strcmp(name, "neg_inf") || !strcmp(name, "zero")
+		|| !strcmp(name, "one") || !strcmp(name, "neg_one")
+		|| !strcmp(name, "two") || !strcmp(name, "neg_two")
+		|| !strcmp(name, "half") || !strcmp(name, "neg_half")
+		|| !strcmp(name, "third") || !strcmp(name, "neg_third");
+}
+
+static isl_val *named_val(isl_ctx *ctx, const char *name) {
+	isl_val *value;
+	long numerator = 0, denominator = 1;
+
+	if (!strcmp(name, "nan"))
+		return isl_val_nan(ctx);
+	if (!strcmp(name, "pos_inf"))
+		return isl_val_infty(ctx);
+	if (!strcmp(name, "neg_inf"))
+		return isl_val_neginfty(ctx);
+	if (!strcmp(name, "zero"))
+		numerator = 0;
+	else if (!strcmp(name, "one"))
+		numerator = 1;
+	else if (!strcmp(name, "neg_one"))
+		numerator = -1;
+	else if (!strcmp(name, "two"))
+		numerator = 2;
+	else if (!strcmp(name, "neg_two"))
+		numerator = -2;
+	else if (!strcmp(name, "half")) {
+		numerator = 1;
+		denominator = 2;
+	} else if (!strcmp(name, "neg_half")) {
+		numerator = -1;
+		denominator = 2;
+	} else if (!strcmp(name, "third")) {
+		numerator = 1;
+		denominator = 3;
+	} else if (!strcmp(name, "neg_third")) {
+		numerator = -1;
+		denominator = 3;
+	} else {
+		return NULL;
+	}
+	value = isl_val_int_from_si(ctx, numerator);
+	if (denominator != 1)
+		value = isl_val_div(value,
+			isl_val_int_from_si(ctx, denominator));
+	return value;
+}
+
+static void print_named_val_binary(isl_ctx *ctx,
+	const char *left, const char *right,
+	isl_val *(*operation)(isl_val *, isl_val *)) {
+	isl_val *result = operation(named_val(ctx, left),
+		named_val(ctx, right));
+	require_ptr(result, "named val binary operation");
+	print_val_token(result);
+	isl_val_free(result);
+}
+
+
+static int run_named_val(isl_ctx *ctx, int argc, char **argv) {
+	isl_val *a, *b = NULL, *r;
+	const char *op = argv[2];
+
+	a = named_val(ctx, argv[3]);
+	require_ptr(a, "named val");
+	if (!strcmp(op, "query")) {
+		int sign = isl_val_is_nan(a) ? 9 : isl_val_sgn(a);
+		printf("VALQ|");
+		print_val_token(a);
+		printf("|%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d|%d",
+			isl_val_is_zero(a), isl_val_is_one(a),
+			isl_val_is_negone(a), isl_val_is_nonneg(a),
+			isl_val_is_nonpos(a), isl_val_is_pos(a),
+			isl_val_is_neg(a), isl_val_is_int(a),
+			isl_val_is_rat(a), isl_val_is_nan(a),
+			isl_val_is_infty(a), isl_val_is_neginfty(a), sign);
+		if (isl_val_is_rat(a)) {
+			isl_val *denominator = isl_val_get_den_val(a);
+			double approximate = isl_val_get_d(a);
+			unsigned long long bits = 0;
+			memcpy(&bits, &approximate, sizeof(approximate));
+			printf("|%ld|%ld|", isl_val_get_num_si(a),
+				isl_val_get_den_si(a));
+			print_val_token(denominator);
+			printf("|%016llx", bits);
+			isl_val_free(denominator);
+		} else {
+			fputs("|-|-|-|-", stdout);
+		}
+		printf("|%d\n", isl_val_get_ctx(a) == ctx);
+		isl_val_free(a);
+		return 0;
+	}
+	if (argc == 4) {
+		if (!strcmp(op, "floor"))
+			r = isl_val_floor(a);
+		else if (!strcmp(op, "ceil"))
+			r = isl_val_ceil(a);
+		else if (!strcmp(op, "trunc"))
+			r = isl_val_trunc(a);
+		else if (!strcmp(op, "abs"))
+			r = isl_val_abs(a);
+		else if (!strcmp(op, "inv"))
+			r = isl_val_inv(a);
+		else if (!strcmp(op, "pow2"))
+			r = isl_val_pow2(a);
+		else if (!strcmp(op, "neg"))
+			r = isl_val_neg(a);
+		else {
+			isl_val_free(a);
+			return 2;
+		}
+		fputs("VAL|", stdout);
+		print_val_token(r);
+		putchar('\n');
+		isl_val_free(r);
+		return 0;
+	}
+	b = named_val(ctx, argv[4]);
+	require_ptr(b, "second named val");
+	if (!strcmp(op, "all")) {
+		isl_val_free(a);
+		isl_val_free(b);
+		fputs("VALALL|", stdout);
+		print_named_val_binary(ctx, argv[3], argv[4], &isl_val_add);
+		putchar('|');
+		print_named_val_binary(ctx, argv[3], argv[4], &isl_val_sub);
+		putchar('|');
+		print_named_val_binary(ctx, argv[3], argv[4], &isl_val_mul);
+		putchar('|');
+		print_named_val_binary(ctx, argv[3], argv[4], &isl_val_div);
+		putchar('|');
+		print_named_val_binary(ctx, argv[3], argv[4], &isl_val_min);
+		putchar('|');
+		print_named_val_binary(ctx, argv[3], argv[4], &isl_val_max);
+		a = named_val(ctx, argv[3]);
+		b = named_val(ctx, argv[4]);
+		printf("|%d,%d,%d,%d,%d,%d,%d\n",
+			isl_val_lt(a, b), isl_val_le(a, b),
+			isl_val_gt(a, b), isl_val_ge(a, b),
+			isl_val_eq(a, b), isl_val_ne(a, b),
+			isl_val_abs_eq(a, b));
+		isl_val_free(a);
+		isl_val_free(b);
+		return 0;
+	}
+	if (!strcmp(op, "cmp")) {
+		printf("VALCMP|%d,%d,%d,%d,%d,%d,%d\n",
+			isl_val_lt(a, b), isl_val_le(a, b),
+			isl_val_gt(a, b), isl_val_ge(a, b),
+			isl_val_eq(a, b), isl_val_ne(a, b),
+			isl_val_abs_eq(a, b));
+		isl_val_free(a);
+		isl_val_free(b);
+		return 0;
+	}
+	if (!strcmp(op, "divisible")) {
+		printf("VALBOOL|%d\n", isl_val_is_divisible_by(a, b));
+		isl_val_free(a);
+		isl_val_free(b);
+		return 0;
+	}
+	if (!strcmp(op, "add"))
+		r = isl_val_add(a, b);
+	else if (!strcmp(op, "sub"))
+		r = isl_val_sub(a, b);
+	else if (!strcmp(op, "mul"))
+		r = isl_val_mul(a, b);
+	else if (!strcmp(op, "div"))
+		r = isl_val_div(a, b);
+	else if (!strcmp(op, "min"))
+		r = isl_val_min(a, b);
+	else if (!strcmp(op, "max"))
+		r = isl_val_max(a, b);
+	else if (!strcmp(op, "mod"))
+		r = isl_val_mod(a, b);
+	else if (!strcmp(op, "gcd"))
+		r = isl_val_gcd(a, b);
+	else {
+		isl_val_free(a);
+		isl_val_free(b);
+		return 2;
+	}
+	fputs("VAL|", stdout);
+	print_val_token(r);
+	putchar('\n');
+	isl_val_free(r);
+	return 0;
+}
+
 
 static int run_val(int argc, char **argv) {
 	isl_ctx *ctx;
@@ -734,6 +994,13 @@ static int run_val(int argc, char **argv) {
 	ctx = isl_ctx_alloc();
 	require_ptr(ctx, "ctx");
 	op = argv[2];
+	if ((argc == 4 && is_named_val(argv[3]))
+		|| (argc == 5 && is_named_val(argv[3])
+			&& is_named_val(argv[4]))) {
+		int result = run_named_val(ctx, argc, argv);
+		isl_ctx_free(ctx);
+		return result;
+	}
 	if (!strcmp(op, "floor") || !strcmp(op, "ceil") || !strcmp(op, "trunc")
 		|| !strcmp(op, "abs") || !strcmp(op, "inv") || !strcmp(op, "pow2")
 		|| !strcmp(op, "neg")) {
@@ -759,6 +1026,29 @@ static int run_val(int argc, char **argv) {
 		print_val_token(r);
 		putchar('\n');
 		isl_val_free(r);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (!strcmp(op, "gcdext")) {
+		isl_val *x, *y;
+		long n1, n2;
+		if (argc != 5)
+			return 2;
+		n1 = parse_long(argv[3]);
+		n2 = parse_long(argv[4]);
+		a = isl_val_int_from_si(ctx, n1);
+		b = isl_val_int_from_si(ctx, n2);
+		r = isl_val_gcdext(a, b, &x, &y);
+		printf("VALEXT|");
+		print_val_token(r);
+		putchar('|');
+		print_val_token(x);
+		putchar('|');
+		print_val_token(y);
+		putchar('\n');
+		isl_val_free(r);
+		isl_val_free(x);
+		isl_val_free(y);
 		isl_ctx_free(ctx);
 		return 0;
 	}
@@ -802,6 +1092,79 @@ static int run_val(int argc, char **argv) {
 	return 2;
 }
 
+static int hex_digit(char byte) {
+	if (byte >= '0' && byte <= '9')
+		return byte - '0';
+	if (byte >= 'a' && byte <= 'f')
+		return byte - 'a' + 10;
+	if (byte >= 'A' && byte <= 'F')
+		return byte - 'A' + 10;
+	return -1;
+}
+
+static int run_val_chunks(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_val *value;
+	unsigned char *input = NULL, *output = NULL;
+	long parsed_size, parsed_negative;
+	size_t text_len, byte_count, chunk_size, n_chunks, output_bytes, i;
+	isl_size output_chunks;
+
+	if (argc != 5)
+		return 2;
+	parsed_size = parse_long(argv[2]);
+	parsed_negative = parse_long(argv[4]);
+	if (parsed_size <= 0 || (parsed_negative != 0 && parsed_negative != 1))
+		return 2;
+	chunk_size = (size_t)parsed_size;
+	text_len = strlen(argv[3]);
+	if (text_len % 2)
+		return 2;
+	byte_count = text_len / 2;
+	if (byte_count % chunk_size)
+		return 2;
+	if (byte_count) {
+		input = malloc(byte_count);
+		if (!input)
+			return 3;
+	}
+	for (i = 0; i < byte_count; ++i) {
+		int high = hex_digit(argv[3][2 * i]);
+		int low = hex_digit(argv[3][2 * i + 1]);
+		if (high < 0 || low < 0) {
+			free(input);
+			return 2;
+		}
+		input[i] = (unsigned char)(16 * high + low);
+	}
+	n_chunks = byte_count / chunk_size;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	value = isl_val_int_from_chunks(ctx, n_chunks, chunk_size, input);
+	require_ptr(value, "isl_val_int_from_chunks");
+	if (parsed_negative)
+		value = isl_val_neg(value);
+	output_chunks = isl_val_n_abs_num_chunks(value, chunk_size);
+	if (output_chunks < 0)
+		return 3;
+	output_bytes = (size_t)output_chunks * chunk_size;
+	output = malloc(output_bytes);
+	if (output_bytes && !output)
+		return 3;
+	if (isl_val_get_abs_num_chunks(value, chunk_size, output) < 0)
+		return 3;
+	printf("VALCHUNKS|%ld|", (long)output_chunks);
+	for (i = 0; i < output_bytes; ++i)
+		printf("%02x", output[i]);
+	putchar('\n');
+	free(input);
+	free(output);
+	isl_val_free(value);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
 
 
 static int run_space_product(int argc, char **argv) {
@@ -833,7 +1196,105 @@ static int run_space_product(int argc, char **argv) {
 	return 0;
 }
 
+static int run_vec_mat_product(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_vec *vector, *product;
+	isl_mat *matrix;
+	long vector_size_long, rows_long, columns_long, expected;
+	int vector_size, rows, columns, row, column, index;
+
+	if (argc < 5)
+		return 2;
+	vector_size_long = parse_long(argv[2]);
+	rows_long = parse_long(argv[3]);
+	columns_long = parse_long(argv[4]);
+	if (vector_size_long < 0 || rows_long < 0 || columns_long < 0 ||
+	    vector_size_long > INT_MAX ||
+	    rows_long > INT_MAX || columns_long > INT_MAX)
+		return 2;
+	expected = 5 + vector_size_long + rows_long * columns_long;
+	if (argc != expected)
+		return 2;
+	vector_size = (int)vector_size_long;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	vector = isl_vec_alloc(ctx, vector_size);
+	matrix = isl_mat_alloc(ctx, rows, columns);
+	require_ptr(vector, "isl_vec_alloc");
+	require_ptr(matrix, "isl_mat_alloc");
+	index = 5;
+	for (row = 0; row < vector_size; ++row) {
+		isl_val *value = isl_val_read_from_str(ctx, argv[index++]);
+		vector = isl_vec_set_element_val(vector, row, value);
+		require_ptr(vector, "isl_vec_set_element_val");
+	}
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			isl_val *value = isl_val_read_from_str(ctx, argv[index++]);
+			matrix = isl_mat_set_element_val(matrix, row, column, value);
+			require_ptr(matrix, "isl_mat_set_element_val");
+		}
+	}
+	product = isl_vec_mat_product(vector, matrix);
+	if (!product) {
+		fputs("VECPROD|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	printf("VECPROD|%ld|", (long)isl_vec_size(product));
+	for (column = 0; column < isl_vec_size(product); ++column) {
+		isl_val *value = isl_vec_get_element_val(product, column);
+		if (column)
+			putchar(',');
+		print_val_token(value);
+		isl_val_free(value);
+	}
+	putchar('\n');
+	isl_vec_free(product);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_vec_ceil(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_vec *vector;
+	long size_long;
+	int size, position;
+
+	if (argc < 3)
+		return 2;
+	size_long = parse_long(argv[2]);
+	if (size_long < 0 || size_long > INT_MAX || argc != 3 + size_long)
+		return 2;
+	size = (int)size_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	vector = isl_vec_alloc(ctx, size);
+	require_ptr(vector, "isl_vec_alloc");
+	for (position = 0; position < size; ++position) {
+		isl_val *value = isl_val_read_from_str(ctx, argv[3 + position]);
+		vector = isl_vec_set_element_val(vector, position, value);
+		require_ptr(vector, "isl_vec_set_element_val");
+	}
+	vector = isl_vec_ceil(vector);
+	require_ptr(vector, "isl_vec_ceil");
+	printf("VECCEIL|%ld|", (long)isl_vec_size(vector));
+	for (position = 0; position < isl_vec_size(vector); ++position) {
+		isl_val *value = isl_vec_get_element_val(vector, position);
+		if (position)
+			putchar(',');
+		print_val_token(value);
+		isl_val_free(value);
+	}
+	putchar('\n');
+	isl_vec_free(vector);
+	isl_ctx_free(ctx);
+	return 0;
+}
 static int run_mat_product(int argc, char **argv) {
+
 	/* MATPROD rows cols data... * rows2 cols2 data... */
 	isl_ctx *ctx;
 	isl_mat *a, *b, *p;
@@ -873,6 +1334,756 @@ static int run_mat_product(int argc, char **argv) {
 	return 0;
 }
 
+
+static isl_mat *read_matrix_values(isl_ctx *ctx, int rows, int columns,
+	char **argv, int *index) {
+	isl_mat *matrix = isl_mat_alloc(ctx, rows, columns);
+	int row, column;
+
+	require_ptr(matrix, "isl_mat_alloc");
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			isl_val *value = isl_val_read_from_str(ctx, argv[(*index)++]);
+			matrix = isl_mat_set_element_val(matrix, row, column, value);
+			require_ptr(matrix, "isl_mat_set_element_val");
+		}
+	}
+	return matrix;
+}
+
+static void print_matrix_payload(__isl_keep isl_mat *matrix) {
+	int row, column;
+
+	printf("%d|%d|", isl_mat_rows(matrix), isl_mat_cols(matrix));
+	for (row = 0; row < isl_mat_rows(matrix); ++row) {
+		for (column = 0; column < isl_mat_cols(matrix); ++column) {
+			isl_val *value = isl_mat_get_element_val(matrix, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+}
+
+static void print_vector_payload(__isl_keep isl_vec *vector) {
+	int position;
+
+	printf("%ld|", (long)isl_vec_size(vector));
+	for (position = 0; position < isl_vec_size(vector); ++position) {
+		isl_val *value = isl_vec_get_element_val(vector, position);
+		if (position)
+			putchar(',');
+		print_val_token(value);
+		isl_val_free(value);
+	}
+}
+
+static int run_vec_exact_ops(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_vec *vector, *scaled, *down, *affine;
+	isl_int factor;
+	long size_long, factor_long;
+	int size, position;
+
+	if (argc < 4)
+		return 2;
+	size_long = parse_long(argv[2]);
+	factor_long = parse_long(argv[3]);
+	if (size_long < 0 || size_long > INT_MAX || factor_long == 0 ||
+	    argc != 4 + size_long)
+		return 2;
+	size = (int)size_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	vector = isl_vec_alloc(ctx, size);
+	require_ptr(vector, "isl_vec_alloc");
+	for (position = 0; position < size; ++position) {
+		isl_val *value = isl_val_read_from_str(ctx, argv[4 + position]);
+		vector = isl_vec_set_element_val(vector, position, value);
+		require_ptr(vector, "isl_vec_set_element_val");
+	}
+
+	isl_int_init(factor);
+	isl_int_set_si(factor, factor_long);
+	scaled = isl_vec_cow(isl_vec_copy(vector));
+	require_ptr(scaled, "isl_vec_cow");
+	isl_seq_scale(scaled->el, scaled->el, factor, scaled->size);
+	down = isl_vec_cow(isl_vec_copy(vector));
+	require_ptr(down, "isl_vec_cow");
+	isl_seq_scale_down(down->el, down->el, factor, down->size);
+	affine = isl_vec_alloc(ctx, size + 1);
+	require_ptr(affine, "isl_vec_alloc");
+	isl_int_set_si(affine->el[0], 0);
+	isl_seq_cpy(affine->el + 1, vector->el, size);
+
+	printf("VECEXACT|%d|", isl_vec_is_zero(vector) == isl_bool_true);
+	print_vector_payload(scaled);
+	putchar('|');
+	print_vector_payload(down);
+	putchar('|');
+	print_vector_payload(affine);
+	putchar('\n');
+
+	isl_int_clear(factor);
+	isl_vec_free(vector);
+	isl_vec_free(scaled);
+	isl_vec_free(down);
+	isl_vec_free(affine);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_exact_ops(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix, *negated;
+	long rows_long, columns_long, row_long;
+	int rows, columns, index;
+	isl_bool scaled_identity;
+
+	if (argc < 5)
+		return 2;
+	rows_long = parse_long(argv[2]);
+	columns_long = parse_long(argv[3]);
+	row_long = parse_long(argv[4]);
+	if (rows_long < 0 || rows_long > INT_MAX ||
+	    columns_long < 0 || columns_long > INT_MAX ||
+	    row_long < -1 || row_long >= rows_long ||
+	    argc != 5 + rows_long * columns_long)
+		return 2;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 5;
+	matrix = read_matrix_values(ctx, rows, columns, argv, &index);
+	scaled_identity = isl_mat_is_scaled_identity(matrix);
+	if (row_long >= 0)
+		negated = isl_mat_row_neg(isl_mat_copy(matrix), (int)row_long);
+	else
+		negated = isl_mat_copy(matrix);
+	require_ptr(negated, "isl_mat_row_neg");
+
+	printf("MATEXACT|%d|", scaled_identity == isl_bool_true);
+	print_matrix_payload(negated);
+	putchar('\n');
+
+	isl_mat_free(matrix);
+	isl_mat_free(negated);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_vec_move(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_vec *vector;
+	long size_long, dst_long, src_long, count_long;
+	unsigned size, dst, src, count, position;
+
+	if (argc != 6)
+		return 2;
+	size_long = parse_long(argv[2]);
+	dst_long = parse_long(argv[3]);
+	src_long = parse_long(argv[4]);
+	count_long = parse_long(argv[5]);
+	if (size_long < 0 || size_long > INT_MAX ||
+	    dst_long < 0 || dst_long > INT_MAX ||
+	    src_long < 0 || src_long > INT_MAX ||
+	    count_long < 0 || count_long > INT_MAX)
+		return 2;
+	size = (unsigned)size_long;
+	dst = (unsigned)dst_long;
+	src = (unsigned)src_long;
+	count = (unsigned)count_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	vector = isl_vec_alloc(ctx, size);
+	require_ptr(vector, "isl_vec_alloc");
+	for (position = 0; position < size; ++position) {
+		vector = isl_vec_set_element_si(vector, (int)position, (int)position);
+		require_ptr(vector, "isl_vec_set_element_si");
+	}
+	vector = isl_vec_move_els(vector, dst, src, count);
+	require_ptr(vector, "isl_vec_move_els");
+	printf("VECMOVE|%ld|", (long)isl_vec_size(vector));
+	for (position = 0; position < size; ++position) {
+		isl_val *value = isl_vec_get_element_val(vector, (int)position);
+		if (position)
+			putchar(',');
+		print_val_token(value);
+		isl_val_free(value);
+	}
+	putchar('\n');
+	isl_vec_free(vector);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_move(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix;
+	long rows_long, columns_long, dst_long, src_long, count_long;
+	int rows, columns, row, column;
+	unsigned dst, src, count;
+
+	if (argc != 7)
+		return 2;
+	rows_long = parse_long(argv[2]);
+	columns_long = parse_long(argv[3]);
+	dst_long = parse_long(argv[4]);
+	src_long = parse_long(argv[5]);
+	count_long = parse_long(argv[6]);
+	if (rows_long < 0 || rows_long > INT_MAX ||
+	    columns_long < 0 || columns_long > INT_MAX ||
+	    dst_long < 0 || dst_long > INT_MAX ||
+	    src_long < 0 || src_long > INT_MAX ||
+	    count_long < 0 || count_long > INT_MAX)
+		return 2;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	dst = (unsigned)dst_long;
+	src = (unsigned)src_long;
+	count = (unsigned)count_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	matrix = isl_mat_alloc(ctx, rows, columns);
+	require_ptr(matrix, "isl_mat_alloc");
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			matrix = isl_mat_set_element_si(matrix, row, column,
+				row * columns + column);
+			require_ptr(matrix, "isl_mat_set_element_si");
+		}
+	}
+	matrix = isl_mat_move_cols(matrix, dst, src, count);
+	require_ptr(matrix, "isl_mat_move_cols");
+	fputs("MATMOVE|", stdout);
+	print_matrix_payload(matrix);
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_inverse_product(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *left, *right, *result;
+	long size_long, columns_long, expected;
+	int size, columns, index, row, column;
+
+	if (argc < 4)
+		return 2;
+	size_long = parse_long(argv[2]);
+	columns_long = parse_long(argv[3]);
+	if (size_long < 0 || columns_long < 0 ||
+	    size_long > INT_MAX || columns_long > INT_MAX)
+		return 2;
+	expected = 4 + size_long * size_long + size_long * columns_long;
+	if (argc != expected)
+		return 2;
+	size = (int)size_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 4;
+	left = read_matrix_values(ctx, size, size, argv, &index);
+	right = read_matrix_values(ctx, size, columns, argv, &index);
+	result = isl_mat_inverse_product(left, right);
+	if (!result) {
+		fputs("MATINV|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	printf("MATINV|%d|%d|", isl_mat_rows(result), isl_mat_cols(result));
+	for (row = 0; row < isl_mat_rows(result); ++row) {
+		for (column = 0; column < isl_mat_cols(result); ++column) {
+			isl_val *value = isl_mat_get_element_val(result, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(result);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_vec_inverse_product(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix;
+	isl_vec *vector, *result;
+	long size_long, expected;
+	int size, index, position;
+
+	if (argc < 3)
+		return 2;
+	size_long = parse_long(argv[2]);
+	if (size_long < 0 || size_long > INT_MAX)
+		return 2;
+	expected = 3 + size_long * size_long + size_long;
+	if (argc != expected)
+		return 2;
+	size = (int)size_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 3;
+	matrix = read_matrix_values(ctx, size, size, argv, &index);
+	vector = isl_vec_alloc(ctx, size);
+	require_ptr(vector, "isl_vec_alloc");
+	for (position = 0; position < size; ++position) {
+		isl_val *value = isl_val_read_from_str(ctx, argv[index++]);
+		vector = isl_vec_set_element_val(vector, position, value);
+		require_ptr(vector, "isl_vec_set_element_val");
+	}
+	result = isl_mat_vec_inverse_product(matrix, vector);
+	if (!result) {
+		fputs("MATVECINV|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	printf("MATVECINV|%ld|", (long)isl_vec_size(result));
+	for (position = 0; position < isl_vec_size(result); ++position) {
+		isl_val *value = isl_vec_get_element_val(result, position);
+		if (position)
+			putchar(',');
+		print_val_token(value);
+		isl_val_free(value);
+	}
+	putchar('\n');
+	isl_vec_free(result);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_right_inverse(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix, *result;
+	long rows_long, columns_long, expected;
+	int rows, columns, index, row, column;
+
+	if (argc < 4)
+		return 2;
+	rows_long = parse_long(argv[2]);
+	columns_long = parse_long(argv[3]);
+	if (rows_long < 0 || columns_long < 0 ||
+	    rows_long > INT_MAX || columns_long > INT_MAX)
+		return 2;
+	expected = 4 + rows_long * columns_long;
+	if (argc != expected)
+		return 2;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 4;
+	matrix = read_matrix_values(ctx, rows, columns, argv, &index);
+	result = isl_mat_right_inverse(matrix);
+	if (!result) {
+		fputs("MATRINV|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	printf("MATRINV|%d|%d|", isl_mat_rows(result), isl_mat_cols(result));
+	for (row = 0; row < isl_mat_rows(result); ++row) {
+		for (column = 0; column < isl_mat_cols(result); ++column) {
+			isl_val *value = isl_mat_get_element_val(result, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(result);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_decomposition(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix, *hermite, *unimodular, *inverse, *kernel;
+	isl_size rank;
+	long rows_long, columns_long, neg_long, expected;
+	int rows, columns, index;
+
+	if (argc < 5)
+		return 2;
+	rows_long = parse_long(argv[2]);
+	columns_long = parse_long(argv[3]);
+	neg_long = parse_long(argv[4]);
+	if (rows_long < 0 || columns_long < 0 ||
+	    rows_long > INT_MAX || columns_long > INT_MAX ||
+	    (neg_long != 0 && neg_long != 1))
+		return 2;
+	expected = 5 + rows_long * columns_long;
+	if (argc != expected)
+		return 2;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 5;
+	matrix = read_matrix_values(ctx, rows, columns, argv, &index);
+	rank = isl_mat_rank(matrix);
+	if (rank < 0)
+		exit(3);
+	hermite = isl_mat_left_hermite(isl_mat_copy(matrix), (int)neg_long,
+		&unimodular, &inverse);
+	require_ptr(hermite, "isl_mat_left_hermite");
+	require_ptr(unimodular, "left Hermite unimodular matrix");
+	require_ptr(inverse, "left Hermite inverse matrix");
+	kernel = isl_mat_right_kernel(isl_mat_copy(matrix));
+	require_ptr(kernel, "isl_mat_right_kernel");
+	printf("MATDECOMP|%ld|H|", (long)rank);
+	print_matrix_payload(hermite);
+	fputs("|U|", stdout);
+	print_matrix_payload(unimodular);
+	fputs("|Q|", stdout);
+	print_matrix_payload(inverse);
+	fputs("|K|", stdout);
+	print_matrix_payload(kernel);
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_mat_free(hermite);
+	isl_mat_free(unimodular);
+	isl_mat_free(inverse);
+	isl_mat_free(kernel);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_unimodular_complete(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix;
+	long size_long, rows_long, expected;
+	int size, rows, index, row, column;
+
+	if (argc < 4)
+		return 2;
+	size_long = parse_long(argv[2]);
+	rows_long = parse_long(argv[3]);
+	if (size_long < 0 || rows_long < 0 ||
+	    size_long > INT_MAX || rows_long > INT_MAX)
+		return 2;
+	expected = 4 + size_long * size_long;
+	if (argc != expected)
+		return 2;
+	size = (int)size_long;
+	rows = (int)rows_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 4;
+	matrix = read_matrix_values(ctx, size, size, argv, &index);
+	matrix = isl_mat_unimodular_complete(matrix, rows);
+	if (!matrix) {
+		fputs("MATCOMPLETE|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	printf("MATCOMPLETE|%d|%d|", isl_mat_rows(matrix), isl_mat_cols(matrix));
+	for (row = 0; row < isl_mat_rows(matrix); ++row) {
+		for (column = 0; column < isl_mat_cols(matrix); ++column) {
+			isl_val *value = isl_mat_get_element_val(matrix, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_basis(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix;
+	long rows_long, columns_long, expected;
+	int rows, columns, index, row, column;
+
+	if (argc < 5)
+		return 2;
+	rows_long = parse_long(argv[3]);
+	columns_long = parse_long(argv[4]);
+	if (rows_long < 0 || columns_long < 0 ||
+	    rows_long > INT_MAX || columns_long > INT_MAX)
+		return 2;
+	index = (int)(5 + rows_long * columns_long);
+	if (index > argc)
+		return 2;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 5;
+	matrix = read_matrix_values(ctx, rows, columns, argv, &index);
+	if (!strcmp(argv[2], "basis")) {
+		if (index != argc) {
+			isl_mat_free(matrix);
+			isl_ctx_free(ctx);
+			return 2;
+		}
+		matrix = isl_mat_row_basis(matrix);
+	} else if (!strcmp(argv[2], "extension")) {
+		long second_rows_long, second_columns_long;
+		int second_rows, second_columns;
+		isl_mat *second;
+
+		if (index + 2 > argc)
+			return 2;
+		second_rows_long = parse_long(argv[index]);
+		second_columns_long = parse_long(argv[index + 1]);
+		if (second_rows_long < 0 || second_columns_long < 0 ||
+		    second_rows_long > INT_MAX || second_columns_long > INT_MAX)
+			return 2;
+		expected = index + 2 + second_rows_long * second_columns_long;
+		if (argc != expected)
+			return 2;
+		second_rows = (int)second_rows_long;
+		second_columns = (int)second_columns_long;
+		index += 2;
+		second = read_matrix_values(ctx, second_rows, second_columns,
+			argv, &index);
+		matrix = isl_mat_row_basis_extension(matrix, second);
+	} else {
+		isl_mat_free(matrix);
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	if (!matrix) {
+		fputs("MATBASIS|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	rows = isl_mat_rows(matrix);
+	columns = isl_mat_cols(matrix);
+	printf("MATBASIS|%d|%d|", rows, columns);
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			isl_val *value = isl_mat_get_element_val(matrix, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_concat(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *top, *bottom, *matrix;
+	long top_rows_long, top_columns_long;
+	long bottom_rows_long, bottom_columns_long, expected;
+	int top_rows, top_columns, bottom_rows, bottom_columns;
+	int index, row, column;
+
+	if (argc < 6)
+		return 2;
+	top_rows_long = parse_long(argv[2]);
+	top_columns_long = parse_long(argv[3]);
+	if (top_rows_long < 0 || top_columns_long < 0 ||
+	    top_rows_long > INT_MAX || top_columns_long > INT_MAX)
+		return 2;
+	index = (int)(4 + top_rows_long * top_columns_long);
+	if (index + 2 > argc)
+		return 2;
+	bottom_rows_long = parse_long(argv[index]);
+	bottom_columns_long = parse_long(argv[index + 1]);
+	if (bottom_rows_long < 0 || bottom_columns_long < 0 ||
+	    bottom_rows_long > INT_MAX || bottom_columns_long > INT_MAX)
+		return 2;
+	expected = index + 2 + bottom_rows_long * bottom_columns_long;
+	if (argc != expected)
+		return 2;
+	top_rows = (int)top_rows_long;
+	top_columns = (int)top_columns_long;
+	bottom_rows = (int)bottom_rows_long;
+	bottom_columns = (int)bottom_columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 4;
+	top = read_matrix_values(ctx, top_rows, top_columns, argv, &index);
+	index += 2;
+	bottom = read_matrix_values(ctx, bottom_rows, bottom_columns, argv, &index);
+	matrix = isl_mat_concat(top, bottom);
+	if (!matrix) {
+		fputs("MATCONCAT|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	printf("MATCONCAT|%ld|%ld|", (long)isl_mat_rows(matrix),
+		(long)isl_mat_cols(matrix));
+	for (row = 0; row < isl_mat_rows(matrix); ++row) {
+		for (column = 0; column < isl_mat_cols(matrix); ++column) {
+			isl_val *value = isl_mat_get_element_val(matrix, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_transform(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix;
+	long rows_long, columns_long, expected;
+	int rows, columns, index, row, column;
+
+	if (argc < 5)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	if (!strcmp(argv[2], "lin") || !strcmp(argv[2], "aff")) {
+		rows_long = parse_long(argv[3]);
+		columns_long = parse_long(argv[4]);
+		if (rows_long < 0 || columns_long < 0 ||
+		    rows_long > INT_MAX || columns_long > INT_MAX)
+			return 2;
+		expected = 5 + rows_long * columns_long;
+		if (argc != expected)
+			return 2;
+		rows = (int)rows_long;
+		columns = (int)columns_long;
+		index = 5;
+		matrix = read_matrix_values(ctx, rows, columns, argv, &index);
+		if (!strcmp(argv[2], "lin"))
+			matrix = isl_mat_lin_to_aff(matrix);
+		else if (rows < 1 || columns < 1) {
+			isl_mat_free(matrix);
+			matrix = NULL;
+		} else {
+			matrix = isl_mat_drop_rows(matrix, 0, 1);
+			matrix = isl_mat_drop_cols(matrix, 0, 1);
+		}
+	} else if (!strcmp(argv[2], "direct")) {
+		long right_rows_long, right_columns_long;
+		int right_rows, right_columns;
+		isl_mat *right;
+
+		if (argc < 7)
+			return 2;
+		rows_long = parse_long(argv[3]);
+		columns_long = parse_long(argv[4]);
+		if (rows_long < 0 || columns_long < 0 ||
+		    rows_long > INT_MAX || columns_long > INT_MAX)
+			return 2;
+		index = (int)(5 + rows_long * columns_long);
+		if (index + 2 > argc)
+			return 2;
+		right_rows_long = parse_long(argv[index]);
+		right_columns_long = parse_long(argv[index + 1]);
+		if (right_rows_long < 0 || right_columns_long < 0 ||
+		    right_rows_long > INT_MAX || right_columns_long > INT_MAX)
+			return 2;
+		expected = index + 2 + right_rows_long * right_columns_long;
+		if (argc != expected)
+			return 2;
+		rows = (int)rows_long;
+		columns = (int)columns_long;
+		right_rows = (int)right_rows_long;
+		right_columns = (int)right_columns_long;
+		index = 5;
+		matrix = read_matrix_values(ctx, rows, columns, argv, &index);
+		index += 2;
+		right = read_matrix_values(ctx, right_rows, right_columns,
+			argv, &index);
+		matrix = isl_mat_aff_direct_sum(matrix, right);
+	} else {
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	if (!matrix) {
+		fputs("MATTRANS|invalid\n", stdout);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	rows = isl_mat_rows(matrix);
+	columns = isl_mat_cols(matrix);
+	printf("MATTRANS|%d|%d|", rows, columns);
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			isl_val *value = isl_mat_get_element_val(matrix, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_mat_normalize(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_mat *matrix;
+	long rows_long, columns_long, expected;
+	int rows, columns, row, column, index, selected_row;
+
+	if (argc < 6)
+		return 2;
+	selected_row = (int)parse_long(argv[3]);
+	rows_long = parse_long(argv[4]);
+	columns_long = parse_long(argv[5]);
+	if (rows_long < 0 || columns_long < 0 ||
+	    rows_long > INT_MAX || columns_long > INT_MAX)
+		return 2;
+	expected = 6 + rows_long * columns_long;
+	if (argc != expected)
+		return 2;
+	rows = (int)rows_long;
+	columns = (int)columns_long;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	matrix = isl_mat_alloc(ctx, rows, columns);
+	require_ptr(matrix, "isl_mat_alloc");
+	index = 6;
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			isl_val *value = isl_val_read_from_str(ctx, argv[index++]);
+			matrix = isl_mat_set_element_val(matrix, row, column, value);
+			require_ptr(matrix, "isl_mat_set_element_val");
+		}
+	}
+	if (!strcmp(argv[2], "all"))
+		matrix = isl_mat_normalize(matrix);
+	else if (!strcmp(argv[2], "row"))
+		matrix = isl_mat_normalize_row(matrix, selected_row);
+	else {
+		isl_mat_free(matrix);
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	require_ptr(matrix, "matrix normalization");
+	printf("MATNORM|%ld|%ld|", (long)isl_mat_rows(matrix),
+		(long)isl_mat_cols(matrix));
+	for (row = 0; row < rows; ++row) {
+		for (column = 0; column < columns; ++column) {
+			isl_val *value = isl_mat_get_element_val(matrix, row, column);
+			if (row || column)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	}
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
 
 static int run_lift(int argc, char **argv) {
 	/* LIFT n_set n_div known_flags...  for set space; one known div: den c set0 */
@@ -997,6 +2208,186 @@ static void print_ls_divs(__isl_keep isl_local_space *ls) {
 	putchar('\n');
 }
 
+static void print_bmap_constraints(__isl_keep isl_basic_map *bmap);
+
+static isl_local_space *read_set_local_space(isl_ctx *ctx,
+	unsigned nparam, unsigned nset, unsigned ndiv, char **argv, int *index)
+{
+	isl_local_space *ls;
+	unsigned div, column;
+
+	ls = isl_local_space_from_space(isl_space_set_alloc(ctx, nparam, nset));
+	require_ptr(ls, "isl_local_space_from_space");
+	for (div = 0; div < ndiv; ++div) {
+		unsigned width = 2 + nparam + nset + div;
+		long denominator = parse_long(argv[*index]);
+		if (denominator == 0) {
+			for (column = 0; column < width; ++column)
+				if (parse_long(argv[*index + column]) != 0)
+					exit(2);
+			ls = isl_local_space_add_dims(ls, isl_dim_div, 1);
+		} else {
+			isl_vec *row = isl_vec_alloc(ctx, width);
+			require_ptr(row, "isl_vec_alloc");
+			for (column = 0; column < width; ++column)
+				row = isl_vec_set_element_si(row, column,
+					parse_long(argv[*index + column]));
+			ls = isl_local_space_add_div(ls, row);
+		}
+		require_ptr(ls, "adding local division");
+		*index += width;
+	}
+	return ls;
+}
+
+static int run_local_space_intersect(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	isl_local_space *left, *right, *result;
+	long nparam_long, nset_long, left_long, right_long, expected;
+	unsigned nparam, nset, nleft, nright, div;
+	int index;
+
+	if (argc < 6)
+		return 2;
+	nparam_long = parse_long(argv[2]);
+	nset_long = parse_long(argv[3]);
+	left_long = parse_long(argv[4]);
+	right_long = parse_long(argv[5]);
+	if (nparam_long < 0 || nset_long < 0 || left_long < 0 ||
+	    right_long < 0 || nparam_long > UINT_MAX ||
+	    nset_long > UINT_MAX || left_long > UINT_MAX ||
+	    right_long > UINT_MAX)
+		return 2;
+	nparam = (unsigned)nparam_long;
+	nset = (unsigned)nset_long;
+	nleft = (unsigned)left_long;
+	nright = (unsigned)right_long;
+	expected = 6;
+	for (div = 0; div < nleft; ++div)
+		expected += 2 + nparam + nset + div;
+	for (div = 0; div < nright; ++div)
+		expected += 2 + nparam + nset + div;
+	if (argc != expected)
+		return 2;
+
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	index = 6;
+	left = read_set_local_space(ctx, nparam, nset, nleft, argv, &index);
+	right = read_set_local_space(ctx, nparam, nset, nright, argv, &index);
+	result = isl_local_space_intersect(left, right);
+	require_ptr(result, "isl_local_space_intersect");
+	print_ls_divs(result);
+	isl_local_space_free(result);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_local_space_extract(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_local_space *ls;
+	isl_basic_map *lift;
+	long nparam_long, n_in_long, n_out_long, n_div_long, expected;
+	unsigned nparam, n_in, n_out, n_div, i, j;
+	int index;
+
+	if (argc < 7)
+		return 2;
+	if (strcmp(argv[2], "domain") && strcmp(argv[2], "range"))
+		return 2;
+	nparam_long = parse_long(argv[3]);
+	n_in_long = parse_long(argv[4]);
+	n_out_long = parse_long(argv[5]);
+	n_div_long = parse_long(argv[6]);
+	if (nparam_long < 0 || n_in_long < 0 || n_out_long < 0 ||
+	    n_div_long < 0 || nparam_long > UINT_MAX ||
+	    n_in_long > UINT_MAX || n_out_long > UINT_MAX ||
+	    n_div_long > UINT_MAX)
+		return 2;
+	nparam = (unsigned)nparam_long;
+	n_in = (unsigned)n_in_long;
+	n_out = (unsigned)n_out_long;
+	n_div = (unsigned)n_div_long;
+	expected = 7;
+	for (i = 0; i < n_div; ++i)
+		expected += 2 + nparam + n_in + n_out + i;
+	if (argc != expected)
+		return 2;
+
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	space = isl_space_alloc(ctx, nparam, n_in, n_out);
+	require_ptr(space, "isl_space_alloc");
+	ls = isl_local_space_from_space(space);
+	require_ptr(ls, "isl_local_space_from_space");
+	index = 7;
+	for (i = 0; i < n_div; ++i) {
+		unsigned width = (unsigned)ls->div->n_col;
+		long denominator = parse_long(argv[index]);
+		if (denominator == 0) {
+			for (j = 0; j < width; ++j)
+				if (parse_long(argv[index + j]) != 0)
+					return 2;
+			ls = isl_local_space_add_dims(ls, isl_dim_div, 1);
+		} else {
+			isl_vec *row = isl_vec_alloc(ctx, width);
+			require_ptr(row, "isl_vec_alloc");
+			row = isl_vec_clr(row);
+			for (j = 0; j < width; ++j)
+				row = isl_vec_set_element_si(row, j,
+					parse_long(argv[index + j]));
+			ls = isl_local_space_add_div(ls, row);
+		}
+		require_ptr(ls, "adding local division");
+		index += width;
+	}
+
+	if (!strcmp(argv[2], "domain"))
+		ls = isl_local_space_domain(ls);
+	else
+		ls = isl_local_space_range(ls);
+	require_ptr(ls, "extracting local space tuple");
+
+	printf("LSEXTRACT|%ld|%ld|%ld|%u|%u",
+		(long)isl_local_space_dim(ls, isl_dim_param),
+		(long)isl_local_space_dim(ls, isl_dim_in),
+		(long)isl_local_space_dim(ls, isl_dim_out),
+		(unsigned)ls->div->n_row, (unsigned)ls->div->n_col);
+	for (i = 0; i < (unsigned)ls->div->n_row; ++i) {
+		putchar(';');
+		for (j = 0; j < (unsigned)ls->div->n_col; ++j) {
+			if (j)
+				putchar(',');
+			printf("%ld", (long)isl_int_get_si(ls->div->row[i][j]));
+		}
+	}
+	putchar('\n');
+
+	fputs("AFFS", stdout);
+	for (i = 0; i < (unsigned)ls->div->n_row; ++i) {
+		isl_aff *aff;
+		if (!isl_local_space_div_is_known(ls, i))
+			continue;
+		aff = isl_local_space_get_div(ls, i);
+		require_ptr(aff, "isl_local_space_get_div");
+		printf(";%u,%u", i, (unsigned)aff->v->size);
+		for (j = 0; j < (unsigned)aff->v->size; ++j)
+			printf(",%ld", (long)isl_int_get_si(aff->v->el[j]));
+		isl_aff_free(aff);
+	}
+	putchar('\n');
+
+	lift = isl_local_space_lifting(isl_local_space_copy(ls));
+	require_ptr(lift, "isl_local_space_lifting");
+	print_bmap_constraints(lift);
+	isl_basic_map_free(lift);
+	isl_local_space_free(ls);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_div_insert(int argc, char **argv) {
 	/* DIVINSERT pos n */
 	isl_ctx *ctx;
@@ -1119,17 +2510,1948 @@ static int run_lift_dump(int argc, char **argv) {
 	return 0;
 }
 
+static isl_space *named_set_space(isl_ctx *ctx, unsigned nparam,
+	unsigned n_set, const char *tuple, const char *prefix,
+	unsigned parameter_style) {
+	isl_space *space;
+	unsigned i;
+	char name[32];
+
+	space = isl_space_set_alloc(ctx, nparam, n_set);
+	require_ptr(space, "isl_space_set_alloc");
+	space = isl_space_set_tuple_name(space, isl_dim_set, tuple);
+	if (parameter_style != 2) {
+		for (i = 0; i < nparam; ++i) {
+			unsigned label = parameter_style == 1 ?
+				nparam - 1 - i : i;
+			snprintf(name, sizeof(name), "p%u", label);
+			space = isl_space_set_dim_name(space, isl_dim_param,
+				i, name);
+		}
+	}
+	for (i = 0; i < n_set; ++i) {
+		snprintf(name, sizeof(name), "%s%u", prefix, i);
+		space = isl_space_set_dim_name(space, isl_dim_set, i, name);
+	}
+	require_ptr(space, "naming set space");
+	return space;
+}
+
+static isl_space *anonymous_metadata_set_space(isl_ctx *ctx,
+	unsigned n_set, unsigned identity_offset) {
+	static char identities[32];
+	isl_space *space;
+	unsigned i;
+
+	if (identity_offset + n_set >= sizeof(identities))
+		exit(3);
+	space = isl_space_set_alloc(ctx, 0, n_set);
+	require_ptr(space, "isl_space_set_alloc");
+	space = isl_space_set_tuple_id(space, isl_dim_set,
+		isl_id_alloc(ctx, NULL, &identities[identity_offset]));
+	for (i = 0; i < n_set; ++i)
+		space = isl_space_set_dim_id(space, isl_dim_set, i,
+			isl_id_alloc(ctx, NULL,
+				&identities[identity_offset + 1 + i]));
+	require_ptr(space, "anonymous metadata set space");
+	return space;
+}
+
+static int run_multi_from_range(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_size n, i;
+	unsigned nparam, first, parameter_style;
+	long second;
+
+	if (argc != 7)
+		return 2;
+	nparam = (unsigned)parse_long(argv[3]);
+	first = (unsigned)parse_long(argv[4]);
+	second = parse_long(argv[5]);
+	parameter_style = (unsigned)parse_long(argv[6]);
+	if (parameter_style > 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	space = named_set_space(ctx, nparam, first,
+		second < 0 ? "R" : "B", second < 0 ? "r" : "b",
+		parameter_style);
+	if (second >= 0) {
+		isl_space *right = named_set_space(ctx, nparam,
+			(unsigned)second, "C", "c", parameter_style);
+		space = isl_space_product(space, right);
+		require_ptr(space, "isl_space_product");
+	}
+	n = isl_space_dim(space, isl_dim_set);
+	if (n < 0)
+		return 3;
+
+	if (!strcmp(argv[2], "val")) {
+		isl_val_list *list = isl_val_list_alloc(ctx, (int)n);
+		isl_multi_val *multi;
+		for (i = 0; i < n; ++i)
+			list = isl_val_list_add(list,
+				isl_val_int_from_si(ctx, (long)i + 1));
+		multi = isl_multi_val_from_val_list(space, list);
+		require_ptr(multi, "isl_multi_val_from_val_list");
+		multi = isl_multi_val_from_range(multi);
+		require_ptr(multi, "isl_multi_val_from_range");
+		space = isl_multi_val_get_space(multi);
+		printf("MULTIFROM|val|%d|",
+			isl_space_range_is_wrapping(space) == isl_bool_true);
+		print_space(space);
+		putchar('|');
+		for (i = 0; i < n; ++i) {
+			isl_val *value = isl_multi_val_get_at(multi, (int)i);
+			if (i)
+				putchar(',');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+		putchar('\n');
+		isl_space_free(space);
+		isl_multi_val_free(multi);
+	} else if (!strcmp(argv[2], "id")) {
+		isl_id_list *list = isl_id_list_alloc(ctx, (int)n);
+		isl_multi_id *multi;
+		char name[32];
+		for (i = 0; i < n; ++i) {
+			snprintf(name, sizeof(name), "id%ld", (long)i);
+			list = isl_id_list_add(list, isl_id_alloc(ctx, name, NULL));
+		}
+		multi = isl_multi_id_from_id_list(space, list);
+		require_ptr(multi, "isl_multi_id_from_id_list");
+		multi = isl_multi_id_from_range(multi);
+		require_ptr(multi, "isl_multi_id_from_range");
+		space = isl_multi_id_get_space(multi);
+		printf("MULTIFROM|id|%d|",
+			isl_space_range_is_wrapping(space) == isl_bool_true);
+		print_space(space);
+		putchar('|');
+		for (i = 0; i < n; ++i) {
+			isl_id *id = isl_multi_id_get_at(multi, (int)i);
+			if (i)
+				putchar(',');
+			print_name(isl_id_get_name(id));
+			isl_id_free(id);
+		}
+		putchar('\n');
+		isl_space_free(space);
+		isl_multi_id_free(multi);
+	} else {
+		isl_space_free(space);
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static void print_space_tree(__isl_keep isl_space *space);
+
+static void print_tree_dimensions(__isl_keep isl_space *space,
+	enum isl_dim_type type) {
+	isl_size count = isl_space_dim(space, type);
+	isl_size i;
+
+	printf("%ld[", (long)count);
+	for (i = 0; i < count; ++i) {
+		if (i)
+			putchar(',');
+		print_name(isl_space_get_dim_name(space, type, (unsigned)i));
+	}
+	putchar(']');
+	fputs("I[", stdout);
+	for (i = 0; i < count; ++i) {
+		if (i)
+			putchar(',');
+		printf("%d", isl_space_has_dim_id(space, type, (unsigned)i)
+			== isl_bool_true);
+	}
+	putchar(']');
+}
+
+static void print_tree_tuple(__isl_keep isl_space *space,
+	enum isl_dim_type type) {
+	int nested = type == isl_dim_in ? 0 : 1;
+
+	fputs("T[", stdout);
+	print_name(isl_space_get_tuple_name(space, type));
+	printf("]I%dD", isl_space_has_tuple_id(space, type)
+		== isl_bool_true);
+	print_tree_dimensions(space, type);
+	fputs("N[", stdout);
+	if (space->nested[nested])
+		print_space_tree(space->nested[nested]);
+	else
+		putchar('-');
+	putchar(']');
+}
+
+static void print_space_tree(__isl_keep isl_space *space) {
+	if (isl_space_is_set(space) == isl_bool_true) {
+		fputs("S{P", stdout);
+		print_tree_dimensions(space, isl_dim_param);
+		fputs(";S{", stdout);
+		print_tree_tuple(space, isl_dim_set);
+		fputs("}}", stdout);
+	} else {
+		fputs("M{P", stdout);
+		print_tree_dimensions(space, isl_dim_param);
+		fputs(";I{", stdout);
+		print_tree_tuple(space, isl_dim_in);
+		fputs("};O{", stdout);
+		print_tree_tuple(space, isl_dim_out);
+		fputs("}}", stdout);
+	}
+}
+
+static int run_local_space_flatten_range(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space, *inner, *domain, *range;
+	isl_local_space *local_space;
+	isl_vec *division;
+	isl_bool is_set;
+	isl_size size;
+	const char *operation;
+	int column;
+
+	if (argc != 3)
+		return 2;
+	operation = argv[2];
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	if (!strcmp(operation, "set_range")) {
+		space = isl_space_wrap(named_map_space(ctx, 1, 1, 2));
+		space = isl_space_set_tuple_name(space, isl_dim_set, "Wrapped");
+	} else if (!strcmp(operation, "set_range_zero")) {
+		space = isl_space_wrap(named_map_space(ctx, 0, 0, 0));
+		space = isl_space_set_tuple_name(space, isl_dim_set, "ZeroWrap");
+	} else if (!strcmp(operation, "map_domain")) {
+		inner = named_map_space(ctx, 1, 1, 2);
+		range = isl_space_range(isl_space_copy(inner));
+		domain = isl_space_wrap(inner);
+		domain = isl_space_set_tuple_name(domain, isl_dim_set,
+			"OuterDomain");
+		range = isl_space_set_tuple_name(range, isl_dim_set,
+			"OuterRange");
+		space = isl_space_map_from_domain_and_range(domain, range);
+	} else if (!strcmp(operation, "map_range")) {
+		inner = named_map_space(ctx, 1, 2, 1);
+		domain = isl_space_domain(isl_space_copy(inner));
+		range = isl_space_wrap(inner);
+		domain = isl_space_set_tuple_name(domain, isl_dim_set,
+			"OuterDomain");
+		range = isl_space_set_tuple_name(range, isl_dim_set,
+			"OuterRange");
+		space = isl_space_map_from_domain_and_range(domain, range);
+	} else if (!strcmp(operation, "map_domain_both") ||
+	    !strcmp(operation, "map_range_both")) {
+		inner = named_map_space(ctx, 2, 1, 1);
+		domain = isl_space_wrap(isl_space_copy(inner));
+		range = isl_space_wrap(inner);
+		domain = isl_space_set_tuple_name(domain, isl_dim_set,
+			"DomainWrap");
+		range = isl_space_set_tuple_name(range, isl_dim_set,
+			"RangeWrap");
+		space = isl_space_map_from_domain_and_range(domain, range);
+	} else if (!strcmp(operation, "project_params")) {
+		space = named_map_space(ctx, 2, 1, 2);
+	} else {
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	require_ptr(space, "local-space flatten fixture");
+	is_set = isl_space_is_set(space);
+	if (is_set == isl_bool_true)
+		size = 2 + isl_space_dim(space, isl_dim_param) +
+			isl_space_dim(space, isl_dim_set);
+	else
+		size = 2 + isl_space_dim(space, isl_dim_param) +
+			isl_space_dim(space, isl_dim_in) +
+			isl_space_dim(space, isl_dim_out);
+	if (is_set < 0 || size < 0) {
+		isl_space_free(space);
+		isl_ctx_free(ctx);
+		return 3;
+	}
+	local_space = isl_local_space_from_space(space);
+	require_ptr(local_space, "isl_local_space_from_space");
+	division = isl_vec_alloc(ctx, (unsigned)size);
+	require_ptr(division, "isl_vec_alloc");
+	for (column = 0; column < size; ++column) {
+		long value = size == 2 ? 1 : column == 0 ? 2 : 2 * column + 1;
+		division = isl_vec_set_element_si(division, column, value);
+	}
+	local_space = isl_local_space_add_div(local_space, division);
+	require_ptr(local_space, "isl_local_space_add_div");
+	if (!strcmp(operation, "project_params"))
+		local_space = isl_local_space_drop_dims(local_space,
+			isl_dim_param, 0, 2);
+	else if (strstr(operation, "domain"))
+		local_space = isl_local_space_flatten_domain(local_space);
+	else
+		local_space = isl_local_space_flatten_range(local_space);
+	require_ptr(local_space, "isl_local_space flatten");
+	space = isl_local_space_get_space(local_space);
+	require_ptr(space, "isl_local_space_get_space");
+	fputs("LSFLAT|", stdout);
+	print_space_tree(space);
+	putchar('\n');
+	print_ls_divs(local_space);
+	isl_space_free(space);
+	isl_local_space_free(local_space);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_local_space_align(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space, *model;
+	isl_local_space *local_space;
+	isl_reordering *reordering;
+	isl_vec *division;
+
+	(void)argv;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	space = named_set_space(ctx, 2, 1, "S", "s", 0);
+	local_space = isl_local_space_from_space(space);
+	require_ptr(local_space, "isl_local_space_from_space");
+	division = isl_vec_alloc(ctx, 5);
+	require_ptr(division, "isl_vec_alloc");
+	division = isl_vec_set_element_si(division, 0, 1);
+	division = isl_vec_set_element_si(division, 1, 0);
+	division = isl_vec_set_element_si(division, 2, 2);
+	division = isl_vec_set_element_si(division, 3, 3);
+	division = isl_vec_set_element_si(division, 4, 4);
+	local_space = isl_local_space_add_div(local_space, division);
+	require_ptr(local_space, "isl_local_space_add_div");
+
+	model = isl_space_params_alloc(ctx, 3);
+	model = isl_space_set_dim_name(model, isl_dim_param, 0, "p1");
+	model = isl_space_set_dim_name(model, isl_dim_param, 1, "p0");
+	model = isl_space_set_dim_name(model, isl_dim_param, 2, "p2");
+	require_ptr(model, "parameter alignment model");
+	space = isl_local_space_get_space(local_space);
+	require_ptr(space, "isl_local_space_get_space");
+	reordering = isl_parameter_alignment_reordering(space, model);
+	require_ptr(reordering, "isl_parameter_alignment_reordering");
+	reordering = isl_reordering_extend(reordering, 1);
+	require_ptr(reordering, "isl_reordering_extend");
+	local_space = isl_local_space_realign(local_space, reordering);
+	require_ptr(local_space, "isl_local_space_realign");
+	isl_space_free(space);
+	isl_space_free(model);
+
+	space = isl_local_space_get_space(local_space);
+	require_ptr(space, "aligned local space");
+	fputs("LSALIGN|", stdout);
+	print_space_tree(space);
+	putchar('\n');
+	print_ls_divs(local_space);
+	isl_space_free(space);
+	isl_local_space_free(local_space);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_local_space_move(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_local_space *local_space;
+	isl_vec *division;
+	enum isl_dim_type destination, source;
+	long destination_position, source_position, count;
+	int column;
+	const long values[] = {
+		1, 100, 200, 201, 202, 300, 301, 302, 400, 401, 402
+	};
+
+	if (argc != 7)
+		return 2;
+	destination = dim_type(parse_long(argv[2]));
+	destination_position = parse_long(argv[3]);
+	source = dim_type(parse_long(argv[4]));
+	source_position = parse_long(argv[5]);
+	count = parse_long(argv[6]);
+	if (destination_position < 0 || source_position < 0 || count < 0 ||
+	    destination_position > UINT_MAX || source_position > UINT_MAX ||
+	    count > UINT_MAX)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	local_space = isl_local_space_from_space(named_map_space(ctx, 3, 3, 3));
+	require_ptr(local_space, "isl_local_space_from_space");
+	division = isl_vec_alloc(ctx, 11);
+	require_ptr(division, "isl_vec_alloc");
+	for (column = 0; column < 11; ++column)
+		division = isl_vec_set_element_si(division, column, values[column]);
+	local_space = isl_local_space_add_div(local_space, division);
+	require_ptr(local_space, "isl_local_space_add_div");
+	local_space = isl_local_space_move_dims(local_space,
+		destination, (unsigned)destination_position,
+		source, (unsigned)source_position, (unsigned)count);
+	require_ptr(local_space, "isl_local_space_move_dims");
+	space = isl_local_space_get_space(local_space);
+	require_ptr(space, "isl_local_space_get_space");
+	fputs("LSMOVE|", stdout);
+	print_space_tree(space);
+	putchar('\n');
+	print_ls_divs(local_space);
+	isl_space_free(space);
+	isl_local_space_free(local_space);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_space_tuple_builder(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	long named, arity;
+
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	if (argc == 3 && !strcmp(argv[2], "unit")) {
+		space = isl_space_unit(ctx);
+		require_ptr(space, "isl_space_unit");
+		printf("SPACETUPLE|P|%ld\n",
+			(long)isl_space_dim(space, isl_dim_param));
+		isl_space_free(space);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (argc != 5)
+		return 2;
+	named = parse_long(argv[3]);
+	arity = parse_long(argv[4]);
+	if ((named != 0 && named != 1) || arity < 0)
+		return 2;
+	space = isl_space_params_alloc(ctx, 2);
+	space = isl_space_set_dim_name(space, isl_dim_param, 0, "p");
+	space = isl_space_set_dim_name(space, isl_dim_param, 1, "q");
+	if (!strcmp(argv[2], "set") || !strcmp(argv[2], "map")) {
+		space = isl_space_set_from_params(space);
+		space = isl_space_add_dims(space, isl_dim_set, 2);
+		space = isl_space_set_tuple_name(space, isl_dim_set, "Base");
+		space = isl_space_set_dim_name(space, isl_dim_set, 0, "x");
+		space = isl_space_set_dim_name(space, isl_dim_set, 1, "y");
+	}
+	if (!strcmp(argv[2], "map"))
+		space = isl_space_add_unnamed_tuple_ui(space, 1);
+	else if (strcmp(argv[2], "params") && strcmp(argv[2], "set"))
+		return 2;
+	if (named)
+		space = isl_space_add_named_tuple_id_ui(space,
+			isl_id_alloc(ctx, "Added", NULL), (unsigned)arity);
+	else
+		space = isl_space_add_unnamed_tuple_ui(space, (unsigned)arity);
+	require_ptr(space, "space tuple builder");
+	fputs("SPACETUPLE|", stdout);
+	print_space_tree(space);
+	putchar('\n');
+	isl_space_free(space);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
+static isl_space *build_flatten_space(isl_ctx *ctx, int kind) {
+	isl_space *inner, *domain, *range, *space;
+
+	switch (kind) {
+	case 0:
+		space = isl_space_wrap(named_map_space(ctx, 1, 1, 2));
+		return isl_space_set_tuple_name(space, isl_dim_set, "Wrapped");
+	case 1:
+		inner = named_map_space(ctx, 1, 1, 2);
+		range = isl_space_range(isl_space_copy(inner));
+		domain = isl_space_wrap(inner);
+		domain = isl_space_set_tuple_name(domain, isl_dim_set,
+			"OuterDomain");
+		range = isl_space_set_tuple_name(range, isl_dim_set,
+			"OuterRange");
+		return isl_space_map_from_domain_and_range(domain, range);
+	case 2:
+		inner = named_map_space(ctx, 1, 2, 1);
+		domain = isl_space_domain(isl_space_copy(inner));
+		range = isl_space_wrap(inner);
+		domain = isl_space_set_tuple_name(domain, isl_dim_set,
+			"OuterDomain");
+		range = isl_space_set_tuple_name(range, isl_dim_set,
+			"OuterRange");
+		return isl_space_map_from_domain_and_range(domain, range);
+	case 3:
+		inner = named_map_space(ctx, 2, 1, 1);
+		domain = isl_space_wrap(isl_space_copy(inner));
+		range = isl_space_wrap(inner);
+		domain = isl_space_set_tuple_name(domain, isl_dim_set,
+			"DomainWrap");
+		range = isl_space_set_tuple_name(range, isl_dim_set,
+			"RangeWrap");
+		return isl_space_map_from_domain_and_range(domain, range);
+	case 4:
+		space = isl_space_wrap(named_map_space(ctx, 0, 0, 0));
+		return isl_space_set_tuple_name(space, isl_dim_set, "ZeroWrap");
+	case 5:
+		inner = named_map_space(ctx, 1, 1, 1);
+		range = isl_space_range(isl_space_copy(inner));
+		domain = isl_space_wrap(inner);
+		space = isl_space_map_from_domain_and_range(domain, range);
+		space = isl_space_set_tuple_name(space, isl_dim_in,
+			"MidDomain");
+		space = isl_space_set_tuple_name(space, isl_dim_out,
+			"MidRange");
+		space = isl_space_wrap(space);
+		return isl_space_set_tuple_name(space, isl_dim_set, "TopWrap");
+	case 6:
+		space = isl_space_set_alloc(ctx, 1, 2);
+		space = isl_space_set_tuple_name(space, isl_dim_set, "PlainSet");
+		space = isl_space_set_dim_name(space, isl_dim_param, 0, "p0");
+		space = isl_space_set_dim_name(space, isl_dim_set, 0, "s0");
+		return isl_space_set_dim_name(space, isl_dim_set, 1, "s1");
+	case 7:
+		return named_map_space(ctx, 1, 2, 3);
+	default:
+		return NULL;
+	}
+}
+
+static int run_space_flatten(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	int kind;
+
+	if (argc != 4)
+		return 2;
+	kind = (int)parse_long(argv[3]);
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	space = build_flatten_space(ctx, kind);
+	require_ptr(space, "building flatten space");
+	if (!strcmp(argv[2], "set"))
+		space = isl_space_flatten(space);
+	else if (!strcmp(argv[2], "domain"))
+		space = isl_space_flatten_domain(space);
+	else if (!strcmp(argv[2], "range"))
+		space = isl_space_flatten_range(space);
+	else if (!strcmp(argv[2], "both")) {
+		space = isl_space_flatten_domain(space);
+		space = isl_space_flatten_range(space);
+	} else {
+		isl_space_free(space);
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	require_ptr(space, "flattening space");
+	fputs("SPACEFLAT|", stdout);
+	print_space_tree(space);
+	putchar('\n');
+	isl_space_free(space);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static isl_space *transform_right_map(isl_ctx *ctx) {
+	isl_space *space = named_map_space(ctx, 1, 2, 1);
+	space = isl_space_set_tuple_name(space, isl_dim_in, "E");
+	space = isl_space_set_tuple_name(space, isl_dim_out, "F");
+	space = isl_space_set_dim_name(space, isl_dim_in, 0, "e0");
+	space = isl_space_set_dim_name(space, isl_dim_in, 1, "e1");
+	return isl_space_set_dim_name(space, isl_dim_out, 0, "f0");
+}
+
+static isl_space *transform_domain_product_right(isl_ctx *ctx) {
+	isl_space *space = named_map_space(ctx, 1, 2, 3);
+	space = isl_space_set_tuple_name(space, isl_dim_in, "E");
+	space = isl_space_set_dim_name(space, isl_dim_in, 0, "e0");
+	return isl_space_set_dim_name(space, isl_dim_in, 1, "e1");
+}
+
+static isl_space *transform_range_product_right(isl_ctx *ctx) {
+	isl_space *space = named_map_space(ctx, 1, 2, 1);
+	space = isl_space_set_tuple_name(space, isl_dim_out, "F");
+	return isl_space_set_dim_name(space, isl_dim_out, 0, "f0");
+}
+
+static isl_space *transform_join_right(isl_ctx *ctx) {
+	isl_space *space = named_map_space(ctx, 1, 3, 1);
+	space = isl_space_set_tuple_name(space, isl_dim_in, "R");
+	space = isl_space_set_tuple_name(space, isl_dim_out, "Q");
+	space = isl_space_set_dim_name(space, isl_dim_in, 0, "o0");
+	space = isl_space_set_dim_name(space, isl_dim_in, 1, "o1");
+	space = isl_space_set_dim_name(space, isl_dim_in, 2, "o2");
+	return isl_space_set_dim_name(space, isl_dim_out, 0, "q0");
+}
+
+static isl_space *transform_range_curry_space(isl_ctx *ctx) {
+	isl_space *nested = build_flatten_space(ctx, 1);
+	isl_space *range = isl_space_wrap(nested);
+	isl_space *domain = isl_space_domain(named_map_space(ctx, 1, 1, 1));
+	domain = isl_space_set_tuple_name(domain, isl_dim_set, "OuterA");
+	range = isl_space_set_tuple_name(range, isl_dim_set, "OuterNested");
+	return isl_space_map_from_domain_and_range(domain, range);
+}
+
+static int run_space_transform(int argc, char **argv) {
+	const char *operation;
+	isl_ctx *ctx;
+	isl_space *space, *right;
+	int kind;
+
+	if (argc != 4)
+		return 2;
+	operation = argv[2];
+	kind = (int)parse_long(argv[3]);
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+
+	if (!strcmp(operation, "product_map") ||
+	    !strcmp(operation, "domain_product") ||
+	    !strcmp(operation, "range_product") ||
+	    !strcmp(operation, "factor_domain") ||
+	    !strcmp(operation, "factor_range")) {
+		space = named_map_space(ctx, 1, 2, 3);
+		right = transform_right_map(ctx);
+		if (!strcmp(operation, "domain_product")) {
+			isl_space_free(right);
+			right = transform_domain_product_right(ctx);
+		} else if (!strcmp(operation, "range_product")) {
+			isl_space_free(right);
+			right = transform_range_product_right(ctx);
+		}
+		if (!strcmp(operation, "domain_product"))
+			space = isl_space_domain_product(space, right);
+		else if (!strcmp(operation, "range_product"))
+			space = isl_space_range_product(space, right);
+		else {
+			space = isl_space_product(space, right);
+			if (!strcmp(operation, "factor_domain"))
+				space = isl_space_factor_domain(space);
+			else if (!strcmp(operation, "factor_range"))
+				space = isl_space_factor_range(space);
+		}
+	} else if (!strcmp(operation, "product_set")) {
+		space = named_set_space(ctx, 1, 2, "L", "l", 0);
+		right = named_set_space(ctx, 1, 3, "R", "r", 0);
+		space = isl_space_product(space, right);
+	} else if (!strcmp(operation, "join")) {
+		space = isl_space_join(named_map_space(ctx, 1, 2, 3),
+			transform_join_right(ctx));
+	} else if (!strcmp(operation, "map_from_domain_range")) {
+		space = named_set_space(ctx, 1, 2, "A", "a", 0);
+		right = named_set_space(ctx, 1, 3, "B", "b", 0);
+		space = isl_space_map_from_domain_and_range(space, right);
+	} else if (!strcmp(operation, "map_from_set")) {
+		space = isl_space_map_from_set(
+			named_set_space(ctx, 1, 2, "S", "s", 0));
+	} else if (!strcmp(operation, "set_from_params")) {
+		space = isl_space_params_alloc(ctx, 2);
+		space = isl_space_set_dim_name(space, isl_dim_param, 0, "p0");
+		space = isl_space_set_dim_name(space, isl_dim_param, 1, "p1");
+		space = isl_space_set_from_params(space);
+	} else if (!strcmp(operation, "range_curry")) {
+		space = isl_space_range_curry(transform_range_curry_space(ctx));
+	} else {
+		space = kind == 8 ? transform_range_curry_space(ctx) :
+			build_flatten_space(ctx, kind);
+		require_ptr(space, "building transform space");
+		if (!strcmp(operation, "predicates")) {
+			printf("SPACEXFORM|Q%d,%d,%d,%d,%d,%d,%d,%d\n",
+				isl_space_can_zip(space) == isl_bool_true,
+				isl_space_can_curry(space) == isl_bool_true,
+				isl_space_can_uncurry(space) == isl_bool_true,
+				isl_space_can_range_curry(space) == isl_bool_true,
+				isl_space_is_product(space) == isl_bool_true,
+				isl_space_is_wrapping(space) == isl_bool_true,
+				isl_space_domain_is_wrapping(space) == isl_bool_true,
+				isl_space_range_is_wrapping(space) == isl_bool_true);
+			isl_space_free(space);
+			isl_ctx_free(ctx);
+			return 0;
+		}
+		if (!strcmp(operation, "reverse"))
+			space = isl_space_reverse(space);
+		else if (!strcmp(operation, "wrap"))
+			space = isl_space_wrap(space);
+		else if (!strcmp(operation, "unwrap"))
+			space = isl_space_unwrap(space);
+		else if (!strcmp(operation, "domain"))
+			space = isl_space_domain(space);
+		else if (!strcmp(operation, "range"))
+			space = isl_space_range(space);
+		else if (!strcmp(operation, "from_domain"))
+			space = isl_space_from_domain(space);
+		else if (!strcmp(operation, "from_range"))
+			space = isl_space_from_range(space);
+		else if (!strcmp(operation, "params"))
+			space = isl_space_params(space);
+		else if (!strcmp(operation, "drop_all_params"))
+			space = isl_space_drop_all_params(space);
+		else if (!strcmp(operation, "domain_map"))
+			space = isl_space_domain_map(space);
+		else if (!strcmp(operation, "range_map"))
+			space = isl_space_range_map(space);
+		else if (!strcmp(operation, "factor_set_domain"))
+			space = isl_space_factor_domain(space);
+		else if (!strcmp(operation, "factor_set_range"))
+			space = isl_space_factor_range(space);
+		else if (!strcmp(operation, "domain_factor_domain"))
+			space = isl_space_domain_factor_domain(space);
+		else if (!strcmp(operation, "domain_factor_range"))
+			space = isl_space_domain_factor_range(space);
+		else if (!strcmp(operation, "range_factor_domain"))
+			space = isl_space_range_factor_domain(space);
+		else if (!strcmp(operation, "range_factor_range"))
+			space = isl_space_range_factor_range(space);
+		else if (!strcmp(operation, "domain_wrapped_domain"))
+			space = isl_space_domain_wrapped_domain(space);
+		else if (!strcmp(operation, "domain_wrapped_range"))
+			space = isl_space_domain_wrapped_range(space);
+		else if (!strcmp(operation, "range_wrapped_domain"))
+			space = isl_space_range_wrapped_domain(space);
+		else if (!strcmp(operation, "range_wrapped_range"))
+			space = isl_space_range_wrapped_range(space);
+		else if (!strcmp(operation, "wrapped_reverse"))
+			space = isl_space_wrapped_reverse(space);
+		else if (!strcmp(operation, "domain_reverse"))
+			space = isl_space_domain_reverse(space);
+		else if (!strcmp(operation, "range_reverse"))
+			space = isl_space_range_reverse(space);
+		else if (!strcmp(operation, "curry"))
+			space = isl_space_curry(space);
+		else if (!strcmp(operation, "uncurry"))
+			space = isl_space_uncurry(space);
+		else if (!strcmp(operation, "zip"))
+			space = isl_space_zip(space);
+		else {
+			isl_space_free(space);
+			isl_ctx_free(ctx);
+			return 2;
+		}
+	}
+	require_ptr(space, "space transform");
+	fputs("SPACEXFORM|", stdout);
+	if (isl_space_is_params(space) == isl_bool_true)
+		printf("P%ld", (long)isl_space_dim(space, isl_dim_param));
+	else
+		print_space_tree(space);
+	putchar('\n');
+	isl_space_free(space);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
+static isl_multi_val *multi_val_sequence(__isl_take isl_space *space,
+	long first) {
+	isl_ctx *ctx;
+	isl_size n, i;
+	isl_val_list *list;
+
+	require_ptr(space, "multi-value space");
+	ctx = isl_space_get_ctx(space);
+	n = isl_space_dim(space, isl_dim_out);
+	if (n < 0)
+		exit(3);
+	list = isl_val_list_alloc(ctx, (int)n);
+	require_ptr(list, "isl_val_list_alloc");
+	for (i = 0; i < n; ++i)
+		list = isl_val_list_add(list,
+			isl_val_int_from_si(ctx, first + (long)i));
+	return isl_multi_val_from_val_list(space, list);
+}
+
+static isl_multi_val *multi_val_fraction_fixture(isl_ctx *ctx, int right) {
+	static const long left_num[] = { 3, -7, 5 };
+	static const long left_den[] = { 2, 3, 1 };
+	static const long right_num[] = { 1, 4, -2 };
+	static const long right_den[] = { 2, 3, 1 };
+	const long *num = right ? right_num : left_num;
+	const long *den = right ? right_den : left_den;
+	isl_space *space;
+	isl_val_list *list;
+	unsigned i;
+
+	space = named_set_space(ctx, 0, 3, "V", "v", 0);
+	list = isl_val_list_alloc(ctx, 3);
+	require_ptr(list, "isl_val_list_alloc");
+	for (i = 0; i < 3; ++i) {
+		isl_val *value = isl_val_int_from_si(ctx, num[i]);
+		if (den[i] != 1)
+			value = isl_val_div(value,
+				isl_val_int_from_si(ctx, den[i]));
+		list = isl_val_list_add(list, value);
+	}
+	return isl_multi_val_from_val_list(space, list);
+}
+
+static isl_multi_val *map_multi_val(isl_ctx *ctx, unsigned nparam,
+	unsigned n_in, unsigned n_out, const char *range_name,
+	const char *range_prefix, unsigned parameter_style, long first) {
+	isl_space *range;
+	isl_multi_val *multi;
+	unsigned i;
+	char name[32];
+
+	range = named_set_space(ctx, nparam, n_out, range_name,
+		range_prefix, parameter_style);
+	multi = multi_val_sequence(range, first);
+	multi = isl_multi_val_from_range(multi);
+	if (n_in)
+		multi = isl_multi_val_insert_dims(multi, isl_dim_in, 0, n_in);
+	multi = isl_multi_val_set_tuple_name(multi, isl_dim_in, "A");
+	for (i = 0; i < n_in; ++i) {
+		snprintf(name, sizeof(name), "a%u", i);
+		multi = isl_multi_val_set_dim_name(multi, isl_dim_in, i, name);
+	}
+	return multi;
+}
+
+static void print_multi_val_tree(__isl_keep isl_multi_val *multi) {
+	isl_space *space;
+	isl_size n, i;
+
+	require_ptr(multi, "multi-value result");
+	space = isl_multi_val_get_space(multi);
+	require_ptr(space, "isl_multi_val_get_space");
+	fputs("MVAL|", stdout);
+	print_space_tree(space);
+	n = isl_multi_val_size(multi);
+	printf("|%ld|", (long)n);
+	for (i = 0; i < n; ++i) {
+		isl_val *value = isl_multi_val_get_at(multi, (int)i);
+		if (i)
+			putchar(',');
+		print_val_token(value);
+		isl_val_free(value);
+	}
+	putchar('\n');
+	isl_space_free(space);
+}
+
+static isl_multi_val *apply_multi_val_arithmetic(isl_ctx *ctx,
+	const char *operation) {
+	isl_multi_val *left, *right;
+
+	if (!strcmp(operation, "mod")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, 3, "V", "v", 0), -5);
+		return isl_multi_val_mod_val(left, isl_val_int_from_si(ctx, 2));
+	}
+	if (!strcmp(operation, "mod_multi")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, 3, "V", "v", 0), -5);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, 3, "V", "v", 0), 2);
+		return isl_multi_val_mod_multi_val(left, right);
+	}
+
+	left = multi_val_fraction_fixture(ctx, 0);
+
+	if (!strcmp(operation, "neg"))
+		return isl_multi_val_neg(left);
+	if (!strcmp(operation, "add_constant"))
+		return isl_multi_val_add_val(left,
+			isl_val_div(isl_val_int_from_si(ctx, 2),
+				isl_val_int_from_si(ctx, 3)));
+	if (!strcmp(operation, "scale"))
+		return isl_multi_val_scale_val(left,
+			isl_val_div(isl_val_int_from_si(ctx, -2),
+				isl_val_int_from_si(ctx, 3)));
+	if (!strcmp(operation, "scale_down"))
+		return isl_multi_val_scale_down_val(left,
+			isl_val_div(isl_val_int_from_si(ctx, -2),
+				isl_val_int_from_si(ctx, 3)));
+	right = multi_val_fraction_fixture(ctx, 1);
+	if (!strcmp(operation, "add"))
+		return isl_multi_val_add(left, right);
+	if (!strcmp(operation, "sub"))
+		return isl_multi_val_sub(left, right);
+	if (!strcmp(operation, "min"))
+		return isl_multi_val_min(left, right);
+	if (!strcmp(operation, "max"))
+		return isl_multi_val_max(left, right);
+	if (!strcmp(operation, "scale_multi"))
+		return isl_multi_val_scale_multi_val(left, right);
+	if (!strcmp(operation, "scale_down_multi"))
+		return isl_multi_val_scale_down_multi_val(left, right);
+	isl_multi_val_free(left);
+	isl_multi_val_free(right);
+	return NULL;
+}
+
+static isl_multi_val *apply_multi_val_operation(isl_ctx *ctx,
+	const char *operation) {
+	isl_multi_val *left, *right;
+	isl_space *space;
+
+	if (!strcmp(operation, "base")) {
+		space = named_set_space(ctx, 2, 3, "R", "r", 0);
+		return multi_val_sequence(space, 1);
+	}
+	if (!strcmp(operation, "zero")) {
+		space = named_set_space(ctx, 1, 3, "R", "r", 0);
+		return isl_multi_val_zero(space);
+	}
+	if (!strcmp(operation, "from_range")) {
+		space = named_set_space(ctx, 1, 3, "R", "r", 0);
+		return isl_multi_val_from_range(multi_val_sequence(space, 1));
+	}
+	if (!strcmp(operation, "set_at")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "R", "r", 0), 1);
+		return isl_multi_val_set_at(left, 1,
+			isl_val_int_from_si(ctx, 41));
+	}
+	if (!strcmp(operation, "metadata")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "R", "r", 0), 1);
+		left = isl_multi_val_set_tuple_name(left, isl_dim_set,
+			"Changed");
+		left = isl_multi_val_set_dim_name(left, isl_dim_param, 0,
+			"q");
+		left = isl_multi_val_set_dim_name(left, isl_dim_set, 1,
+			"middle");
+		return left;
+	}
+	if (!strcmp(operation, "metadata_ids") ||
+	    !strcmp(operation, "reset_metadata_ids")) {
+		static char anonymous_identity;
+		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		left = isl_multi_val_set_tuple_id(left, isl_dim_in,
+			isl_id_alloc(ctx, "InputId", NULL));
+		left = isl_multi_val_set_range_tuple_id(left,
+			isl_id_alloc(ctx, "RangeId", NULL));
+		left = isl_multi_val_set_dim_id(left, isl_dim_param, 0,
+			isl_id_alloc(ctx, "parameter", NULL));
+		left = isl_multi_val_set_dim_id(left, isl_dim_in, 1,
+			isl_id_alloc(ctx, "input", NULL));
+		left = isl_multi_val_set_dim_id(left, isl_dim_out, 2,
+			isl_id_alloc(ctx, NULL, &anonymous_identity));
+		if (!strcmp(operation, "reset_metadata_ids")) {
+			left = isl_multi_val_reset_tuple_id(left, isl_dim_in);
+			left = isl_multi_val_reset_range_tuple_id(left);
+		}
+		return left;
+	}
+	if (!strcmp(operation, "insert_domain_zero")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "R", "r", 0), 1);
+		return isl_multi_val_insert_dims(left, isl_dim_in, 0, 0);
+	}
+	if (!strcmp(operation, "insert_domain_zero_map")) {
+		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_insert_dims(left, isl_dim_in, 1, 0);
+	}
+	if (!strcmp(operation, "insert_domain_zero_unnamed_set")) {
+		left = multi_val_sequence(isl_space_set_alloc(ctx, 0, 3), 1);
+		return isl_multi_val_insert_dims(left, isl_dim_in,
+			(unsigned)-1, 0);
+	}
+	if (!strcmp(operation, "insert_domain_zero_named_map_invalid_pos")) {
+		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_insert_dims(left, isl_dim_in,
+			(unsigned)-1, 0);
+	}
+	if (!strcmp(operation, "insert_params")) {
+		left = map_multi_val(ctx, 2, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_insert_dims(left, isl_dim_param, 1, 2);
+	}
+	if (!strcmp(operation, "add_params")) {
+		left = map_multi_val(ctx, 2, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_add_dims(left, isl_dim_param, 2);
+	}
+	if (!strcmp(operation, "insert_domain")) {
+		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_insert_dims(left, isl_dim_in, 1, 2);
+	}
+	if (!strcmp(operation, "add_domain")) {
+		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_add_dims(left, isl_dim_in, 2);
+	}
+	if (!strcmp(operation, "drop_params")) {
+		left = map_multi_val(ctx, 3, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_drop_dims(left, isl_dim_param, 1, 1);
+	}
+	if (!strcmp(operation, "drop_domain")) {
+		left = map_multi_val(ctx, 1, 3, 3, "R", "r", 0, 1);
+		return isl_multi_val_drop_dims(left, isl_dim_in, 1, 1);
+	}
+	if (!strcmp(operation, "drop_range")) {
+		left = map_multi_val(ctx, 1, 2, 4, "R", "r", 0, 1);
+		return isl_multi_val_drop_dims(left, isl_dim_out, 1, 2);
+	}
+	if (!strcmp(operation, "project_domain_params")) {
+		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		return isl_multi_val_project_domain_on_params(left);
+	}
+	if (!strcmp(operation, "range_product_zero_left")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, 0, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, 2, "D", "d", 0), 10);
+		return isl_multi_val_range_product(left, right);
+	}
+	if (!strcmp(operation, "range_product_zero_right") ||
+	    !strcmp(operation, "flatten_range_zero_right") ||
+	    !strcmp(operation, "factor_range_zero_right") ||
+	    !strcmp(operation, "product_zero_right")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, 2, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, 0, "D", "d", 0), 10);
+		if (!strcmp(operation, "product_zero_right"))
+			return isl_multi_val_product(left, right);
+		left = isl_multi_val_range_product(left, right);
+		if (!strcmp(operation, "range_product_zero_right"))
+			return left;
+		if (!strcmp(operation, "flatten_range_zero_right"))
+			return isl_multi_val_flatten_range(left);
+		return isl_multi_val_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_anonymous_metadata") ||
+	    !strcmp(operation, "flatten_range_anonymous_metadata") ||
+	    !strcmp(operation, "factor_range_anonymous_metadata")) {
+		left = multi_val_sequence(
+			anonymous_metadata_set_space(ctx, 2, 0), 1);
+		right = multi_val_sequence(
+			anonymous_metadata_set_space(ctx, 3, 8), 10);
+		left = isl_multi_val_range_product(left, right);
+		if (!strcmp(operation, "range_product_anonymous_metadata"))
+			return left;
+		if (!strcmp(operation, "flatten_range_anonymous_metadata"))
+			return isl_multi_val_flatten_range(left);
+		return isl_multi_val_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_nested_inputs") ||
+	    !strcmp(operation, "flatten_range_nested_inputs") ||
+	    !strcmp(operation, "factor_range_nested_inputs")) {
+		left = multi_val_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 1, 2)), 1);
+		right = multi_val_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 2, 1)), 10);
+		left = isl_multi_val_range_product(left, right);
+		if (!strcmp(operation, "range_product_nested_inputs"))
+			return left;
+		if (!strcmp(operation, "flatten_range_nested_inputs"))
+			return isl_multi_val_flatten_range(left);
+		return isl_multi_val_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_set") ||
+	    !strcmp(operation, "flat_range_product_set") ||
+	    !strcmp(operation, "product_set") ||
+	    !strcmp(operation, "factor_range") ||
+	    !strcmp(operation, "range_factor_domain_set") ||
+	    !strcmp(operation, "range_factor_range_set")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 2, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "D", "d", 0), 10);
+		if (!strcmp(operation, "product_set"))
+			return isl_multi_val_product(left, right);
+		left = isl_multi_val_range_product(left, right);
+		if (!strcmp(operation, "range_product_set"))
+			return left;
+		if (!strcmp(operation, "flat_range_product_set"))
+			return isl_multi_val_flatten_range(left);
+		if (!strcmp(operation, "factor_range"))
+			return isl_multi_val_factor_range(left);
+		if (!strcmp(operation, "range_factor_domain_set"))
+			return isl_multi_val_range_factor_domain(left);
+		return isl_multi_val_range_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_map") ||
+	    !strcmp(operation, "flat_range_product_map") ||
+	    !strcmp(operation, "product_map") ||
+	    !strcmp(operation, "factor_range_map") ||
+	    !strcmp(operation, "range_factor_domain_map") ||
+	    !strcmp(operation, "range_factor_range_map")) {
+		left = map_multi_val(ctx, 1, 2, 2, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 1, 2, 3, "D", "d", 0, 10);
+		if (!strcmp(operation, "product_map"))
+			return isl_multi_val_product(left, right);
+		left = isl_multi_val_range_product(left, right);
+		if (!strcmp(operation, "range_product_map"))
+			return left;
+		if (!strcmp(operation, "flat_range_product_map"))
+			return isl_multi_val_flatten_range(left);
+		if (!strcmp(operation, "factor_range_map"))
+			return isl_multi_val_factor_range(left);
+		if (!strcmp(operation, "range_factor_domain_map"))
+			return isl_multi_val_range_factor_domain(left);
+		return isl_multi_val_range_factor_range(left);
+	}
+	if (!strcmp(operation, "range_splice_set_start") ||
+	    !strcmp(operation, "range_splice_set_end")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 1, 2, "D", "d", 0), 10);
+		return isl_multi_val_range_splice(left,
+			!strcmp(operation, "range_splice_set_start") ? 0 : 3,
+			right);
+	}
+	if (!strcmp(operation, "range_splice_set_zero")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, 3, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, 0, "D", "d", 0), 10);
+		return isl_multi_val_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_anonymous_metadata")) {
+		left = multi_val_sequence(
+			anonymous_metadata_set_space(ctx, 3, 0), 1);
+		right = multi_val_sequence(
+			anonymous_metadata_set_space(ctx, 2, 8), 10);
+		return isl_multi_val_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_nested_inputs")) {
+		left = multi_val_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 1, 2)), 1);
+		right = multi_val_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 1, 1)), 10);
+		return isl_multi_val_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_map_end")) {
+		left = map_multi_val(ctx, 1, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 1, 2, 2, "D", "d", 0, 10);
+		return isl_multi_val_range_splice(left, 3, right);
+	}
+	if (!strcmp(operation, "range_splice_align")) {
+		left = map_multi_val(ctx, 2, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 2, 2, 2, "D", "d", 1, 10);
+		return isl_multi_val_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_set")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 1, 2, "D", "d", 0), 10);
+		return isl_multi_val_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_map")) {
+		left = map_multi_val(ctx, 1, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 1, 2, 2, "D", "d", 0, 10);
+		return isl_multi_val_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "splice_start") ||
+	    !strcmp(operation, "splice_end")) {
+		left = map_multi_val(ctx, 1, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 1, 1, 2, "D", "d", 0, 10);
+		return isl_multi_val_splice(left,
+			!strcmp(operation, "splice_start") ? 0 : 2,
+			!strcmp(operation, "splice_start") ? 0 : 3,
+			right);
+	}
+	if (!strcmp(operation, "splice_zero")) {
+		left = map_multi_val(ctx, 1, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 1, 0, 0, "D", "d", 0, 10);
+		return isl_multi_val_splice(left, 1, 1, right);
+	}
+	if (!strcmp(operation, "splice_align")) {
+		left = map_multi_val(ctx, 2, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 2, 1, 2, "D", "d", 1, 10);
+		return isl_multi_val_splice(left, 1, 2, right);
+	}
+	if (!strcmp(operation, "splice_set")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 1, 3, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 1, 2, "D", "d", 0), 10);
+		return isl_multi_val_splice(left, 0, 1, right);
+	}
+	if (!strcmp(operation, "splice")) {
+		left = map_multi_val(ctx, 1, 2, 3, "B", "b", 0, 1);
+		right = map_multi_val(ctx, 1, 1, 2, "D", "d", 0, 10);
+		return isl_multi_val_splice(left, 1, 2, right);
+	}
+	if (!strcmp(operation, "align_add")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 2, 2, "R", "r", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 2, 2, "R", "r", 1), 10);
+		return isl_multi_val_add(left, right);
+	}
+	if (!strcmp(operation, "align_range_product")) {
+		left = multi_val_sequence(
+			named_set_space(ctx, 2, 2, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 2, 2, "D", "d", 1), 10);
+		return isl_multi_val_range_product(left, right);
+	}
+	if (!strcmp(operation, "anonymous_equal")) {
+		left = multi_val_sequence(isl_space_set_alloc(ctx, 2, 2), 1);
+		right = multi_val_sequence(isl_space_set_alloc(ctx, 2, 2), 10);
+		return isl_multi_val_add(left, right);
+	}
+	return apply_multi_val_arithmetic(ctx, operation);
+}
+
+static int run_multi_val_operation(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_multi_val *multi;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	multi = apply_multi_val_operation(ctx, argv[2]);
+	require_ptr(multi, "multi-value operation");
+	print_multi_val_tree(multi);
+	isl_multi_val_free(multi);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_multi_val_query(int argc, char **argv) {
+	isl_ctx *ctx;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	if (!strcmp(argv[2], "access")) {
+		isl_multi_val *multi;
+		isl_space *space, *domain;
+		isl_id *dim_id, *tuple_id, *range_id;
+		isl_size size, i;
+		isl_size by_id, by_name;
+
+		multi = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
+		space = isl_multi_val_get_space(multi);
+		domain = isl_multi_val_get_domain_space(multi);
+		dim_id = isl_multi_val_get_dim_id(multi, isl_dim_out, 1);
+		tuple_id = isl_multi_val_get_tuple_id(multi, isl_dim_in);
+		range_id = isl_multi_val_get_range_tuple_id(multi);
+		require_ptr(space, "multi-value space");
+		require_ptr(domain, "multi-value domain");
+		require_ptr(dim_id, "multi-value dimension id");
+		require_ptr(tuple_id, "multi-value tuple id");
+		require_ptr(range_id, "multi-value range id");
+		size = isl_multi_val_size(multi);
+		by_id = isl_multi_val_find_dim_by_id(multi, isl_dim_out,
+			dim_id);
+		by_name = isl_multi_val_find_dim_by_name(multi, isl_dim_out,
+			"r1");
+		printf("MVALQ|ACCESS|C%d|S%ld|E%d|D%ld,%ld,%ld,%ld|V",
+			isl_multi_val_get_ctx(multi) == ctx, (long)size,
+			size == 0,
+			(long)isl_multi_val_dim(multi, isl_dim_param),
+			(long)isl_multi_val_dim(multi, isl_dim_in),
+			(long)isl_multi_val_dim(multi, isl_dim_out),
+			(long)isl_multi_val_dim(multi, isl_dim_all));
+		for (i = 0; i < size; ++i) {
+			isl_val *value = isl_multi_val_get_at(multi, (int)i);
+			if (i)
+				putchar(',');
+			printf("%ld", isl_val_get_num_si(value));
+			isl_val_free(value);
+		}
+		printf("|F%ld,%ld|T", (long)by_id, (long)by_name);
+		print_name(isl_id_get_name(tuple_id));
+		putchar(',');
+		print_name(isl_multi_val_get_tuple_name(multi, isl_dim_in));
+		putchar(',');
+		print_name(isl_id_get_name(range_id));
+		printf("|H%d,%d|SPACE",
+			isl_multi_val_has_tuple_id(multi, isl_dim_in)
+				== isl_bool_true,
+			isl_multi_val_has_range_tuple_id(multi)
+				== isl_bool_true);
+		print_space_tree(space);
+		fputs("|DOMAIN", stdout);
+		print_space_tree(domain);
+		putchar('\n');
+		isl_id_free(range_id);
+		isl_id_free(tuple_id);
+		isl_id_free(dim_id);
+		isl_space_free(domain);
+		isl_space_free(space);
+		isl_multi_val_free(multi);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (!strcmp(argv[2], "predicates")) {
+		isl_multi_val *zero, *nonzero, *equal, *nan, *empty;
+		isl_val_list *list;
+
+		zero = isl_multi_val_zero(
+			named_set_space(ctx, 0, 2, "R", "r", 0));
+		nonzero = multi_val_sequence(
+			named_set_space(ctx, 0, 2, "R", "r", 0), 1);
+		equal = multi_val_sequence(
+			named_set_space(ctx, 0, 2, "R", "r", 0), 1);
+		list = isl_val_list_alloc(ctx, 1);
+		list = isl_val_list_add(list, isl_val_nan(ctx));
+		nan = isl_multi_val_from_val_list(
+			named_set_space(ctx, 0, 1, "N", "n", 0), list);
+		empty = isl_multi_val_zero(
+			named_set_space(ctx, 0, 0, "E", "e", 0));
+		require_ptr(zero, "zero multi-value");
+		require_ptr(nonzero, "nonzero multi-value");
+		require_ptr(equal, "equal multi-value");
+		require_ptr(nan, "NaN multi-value");
+		require_ptr(empty, "empty multi-value");
+		printf("MVALQ|PRED|Z%d,%d|N%d,%d|EQ%d,%d,%d|I%d|E%d\n",
+			isl_multi_val_is_zero(zero) == isl_bool_true,
+			isl_multi_val_is_zero(nonzero) == isl_bool_true,
+			isl_multi_val_involves_nan(nonzero) == isl_bool_true,
+			isl_multi_val_involves_nan(nan) == isl_bool_true,
+			isl_multi_val_plain_is_equal(nonzero, equal)
+				== isl_bool_true,
+			isl_multi_val_is_equal(nonzero, equal)
+				== isl_bool_true,
+			isl_multi_val_plain_is_equal(nan, nan)
+				== isl_bool_true,
+			isl_multi_val_involves_dims(nonzero, isl_dim_out, 0, 2)
+				== isl_bool_true,
+			isl_multi_val_size(empty) == 0);
+		isl_multi_val_free(empty);
+		isl_multi_val_free(nan);
+		isl_multi_val_free(equal);
+		isl_multi_val_free(nonzero);
+		isl_multi_val_free(zero);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	isl_ctx_free(ctx);
+	return 2;
+}
+
+static int run_multi_val_generated(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_multi_val *left, *right, *multi = NULL;
+	if (argc < 3)
+		return 2;
+
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	if ((!strcmp(argv[2], "range_product") ||
+	     !strcmp(argv[2], "flatten_range") ||
+	     !strcmp(argv[2], "factor_range")) && argc == 5) {
+		unsigned n_left = (unsigned)parse_long(argv[3]);
+		unsigned n_right = (unsigned)parse_long(argv[4]);
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, n_left, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, n_right, "D", "d", 0), 10);
+		multi = isl_multi_val_range_product(left, right);
+		if (!strcmp(argv[2], "flatten_range"))
+			multi = isl_multi_val_flatten_range(multi);
+		else if (!strcmp(argv[2], "factor_range"))
+			multi = isl_multi_val_factor_range(multi);
+	} else if (!strcmp(argv[2], "range_splice") && argc == 6) {
+		unsigned n_left = (unsigned)parse_long(argv[3]);
+		unsigned n_right = (unsigned)parse_long(argv[4]);
+		unsigned position = (unsigned)parse_long(argv[5]);
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, n_left, "B", "b", 0), 1);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, n_right, "D", "d", 0), 10);
+		multi = isl_multi_val_range_splice(left, position, right);
+	} else if (!strcmp(argv[2], "splice") && argc == 9) {
+		unsigned left_in = (unsigned)parse_long(argv[3]);
+		unsigned left_out = (unsigned)parse_long(argv[4]);
+		unsigned right_in = (unsigned)parse_long(argv[5]);
+		unsigned right_out = (unsigned)parse_long(argv[6]);
+		unsigned in_pos = (unsigned)parse_long(argv[7]);
+		unsigned out_pos = (unsigned)parse_long(argv[8]);
+		left = map_multi_val(ctx, 0, left_in, left_out,
+			"B", "b", 0, 1);
+		right = map_multi_val(ctx, 0, right_in, right_out,
+			"D", "d", 0, 10);
+		multi = isl_multi_val_splice(left, in_pos, out_pos, right);
+	} else if (!strcmp(argv[2], "surgery") && argc == 9) {
+		unsigned nparam = (unsigned)parse_long(argv[4]);
+		unsigned n_in = (unsigned)parse_long(argv[5]);
+		unsigned n_out = (unsigned)parse_long(argv[6]);
+		unsigned position = (unsigned)parse_long(argv[7]);
+		unsigned count = (unsigned)parse_long(argv[8]);
+		multi = map_multi_val(ctx, nparam, n_in, n_out,
+			"R", "r", 0, 1);
+		if (!strcmp(argv[3], "insert_param"))
+			multi = isl_multi_val_insert_dims(multi, isl_dim_param,
+				position, count);
+		else if (!strcmp(argv[3], "insert_domain"))
+			multi = isl_multi_val_insert_dims(multi, isl_dim_in,
+				position, count);
+		else if (!strcmp(argv[3], "drop_param"))
+			multi = isl_multi_val_drop_dims(multi, isl_dim_param,
+				position, count);
+		else if (!strcmp(argv[3], "drop_domain"))
+			multi = isl_multi_val_drop_dims(multi, isl_dim_in,
+				position, count);
+		else if (!strcmp(argv[3], "drop_range"))
+			multi = isl_multi_val_drop_dims(multi, isl_dim_out,
+				position, count);
+		else {
+			isl_multi_val_free(multi);
+			multi = NULL;
+		}
+	} else if (!strcmp(argv[2], "arithmetic") && argc == 7) {
+		unsigned n = (unsigned)parse_long(argv[4]);
+		long left_first = parse_long(argv[5]);
+		long right_first = parse_long(argv[6]);
+		left = multi_val_sequence(
+			named_set_space(ctx, 0, n, "V", "v", 0),
+			left_first);
+		right = multi_val_sequence(
+			named_set_space(ctx, 0, n, "V", "v", 0),
+			right_first);
+		if (!strcmp(argv[3], "add"))
+			multi = isl_multi_val_add(left, right);
+		else if (!strcmp(argv[3], "sub"))
+			multi = isl_multi_val_sub(left, right);
+		else if (!strcmp(argv[3], "min"))
+			multi = isl_multi_val_min(left, right);
+		else if (!strcmp(argv[3], "max"))
+			multi = isl_multi_val_max(left, right);
+		else if (!strcmp(argv[3], "neg")) {
+			isl_multi_val_free(right);
+			multi = isl_multi_val_neg(left);
+		} else if (!strcmp(argv[3], "scale")) {
+			isl_multi_val_free(right);
+			multi = isl_multi_val_scale_val(left,
+				isl_val_int_from_si(ctx, right_first));
+		} else if (!strcmp(argv[3], "mod")) {
+			isl_multi_val_free(right);
+			multi = isl_multi_val_mod_val(left,
+				isl_val_int_from_si(ctx, right_first));
+		} else {
+			isl_multi_val_free(right);
+			isl_multi_val_free(left);
+		}
+	}
+	require_ptr(multi, "generated multi-value operation");
+	print_multi_val_tree(multi);
+	isl_multi_val_free(multi);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static isl_multi_id *multi_id_sequence(__isl_take isl_space *space,
+	const char *prefix) {
+	isl_ctx *ctx;
+	isl_size n, i;
+	isl_id_list *list;
+	char name[32];
+
+	require_ptr(space, "multi-id space");
+	ctx = isl_space_get_ctx(space);
+	n = isl_space_dim(space, isl_dim_out);
+	if (n < 0)
+		exit(3);
+	list = isl_id_list_alloc(ctx, (int)n);
+	require_ptr(list, "isl_id_list_alloc");
+	for (i = 0; i < n; ++i) {
+		snprintf(name, sizeof(name), "%s%ld", prefix, (long)i);
+		list = isl_id_list_add(list, isl_id_alloc(ctx, name, NULL));
+	}
+	return isl_multi_id_from_id_list(space, list);
+}
+
+static void print_multi_id_tree(__isl_keep isl_multi_id *multi) {
+	isl_space *space;
+	isl_size n, i;
+	isl_bool wrapping;
+
+	require_ptr(multi, "multi-id result");
+	space = isl_multi_id_get_space(multi);
+	require_ptr(space, "isl_multi_id_get_space");
+	fputs("MID|", stdout);
+	print_space_tree(space);
+	n = isl_multi_id_size(multi);
+	printf("|%ld|", (long)n);
+	for (i = 0; i < n; ++i) {
+		isl_id *id = isl_multi_id_get_at(multi, (int)i);
+		if (i)
+			putchar(',');
+		fputs(isl_id_get_name(id), stdout);
+		isl_id_free(id);
+	}
+	wrapping = isl_multi_id_range_is_wrapping(multi);
+	if (wrapping < 0)
+		exit(3);
+	printf("|W%d\n", wrapping == isl_bool_true);
+	isl_space_free(space);
+}
+
+static isl_multi_id *map_multi_id(isl_ctx *ctx, unsigned nparam,
+	unsigned n_out, const char *range_name, const char *range_prefix,
+	unsigned parameter_style, const char *id_prefix) {
+	isl_multi_id *multi;
+
+	multi = multi_id_sequence(named_set_space(ctx, nparam, n_out,
+			range_name, range_prefix, parameter_style), id_prefix);
+	return isl_multi_id_from_range(multi);
+}
+
+static isl_multi_id *apply_multi_id_operation(isl_ctx *ctx,
+	const char *operation) {
+	isl_multi_id *left, *right;
+	isl_space *model;
+
+	if (!strcmp(operation, "base"))
+		return multi_id_sequence(
+			named_set_space(ctx, 2, 3, "R", "r", 0), "x");
+	if (!strcmp(operation, "from_range"))
+		return map_multi_id(ctx, 1, 3, "R", "r", 0, "x");
+	if (!strcmp(operation, "set_at")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 1, 3, "R", "r", 0), "x");
+		return isl_multi_id_set_at(left, 1,
+			isl_id_alloc(ctx, "changed", NULL));
+	}
+	if (!strcmp(operation, "align")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 2, 2, "R", "r", 0), "x");
+		model = named_set_space(ctx, 2, 1, "M", "m", 1);
+		return isl_multi_id_align_params(left, model);
+	}
+	if (!strcmp(operation, "range_product_zero_left")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 0, 0, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 0, 2, "D", "d", 0), "y");
+		return isl_multi_id_range_product(left, right);
+	}
+	if (!strcmp(operation, "range_product_zero_right") ||
+	    !strcmp(operation, "flatten_range_zero_right") ||
+	    !strcmp(operation, "factor_range_zero_right")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 0, 2, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 0, 0, "D", "d", 0), "y");
+		left = isl_multi_id_range_product(left, right);
+		if (!strcmp(operation, "range_product_zero_right"))
+			return left;
+		if (!strcmp(operation, "flatten_range_zero_right"))
+			return isl_multi_id_flatten_range(left);
+		return isl_multi_id_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_anonymous_metadata") ||
+	    !strcmp(operation, "flatten_range_anonymous_metadata") ||
+	    !strcmp(operation, "factor_range_anonymous_metadata")) {
+		left = multi_id_sequence(
+			anonymous_metadata_set_space(ctx, 2, 0), "x");
+		right = multi_id_sequence(
+			anonymous_metadata_set_space(ctx, 3, 8), "y");
+		left = isl_multi_id_range_product(left, right);
+		if (!strcmp(operation, "range_product_anonymous_metadata"))
+			return left;
+		if (!strcmp(operation, "flatten_range_anonymous_metadata"))
+			return isl_multi_id_flatten_range(left);
+		return isl_multi_id_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_nested_inputs") ||
+	    !strcmp(operation, "flatten_range_nested_inputs") ||
+	    !strcmp(operation, "factor_range_nested_inputs")) {
+		left = multi_id_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 1, 2)), "x");
+		right = multi_id_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 2, 1)), "y");
+		left = isl_multi_id_range_product(left, right);
+		if (!strcmp(operation, "range_product_nested_inputs"))
+			return left;
+		if (!strcmp(operation, "flatten_range_nested_inputs"))
+			return isl_multi_id_flatten_range(left);
+		return isl_multi_id_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_set") ||
+	    !strcmp(operation, "flat_range_product_set") ||
+	    !strcmp(operation, "factor_range") ||
+	    !strcmp(operation, "range_factor_domain_set") ||
+	    !strcmp(operation, "range_factor_range_set")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 1, 2, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 1, 3, "D", "d", 0), "y");
+		left = isl_multi_id_range_product(left, right);
+		if (!strcmp(operation, "range_product_set"))
+			return left;
+		if (!strcmp(operation, "flat_range_product_set"))
+			return isl_multi_id_flatten_range(left);
+		if (!strcmp(operation, "factor_range"))
+			return isl_multi_id_factor_range(left);
+		if (!strcmp(operation, "range_factor_domain_set"))
+			return isl_multi_id_range_factor_domain(left);
+		return isl_multi_id_range_factor_range(left);
+	}
+	if (!strcmp(operation, "range_product_map") ||
+	    !strcmp(operation, "flat_range_product_map") ||
+	    !strcmp(operation, "factor_range_map") ||
+	    !strcmp(operation, "range_factor_domain_map") ||
+	    !strcmp(operation, "range_factor_range_map")) {
+		left = map_multi_id(ctx, 1, 2, "B", "b", 0, "x");
+		right = map_multi_id(ctx, 1, 3, "D", "d", 0, "y");
+		left = isl_multi_id_range_product(left, right);
+		if (!strcmp(operation, "range_product_map"))
+			return left;
+		if (!strcmp(operation, "flat_range_product_map"))
+			return isl_multi_id_flatten_range(left);
+		if (!strcmp(operation, "factor_range_map"))
+			return isl_multi_id_factor_range(left);
+		if (!strcmp(operation, "range_factor_domain_map"))
+			return isl_multi_id_range_factor_domain(left);
+		return isl_multi_id_range_factor_range(left);
+	}
+	if (!strcmp(operation, "range_splice_set_start") ||
+	    !strcmp(operation, "range_splice_set_end")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 1, 3, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 1, 2, "D", "d", 0), "y");
+		return isl_multi_id_range_splice(left,
+			!strcmp(operation, "range_splice_set_start") ? 0 : 3,
+			right);
+	}
+	if (!strcmp(operation, "range_splice_set_zero")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 0, 3, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 0, 0, "D", "d", 0), "y");
+		return isl_multi_id_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_anonymous_metadata")) {
+		left = multi_id_sequence(
+			anonymous_metadata_set_space(ctx, 3, 0), "x");
+		right = multi_id_sequence(
+			anonymous_metadata_set_space(ctx, 2, 8), "y");
+		return isl_multi_id_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_nested_inputs")) {
+		left = multi_id_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 1, 2)), "x");
+		right = multi_id_sequence(
+			isl_space_wrap(named_map_space(ctx, 0, 1, 1)), "y");
+		return isl_multi_id_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_map_end")) {
+		left = map_multi_id(ctx, 1, 3, "B", "b", 0, "x");
+		right = map_multi_id(ctx, 1, 2, "D", "d", 0, "y");
+		return isl_multi_id_range_splice(left, 3, right);
+	}
+	if (!strcmp(operation, "range_splice_align")) {
+		left = map_multi_id(ctx, 2, 3, "B", "b", 0, "x");
+		right = map_multi_id(ctx, 2, 2, "D", "d", 1, "y");
+		return isl_multi_id_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_set")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 1, 3, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 1, 2, "D", "d", 0), "y");
+		return isl_multi_id_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "range_splice_map")) {
+		left = map_multi_id(ctx, 1, 3, "B", "b", 0, "x");
+		right = map_multi_id(ctx, 1, 2, "D", "d", 0, "y");
+		return isl_multi_id_range_splice(left, 1, right);
+	}
+	if (!strcmp(operation, "align_range_product")) {
+		left = multi_id_sequence(
+			named_set_space(ctx, 2, 2, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 2, 2, "D", "d", 1), "y");
+		return isl_multi_id_range_product(left, right);
+	}
+	return NULL;
+}
+
+static int run_multi_id_operation(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_multi_id *multi;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	multi = apply_multi_id_operation(ctx, argv[2]);
+	require_ptr(multi, "multi-id operation");
+	print_multi_id_tree(multi);
+	isl_multi_id_free(multi);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+
+static int run_multi_id_query(int argc, char **argv) {
+	static char first_identity;
+	static char second_identity;
+	isl_ctx *ctx;
+	isl_multi_id *multi, *copy, *equal, *first, *second, *empty;
+	isl_id_list *list;
+	isl_space *space, *domain;
+	isl_size size, i;
+
+	if (argc != 3 || strcmp(argv[2], "access"))
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	multi = map_multi_id(ctx, 1, 3, "R", "r", 0, "x");
+	copy = isl_multi_id_copy(multi);
+	equal = map_multi_id(ctx, 1, 3, "R", "r", 0, "x");
+	list = isl_id_list_alloc(ctx, 1);
+	list = isl_id_list_add(list,
+		isl_id_alloc(ctx, NULL, &first_identity));
+	first = isl_multi_id_from_id_list(
+		named_set_space(ctx, 0, 1, "A", "a", 0), list);
+	list = isl_id_list_alloc(ctx, 1);
+	list = isl_id_list_add(list,
+		isl_id_alloc(ctx, NULL, &second_identity));
+	second = isl_multi_id_from_id_list(
+		named_set_space(ctx, 0, 1, "A", "a", 0), list);
+	empty = multi_id_sequence(
+		named_set_space(ctx, 0, 0, "E", "e", 0), "z");
+	space = isl_multi_id_get_space(multi);
+	domain = isl_multi_id_get_domain_space(multi);
+	require_ptr(multi, "multi-id");
+	require_ptr(copy, "multi-id copy");
+	require_ptr(equal, "equal multi-id");
+	require_ptr(first, "first anonymous multi-id");
+	require_ptr(second, "second anonymous multi-id");
+	require_ptr(empty, "empty multi-id");
+	require_ptr(space, "multi-id space");
+	require_ptr(domain, "multi-id domain");
+	size = isl_multi_id_size(multi);
+	printf("MIDQ|ACCESS|C%d|S%ld|E%d|V",
+		isl_multi_id_get_ctx(multi) == ctx, (long)size, size == 0);
+	for (i = 0; i < size; ++i) {
+		isl_id *id = isl_multi_id_get_at(multi, (int)i);
+		if (i)
+			putchar(',');
+		print_name(isl_id_get_name(id));
+		isl_id_free(id);
+	}
+	printf("|EQ%d,%d,%d|SPACE",
+		isl_multi_id_plain_is_equal(multi, copy) == isl_bool_true,
+		isl_multi_id_plain_is_equal(multi, equal) == isl_bool_true,
+		isl_multi_id_plain_is_equal(first, second) == isl_bool_true);
+	print_space_tree(space);
+	fputs("|DOMAIN", stdout);
+	print_space_tree(domain);
+	printf("|EMPTY%d\n", isl_multi_id_size(empty) == 0);
+	isl_space_free(domain);
+	isl_space_free(space);
+	isl_multi_id_free(empty);
+	isl_multi_id_free(second);
+	isl_multi_id_free(first);
+	isl_multi_id_free(equal);
+	isl_multi_id_free(copy);
+	isl_multi_id_free(multi);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_multi_id_generated(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_multi_id *left, *right, *multi = NULL;
+
+	if (argc < 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	if ((!strcmp(argv[2], "range_product") ||
+	     !strcmp(argv[2], "flatten_range") ||
+	     !strcmp(argv[2], "factor_range")) && argc == 5) {
+		unsigned n_left = (unsigned)parse_long(argv[3]);
+		unsigned n_right = (unsigned)parse_long(argv[4]);
+		left = multi_id_sequence(
+			named_set_space(ctx, 0, n_left, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 0, n_right, "D", "d", 0), "y");
+		multi = isl_multi_id_range_product(left, right);
+		if (!strcmp(argv[2], "flatten_range"))
+			multi = isl_multi_id_flatten_range(multi);
+		else if (!strcmp(argv[2], "factor_range"))
+			multi = isl_multi_id_factor_range(multi);
+	} else if (!strcmp(argv[2], "range_splice") && argc == 6) {
+		unsigned n_left = (unsigned)parse_long(argv[3]);
+		unsigned n_right = (unsigned)parse_long(argv[4]);
+		unsigned position = (unsigned)parse_long(argv[5]);
+		left = multi_id_sequence(
+			named_set_space(ctx, 0, n_left, "B", "b", 0), "x");
+		right = multi_id_sequence(
+			named_set_space(ctx, 0, n_right, "D", "d", 0), "y");
+		multi = isl_multi_id_range_splice(left, position, right);
+	}
+	require_ptr(multi, "generated multi-id operation");
+	print_multi_id_tree(multi);
+	isl_multi_id_free(multi);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+struct scc_oracle_data {
+	int len;
+	const char *edges;
+	int *log;
+	size_t calls;
+};
+
+static isl_bool scc_follows(int i, int j, void *user) {
+	struct scc_oracle_data *data = user;
+
+	data->log[2 * data->calls] = i;
+	data->log[2 * data->calls + 1] = j;
+	data->calls++;
+	return data->edges[i * data->len + j] == '1'
+		? isl_bool_true : isl_bool_false;
+}
+
+static int run_scc(int argc, char **argv) {
+	isl_ctx *ctx;
+	struct isl_tarjan_graph *graph;
+	struct scc_oracle_data data;
+	long parsed;
+	int len, i;
+	size_t expected, component, member;
+
+	if (argc != 4)
+		return 2;
+	parsed = parse_long(argv[2]);
+	if (parsed < 0 || parsed > INT_MAX)
+		return 2;
+	len = (int)parsed;
+	expected = (size_t)len * (size_t)len;
+	if (strlen(argv[3]) != expected)
+		return 2;
+	for (i = 0; i < (int)expected; ++i)
+		if (argv[3][i] != '0' && argv[3][i] != '1')
+			return 2;
+	data.len = len;
+	data.edges = argv[3];
+	data.log = expected
+		? malloc(2 * expected * sizeof(*data.log))
+		: NULL;
+	if (expected && !data.log)
+		return 3;
+	data.calls = 0;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	graph = isl_tarjan_graph_init(ctx, len, &scc_follows, &data);
+	require_ptr(graph, "isl_tarjan_graph_init");
+	fputs("SCC|", stdout);
+	component = 0;
+	member = 0;
+	for (i = 0; i < graph->op; ++i) {
+		int node = graph->order[i];
+		if (node < 0) {
+			component++;
+			member = 0;
+			continue;
+		}
+		if (!member && component)
+			putchar(';');
+		else if (member)
+			putchar(',');
+		printf("%d", node);
+		member++;
+	}
+	fputs("|LOG", stdout);
+	for (i = 0; i < (int)data.calls; ++i)
+		printf("%c%d,%d", i ? ';' : '|',
+			data.log[2 * i], data.log[2 * i + 1]);
+	putchar('\n');
+	isl_tarjan_graph_free(graph);
+	isl_ctx_free(ctx);
+	free(data.log);
+	return 0;
+}
+
+static int run_option_defaults(int argc) {
+	isl_ctx *ctx;
+	int values[31];
+	size_t i;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	values[0] = isl_options_get_ast_always_print_block(ctx);
+	values[1] = isl_options_get_ast_build_allow_else(ctx);
+	values[2] = isl_options_get_ast_build_allow_or(ctx);
+	values[3] = isl_options_get_ast_build_atomic_upper_bound(ctx);
+	values[4] = isl_options_get_ast_build_detect_min_max(ctx);
+	values[5] = isl_options_get_ast_build_exploit_nested_bounds(ctx);
+	values[6] = isl_options_get_ast_build_group_coscheduled(ctx);
+	values[7] = isl_options_get_ast_build_prefer_pdiv(ctx);
+	values[8] = isl_options_get_ast_build_scale_strides(ctx);
+	values[9] = isl_options_get_ast_print_macro_once(ctx);
+	values[10] = isl_options_get_ast_print_outermost_block(ctx);
+	values[11] = isl_options_get_coalesce_bounded_wrapping(ctx);
+	values[12] = isl_options_get_coalesce_preserve_locals(ctx);
+	values[13] = isl_options_get_gbr_only_first(ctx);
+	values[14] = isl_options_get_pip_symmetry(ctx);
+	values[15] = isl_options_get_schedule_carry_self_first(ctx);
+	values[16] = isl_options_get_schedule_maximize_band_depth(ctx);
+	values[17] = isl_options_get_schedule_maximize_coincidence(ctx);
+	values[18] = isl_options_get_schedule_outer_coincidence(ctx);
+	values[19] = isl_options_get_schedule_separate_components(ctx);
+	values[20] = isl_options_get_schedule_serialize_sccs(ctx);
+	values[21] = isl_options_get_schedule_split_scaled(ctx);
+	values[22] = isl_options_get_schedule_treat_coalescing(ctx);
+	values[23] = isl_options_get_schedule_whole_component(ctx);
+	values[24] = isl_options_get_tile_scale_tile_loops(ctx);
+	values[25] = isl_options_get_tile_shift_point_loops(ctx);
+	values[26] = isl_options_get_ast_build_separation_bounds(ctx);
+	values[27] = isl_options_get_bound(ctx);
+	values[28] = isl_options_get_schedule_algorithm(ctx);
+	values[29] = isl_options_get_schedule_max_coefficient(ctx);
+	values[30] = isl_options_get_schedule_max_constant_term(ctx);
+	fputs("OPTIONS|", stdout);
+	for (i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+		if (i)
+			putchar(',');
+		printf("%d", values[i]);
+	}
+	putchar('|');
+	fputs(isl_options_get_ast_iterator_type(ctx), stdout);
+	putchar('\n');
+	isl_ctx_free(ctx);
+	return 0;
+}
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
 		return 2;
 	}
+	if (!strcmp(argv[1], "SCC"))
+		return run_scc(argc, argv);
+	if (!strcmp(argv[1], "OPTIONS"))
+		return run_option_defaults(argc);
+	if (!strcmp(argv[1], "MIDGEN"))
+		return run_multi_id_generated(argc, argv);
+	if (!strcmp(argv[1], "MVALGEN"))
+		return run_multi_val_generated(argc, argv);
+	if (!strcmp(argv[1], "MIDQUERY"))
+		return run_multi_id_query(argc, argv);
+	if (!strcmp(argv[1], "MVALQUERY"))
+		return run_multi_val_query(argc, argv);
+	if (!strcmp(argv[1], "MIDOP"))
+		return run_multi_id_operation(argc, argv);
+	if (!strcmp(argv[1], "MVALOP"))
+		return run_multi_val_operation(argc, argv);
+	if (!strcmp(argv[1], "SPACETUPLE"))
+		return run_space_tuple_builder(argc, argv);
+	if (!strcmp(argv[1], "SPACEXFORM"))
+		return run_space_transform(argc, argv);
+	if (!strcmp(argv[1], "SPACEFLAT"))
+		return run_space_flatten(argc, argv);
 	if (!strcmp(argv[1], "SPACE"))
 		return run_space_or_row(argc, argv, 0);
 	if (!strcmp(argv[1], "ROW"))
 		return run_space_or_row(argc, argv, 1);
 	if (!strcmp(argv[1], "ALIGN"))
 		return run_align(argc, argv);
+	if (!strcmp(argv[1], "ALIGNDUP"))
+		return run_align_duplicate(argc, argv);
+	if (!strcmp(argv[1], "SPACEADDPARAM"))
+		return run_space_add_param(argc, argv);
 	if (!strcmp(argv[1], "POINT"))
 		return run_point(argc, argv);
 	if (!strcmp(argv[1], "ID"))
@@ -1142,22 +4464,66 @@ int main(int argc, char **argv) {
 		return run_unions(argc, argv);
 	if (!strcmp(argv[1], "EQUALITY"))
 		return run_equality(argc, argv);
+	if (!strcmp(argv[1], "VALCHUNKS"))
+		return run_val_chunks(argc, argv);
 	if (!strcmp(argv[1], "VAL"))
 		return run_val(argc, argv);
 	if (!strcmp(argv[1], "SPROD"))
 		return run_space_product(argc, argv);
+	if (!strcmp(argv[1], "VECPROD"))
+		return run_vec_mat_product(argc, argv);
+	if (!strcmp(argv[1], "VECMOVE"))
+		return run_vec_move(argc, argv);
+	if (!strcmp(argv[1], "MATMOVE"))
+		return run_mat_move(argc, argv);
 	if (!strcmp(argv[1], "MATPROD"))
 		return run_mat_product(argc, argv);
+	if (!strcmp(argv[1], "MATINV"))
+		return run_mat_inverse_product(argc, argv);
+	if (!strcmp(argv[1], "MATVECINV"))
+		return run_mat_vec_inverse_product(argc, argv);
+	if (!strcmp(argv[1], "MATRINV"))
+		return run_mat_right_inverse(argc, argv);
+	if (!strcmp(argv[1], "MATDECOMP"))
+		return run_mat_decomposition(argc, argv);
+	if (!strcmp(argv[1], "MATCOMPLETE"))
+		return run_mat_unimodular_complete(argc, argv);
+	if (!strcmp(argv[1], "VECCEIL"))
+		return run_vec_ceil(argc, argv);
+	if (!strcmp(argv[1], "MATBASIS"))
+		return run_mat_basis(argc, argv);
+	if (!strcmp(argv[1], "MATCONCAT"))
+		return run_mat_concat(argc, argv);
+	if (!strcmp(argv[1], "MATTRANS"))
+		return run_mat_transform(argc, argv);
+	if (!strcmp(argv[1], "MATNORM"))
+		return run_mat_normalize(argc, argv);
+	if (!strcmp(argv[1], "VECEXACT"))
+		return run_vec_exact_ops(argc, argv);
+	if (!strcmp(argv[1], "MATEXACT"))
+		return run_mat_exact_ops(argc, argv);
 	if (!strcmp(argv[1], "LIFT"))
 		return run_lift(argc, argv);
 	if (!strcmp(argv[1], "HERMITE"))
 		return run_hermite(argc, argv);
 	if (!strcmp(argv[1], "KERNEL"))
 		return run_kernel(argc, argv);
+	if (!strcmp(argv[1], "LSEXTRACT"))
+		return run_local_space_extract(argc, argv);
+	if (!strcmp(argv[1], "LSINTERSECT"))
+		return run_local_space_intersect(argc, argv);
+	if (!strcmp(argv[1], "LSFLAT"))
+		return run_local_space_flatten_range(argc, argv);
+	if (!strcmp(argv[1], "LSALIGN"))
+		return run_local_space_align(argc, argv);
+	if (!strcmp(argv[1], "LSMOVE"))
+		return run_local_space_move(argc, argv);
 	if (!strcmp(argv[1], "DIVINSERT"))
 		return run_div_insert(argc, argv);
 	if (!strcmp(argv[1], "LIFTDUMP"))
 		return run_lift_dump(argc, argv);
+	if (!strcmp(argv[1], "MULTIFROM"))
+		return run_multi_from_range(argc, argv);
 	fprintf(stderr, "unknown oracle mode: %s\n", argv[1]);
 	return 2;
 }

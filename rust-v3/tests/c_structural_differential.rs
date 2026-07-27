@@ -1,9 +1,10 @@
 #[cfg(feature = "polynomial")]
 use isl::QPolynomial;
 use isl::{
-    Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, MultiAff,
-    Point, PwAff, PwMultiAff, Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim,
-    SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
+    Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, IntMat, IntVec, LocalSpace,
+    LocalSpaceDim, Map, MapDim, MapSpace, MultiAff, MultiId, MultiVal, Point, PwAff, PwMultiAff,
+    Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap,
+    UnionPwAff, UnionPwMultiAff, UnionSet, sccs_by,
 };
 use std::env;
 use std::ffi::OsString;
@@ -129,14 +130,242 @@ fn build_oracle() -> PathBuf {
 }
 
 fn run_oracle(arguments: &[String]) -> String {
-    let output = checked_output(
-        Command::new(oracle_binary()).args(arguments),
-        "run structural C oracle",
-    );
+    let label = format!("run structural C oracle: {}", arguments.join(" "));
+    let output = checked_output(Command::new(oracle_binary()).args(arguments), &label);
     String::from_utf8(output.stdout)
         .expect("C oracle emitted UTF-8")
         .trim_end()
         .to_owned()
+}
+
+fn local_div_matrix_i64(local_space: &LocalSpace<'_>) -> (usize, usize, Vec<Vec<i64>>) {
+    let total_dim = local_space.space().total_dim();
+    let columns = 2 + total_dim + local_space.n_div();
+    let rows = (0..local_space.n_div())
+        .map(|position| {
+            let Some((denominator, coefficients)) = local_space.division(position) else {
+                return vec![0; columns];
+            };
+            let mut coefficients = (0..coefficients.len())
+                .map(|position| {
+                    coefficients
+                        .element(position)
+                        .to_i64()
+                        .expect("small division coefficient")
+                })
+                .collect::<Vec<_>>();
+            coefficients.insert(1 + total_dim + position, 0);
+            let mut row = Vec::with_capacity(columns);
+            row.push(denominator.to_i64().expect("small division denominator"));
+            row.extend(coefficients);
+            assert_eq!(row.len(), columns);
+            row
+        })
+        .collect::<Vec<_>>();
+    (rows.len(), columns, rows)
+}
+
+#[test]
+fn context_option_defaults_match_c() {
+    let c = run_oracle(&["OPTIONS".to_owned()]);
+    Context::with(|ctx| {
+        #[cfg(feature = "polynomial")]
+        let bound_algorithm = ctx.bound_algorithm() as i32;
+        #[cfg(not(feature = "polynomial"))]
+        let bound_algorithm = 0_i32;
+        let values = [
+            ctx.ast_always_print_block() as i32,
+            ctx.ast_build_allow_else() as i32,
+            ctx.ast_build_allow_or() as i32,
+            ctx.ast_build_atomic_upper_bound() as i32,
+            ctx.ast_build_detect_min_max() as i32,
+            ctx.ast_build_exploit_nested_bounds() as i32,
+            ctx.ast_build_group_coscheduled() as i32,
+            ctx.ast_build_prefer_pdiv() as i32,
+            ctx.ast_build_scale_strides() as i32,
+            ctx.ast_print_macro_once() as i32,
+            ctx.ast_print_outermost_block() as i32,
+            ctx.coalesce_bounded_wrapping() as i32,
+            ctx.coalesce_preserve_locals() as i32,
+            ctx.gbr_only_first() as i32,
+            ctx.pip_symmetry() as i32,
+            ctx.schedule_carry_self_first() as i32,
+            ctx.schedule_maximize_band_depth() as i32,
+            ctx.schedule_maximize_coincidence() as i32,
+            ctx.schedule_outer_coincidence() as i32,
+            ctx.schedule_separate_components() as i32,
+            ctx.schedule_serialize_sccs() as i32,
+            ctx.schedule_split_scaled() as i32,
+            ctx.schedule_treat_coalescing() as i32,
+            ctx.schedule_whole_component() as i32,
+            ctx.tile_scale_tile_loops() as i32,
+            ctx.tile_shift_point_loops() as i32,
+            ctx.ast_build_separation_bounds() as i32,
+            bound_algorithm,
+            ctx.schedule_algorithm() as i32,
+            ctx.schedule_max_coefficient(),
+            ctx.schedule_max_constant_term(),
+        ];
+        let rust = format!(
+            "OPTIONS|{}|{}",
+            values
+                .into_iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            ctx.ast_iterator_type()
+        );
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
+fn same_source_scc_groups_and_callback_order_match_c() {
+    let mut cases = std::collections::BTreeSet::new();
+    for len in 0_usize..=6 {
+        let build = |predicate: &dyn Fn(usize, usize) -> bool| {
+            (0..len)
+                .flat_map(|i| (0..len).map(move |j| usize::from(predicate(i, j)).to_string()))
+                .collect::<String>()
+        };
+        cases.insert((len, build(&|_, _| false)));
+        cases.insert((len, build(&|i, j| i != j)));
+        cases.insert((len, build(&|i, j| i == j + 1)));
+        cases.insert((len, build(&|i, j| j == i + 1)));
+        cases.insert((len, build(&|i, j| len > 1 && i != j && (i + 1) % len == j)));
+        for seed in 0_usize..8 {
+            cases.insert((
+                len,
+                build(&|i, j| i != j && (i * 31 + j * 17 + seed * 13 + len * 7) % 5 < 2),
+            ));
+        }
+    }
+    for len in 2_usize..=3 {
+        let coordinates = (0..len)
+            .flat_map(|i| (0..len).filter_map(move |j| (i != j).then_some((i, j))))
+            .collect::<Vec<_>>();
+        for mask in 0_usize..(1_usize << coordinates.len()) {
+            let mut edges = vec![false; len * len];
+            for (bit, &(i, j)) in coordinates.iter().enumerate() {
+                edges[i * len + j] = mask & (1 << bit) != 0;
+            }
+            cases.insert((
+                len,
+                edges
+                    .into_iter()
+                    .map(|edge| if edge { '1' } else { '0' })
+                    .collect(),
+            ));
+        }
+    }
+
+    for (len, encoded) in cases {
+        let c = run_oracle(&["SCC".to_owned(), len.to_string(), encoded.clone()]);
+        let edges = encoded.bytes().map(|edge| edge == b'1').collect::<Vec<_>>();
+        let mut calls = Vec::new();
+        let groups = sccs_by(0..len, |i, j| {
+            calls.push((*i, *j));
+            edges[*i * len + *j]
+        });
+        let groups = groups
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        let calls = calls
+            .iter()
+            .map(|(i, j)| format!("{i},{j}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let rust = if calls.is_empty() {
+            format!("SCC|{groups}|LOG")
+        } else {
+            format!("SCC|{groups}|LOG|{calls}")
+        };
+        assert_eq!(rust, c, "len={len} edges={encoded}");
+    }
+}
+
+#[test]
+fn same_source_space_unit_and_tuple_builders_match_c() {
+    fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
+        let parameters = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_dim_name(SpaceDim::Param, 1, "q");
+        if kind == "params" {
+            return parameters;
+        }
+        let set = SetSpace::set_from_params(parameters)
+            .into_space()
+            .insert_dims(SpaceDim::Set, 0, 2)
+            .set_tuple_name(SpaceTuple::Set, "Base")
+            .set_dim_name(SpaceDim::Set, 0, "x")
+            .set_dim_name(SpaceDim::Set, 1, "y");
+        if kind == "set" {
+            set
+        } else {
+            set.add_unnamed_tuple(1)
+        }
+    }
+
+    assert_eq!(
+        run_oracle(&["SPACETUPLE".into(), "unit".into()]),
+        "SPACETUPLE|P|0"
+    );
+    Context::with(|ctx| {
+        let unit = Space::unit(&ctx);
+        assert!(unit.is_params());
+        assert_eq!(unit.n_param(), 0);
+        assert_eq!(unit.total_dim(), 0);
+
+        for kind in ["params", "set"] {
+            for named in [false, true] {
+                for arity in [0_usize, 1, 3] {
+                    let c = run_oracle(&[
+                        "SPACETUPLE".into(),
+                        kind.into(),
+                        u8::from(named).to_string(),
+                        arity.to_string(),
+                    ]);
+                    let base = base(&ctx, kind);
+                    let result = if named {
+                        base.add_named_tuple(ctx.id("Added"), arity)
+                    } else {
+                        base.add_unnamed_tuple(arity)
+                    };
+                    assert_eq!(
+                        format!("SPACETUPLE|{}", render_space_tree(&result)),
+                        c,
+                        "kind={kind} named={named} arity={arity}"
+                    );
+                }
+            }
+        }
+
+        let c = Command::new(oracle_binary())
+            .args(["SPACETUPLE", "map", "0", "1"])
+            .output()
+            .expect("run invalid C tuple builder");
+        assert!(!c.status.success());
+        for named in [false, true] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let map = base(&ctx, "map");
+                if named {
+                    map.add_named_tuple(ctx.id("Added"), 1)
+                } else {
+                    map.add_unnamed_tuple(1)
+                }
+            }));
+            assert!(result.is_err());
+        }
+    });
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -235,6 +464,1107 @@ fn canonical_space(space: &Space<'_>) -> String {
     )
 }
 
+fn named_set_space<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    dimensions: usize,
+    tuple: &str,
+    prefix: &str,
+    parameter_style: usize,
+) -> SetSpace<'id> {
+    let mut space = ctx
+        .set_space(parameters, dimensions)
+        .set_tuple_name(SpaceTuple::Set, tuple);
+    if parameter_style != 2 {
+        for position in 0..parameters {
+            let label = if parameter_style == 1 {
+                parameters - 1 - position
+            } else {
+                position
+            };
+            space = space.set_dim_name(SpaceDim::Param, position, format!("p{label}"));
+        }
+    }
+    for position in 0..dimensions {
+        space = space.set_dim_name(SpaceDim::Set, position, format!("{prefix}{position}"));
+    }
+    SetSpace::try_from_space(space).expect("named set space")
+}
+
+#[test]
+fn same_source_multi_from_range_matches_c() {
+    for (parameters, first, second, parameter_style) in [
+        (2_usize, 3_usize, None, 1_usize),
+        (2, 0, None, 2),
+        (1, 0, None, 0),
+        (1, 2, Some(1_usize), 0),
+        (0, 0, Some(2_usize), 0),
+    ] {
+        for kind in ["val", "id"] {
+            let c = run_oracle(&[
+                "MULTIFROM".into(),
+                kind.into(),
+                parameters.to_string(),
+                first.to_string(),
+                second.map_or_else(|| "-1".to_owned(), |value| value.to_string()),
+                parameter_style.to_string(),
+            ]);
+            Context::with(|ctx| {
+                let range = if let Some(second) = second {
+                    named_set_space(&ctx, parameters, first, "B", "b", parameter_style).product(
+                        named_set_space(&ctx, parameters, second, "C", "c", parameter_style),
+                    )
+                } else {
+                    named_set_space(&ctx, parameters, first, "R", "r", parameter_style)
+                };
+                let n = range.as_space().dim(SpaceDim::Set).expect("set dimension");
+                let rust = if kind == "val" {
+                    let multi = MultiVal::new(
+                        range,
+                        (0..n)
+                            .map(|position| ctx.val(i64::try_from(position + 1).expect("small")))
+                            .collect(),
+                    )
+                    .from_range();
+                    format!(
+                        "MULTIFROM|val|{}|{}|{}",
+                        u8::from(multi.range_is_wrapping()),
+                        canonical_space(multi.space()),
+                        multi
+                            .iter()
+                            .map(|value| value.to_i64().expect("integer").to_string())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    )
+                } else {
+                    let multi = MultiId::new(
+                        range,
+                        (0..n)
+                            .map(|position| ctx.id(format!("id{position}")))
+                            .collect(),
+                    )
+                    .from_range();
+                    format!(
+                        "MULTIFROM|id|{}|{}|{}",
+                        u8::from(multi.range_is_wrapping()),
+                        canonical_space(multi.space()),
+                        multi
+                            .iter()
+                            .map(|id| id.name().unwrap_or("-").to_owned())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    )
+                };
+                assert_eq!(
+                    rust, c,
+                    "kind={kind} parameters={parameters} first={first} second={second:?} parameter_style={parameter_style}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn same_source_vector_matrix_products_match_c() {
+    for rows in 0_usize..=3 {
+        for columns in 0_usize..=4 {
+            let vector = (0..rows)
+                .map(|position| i64::try_from(position).expect("small") * 3 - 2)
+                .collect::<Vec<_>>();
+            let matrix = (0..rows)
+                .flat_map(|row| {
+                    (0..columns).map(move |column| {
+                        i64::try_from(row).expect("small") * 7
+                            + i64::try_from(column).expect("small") * 5
+                            - 9
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut arguments = vec![
+                "VECPROD".to_owned(),
+                rows.to_string(),
+                rows.to_string(),
+                columns.to_string(),
+            ];
+            arguments.extend(vector.iter().map(ToString::to_string));
+            arguments.extend(matrix.iter().map(ToString::to_string));
+            let c = run_oracle(&arguments);
+
+            Context::with(|ctx| {
+                let mut rust_matrix = IntMat::zero(&ctx, rows, columns);
+                for row in 0..rows {
+                    for column in 0..columns {
+                        rust_matrix =
+                            rust_matrix.set_element(row, column, matrix[row * columns + column]);
+                    }
+                }
+                let product = ctx.int_vec(vector.clone()).mul_matrix(rust_matrix);
+                let values = (0..product.len())
+                    .map(|position| {
+                        product
+                            .element(position)
+                            .to_i64()
+                            .expect("generated products fit i64")
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                assert_eq!(
+                    format!("VECPROD|{}|{values}", product.len()),
+                    c,
+                    "rows={rows} columns={columns}"
+                );
+            });
+        }
+    }
+
+    let invalid = run_oracle(&[
+        "VECPROD".into(),
+        "3".into(),
+        "2".into(),
+        "2".into(),
+        "1".into(),
+        "2".into(),
+        "3".into(),
+        "1".into(),
+        "2".into(),
+        "3".into(),
+        "4".into(),
+    ]);
+    assert_eq!(invalid, "VECPROD|invalid");
+    Context::with(|ctx| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ctx
+                    .int_vec([1, 2, 3])
+                    .mul_matrix(ctx.int_mat(vec![vec![1, 2], vec![3, 4]]));
+            }))
+            .is_err()
+        );
+    });
+
+    const TWO_TO_200: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWO_TO_400: &str = "2582249878086908589655919172003011874329705792829223512830659356540647622016841194629645353280137831435903171972747493376";
+    assert_eq!(
+        run_oracle(&[
+            "VECPROD".into(),
+            "1".into(),
+            "1".into(),
+            "1".into(),
+            TWO_TO_200.into(),
+            TWO_TO_200.into(),
+        ]),
+        format!("VECPROD|1|{TWO_TO_400}")
+    );
+    Context::with(|ctx| {
+        let huge = ctx.val(200).pow2();
+        let product = IntVec::zero(&ctx, 1)
+            .set_element(0, huge.clone())
+            .mul_matrix(IntMat::zero(&ctx, 1, 1).set_element(0, 0, huge));
+        assert_eq!(product.element(0), ctx.val(400).pow2());
+    });
+}
+
+#[test]
+fn same_source_vector_and_matrix_moves_match_c() {
+    Context::with(|ctx| {
+        for size in 0..=6 {
+            for count in 0..=size {
+                for source in 0..=size - count {
+                    for destination in 0..=size - count {
+                        let c = run_oracle(&[
+                            "VECMOVE".to_owned(),
+                            size.to_string(),
+                            destination.to_string(),
+                            source.to_string(),
+                            count.to_string(),
+                        ]);
+                        let vector =
+                            ctx.int_vec((0..size).map(|value| i64::try_from(value).unwrap()));
+                        let moved = vector.move_elements(destination, source..source + count);
+                        let values = (0..moved.len())
+                            .map(|position| moved.element(position).to_i64().unwrap().to_string())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        assert_eq!(
+                            format!("VECMOVE|{}|{values}", moved.len()),
+                            c,
+                            "size={size} destination={destination} source={source} count={count}"
+                        );
+                    }
+                }
+            }
+        }
+
+        for rows in [0, 2] {
+            for columns in 0..=5 {
+                for count in 0..=columns {
+                    for source in 0..=columns - count {
+                        for destination in 0..=columns - count {
+                            let c = run_oracle(&[
+                                "MATMOVE".to_owned(),
+                                rows.to_string(),
+                                columns.to_string(),
+                                destination.to_string(),
+                                source.to_string(),
+                                count.to_string(),
+                            ]);
+                            let mut matrix = IntMat::zero(&ctx, rows, columns);
+                            for row in 0..rows {
+                                for column in 0..columns {
+                                    matrix = matrix.set_element(
+                                        row,
+                                        column,
+                                        i64::try_from(row * columns + column).unwrap(),
+                                    );
+                                }
+                            }
+                            let moved = matrix.move_cols(destination, source..source + count);
+                            let moved_ref = &moved;
+                            let values = (0..moved.rows())
+                                .flat_map(|row| {
+                                    (0..moved_ref.cols()).map(move |column| {
+                                        moved_ref.element(row, column).to_i64().unwrap().to_string()
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            assert_eq!(
+                                format!("MATMOVE|{}|{}|{values}", moved.rows(), moved.cols()),
+                                c,
+                                "rows={rows} columns={columns} destination={destination} source={source} count={count}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn same_source_rational_vector_ceiling_matches_c() {
+    let mut cases = vec![vec![0_i64], vec![-7_i64]];
+    for denominator in [-5_i64, -2, -1, 1, 2, 5] {
+        let mut values = vec![denominator];
+        values.extend(-12_i64..=12);
+        cases.push(values);
+    }
+    for values in cases {
+        let mut arguments = vec!["VECCEIL".to_owned(), values.len().to_string()];
+        arguments.extend(values.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let result = ctx.int_vec(values.clone()).ceil();
+            let rendered = (0..result.len())
+                .map(|position| {
+                    result
+                        .element(position)
+                        .to_i64()
+                        .expect("small ceiling")
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            assert_eq!(
+                format!("VECCEIL|{}|{rendered}", result.len()),
+                c,
+                "values={values:?}"
+            );
+        });
+    }
+
+    const TWO_TO_200: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWO_TO_200_PLUS_ONE: &str =
+        "1606938044258990275541962092341162602522202993782792835301377";
+    let c = run_oracle(&[
+        "VECCEIL".into(),
+        "4".into(),
+        TWO_TO_200.into(),
+        TWO_TO_200_PLUS_ONE.into(),
+        format!("-{TWO_TO_200_PLUS_ONE}"),
+        "0".into(),
+    ]);
+    assert_eq!(c, "VECCEIL|4|1,2,-1,0");
+    Context::with(|ctx| {
+        let denominator = ctx.val(200).pow2();
+        let numerator = denominator.clone() + ctx.val(1);
+        let result = IntVec::zero(&ctx, 4)
+            .set_element(0, denominator)
+            .set_element(1, numerator.clone())
+            .set_element(2, -numerator)
+            .ceil();
+        assert_eq!(result.element(0).to_i64(), Some(1));
+        assert_eq!(result.element(1).to_i64(), Some(2));
+        assert_eq!(result.element(2).to_i64(), Some(-1));
+        assert_eq!(result.element(3).to_i64(), Some(0));
+    });
+
+    for rejected in [vec!["VECCEIL", "0"], vec!["VECCEIL", "2", "0", "1"]] {
+        let output = Command::new(oracle_binary())
+            .args(&rejected)
+            .output()
+            .expect("run rejected C ceiling case");
+        assert!(
+            !output.status.success(),
+            "C unexpectedly accepted {rejected:?}"
+        );
+    }
+    Context::with(|ctx| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = IntVec::zero(&ctx, 0).ceil();
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ctx.int_vec([0, 1]).ceil();
+            }))
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn same_source_vector_scaling_and_affine_extension_match_c() {
+    for factor in [-5_i64, -2, -1, 1, 2, 5] {
+        for base in [vec![], vec![0, 0, 0], vec![-6, 0, 9], vec![3, -4, 7, -8]] {
+            let values = base.iter().map(|value| value * factor).collect::<Vec<_>>();
+            let mut arguments = vec![
+                "VECEXACT".to_owned(),
+                values.len().to_string(),
+                factor.to_string(),
+            ];
+            arguments.extend(values.iter().map(ToString::to_string));
+            let c = run_oracle(&arguments);
+            Context::with(|ctx| {
+                fn render(vector: &isl::IntVec<'_>) -> String {
+                    let values = (0..vector.len())
+                        .map(|position| {
+                            vector
+                                .element(position)
+                                .to_i64()
+                                .expect("small exact vector value")
+                                .to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("{}|{values}", vector.len())
+                }
+
+                let vector = ctx.int_vec(values.clone());
+                let scaled = vector.clone().scale(factor);
+                let down = vector.clone().scale_down(factor);
+                let affine = vector.clone().linear_to_affine();
+                assert_eq!(
+                    format!(
+                        "VECEXACT|{}|{}|{}|{}",
+                        usize::from(vector.is_zero()),
+                        render(&scaled),
+                        render(&down),
+                        render(&affine)
+                    ),
+                    c,
+                    "factor={factor}, values={values:?}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn same_source_matrix_row_negation_and_scaled_identity_match_c() {
+    let cases = [
+        (0_usize, 0_usize, None, vec![]),
+        (0, 3, None, vec![]),
+        (1, 0, Some(0), vec![]),
+        (1, 1, Some(0), vec![0]),
+        (1, 1, Some(0), vec![4]),
+        (2, 2, Some(0), vec![3, 0, 0, 3]),
+        (2, 2, Some(1), vec![0, 0, 0, 0]),
+        (2, 2, Some(1), vec![3, 0, 0, -3]),
+        (2, 2, Some(0), vec![3, 1, 0, 3]),
+        (2, 3, Some(1), vec![1, 2, 3, 4, 5, 6]),
+    ];
+    for (rows, columns, row, values) in cases {
+        let mut arguments = vec![
+            "MATEXACT".to_owned(),
+            rows.to_string(),
+            columns.to_string(),
+            row.map_or_else(|| "-1".to_owned(), |row| row.to_string()),
+        ];
+        arguments.extend(values.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let mut matrix = IntMat::zero(&ctx, rows, columns);
+            for (index, value) in values.iter().copied().enumerate() {
+                matrix = matrix.set_element(index / columns, index % columns, value);
+            }
+            let scaled_identity = matrix.is_scaled_identity();
+            let result = row.map_or_else(|| matrix.clone(), |row| matrix.clone().negate_row(row));
+            let mut rendered_values = Vec::with_capacity(result.rows() * result.cols());
+            for row in 0..result.rows() {
+                for column in 0..result.cols() {
+                    rendered_values.push(
+                        result
+                            .element(row, column)
+                            .to_i64()
+                            .expect("small exact matrix value")
+                            .to_string(),
+                    );
+                }
+            }
+            let rendered = rendered_values.join(",");
+            assert_eq!(
+                format!(
+                    "MATEXACT|{}|{}|{}|{rendered}",
+                    usize::from(scaled_identity),
+                    result.rows(),
+                    result.cols()
+                ),
+                c,
+                "rows={rows}, columns={columns}, row={row:?}, values={values:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn same_source_matrix_normalization_matches_c() {
+    fn compare(kind: &str, selected_row: usize, rows: usize, columns: usize, data: &[i64]) {
+        let mut arguments = vec![
+            "MATNORM".to_owned(),
+            kind.to_owned(),
+            if kind == "row" {
+                selected_row.to_string()
+            } else {
+                "-1".to_owned()
+            },
+            rows.to_string(),
+            columns.to_string(),
+        ];
+        arguments.extend(data.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let mut matrix = IntMat::zero(&ctx, rows, columns);
+            for row in 0..rows {
+                for column in 0..columns {
+                    matrix = matrix.set_element(row, column, data[row * columns + column]);
+                }
+            }
+            let matrix = if kind == "row" {
+                matrix.normalize_row(selected_row)
+            } else {
+                matrix.normalize()
+            };
+            let mut rendered = Vec::with_capacity(matrix.rows() * matrix.cols());
+            for row in 0..matrix.rows() {
+                for column in 0..matrix.cols() {
+                    rendered.push(
+                        matrix
+                            .element(row, column)
+                            .to_i64()
+                            .expect("small normalized value")
+                            .to_string(),
+                    );
+                }
+            }
+            let rendered = rendered.join(",");
+            assert_eq!(
+                format!("MATNORM|{}|{}|{rendered}", matrix.rows(), matrix.cols()),
+                c,
+                "kind={kind} selected_row={selected_row} rows={rows} columns={columns} data={data:?}"
+            );
+        });
+    }
+
+    compare("all", 0, 2, 2, &[-2, -4, 3, 6]);
+    compare("row", 0, 2, 2, &[-2, -4, 3, 6]);
+    compare("row", 1, 2, 2, &[-2, -4, 3, 6]);
+    compare("all", 0, 0, 3, &[]);
+    compare("all", 0, 2, 0, &[]);
+    compare("row", 0, 2, 2, &[0, 0, 6, -9]);
+    for rows in 1_usize..=3 {
+        for columns in 1_usize..=4 {
+            let scale = i64::try_from(1 + (rows + columns) % 3).expect("small");
+            let data = (0..rows * columns)
+                .map(|position| (i64::try_from(position).expect("small") * 6 - 7) * scale)
+                .collect::<Vec<_>>();
+            compare("all", 0, rows, columns, &data);
+            for row in 0..rows {
+                compare("row", row, rows, columns, &data);
+            }
+        }
+    }
+
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWICE_SCALE: &str = "3213876088517980551083924184682325205044405987565585670602752";
+    const THRICE_SCALE: &str = "4820814132776970826625886277023487807566608981348378505904128";
+    assert_eq!(
+        run_oracle(&[
+            "MATNORM".into(),
+            "all".into(),
+            "-1".into(),
+            "2".into(),
+            "2".into(),
+            format!("-{SCALE}"),
+            format!("-{TWICE_SCALE}"),
+            THRICE_SCALE.into(),
+            "0".into(),
+        ]),
+        "MATNORM|2|2|-1,-2,3,0"
+    );
+    assert_eq!(
+        run_oracle(&[
+            "MATNORM".into(),
+            "row".into(),
+            "0".into(),
+            "2".into(),
+            "2".into(),
+            format!("-{SCALE}"),
+            format!("-{TWICE_SCALE}"),
+            THRICE_SCALE.into(),
+            "0".into(),
+        ]),
+        format!("MATNORM|2|2|-1,-2,{THRICE_SCALE},0")
+    );
+    Context::with(|ctx| {
+        let scale = ctx.val(200).pow2();
+        let matrix = IntMat::zero(&ctx, 2, 2)
+            .set_element(0, 0, -scale.clone())
+            .set_element(0, 1, -(scale.clone() + scale.clone()))
+            .set_element(1, 0, scale.clone() + scale.clone() + scale)
+            .normalize();
+        assert_eq!(matrix.element(0, 0).to_i64(), Some(-1));
+        assert_eq!(matrix.element(0, 1).to_i64(), Some(-2));
+        assert_eq!(matrix.element(1, 0).to_i64(), Some(3));
+        assert_eq!(matrix.element(1, 1).to_i64(), Some(0));
+    });
+
+    let output = Command::new(oracle_binary())
+        .args(["MATNORM", "all", "-1", "2", "2", "0", "0", "0", "0"])
+        .output()
+        .expect("run rejected all-zero C normalization");
+    assert!(!output.status.success());
+    Context::with(|ctx| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = IntMat::zero(&ctx, 2, 2).normalize();
+            }))
+            .is_err()
+        );
+    });
+}
+#[test]
+fn same_source_affine_matrix_transforms_match_c() {
+    fn render(matrix: &isl::IntMat<'_>) -> String {
+        let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
+        for row in 0..matrix.rows() {
+            for column in 0..matrix.cols() {
+                values.push(
+                    matrix
+                        .element(row, column)
+                        .to_i64()
+                        .expect("small transform value")
+                        .to_string(),
+                );
+            }
+        }
+        format!(
+            "MATTRANS|{}|{}|{}",
+            matrix.rows(),
+            matrix.cols(),
+            values.join(",")
+        )
+    }
+
+    fn compare_linear(rows: usize, columns: usize, data: &[i64]) {
+        let mut arguments = vec![
+            "MATTRANS".to_owned(),
+            "lin".to_owned(),
+            rows.to_string(),
+            columns.to_string(),
+        ];
+        arguments.extend(data.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let mut linear = IntMat::zero(&ctx, rows, columns);
+            for row in 0..rows {
+                for column in 0..columns {
+                    linear = linear.set_element(row, column, data[row * columns + column]);
+                }
+            }
+            let affine = linear.clone().linear_to_affine();
+            assert_eq!(render(&affine), c, "linear {rows}x{columns} {data:?}");
+
+            let mut inverse_arguments = vec![
+                "MATTRANS".to_owned(),
+                "aff".to_owned(),
+                affine.rows().to_string(),
+                affine.cols().to_string(),
+            ];
+            for row in 0..affine.rows() {
+                for column in 0..affine.cols() {
+                    inverse_arguments.push(
+                        affine
+                            .element(row, column)
+                            .to_i64()
+                            .expect("small affine value")
+                            .to_string(),
+                    );
+                }
+            }
+            let c_inverse = run_oracle(&inverse_arguments);
+            let inverse = affine.affine_to_linear();
+            assert_eq!(render(&inverse), c_inverse);
+            assert!(inverse.is_equal(&linear));
+        });
+    }
+
+    fn compare_direct(
+        rows: usize,
+        left_columns: usize,
+        left: &[i64],
+        right_columns: usize,
+        right: &[i64],
+    ) {
+        let mut arguments = vec![
+            "MATTRANS".to_owned(),
+            "direct".to_owned(),
+            rows.to_string(),
+            left_columns.to_string(),
+        ];
+        arguments.extend(left.iter().map(ToString::to_string));
+        arguments.push(rows.to_string());
+        arguments.push(right_columns.to_string());
+        arguments.extend(right.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let mut left_matrix = IntMat::zero(&ctx, rows, left_columns);
+            let mut right_matrix = IntMat::zero(&ctx, rows, right_columns);
+            for row in 0..rows {
+                for column in 0..left_columns {
+                    left_matrix =
+                        left_matrix.set_element(row, column, left[row * left_columns + column]);
+                }
+                for column in 0..right_columns {
+                    right_matrix =
+                        right_matrix.set_element(row, column, right[row * right_columns + column]);
+                }
+            }
+            let result = left_matrix.affine_direct_sum(right_matrix);
+            assert_eq!(
+                render(&result),
+                c,
+                "direct rows={rows} left_columns={left_columns} right_columns={right_columns}"
+            );
+        });
+    }
+
+    compare_linear(2, 3, &[1, 2, 3, 4, 5, 6]);
+    compare_linear(0, 3, &[]);
+    compare_linear(2, 0, &[]);
+    for rows in 0_usize..=3 {
+        for columns in 0_usize..=4 {
+            let data = (0..rows * columns)
+                .map(|position| i64::try_from(position).expect("small") * 5 - 11)
+                .collect::<Vec<_>>();
+            compare_linear(rows, columns, &data);
+        }
+    }
+
+    compare_direct(2, 2, &[2, 0, 3, 4], 3, &[3, 0, 0, 5, 6, 7]);
+    for rows in 1_usize..=3 {
+        for left_columns in 1_usize..=3 {
+            for right_columns in 1_usize..=3 {
+                let mut left = vec![0_i64; rows * left_columns];
+                let mut right = vec![0_i64; rows * right_columns];
+                left[0] = if (rows + left_columns) % 2 == 0 {
+                    -6
+                } else {
+                    4
+                };
+                right[0] = if (rows + right_columns) % 2 == 0 {
+                    9
+                } else {
+                    -3
+                };
+                for row in 1..rows {
+                    for column in 0..left_columns {
+                        left[row * left_columns + column] =
+                            i64::try_from(row * 7 + column * 3).expect("small") - 13;
+                    }
+                    for column in 0..right_columns {
+                        right[row * right_columns + column] =
+                            i64::try_from(row * 5 + column * 4).expect("small") - 9;
+                    }
+                }
+                compare_direct(rows, left_columns, &left, right_columns, &right);
+            }
+        }
+    }
+
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWICE_SCALE: &str = "3213876088517980551083924184682325205044405987565585670602752";
+    const THRICE_SCALE: &str = "4820814132776970826625886277023487807566608981348378505904128";
+    assert_eq!(
+        run_oracle(&[
+            "MATTRANS".into(),
+            "lin".into(),
+            "1".into(),
+            "2".into(),
+            format!("-{SCALE}"),
+            TWICE_SCALE.into(),
+        ]),
+        format!("MATTRANS|2|3|1,0,0,0,-{SCALE},{TWICE_SCALE}")
+    );
+    assert_eq!(
+        run_oracle(&[
+            "MATTRANS".into(),
+            "direct".into(),
+            "2".into(),
+            "2".into(),
+            SCALE.into(),
+            "0".into(),
+            SCALE.into(),
+            format!("-{SCALE}"),
+            "2".into(),
+            "2".into(),
+            TWICE_SCALE.into(),
+            "0".into(),
+            SCALE.into(),
+            THRICE_SCALE.into(),
+        ]),
+        format!("MATTRANS|2|3|{TWICE_SCALE},0,0,{THRICE_SCALE},-{TWICE_SCALE},{THRICE_SCALE}")
+    );
+
+    let invalid_cases = [
+        vec![
+            "MATTRANS", "direct", "2", "2", "2", "1", "3", "4", "2", "2", "3", "0", "5", "6",
+        ],
+        vec!["MATTRANS", "direct", "0", "1", "0", "1"],
+        vec![
+            "MATTRANS", "direct", "2", "2", "2", "0", "3", "4", "3", "2", "3", "0", "5", "6", "7",
+            "8",
+        ],
+    ];
+    for arguments in invalid_cases {
+        assert_eq!(
+            run_oracle(
+                &arguments
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect::<Vec<_>>()
+            ),
+            "MATTRANS|invalid"
+        );
+    }
+    let zero_denominator = Command::new(oracle_binary())
+        .args(["MATTRANS", "direct", "1", "1", "0", "1", "1", "1"])
+        .output()
+        .expect("run zero-denominator affine direct sum");
+    assert!(!zero_denominator.status.success());
+    Context::with(|ctx| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ctx
+                    .int_mat(vec![vec![0]])
+                    .affine_direct_sum(ctx.int_mat(vec![vec![1]]));
+            }))
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn same_source_matrix_row_concatenation_matches_c() {
+    fn compare(top_rows: usize, bottom_rows: usize, columns: usize, top: &[i64], bottom: &[i64]) {
+        let mut arguments = vec![
+            "MATCONCAT".to_owned(),
+            top_rows.to_string(),
+            columns.to_string(),
+        ];
+        arguments.extend(top.iter().map(ToString::to_string));
+        arguments.push(bottom_rows.to_string());
+        arguments.push(columns.to_string());
+        arguments.extend(bottom.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let mut top_matrix = IntMat::zero(&ctx, top_rows, columns);
+            let mut bottom_matrix = IntMat::zero(&ctx, bottom_rows, columns);
+            for row in 0..top_rows {
+                for column in 0..columns {
+                    top_matrix = top_matrix.set_element(row, column, top[row * columns + column]);
+                }
+            }
+            for row in 0..bottom_rows {
+                for column in 0..columns {
+                    bottom_matrix =
+                        bottom_matrix.set_element(row, column, bottom[row * columns + column]);
+                }
+            }
+            let result = top_matrix.concat_rows(bottom_matrix);
+            let mut rendered = Vec::with_capacity(result.rows() * result.cols());
+            for row in 0..result.rows() {
+                for column in 0..result.cols() {
+                    rendered.push(
+                        result
+                            .element(row, column)
+                            .to_i64()
+                            .expect("small concatenation value")
+                            .to_string(),
+                    );
+                }
+            }
+            assert_eq!(
+                format!(
+                    "MATCONCAT|{}|{}|{}",
+                    result.rows(),
+                    result.cols(),
+                    rendered.join(",")
+                ),
+                c,
+                "top_rows={top_rows} bottom_rows={bottom_rows} columns={columns}"
+            );
+        });
+    }
+
+    for columns in 0_usize..=3 {
+        for top_rows in 0_usize..=3 {
+            for bottom_rows in 0_usize..=3 {
+                let top = (0..top_rows * columns)
+                    .map(|position| i64::try_from(position).expect("small") * 3 - 7)
+                    .collect::<Vec<_>>();
+                let bottom = (0..bottom_rows * columns)
+                    .map(|position| 11 - i64::try_from(position).expect("small") * 5)
+                    .collect::<Vec<_>>();
+                compare(top_rows, bottom_rows, columns, &top, &bottom);
+            }
+        }
+    }
+
+    let invalid = run_oracle(&[
+        "MATCONCAT".into(),
+        "2".into(),
+        "0".into(),
+        "3".into(),
+        "1".into(),
+        "0".into(),
+        "0".into(),
+        "0".into(),
+    ]);
+    assert_eq!(invalid, "MATCONCAT|invalid");
+    Context::with(|ctx| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = IntMat::zero(&ctx, 2, 0).concat_rows(IntMat::zero(&ctx, 3, 1));
+            }))
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn same_source_row_basis_operations_match_c() {
+    fn render(matrix: &isl::IntMat<'_>) -> String {
+        let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
+        for row in 0..matrix.rows() {
+            for column in 0..matrix.cols() {
+                values.push(
+                    matrix
+                        .element(row, column)
+                        .to_i64()
+                        .expect("small basis value")
+                        .to_string(),
+                );
+            }
+        }
+        format!(
+            "MATBASIS|{}|{}|{}",
+            matrix.rows(),
+            matrix.cols(),
+            values.join(",")
+        )
+    }
+
+    fn matrix<'id>(
+        ctx: &Context<'id>,
+        rows: usize,
+        columns: usize,
+        data: &[i64],
+    ) -> isl::IntMat<'id> {
+        let mut matrix = IntMat::zero(&ctx, rows, columns);
+        for row in 0..rows {
+            for column in 0..columns {
+                matrix = matrix.set_element(row, column, data[row * columns + column]);
+            }
+        }
+        matrix
+    }
+
+    fn compare_basis(rows: usize, columns: usize, data: &[i64]) {
+        let mut arguments = vec![
+            "MATBASIS".to_owned(),
+            "basis".to_owned(),
+            rows.to_string(),
+            columns.to_string(),
+        ];
+        arguments.extend(data.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let rust = matrix(&ctx, rows, columns, data).row_basis();
+            assert_eq!(
+                render(&rust),
+                c,
+                "basis rows={rows} columns={columns} data={data:?}"
+            );
+        });
+    }
+
+    fn compare_extension(
+        basis_rows: usize,
+        candidate_rows: usize,
+        columns: usize,
+        basis: &[i64],
+        candidates: &[i64],
+    ) {
+        let mut arguments = vec![
+            "MATBASIS".to_owned(),
+            "extension".to_owned(),
+            basis_rows.to_string(),
+            columns.to_string(),
+        ];
+        arguments.extend(basis.iter().map(ToString::to_string));
+        arguments.push(candidate_rows.to_string());
+        arguments.push(columns.to_string());
+        arguments.extend(candidates.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+        Context::with(|ctx| {
+            let rust = matrix(&ctx, candidate_rows, columns, candidates)
+                .row_basis_extension(matrix(&ctx, basis_rows, columns, basis));
+            assert_eq!(
+                render(&rust),
+                c,
+                "extension basis_rows={basis_rows} candidate_rows={candidate_rows} columns={columns}"
+            );
+        });
+    }
+
+    compare_basis(2, 2, &[2, 0, 1, 0]);
+    compare_basis(3, 2, &[-2, 0, -4, 0, 0, 0]);
+    compare_basis(4, 3, &[2, 4, 6, 2, 4, 6, 0, 0, 0, -1, -2, -3]);
+    compare_basis(0, 3, &[]);
+    compare_basis(3, 0, &[]);
+    for rows in 0_usize..=4 {
+        for columns in 0_usize..=4 {
+            for seed in 0_usize..3 {
+                let data = (0..rows * columns)
+                    .map(|position| {
+                        let row = position / columns.max(1);
+                        let column = position % columns.max(1);
+                        if (row + column + seed) % 5 == 0 {
+                            0
+                        } else {
+                            (i64::try_from((row * 7 + column * 3 + seed) % 9).expect("small") - 4)
+                                * 2
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                compare_basis(rows, columns, &data);
+            }
+        }
+    }
+
+    compare_extension(1, 1, 2, &[1, 0], &[0, 1]);
+    compare_extension(1, 2, 2, &[1, 0], &[2, 0, 3, 0]);
+    for columns in 0_usize..=3 {
+        for basis_rows in 0_usize..=2 {
+            for candidate_rows in 0_usize..=3 {
+                let basis = (0..basis_rows * columns)
+                    .map(|position| {
+                        i64::try_from((position * 5 + basis_rows) % 7).expect("small") - 3
+                    })
+                    .collect::<Vec<_>>();
+                let candidates = (0..candidate_rows * columns)
+                    .map(|position| {
+                        4 - i64::try_from((position * 3 + candidate_rows) % 9).expect("small")
+                    })
+                    .collect::<Vec<_>>();
+                compare_extension(basis_rows, candidate_rows, columns, &basis, &candidates);
+            }
+        }
+    }
+
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    assert_eq!(
+        run_oracle(&[
+            "MATBASIS".into(),
+            "basis".into(),
+            "2".into(),
+            "2".into(),
+            SCALE.into(),
+            "0".into(),
+            "1".into(),
+            "0".into(),
+        ]),
+        "MATBASIS|1|2|1,0"
+    );
+    assert_eq!(
+        run_oracle(&[
+            "MATBASIS".into(),
+            "extension".into(),
+            "1".into(),
+            "2".into(),
+            SCALE.into(),
+            "0".into(),
+            "1".into(),
+            "2".into(),
+            "0".into(),
+            SCALE.into(),
+        ]),
+        "MATBASIS|1|2|0,1"
+    );
+    Context::with(|ctx| {
+        let scale = ctx.val(200).pow2();
+        let basis = IntMat::zero(&ctx, 2, 2)
+            .set_element(0, 0, scale.clone())
+            .set_element(1, 0, 1)
+            .row_basis();
+        assert_eq!(basis.element(0, 0).to_i64(), Some(1));
+        let extension = IntMat::zero(&ctx, 1, 2)
+            .set_element(0, 1, scale.clone())
+            .row_basis_extension(IntMat::zero(&ctx, 1, 2).set_element(0, 0, scale));
+        assert_eq!(extension.element(0, 0).to_i64(), Some(0));
+        assert_eq!(extension.element(0, 1).to_i64(), Some(1));
+    });
+
+    let invalid = run_oracle(&[
+        "MATBASIS".into(),
+        "extension".into(),
+        "1".into(),
+        "2".into(),
+        "1".into(),
+        "0".into(),
+        "1".into(),
+        "3".into(),
+        "0".into(),
+        "1".into(),
+        "2".into(),
+    ]);
+    assert_eq!(invalid, "MATBASIS|invalid");
+    Context::with(|ctx| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ctx
+                    .int_mat(vec![vec![0, 1, 2]])
+                    .row_basis_extension(ctx.int_mat(vec![vec![1, 0]]));
+            }))
+            .is_err()
+        );
+    });
+}
+
 fn apply_space<'id>(mut space: Space<'id>, case: SurgeryCase) -> Space<'id> {
     let destination = case.destination.space_dim();
     let source = case.source.space_dim();
@@ -264,7 +1594,7 @@ fn basic_map_with_constant<'id>(
     output: usize,
     constant: i64,
 ) -> BasicMap<'id> {
-    let local = LocalSpace::from_space(named_map_space(ctx, parameters, input, output));
+    let local = LocalSpace::from(named_map_space(ctx, parameters, input, output));
     let coefficients = std::iter::once(constant)
         .chain(
             (0..parameters)
@@ -366,7 +1696,7 @@ fn canonical_basic_map(basic: &BasicMap<'_>) -> String {
             format!(
                 "{}/1",
                 coefficients
-                    .get(position)
+                    .element(position)
                     .to_i64()
                     .expect("generated integer coefficient")
             )
@@ -445,6 +1775,14 @@ fn surgery_cases() -> Vec<SurgeryCase> {
             source_position: 0,
             count: 0,
         });
+        cases.push(SurgeryCase {
+            operation: "M",
+            destination: dimension,
+            destination_position: 1,
+            source: dimension,
+            source_position: 1,
+            count: 1,
+        });
     }
     for source in Dimension::ALL {
         for destination in Dimension::ALL {
@@ -454,14 +1792,528 @@ fn surgery_cases() -> Vec<SurgeryCase> {
             cases.push(SurgeryCase {
                 operation: "M",
                 destination,
-                destination_position: 0,
+                destination_position: 99,
                 source,
-                source_position: 1,
-                count: 1,
+                source_position: 99,
+                count: 0,
             });
+            for count in 1..=3 {
+                for source_position in 0..=3 - count {
+                    for destination_position in 0..=3 {
+                        cases.push(SurgeryCase {
+                            operation: "M",
+                            destination,
+                            destination_position,
+                            source,
+                            source_position,
+                            count,
+                        });
+                    }
+                }
+            }
         }
     }
     cases
+}
+
+#[test]
+fn same_source_flatten_tuple_metadata_matches_c() {
+    fn named_map<'id>(
+        ctx: &Context<'id>,
+        parameters: usize,
+        input: usize,
+        output: usize,
+    ) -> MapSpace<'id> {
+        MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
+            .expect("named map")
+    }
+
+    fn rename_set<'id>(set: SetSpace<'id>, name: &str) -> SetSpace<'id> {
+        SetSpace::try_from_space(set.into_space().set_tuple_name(SpaceTuple::Set, name))
+            .expect("renamed set")
+    }
+
+    fn rename_map<'id>(map: MapSpace<'id>, domain: &str, range: &str) -> MapSpace<'id> {
+        MapSpace::try_from_space(
+            map.into_space()
+                .set_tuple_name(SpaceTuple::In, domain)
+                .set_tuple_name(SpaceTuple::Out, range),
+        )
+        .expect("renamed map")
+    }
+
+    fn build<'id>(ctx: &Context<'id>, kind: usize) -> Space<'id> {
+        match kind {
+            0 => rename_set(named_map(ctx, 1, 1, 2).wrap(), "Wrapped").into_space(),
+            1 => {
+                let inner = named_map(ctx, 1, 1, 2);
+                let range = rename_set(inner.clone().range(), "OuterRange");
+                let domain = rename_set(inner.wrap(), "OuterDomain");
+                MapSpace::from_domain_and_range(domain, range).into_space()
+            }
+            2 => {
+                let inner = named_map(ctx, 1, 2, 1);
+                let domain = rename_set(inner.clone().domain(), "OuterDomain");
+                let range = rename_set(inner.wrap(), "OuterRange");
+                MapSpace::from_domain_and_range(domain, range).into_space()
+            }
+            3 => {
+                let inner = named_map(ctx, 2, 1, 1);
+                let domain = rename_set(inner.clone().wrap(), "DomainWrap");
+                let range = rename_set(inner.wrap(), "RangeWrap");
+                MapSpace::from_domain_and_range(domain, range).into_space()
+            }
+            4 => rename_set(named_map(ctx, 0, 0, 0).wrap(), "ZeroWrap").into_space(),
+            5 => {
+                let inner = named_map(ctx, 1, 1, 1);
+                let range = inner.clone().range();
+                let domain = inner.wrap();
+                rename_set(
+                    rename_map(
+                        MapSpace::from_domain_and_range(domain, range),
+                        "MidDomain",
+                        "MidRange",
+                    )
+                    .wrap(),
+                    "TopWrap",
+                )
+                .into_space()
+            }
+            6 => ctx
+                .set_space(1, 2)
+                .set_tuple_name(SpaceTuple::Set, "PlainSet")
+                .set_dim_name(SpaceDim::Param, 0, "p0")
+                .set_dim_name(SpaceDim::Set, 0, "s0")
+                .set_dim_name(SpaceDim::Set, 1, "s1"),
+            7 => named_map_space(ctx, 1, 2, 3),
+            _ => unreachable!("known flatten fixture"),
+        }
+    }
+
+    fn flatten<'id>(space: Space<'id>, operation: &str) -> Space<'id> {
+        match operation {
+            "set" if space.is_set() => SetSpace::try_from_space(space)
+                .expect("set")
+                .flatten()
+                .into_space(),
+            "set" | "both" => MapSpace::try_from_space(space)
+                .expect("map")
+                .flatten_domain()
+                .flatten_range()
+                .into_space(),
+            "domain" => MapSpace::try_from_space(space)
+                .expect("map")
+                .flatten_domain()
+                .into_space(),
+            "range" => MapSpace::try_from_space(space)
+                .expect("map")
+                .flatten_range()
+                .into_space(),
+            _ => unreachable!("known flatten operation"),
+        }
+    }
+
+    let cases = [
+        ("set", 0_usize),
+        ("domain", 1),
+        ("range", 1),
+        ("domain", 2),
+        ("range", 2),
+        ("domain", 3),
+        ("range", 3),
+        ("both", 3),
+        ("set", 3),
+        ("set", 4),
+        ("set", 5),
+        ("set", 6),
+        ("domain", 7),
+        ("range", 7),
+        ("both", 7),
+    ];
+
+    for (operation, kind) in cases {
+        let c = run_oracle(&["SPACEFLAT".into(), operation.into(), kind.to_string()]);
+        Context::with(|ctx| {
+            let rust = flatten(build(&ctx, kind), operation);
+            assert_eq!(
+                format!("SPACEFLAT|{}", render_space_tree(&rust)),
+                c,
+                "kind={kind} operation={operation}",
+            );
+        });
+    }
+}
+
+fn transform_set<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    dimensions: usize,
+    tuple: &str,
+    prefix: &str,
+) -> SetSpace<'id> {
+    let mut space = ctx
+        .set_space(parameters, dimensions)
+        .set_tuple_name(SpaceTuple::Set, tuple);
+    for position in 0..parameters {
+        space = space.set_dim_name(SpaceDim::Param, position, format!("p{position}"));
+    }
+    for position in 0..dimensions {
+        space = space.set_dim_name(SpaceDim::Set, position, format!("{prefix}{position}"));
+    }
+    SetSpace::try_from_space(space).expect("set transform fixture")
+}
+
+fn transform_fixture<'id>(ctx: &Context<'id>, kind: usize) -> Space<'id> {
+    let rename_set = |set: SetSpace<'id>, name: &str| {
+        SetSpace::try_from_space(set.into_space().set_tuple_name(SpaceTuple::Set, name))
+            .expect("renamed transform set")
+    };
+    match kind {
+        0 => MapSpace::try_from_space(named_map_space(ctx, 1, 1, 2))
+            .expect("map")
+            .wrap()
+            .into_space()
+            .set_tuple_name(SpaceTuple::Set, "Wrapped"),
+        1 => {
+            let inner = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 2)).expect("inner map");
+            let range = rename_set(inner.clone().range(), "OuterRange");
+            let domain = rename_set(inner.wrap(), "OuterDomain");
+            MapSpace::from_domain_and_range(domain, range).into_space()
+        }
+        2 => {
+            let inner = MapSpace::try_from_space(named_map_space(ctx, 1, 2, 1)).expect("inner map");
+            let domain = rename_set(inner.clone().domain(), "OuterDomain");
+            let range = rename_set(inner.wrap(), "OuterRange");
+            MapSpace::from_domain_and_range(domain, range).into_space()
+        }
+        3 => {
+            let inner = MapSpace::try_from_space(named_map_space(ctx, 2, 1, 1)).expect("inner map");
+            let domain = rename_set(inner.clone().wrap(), "DomainWrap");
+            let range = rename_set(inner.wrap(), "RangeWrap");
+            MapSpace::from_domain_and_range(domain, range).into_space()
+        }
+        4 => MapSpace::try_from_space(named_map_space(ctx, 0, 0, 0))
+            .expect("zero map")
+            .wrap()
+            .into_space()
+            .set_tuple_name(SpaceTuple::Set, "ZeroWrap"),
+        5 => {
+            let inner = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 1)).expect("inner map");
+            let range = inner.clone().range();
+            let domain = inner.wrap();
+            MapSpace::from_domain_and_range(domain, range)
+                .into_space()
+                .set_tuple_name(SpaceTuple::In, "MidDomain")
+                .set_tuple_name(SpaceTuple::Out, "MidRange")
+                .try_into_map()
+                .expect("mid map")
+                .wrap()
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "TopWrap")
+        }
+        6 => transform_set(ctx, 1, 2, "PlainSet", "s").into_space(),
+        7 => named_map_space(ctx, 1, 2, 3),
+        _ => panic!("unknown transform fixture"),
+    }
+}
+
+fn transform_right_map<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+    MapSpace::try_from_space(
+        named_map_space(ctx, 1, 2, 1)
+            .set_tuple_name(SpaceTuple::In, "E")
+            .set_tuple_name(SpaceTuple::Out, "F")
+            .set_dim_name(SpaceDim::In, 0, "e0")
+            .set_dim_name(SpaceDim::In, 1, "e1")
+            .set_dim_name(SpaceDim::Out, 0, "f0"),
+    )
+    .expect("right transform map")
+}
+
+fn transform_domain_product_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+    MapSpace::try_from_space(
+        named_map_space(ctx, 1, 2, 3)
+            .set_tuple_name(SpaceTuple::In, "E")
+            .set_dim_name(SpaceDim::In, 0, "e0")
+            .set_dim_name(SpaceDim::In, 1, "e1"),
+    )
+    .expect("domain-product right map")
+}
+
+fn transform_range_product_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+    MapSpace::try_from_space(
+        named_map_space(ctx, 1, 2, 1)
+            .set_tuple_name(SpaceTuple::Out, "F")
+            .set_dim_name(SpaceDim::Out, 0, "f0"),
+    )
+    .expect("range-product right map")
+}
+
+fn transform_join_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+    MapSpace::try_from_space(
+        named_map_space(ctx, 1, 3, 1)
+            .set_tuple_name(SpaceTuple::In, "R")
+            .set_tuple_name(SpaceTuple::Out, "Q")
+            .set_dim_name(SpaceDim::In, 0, "o0")
+            .set_dim_name(SpaceDim::In, 1, "o1")
+            .set_dim_name(SpaceDim::In, 2, "o2")
+            .set_dim_name(SpaceDim::Out, 0, "q0"),
+    )
+    .expect("join transform map")
+}
+
+fn transform_range_curry_fixture<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+    let nested = MapSpace::try_from_space(transform_fixture(ctx, 1)).expect("nested map");
+    let domain = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 1))
+        .expect("outer source")
+        .domain()
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "OuterA")
+        .try_into_set()
+        .expect("outer domain");
+    let range = nested
+        .wrap()
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "OuterNested")
+        .try_into_set()
+        .expect("outer range");
+    MapSpace::from_domain_and_range(domain, range)
+}
+
+fn rust_space_transform<'id>(ctx: &Context<'id>, operation: &str, kind: usize) -> Space<'id> {
+    match operation {
+        "product_map" | "domain_product" | "range_product" | "factor_domain" | "factor_range" => {
+            let left = MapSpace::try_from_space(named_map_space(ctx, 1, 2, 3)).expect("left map");
+            let right = match operation {
+                "domain_product" => transform_domain_product_right(ctx),
+                "range_product" => transform_range_product_right(ctx),
+                _ => transform_right_map(ctx),
+            };
+            match operation {
+                "product_map" => left.product(right).into_space(),
+                "domain_product" => left.domain_product(right).into_space(),
+                "range_product" => left.range_product(right).into_space(),
+                "factor_domain" => left.product(right).factor_domain().into_space(),
+                "factor_range" => left.product(right).factor_range().into_space(),
+                _ => unreachable!(),
+            }
+        }
+        "product_set" => transform_set(ctx, 1, 2, "L", "l")
+            .product(transform_set(ctx, 1, 3, "R", "r"))
+            .into_space(),
+        "join" => MapSpace::try_from_space(named_map_space(ctx, 1, 2, 3))
+            .expect("join left")
+            .join(transform_join_right(ctx))
+            .into_space(),
+        "map_from_domain_range" => MapSpace::from_domain_and_range(
+            transform_set(ctx, 1, 2, "A", "a"),
+            transform_set(ctx, 1, 3, "B", "b"),
+        )
+        .into_space(),
+        "map_from_set" => MapSpace::from_set(transform_set(ctx, 1, 2, "S", "s")).into_space(),
+        "set_from_params" => {
+            let parameters = ctx
+                .params_space(2)
+                .set_dim_name(SpaceDim::Param, 0, "p0")
+                .set_dim_name(SpaceDim::Param, 1, "p1");
+            SetSpace::set_from_params(parameters).into_space()
+        }
+        "range_curry" => transform_range_curry_fixture(ctx)
+            .range_curry()
+            .into_space(),
+        _ => {
+            let space = transform_fixture(ctx, kind);
+            match operation {
+                "reverse" => space.try_into_map().expect("map").reverse().into_space(),
+                "wrap" => space.try_into_map().expect("map").wrap().into_space(),
+                "unwrap" => space.try_into_set().expect("set").unwrap().into_space(),
+                "domain" => space.try_into_map().expect("map").domain().into_space(),
+                "range" => space.try_into_map().expect("map").range().into_space(),
+                "from_domain" => {
+                    MapSpace::from_domain(space.try_into_set().expect("set")).into_space()
+                }
+                "from_range" => {
+                    MapSpace::from_range(space.try_into_set().expect("set")).into_space()
+                }
+                "params" => space.params(),
+                "drop_all_params" => space.project_out_all_params(),
+                "domain_map" => space.try_into_map().expect("map").domain_map().into_space(),
+                "range_map" => space.try_into_map().expect("map").range_map().into_space(),
+                "factor_set_domain" => space
+                    .try_into_set()
+                    .expect("set")
+                    .factor_domain()
+                    .into_space(),
+                "factor_set_range" => space
+                    .try_into_set()
+                    .expect("set")
+                    .factor_range()
+                    .into_space(),
+                "domain_factor_domain" => space
+                    .try_into_map()
+                    .expect("map")
+                    .domain_factor_domain()
+                    .into_space(),
+                "domain_factor_range" => space
+                    .try_into_map()
+                    .expect("map")
+                    .domain_factor_range()
+                    .into_space(),
+                "range_factor_domain" => space
+                    .try_into_map()
+                    .expect("map")
+                    .range_factor_domain()
+                    .into_space(),
+                "range_factor_range" => space
+                    .try_into_map()
+                    .expect("map")
+                    .range_factor_range()
+                    .into_space(),
+                "domain_wrapped_domain" => space
+                    .try_into_map()
+                    .expect("map")
+                    .domain_wrapped_domain()
+                    .into_space(),
+                "domain_wrapped_range" => space
+                    .try_into_map()
+                    .expect("map")
+                    .domain_wrapped_range()
+                    .into_space(),
+                "range_wrapped_domain" => space
+                    .try_into_map()
+                    .expect("map")
+                    .range_wrapped_domain()
+                    .into_space(),
+                "range_wrapped_range" => space
+                    .try_into_map()
+                    .expect("map")
+                    .range_wrapped_range()
+                    .into_space(),
+                "wrapped_reverse" => space
+                    .try_into_set()
+                    .expect("set")
+                    .wrapped_reverse()
+                    .into_space(),
+                "domain_reverse" => space
+                    .try_into_map()
+                    .expect("map")
+                    .domain_reverse()
+                    .into_space(),
+                "range_reverse" => space
+                    .try_into_map()
+                    .expect("map")
+                    .range_reverse()
+                    .into_space(),
+                "curry" => space.try_into_map().expect("map").curry().into_space(),
+                "uncurry" => space.try_into_map().expect("map").uncurry().into_space(),
+                "zip" => space.try_into_map().expect("map").zip().into_space(),
+                _ => panic!("unknown space transform"),
+            }
+        }
+    }
+}
+
+#[test]
+fn same_source_space_transform_families_match_c() {
+    let cases = [
+        ("reverse", 7_usize),
+        ("wrap", 7),
+        ("unwrap", 0),
+        ("domain", 7),
+        ("range", 7),
+        ("from_domain", 6),
+        ("from_range", 6),
+        ("params", 7),
+        ("drop_all_params", 7),
+        ("domain_map", 7),
+        ("range_map", 7),
+        ("factor_set_domain", 0),
+        ("factor_set_range", 0),
+        ("domain_factor_domain", 3),
+        ("domain_factor_range", 3),
+        ("range_factor_domain", 3),
+        ("range_factor_range", 3),
+        ("domain_wrapped_domain", 3),
+        ("domain_wrapped_range", 3),
+        ("range_wrapped_domain", 3),
+        ("range_wrapped_range", 3),
+        ("wrapped_reverse", 0),
+        ("domain_reverse", 3),
+        ("range_reverse", 3),
+        ("curry", 1),
+        ("uncurry", 2),
+        ("range_curry", 0),
+        ("zip", 3),
+        ("product_map", 0),
+        ("product_set", 0),
+        ("domain_product", 0),
+        ("range_product", 0),
+        ("factor_domain", 0),
+        ("factor_range", 0),
+        ("join", 0),
+        ("map_from_domain_range", 0),
+        ("map_from_set", 0),
+        ("set_from_params", 0),
+    ];
+    for (operation, kind) in cases {
+        let c = run_oracle(&["SPACEXFORM".into(), operation.into(), kind.to_string()]);
+        Context::with(|ctx| {
+            let space = rust_space_transform(&ctx, operation, kind);
+            let rust = if space.is_params() {
+                format!("SPACEXFORM|P{}", space.n_param())
+            } else {
+                format!("SPACEXFORM|{}", render_space_tree(&space))
+            };
+            assert_eq!(rust, c, "space transform {operation} kind={kind}");
+        });
+    }
+}
+
+#[test]
+fn same_source_space_shape_predicates_match_c() {
+    for kind in 0_usize..=8 {
+        let c = run_oracle(&["SPACEXFORM".into(), "predicates".into(), kind.to_string()]);
+        Context::with(|ctx| {
+            let space = if kind == 8 {
+                transform_range_curry_fixture(&ctx).into_space()
+            } else {
+                transform_fixture(&ctx, kind)
+            };
+            let values = if space.is_set() {
+                let space = SetSpace::try_from_space(space).expect("set-shaped fixture");
+                [
+                    false,
+                    false,
+                    false,
+                    false,
+                    space.is_product(),
+                    space.is_wrapping(),
+                    false,
+                    false,
+                ]
+            } else {
+                let space = MapSpace::try_from_space(space).expect("map-shaped fixture");
+                [
+                    space.can_zip(),
+                    space.can_curry(),
+                    space.can_uncurry(),
+                    space.can_range_curry(),
+                    space.is_product(),
+                    false,
+                    space.domain_is_wrapping(),
+                    space.range_is_wrapping(),
+                ]
+            };
+            let values = values
+                .map(u8::from)
+                .map(|value| value.to_string())
+                .join(",");
+            assert_eq!(
+                format!("SPACEXFORM|Q{values}"),
+                c,
+                "space predicates kind={kind}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -550,6 +2402,43 @@ fn same_source_parameter_reordering_matches_c() {
 }
 
 #[test]
+fn repeated_source_parameters_absent_from_model_match_c_alignment() {
+    let c = run_oracle(&["ALIGNDUP".to_owned()]);
+    Context::with(|ctx| {
+        let space = named_map_space(&ctx, 2, 1, 1)
+            .set_dim_name(SpaceDim::Param, 0, "x")
+            .set_dim_name(SpaceDim::Param, 1, "x");
+        let local = LocalSpace::from(space);
+        let constraint = Constraint::equality(local.clone(), ctx.int_vec([7, 101, 102, 201, 301]));
+        let source = BasicMap::from_constraints(local, vec![constraint]);
+        let model = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "m");
+        let aligned = UnionMap::empty(model).add_map(Map::from_basic_map(source));
+        let rust_map = aligned.entries().next().expect("aligned map");
+        let rust_basic = rust_map.basic_maps().next().expect("aligned basic map");
+        assert_eq!(canonical_basic_map(&rust_basic), c);
+    });
+}
+
+#[test]
+fn same_source_add_param_ignores_an_existing_id() {
+    let c = run_oracle(&["SPACEADDPARAM".to_owned()]);
+    Context::with(|ctx| {
+        let x = ctx.id("x");
+        let y = ctx.id("y");
+        let space = ctx
+            .params_space(1)
+            .set_dim_id(SpaceDim::Param, 0, x.clone())
+            .add_param(x)
+            .add_param(y);
+        let names = (0..space.n_param())
+            .map(|position| space.dim_name(SpaceDim::Param, position).unwrap_or("-"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(format!("SPACEADDPARAM|{}|{names}", space.n_param()), c);
+    });
+}
+
+#[test]
 fn same_source_rational_point_construction_matches_c() {
     let cases = [
         (0_usize, 0_usize, 1_i64, Vec::<i64>::new()),
@@ -624,7 +2513,7 @@ fn same_source_plain_id_interning_matches_c() {
 fn same_source_pointer_fast_path_semantics_match_c() {
     let c_result = run_oracle(&["EQUALITY".to_owned()]);
     Context::with(|ctx| {
-        let local = LocalSpace::from_space(ctx.set_space(0, 1));
+        let local = LocalSpace::from(ctx.set_space(0, 1));
         let finite = Aff::zero_on_domain(local.clone());
         let finite_clone = finite.clone();
         let nan = Aff::nan_on_domain(local.clone());
@@ -722,10 +2611,10 @@ fn same_source_semantic_union_insertion_matches_c() {
             }
             union_map = union_map.add_map(map);
 
-            let affine = Aff::zero_on_domain(LocalSpace::from_space(set_space));
+            let affine = Aff::zero_on_domain(LocalSpace::from(set_space));
             union_aff = union_aff.add_pw_aff(PwAff::from_aff(affine));
 
-            let map_affine = Aff::zero_on_domain(LocalSpace::from_space(
+            let map_affine = Aff::zero_on_domain(LocalSpace::from(
                 ctx.set_space(0, 1).set_tuple_id(SpaceTuple::Set, domain_id),
             ));
             let multi = MultiAff::new(
@@ -758,7 +2647,7 @@ fn same_source_semantic_union_insertion_matches_c() {
 
         let domain_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "D");
         let point_domain = |point: i64| {
-            let local = LocalSpace::from_space(domain_runtime.clone());
+            let local = LocalSpace::from(domain_runtime.clone());
             let equality = Constraint::equality(local.clone(), ctx.int_vec([-point, 1]));
             Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]))
         };
@@ -822,7 +2711,6 @@ fn same_source_schedule_cursor_navigation_matches_c() {
     });
 }
 
-
 #[test]
 fn same_source_val_edge_semantics_match_c() {
     fn render(v: &isl::Val<'_>) -> String {
@@ -864,7 +2752,13 @@ fn same_source_val_edge_semantics_match_c() {
         });
     }
 
-    let binary = [("mod", -7_i64, 3_i64), ("gcd", -15, 25), ("min", -5, 2), ("max", -5, 2)];
+    let binary = [
+        ("mod", -7_i64, 3_i64),
+        ("gcd", -15, 25),
+        ("gcd", -15, -15),
+        ("min", -5, 2),
+        ("max", -5, 2),
+    ];
     for (op, a, b) in binary {
         let c = run_oracle(&["VAL".into(), op.into(), a.to_string(), b.to_string()]);
         Context::with(|ctx| {
@@ -885,7 +2779,250 @@ fn same_source_val_edge_semantics_match_c() {
     assert_eq!(c, "VAL|-1");
 }
 
+#[test]
+fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
+    fn named<'id>(ctx: &Context<'id>, name: &str) -> isl::Val<'id> {
+        match name {
+            "nan" => ctx.val_nan(),
+            "pos_inf" => ctx.val_infty(),
+            "neg_inf" => ctx.val_neg_infty(),
+            "zero" => ctx.val(0),
+            "one" => ctx.val(1),
+            "neg_one" => ctx.val(-1),
+            "two" => ctx.val(2),
+            "neg_two" => ctx.val(-2),
+            "half" => ctx.val_fraction(1, 2),
+            "neg_half" => ctx.val_fraction(-1, 2),
+            "third" => ctx.val_fraction(1, 3),
+            "neg_third" => ctx.val_fraction(-1, 3),
+            _ => unreachable!("unknown named value"),
+        }
+    }
 
+    fn token(value: &isl::Val<'_>) -> String {
+        if value.is_nan() {
+            "nan".to_owned()
+        } else if value.is_pos_infinity() {
+            "+inf".to_owned()
+        } else if value.is_neg_infinity() {
+            "-inf".to_owned()
+        } else if value.is_integer() {
+            value.num_i64().expect("small numerator").to_string()
+        } else {
+            format!(
+                "{}/{}",
+                value.num_i64().expect("small numerator"),
+                value.den_i64().expect("small denominator")
+            )
+        }
+    }
+
+    const NAMES: &[&str] = &[
+        "nan",
+        "pos_inf",
+        "neg_inf",
+        "zero",
+        "one",
+        "neg_one",
+        "two",
+        "neg_two",
+        "half",
+        "neg_half",
+        "third",
+        "neg_third",
+    ];
+    Context::with(|ctx| {
+        for name in NAMES {
+            let c = run_oracle(&["VAL".into(), "query".into(), (*name).into()]);
+            let value = named(&ctx, name);
+            let predicates = [
+                value.is_zero(),
+                value.is_one(),
+                value.is_neg_one(),
+                value.is_non_negative(),
+                value.is_non_positive(),
+                value.is_positive(),
+                value.is_negative(),
+                value.is_integer(),
+                value.is_rational(),
+                value.is_nan(),
+                value.is_pos_infinity(),
+                value.is_neg_infinity(),
+            ]
+            .map(u8::from)
+            .map(|value| value.to_string())
+            .join(",");
+            let sign = match value.sign() {
+                None => 9,
+                Some(std::cmp::Ordering::Less) => -1,
+                Some(std::cmp::Ordering::Equal) => 0,
+                Some(std::cmp::Ordering::Greater) => 1,
+            };
+            let finite = if value.is_rational() {
+                format!(
+                    "|{}|{}|{}|{:016x}",
+                    value.num_i64().expect("small numerator"),
+                    value.den_i64().expect("small denominator"),
+                    token(&value.denominator().expect("finite denominator")),
+                    value.to_f64().to_bits()
+                )
+            } else {
+                "|-|-|-|-".to_owned()
+            };
+            let rust = format!("VALQ|{}|{predicates}|{sign}{finite}|1", token(&value));
+            assert_eq!(rust, c, "query {name}");
+        }
+
+        for name in NAMES {
+            for operation in ["floor", "ceil", "trunc", "abs", "inv", "neg"] {
+                let c = run_oracle(&["VAL".into(), operation.into(), (*name).into()]);
+                let value = named(&ctx, name);
+                let result = match operation {
+                    "floor" => value.floor(),
+                    "ceil" => value.ceil(),
+                    "trunc" => value.trunc(),
+                    "abs" => value.abs(),
+                    "inv" => value.inv(),
+                    "neg" => -value,
+                    _ => unreachable!(),
+                };
+                assert_eq!(format!("VAL|{}", token(&result)), c, "{operation} {name}");
+            }
+        }
+        for name in ["neg_two", "neg_one", "zero", "one", "two"] {
+            let c = run_oracle(&["VAL".into(), "pow2".into(), name.into()]);
+            let result = named(&ctx, name).pow2();
+            assert_eq!(format!("VAL|{}", token(&result)), c, "pow2 {name}");
+        }
+
+        for left_name in NAMES {
+            for right_name in NAMES {
+                let c = run_oracle(&[
+                    "VAL".into(),
+                    "all".into(),
+                    (*left_name).into(),
+                    (*right_name).into(),
+                ]);
+                let left = named(&ctx, left_name);
+                let right = named(&ctx, right_name);
+                let values = [
+                    token(&(left.clone() + right.clone())),
+                    token(&(left.clone() - right.clone())),
+                    token(&(left.clone() * right.clone())),
+                    token(&(left.clone() / right.clone())),
+                    token(&left.clone().min(right.clone())),
+                    token(&left.clone().max(right.clone())),
+                ];
+                let comparisons = [
+                    left < right,
+                    left <= right,
+                    left > right,
+                    left >= right,
+                    left == right,
+                    left != right,
+                    left.abs_eq(&right),
+                ]
+                .map(u8::from)
+                .map(|value| value.to_string())
+                .join(",");
+                let rust = format!("VALALL|{}|{comparisons}", values.join("|"));
+                assert_eq!(rust, c, "{left_name} versus {right_name}");
+            }
+        }
+
+        const INTEGERS: &[&str] = &["zero", "one", "neg_one", "two", "neg_two"];
+        for left_name in INTEGERS {
+            for right_name in INTEGERS {
+                let left = named(&ctx, left_name);
+                let right = named(&ctx, right_name);
+                let c = run_oracle(&[
+                    "VAL".into(),
+                    "gcd".into(),
+                    (*left_name).into(),
+                    (*right_name).into(),
+                ]);
+                assert_eq!(
+                    format!("VAL|{}", token(&left.clone().gcd(right.clone()))),
+                    c,
+                    "gcd {left_name} {right_name}"
+                );
+                let c = run_oracle(&[
+                    "VAL".into(),
+                    "divisible".into(),
+                    (*left_name).into(),
+                    (*right_name).into(),
+                ]);
+                assert_eq!(
+                    format!("VALBOOL|{}", u8::from(left.is_divisible_by(&right))),
+                    c,
+                    "divisible {left_name} {right_name}"
+                );
+                if !right.is_zero() {
+                    let c = run_oracle(&[
+                        "VAL".into(),
+                        "mod".into(),
+                        (*left_name).into(),
+                        (*right_name).into(),
+                    ]);
+                    assert_eq!(
+                        format!("VAL|{}", token(&left.mod_floor(right))),
+                        c,
+                        "mod {left_name} {right_name}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn same_source_value_chunk_import_and_export_match_c() {
+    Context::with(|ctx| {
+        for chunk_bytes in [1_usize, 2, 3, 4, 5, 8, 16] {
+            let inputs = [
+                Vec::new(),
+                vec![0; chunk_bytes],
+                (0..chunk_bytes)
+                    .map(|position| (position * 17 + 3) as u8)
+                    .collect(),
+                (0..3 * chunk_bytes)
+                    .map(|position| (position * 29 + 7) as u8)
+                    .collect(),
+            ];
+            for input in inputs {
+                for negative in [false, true] {
+                    let encoded = input
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>();
+                    let c = run_oracle(&[
+                        "VALCHUNKS".into(),
+                        chunk_bytes.to_string(),
+                        encoded,
+                        u8::from(negative).to_string(),
+                    ]);
+                    let mut value = ctx.val_from_chunks(chunk_bytes, &input);
+                    if negative {
+                        value = -value;
+                    }
+                    let output = value
+                        .abs_num_chunks(chunk_bytes)
+                        .expect("integer chunk export");
+                    let output_chunks = output.len() / chunk_bytes;
+                    let output = output
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>();
+                    let rust = format!("VALCHUNKS|{output_chunks}|{output}");
+                    assert_eq!(
+                        rust, c,
+                        "chunk_bytes={chunk_bytes} input={input:?} negative={negative}"
+                    );
+                }
+            }
+        }
+    });
+}
 #[test]
 fn same_source_space_product_and_mat_product_match_c() {
     let c = run_oracle(&[
@@ -907,7 +3044,15 @@ fn same_source_space_product_and_mat_product_match_c() {
             .product(SetSpace::try_from_space(b).unwrap());
         assert!(prod.is_wrapping());
         assert_eq!(prod.as_space().dim(isl::SpaceDim::Set), Some(5));
-        assert_eq!(c, format!("SPROD|1|5|{}", prod.as_space().tuple_name(isl::SpaceTuple::Set).unwrap_or("-")));
+        assert_eq!(
+            c,
+            format!(
+                "SPROD|1|5|{}",
+                prod.as_space()
+                    .tuple_name(isl::SpaceTuple::Set)
+                    .unwrap_or("-")
+            )
+        );
     });
 
     let c = run_oracle(&[
@@ -932,7 +3077,7 @@ fn same_source_space_product_and_mat_product_match_c() {
         let mut parts = Vec::new();
         for r in 0..p.rows() {
             for col in 0..p.cols() {
-                parts.push(p.get(r, col).to_i64().unwrap().to_string());
+                parts.push(p.element(r, col).to_i64().unwrap().to_string());
             }
         }
         assert_eq!(
@@ -941,7 +3086,6 @@ fn same_source_space_product_and_mat_product_match_c() {
         );
     });
 }
-
 
 #[test]
 fn same_source_hermite_kernel_and_lift_match_c() {
@@ -980,7 +3124,7 @@ fn same_source_hermite_kernel_and_lift_match_c() {
         let prod = m.product(k.clone());
         for r in 0..prod.rows() {
             for col in 0..prod.cols() {
-                assert!(prod.get(r, col).is_zero());
+                assert!(prod.element(r, col).is_zero());
             }
         }
         let parts: Vec<_> = c.strip_prefix("KERNEL|").unwrap().split('|').collect();
@@ -992,7 +3136,7 @@ fn same_source_hermite_kernel_and_lift_match_c() {
     // zero-div lifting shape
     let c = run_oracle(&["LIFT".into(), "2".into(), "0".into()]);
     Context::with(|ctx| {
-        let lift = LocalSpace::from_space(ctx.set_space(0, 2)).lifting();
+        let lift = LocalSpace::from(ctx.set_space(0, 2)).lifting();
         let parts: Vec<_> = c.strip_prefix("LIFT|").unwrap().split('|').collect();
         // in/out dims of resulting basic map
         assert_eq!(parts[2].parse::<i32>().unwrap_or(-1), 0);
@@ -1000,7 +3144,6 @@ fn same_source_hermite_kernel_and_lift_match_c() {
         let _ = parts;
     });
 }
-
 
 #[test]
 fn same_source_div_insert_rows_match_c() {
@@ -1024,26 +3167,260 @@ fn same_source_div_insert_rows_match_c() {
     }
 
     for (pos, n) in [(0usize, 1usize), (1, 1), (2, 1), (1, 2)] {
-        let c = run_oracle(&[
-            "DIVINSERT".into(),
-            pos.to_string(),
-            n.to_string(),
-        ]);
+        let c = run_oracle(&["DIVINSERT".into(), pos.to_string(), n.to_string()]);
         let (nr, nc, c_rows) = parse_divs(&c);
         Context::with(|ctx| {
-            let ls = LocalSpace::from_space(ctx.set_space(0, 1))
+            let ls = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(2_i64, ctx.int_vec([1, 3]))
                 .add_division(3_i64, ctx.int_vec([5, 7, 11]))
-                .insert_dims_local(LocalSpaceDim::Div, pos, n);
-            let (rr, cc, r_rows) = ls.div_matrix_i64();
+                .insert_dims(LocalSpaceDim::Div, pos, n);
+            let (rr, cc, r_rows) = local_div_matrix_i64(&ls);
             assert_eq!((rr, cc), (nr, nc));
             assert_eq!(r_rows, c_rows, "pos={pos} n={n}");
         });
     }
 }
 
+#[test]
+fn same_source_local_space_tuple_extraction_matches_c() {
+    #[derive(Debug, Eq, PartialEq)]
+    struct ConstraintRow {
+        kind: char,
+        coefficients: Vec<i64>,
+    }
 
+    fn parse_matrix(line: &str) -> (usize, usize, usize, usize, usize, Vec<Vec<i64>>) {
+        let mut parts = line
+            .strip_prefix("LSEXTRACT|")
+            .expect("local-space prefix")
+            .split(';');
+        let header = parts.next().expect("local-space header");
+        let mut header = header
+            .split('|')
+            .map(|value| value.parse::<usize>().unwrap());
+        let shape = (
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+        );
+        assert!(header.next().is_none());
+        let rows = parts
+            .map(|row| row.split(',').map(|value| value.parse().unwrap()).collect())
+            .collect::<Vec<Vec<i64>>>();
+        assert_eq!(rows.len(), shape.3);
+        assert!(rows.iter().all(|row| row.len() == shape.4));
+        (shape.0, shape.1, shape.2, shape.3, shape.4, rows)
+    }
 
+    fn parse_affs(line: &str) -> Vec<(usize, Vec<i64>)> {
+        line.strip_prefix("AFFS")
+            .expect("affine prefix")
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let values = entry
+                    .split(',')
+                    .map(|value| value.parse::<i64>().unwrap())
+                    .collect::<Vec<_>>();
+                let position = usize::try_from(values[0]).unwrap();
+                let size = usize::try_from(values[1]).unwrap();
+                assert_eq!(values.len(), size + 2);
+                (position, values[2..].to_vec())
+            })
+            .collect()
+    }
+
+    fn parse_basic_map(
+        line: &str,
+    ) -> (usize, usize, usize, usize, usize, usize, Vec<ConstraintRow>) {
+        let mut parts = line
+            .strip_prefix("BMAP|")
+            .expect("basic-map prefix")
+            .split(';');
+        let mut header = parts
+            .next()
+            .expect("basic-map header")
+            .split('|')
+            .map(|value| value.parse::<usize>().unwrap());
+        let shape = (
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+            header.next().unwrap(),
+        );
+        assert!(header.next().is_none());
+        let rows = parts
+            .map(|entry| ConstraintRow {
+                kind: entry.chars().next().unwrap(),
+                coefficients: entry[1..]
+                    .split(',')
+                    .filter(|value| !value.is_empty())
+                    .map(|value| value.parse().unwrap())
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        (shape.0, shape.1, shape.2, shape.3, shape.4, shape.5, rows)
+    }
+
+    fn rust_constraints(map: &BasicMap<'_>) -> Vec<ConstraintRow> {
+        map.constraints()
+            .into_iter()
+            .map(|constraint| {
+                let coefficients = constraint.coefficients();
+                ConstraintRow {
+                    kind: match constraint.kind() {
+                        ConstraintKind::Equality => 'E',
+                        ConstraintKind::Inequality => 'I',
+                    },
+                    coefficients: (0..coefficients.len())
+                        .map(|position| {
+                            coefficients
+                                .element(position)
+                                .to_i64()
+                                .expect("small coefficient")
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    let cases = [
+        (2_usize, 0_usize, 3_usize, vec![]),
+        (0, 1, 1, vec![vec![2, 1, 3, 5]]),
+        (
+            1,
+            2,
+            3,
+            vec![
+                vec![2, 10, 11, 21, 22, 31, 32, 33],
+                vec![0; 9],
+                vec![5, 40, 41, 51, 52, 61, 62, 63, 71, 0],
+            ],
+        ),
+        (
+            0,
+            3,
+            1,
+            vec![vec![2, 1, 2, 3, 4, 5], vec![3, 6, 7, 8, 9, 10, 11]],
+        ),
+        (0, 2, 0, vec![]),
+    ];
+
+    for (case_index, (parameters, input, output, divisions)) in cases.iter().enumerate() {
+        for direction in ["domain", "range"] {
+            let mut arguments = vec![
+                "LSEXTRACT".to_owned(),
+                direction.to_owned(),
+                parameters.to_string(),
+                input.to_string(),
+                output.to_string(),
+                divisions.len().to_string(),
+            ];
+            arguments.extend(
+                divisions
+                    .iter()
+                    .flatten()
+                    .map(std::string::ToString::to_string),
+            );
+            let oracle = run_oracle(&arguments);
+            let lines = oracle.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), 3, "case={case_index} direction={direction}");
+            let c_matrix = parse_matrix(lines[0]);
+            let c_affs = parse_affs(lines[1]);
+            let c_lift = parse_basic_map(lines[2]);
+
+            Context::with(|ctx| {
+                let mut local = LocalSpace::from(ctx.map_space(*parameters, *input, *output));
+                for row in divisions {
+                    if row[0] == 0 {
+                        assert!(row.iter().all(|value| *value == 0));
+                        local = local.add_unknown();
+                    } else {
+                        local = local.add_division(row[0], ctx.int_vec(row[1..].iter().copied()));
+                    }
+                }
+                let retained = local.clone();
+                let extracted = if direction == "domain" {
+                    local.domain()
+                } else {
+                    local.range()
+                };
+                let set_dimensions = if direction == "domain" {
+                    *input
+                } else {
+                    *output
+                };
+                assert_eq!(
+                    (
+                        extracted.space().n_param(),
+                        0,
+                        extracted.space().dim(SpaceDim::Set).unwrap(),
+                    ),
+                    (c_matrix.0, c_matrix.1, c_matrix.2),
+                    "case={case_index} direction={direction}",
+                );
+                assert_eq!(
+                    local_div_matrix_i64(&extracted),
+                    (c_matrix.3, c_matrix.4, c_matrix.5),
+                    "case={case_index} direction={direction}",
+                );
+                assert_eq!(extracted.space().dim(SpaceDim::Set), Some(set_dimensions));
+
+                let rust_affs = (0..extracted.n_div())
+                    .filter(|position| extracted.div_is_known(*position))
+                    .map(|position| {
+                        let aff = extracted.div(position);
+                        let mut values = vec![
+                            aff.denominator()
+                                .and_then(|value| value.to_i64())
+                                .expect("finite small denominator"),
+                        ];
+                        let coefficients = aff.coefficients().expect("finite affine");
+                        values.extend((0..coefficients.len()).map(|coefficient| {
+                            coefficients
+                                .element(coefficient)
+                                .to_i64()
+                                .expect("small coefficient")
+                        }));
+                        (position, values)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    rust_affs, c_affs,
+                    "division extraction case={case_index} direction={direction}",
+                );
+
+                let lift = extracted.lifting();
+                assert_eq!(
+                    (
+                        lift.space().n_param(),
+                        lift.space().dim(SpaceDim::In).unwrap(),
+                        lift.space().dim(SpaceDim::Out).unwrap(),
+                        lift.local_space().n_div(),
+                        lift.n_equality(),
+                        lift.n_inequality(),
+                    ),
+                    (c_lift.0, c_lift.1, c_lift.2, c_lift.3, c_lift.4, c_lift.5),
+                    "lifting shape case={case_index} direction={direction}",
+                );
+                assert_eq!(
+                    rust_constraints(&lift),
+                    c_lift.6,
+                    "lifting rows case={case_index} direction={direction}",
+                );
+
+                assert!(retained.space().is_map());
+                assert_eq!(retained.space().dim(SpaceDim::In), Some(*input));
+                assert_eq!(retained.space().dim(SpaceDim::Out), Some(*output));
+            });
+        }
+    }
+}
 
 #[test]
 fn same_source_lifting_constraints_match_c() {
@@ -1087,7 +3464,7 @@ fn same_source_lifting_constraints_match_c() {
                 ConstraintKind::Inequality => 'I',
             };
             let coeffs = (0..c.coefficients().len())
-                .map(|i| c.coefficients().get(i).to_i64().expect("small"))
+                .map(|i| c.coefficients().element(i).to_i64().expect("small"))
                 .collect();
             out.push(Row { kind, coeffs });
         }
@@ -1099,7 +3476,7 @@ fn same_source_lifting_constraints_match_c() {
         let c = run_oracle(&["LIFTDUMP".into(), "0".into()]);
         let (np, ni, no, nd, c_rows) = parse_bmap(&c);
         Context::with(|ctx| {
-            let m = LocalSpace::from_space(ctx.set_space(0, 2)).lifting();
+            let m = LocalSpace::from(ctx.set_space(0, 2)).lifting();
             assert_eq!(m.space().n_param(), np);
             assert_eq!(m.space().dim(isl::SpaceDim::In).unwrap(), ni);
             assert_eq!(m.space().dim(isl::SpaceDim::Out).unwrap(), no);
@@ -1112,7 +3489,7 @@ fn same_source_lifting_constraints_match_c() {
         let c = run_oracle(&["LIFTDUMP".into(), "1".into()]);
         let (_, _, _, _, c_rows) = parse_bmap(&c);
         Context::with(|ctx| {
-            let m = LocalSpace::from_space(ctx.set_space(0, 1))
+            let m = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(2_i64, ctx.int_vec([1, 3]))
                 .lifting();
             assert_eq!(rust_rows(&m), c_rows, "one known div lifting");
@@ -1123,7 +3500,7 @@ fn same_source_lifting_constraints_match_c() {
         let c = run_oracle(&["LIFTDUMP".into(), "2".into()]);
         let (_, _, _, _, c_rows) = parse_bmap(&c);
         Context::with(|ctx| {
-            let m = LocalSpace::from_space(ctx.set_space(0, 1))
+            let m = LocalSpace::from(ctx.set_space(0, 1))
                 .add_division(2_i64, ctx.int_vec([1, 3]))
                 .add_division(3_i64, ctx.int_vec([5, 7, 11]))
                 .lifting();
@@ -1135,11 +3512,1925 @@ fn same_source_lifting_constraints_match_c() {
         let c = run_oracle(&["LIFTDUMP".into(), "3".into()]);
         let (_, _, _, _, c_rows) = parse_bmap(&c);
         Context::with(|ctx| {
-            let m = LocalSpace::from_space(ctx.set_space(1, 1))
+            let m = LocalSpace::from(ctx.set_space(1, 1))
                 .add_unknown()
                 .add_division(4_i64, ctx.int_vec([2, 1, 5, 0]))
                 .lifting();
             assert_eq!(rust_rows(&m), c_rows, "unknown+known lifting");
         });
     }
+}
+
+fn named_multi_val_set<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    dimensions: usize,
+    tuple: &str,
+    prefix: &str,
+    reverse_parameters: bool,
+) -> SetSpace<'id> {
+    let mut space = ctx
+        .set_space(parameters, dimensions)
+        .set_tuple_name(SpaceTuple::Set, tuple);
+    for position in 0..parameters {
+        let label = if reverse_parameters {
+            parameters - 1 - position
+        } else {
+            position
+        };
+        space = space.set_dim_name(SpaceDim::Param, position, format!("p{label}"));
+    }
+    for position in 0..dimensions {
+        space = space.set_dim_name(SpaceDim::Set, position, format!("{prefix}{position}"));
+    }
+    SetSpace::try_from_space(space).expect("set space")
+}
+
+fn anonymous_metadata_set<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
+    let mut space = ctx
+        .set_space(0, dimensions)
+        .set_tuple_id(SpaceTuple::Set, ctx.anonymous_id());
+    for position in 0..dimensions {
+        space = space.set_dim_id(SpaceDim::Set, position, ctx.anonymous_id());
+    }
+    SetSpace::try_from_space(space).expect("set space")
+}
+
+fn multi_val_sequence<'id>(space: SetSpace<'id>, first: i64) -> MultiVal<'id> {
+    let count = space.as_space().dim(SpaceDim::Set).expect("set dimension");
+    let ctx = space.as_space().ctx().clone();
+    MultiVal::new(
+        space,
+        (0..count)
+            .map(|position| ctx.val(first + position as i64))
+            .collect(),
+    )
+}
+
+fn map_multi_val<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    inputs: usize,
+    outputs: usize,
+    range_tuple: &str,
+    range_prefix: &str,
+    reverse_parameters: bool,
+    first: i64,
+) -> MultiVal<'id> {
+    let mut multi = multi_val_sequence(
+        named_multi_val_set(
+            ctx,
+            parameters,
+            outputs,
+            range_tuple,
+            range_prefix,
+            reverse_parameters,
+        ),
+        first,
+    )
+    .from_range()
+    .insert_domain_dims(0, inputs)
+    .set_tuple_name(SpaceTuple::In, "A");
+    for position in 0..inputs {
+        multi = multi.set_dim_name(SpaceDim::In, position, format!("a{position}"));
+    }
+    multi
+}
+
+fn fraction_multi_val<'id>(ctx: &Context<'id>, right: bool) -> MultiVal<'id> {
+    let values = if right {
+        vec![ctx.val_fraction(1, 2), ctx.val_fraction(4, 3), ctx.val(-2)]
+    } else {
+        vec![ctx.val_fraction(3, 2), ctx.val_fraction(-7, 3), ctx.val(5)]
+    };
+    MultiVal::new(named_multi_val_set(ctx, 0, 3, "V", "v", false), values)
+}
+
+fn render_space_dimensions(space: &Space<'_>, dimension: SpaceDim) -> String {
+    let count = space.dim(dimension).expect("applicable dimension");
+    let names = (0..count)
+        .map(|position| space.dim_name(dimension, position).unwrap_or("-"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ids = (0..count)
+        .map(|position| usize::from(space.has_dim_id(dimension, position)).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{count}[{names}]I[{ids}]")
+}
+
+fn render_space_tuple(space: &Space<'_>, tuple: SpaceTuple, dimension: SpaceDim) -> String {
+    let name = space.tuple_name(tuple).unwrap_or("-");
+    let nested = space
+        .nested(tuple)
+        .map_or_else(|| "-".to_owned(), render_space_tree);
+    format!(
+        "T[{name}]I{}D{}N[{nested}]",
+        usize::from(space.has_tuple_id(tuple)),
+        render_space_dimensions(space, dimension)
+    )
+}
+
+fn render_space_tree(space: &Space<'_>) -> String {
+    let parameters = render_space_dimensions(space, SpaceDim::Param);
+    if space.is_set() {
+        format!(
+            "S{{P{parameters};S{{{}}}}}",
+            render_space_tuple(space, SpaceTuple::Set, SpaceDim::Set)
+        )
+    } else {
+        format!(
+            "M{{P{parameters};I{{{}}};O{{{}}}}}",
+            render_space_tuple(space, SpaceTuple::In, SpaceDim::In),
+            render_space_tuple(space, SpaceTuple::Out, SpaceDim::Out)
+        )
+    }
+}
+
+fn render_multi_val(multi: &MultiVal<'_>) -> String {
+    let values = multi
+        .iter()
+        .map(|value| {
+            let numerator = value.num_i64().expect("small finite numerator");
+            let denominator = value.den_i64().expect("small finite denominator");
+            if denominator == 1 {
+                numerator.to_string()
+            } else {
+                format!("{numerator}/{denominator}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "MVAL|{}|{}|{values}",
+        render_space_tree(multi.space()),
+        multi.len()
+    )
+}
+
+fn rust_multi_val_operation<'id>(ctx: &Context<'id>, operation: &str) -> MultiVal<'id> {
+    match operation {
+        "base" => multi_val_sequence(named_multi_val_set(ctx, 2, 3, "R", "r", false), 1),
+        "zero" => MultiVal::zero(named_multi_val_set(ctx, 1, 3, "R", "r", false)),
+        "from_range" => {
+            multi_val_sequence(named_multi_val_set(ctx, 1, 3, "R", "r", false), 1).from_range()
+        }
+        "set_at" => {
+            multi_val_sequence(named_multi_val_set(ctx, 1, 3, "R", "r", false), 1).set_at(1, 41)
+        }
+        "metadata" => multi_val_sequence(named_multi_val_set(ctx, 1, 3, "R", "r", false), 1)
+            .set_tuple_name(SpaceTuple::Set, "Changed")
+            .set_dim_name(SpaceDim::Param, 0, "q")
+            .set_dim_name(SpaceDim::Set, 1, "middle"),
+        "metadata_ids" | "reset_metadata_ids" => {
+            let multi = map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1)
+                .set_tuple_id(SpaceTuple::In, ctx.id("InputId"))
+                .set_range_tuple_id(ctx.id("RangeId"))
+                .set_dim_id(SpaceDim::Param, 0, ctx.id("parameter"))
+                .set_dim_id(SpaceDim::In, 1, ctx.id("input"))
+                .set_dim_id(SpaceDim::Out, 2, ctx.anonymous_id());
+            if operation == "reset_metadata_ids" {
+                multi.reset_tuple_id(SpaceTuple::In).reset_range_tuple_id()
+            } else {
+                multi
+            }
+        }
+        "insert_domain_zero" => {
+            multi_val_sequence(named_multi_val_set(ctx, 1, 3, "R", "r", false), 1)
+                .insert_domain_dims(0, 0)
+        }
+        "insert_domain_zero_map" => {
+            map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).insert_domain_dims(1, 0)
+        }
+        "insert_domain_zero_unnamed_set" => {
+            multi_val_sequence(SetSpace::anonymous(ctx, 0, 3), 1).insert_domain_dims(usize::MAX, 0)
+        }
+        "insert_domain_zero_named_map_invalid_pos" => {
+            map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).insert_domain_dims(usize::MAX, 0)
+        }
+        "insert_params" => map_multi_val(ctx, 2, 2, 3, "R", "r", false, 1).insert_params(1, 2),
+        "add_params" => map_multi_val(ctx, 2, 2, 3, "R", "r", false, 1).add_params(2),
+        "insert_domain" => map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).insert_domain_dims(1, 2),
+        "add_domain" => map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).add_domain_dims(2),
+        "drop_params" => map_multi_val(ctx, 3, 2, 3, "R", "r", false, 1).project_out_params(1..2),
+        "drop_domain" => map_multi_val(ctx, 1, 3, 3, "R", "r", false, 1).project_out_domain(1..2),
+        "drop_range" => map_multi_val(ctx, 1, 2, 4, "R", "r", false, 1).project_out_range(1..3),
+        "project_domain_params" => {
+            map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).project_domain_on_params()
+        }
+        "range_product_zero_left" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 0, 0, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 0, 2, "D", "d", false), 10);
+            left.range_product(right)
+        }
+        "range_product_zero_right"
+        | "flatten_range_zero_right"
+        | "factor_range_zero_right"
+        | "product_zero_right" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 0, 2, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 0, 0, "D", "d", false), 10);
+            if operation == "product_zero_right" {
+                left.product(right)
+            } else {
+                let product = left.range_product(right);
+                match operation {
+                    "range_product_zero_right" => product,
+                    "flatten_range_zero_right" => product.flatten_range(),
+                    "factor_range_zero_right" => product.factor_range(),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        "range_product_anonymous_metadata"
+        | "flatten_range_anonymous_metadata"
+        | "factor_range_anonymous_metadata" => {
+            let left = multi_val_sequence(anonymous_metadata_set(ctx, 2), 1);
+            let right = multi_val_sequence(anonymous_metadata_set(ctx, 3), 10);
+            let product = left.range_product(right);
+            match operation {
+                "range_product_anonymous_metadata" => product,
+                "flatten_range_anonymous_metadata" => product.flatten_range(),
+                "factor_range_anonymous_metadata" => product.factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_product_nested_inputs"
+        | "flatten_range_nested_inputs"
+        | "factor_range_nested_inputs" => {
+            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
+                .expect("map space")
+                .wrap();
+            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 2, 1))
+                .expect("map space")
+                .wrap();
+            let product = multi_val_sequence(left_space, 1)
+                .range_product(multi_val_sequence(right_space, 10));
+            match operation {
+                "range_product_nested_inputs" => product,
+                "flatten_range_nested_inputs" => product.flatten_range(),
+                "factor_range_nested_inputs" => product.factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_product_set" | "flat_range_product_set" | "product_set" | "factor_range" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 1, 2, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 1, 3, "D", "d", false), 10);
+            if operation == "product_set" {
+                left.product(right)
+            } else {
+                let product = left.range_product(right);
+                match operation {
+                    "range_product_set" => product,
+                    "flat_range_product_set" => product.flatten_range(),
+                    "factor_range" => product.factor_range(),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        "range_product_map"
+        | "flat_range_product_map"
+        | "product_map"
+        | "range_factor_domain_map"
+        | "range_factor_range_map" => {
+            let left = map_multi_val(ctx, 1, 2, 2, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 1, 2, 3, "D", "d", false, 10);
+            if operation == "product_map" {
+                left.product(right)
+            } else {
+                let product = left.range_product(right);
+                match operation {
+                    "range_product_map" => product,
+                    "flat_range_product_map" => product.flatten_range(),
+                    "range_factor_domain_map" => product.range_factor_domain(),
+                    "range_factor_range_map" => product.range_factor_range(),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        "range_splice_set_start" | "range_splice_set_end" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 1, 3, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 1, 2, "D", "d", false), 10);
+            let position = if operation == "range_splice_set_start" {
+                0
+            } else {
+                3
+            };
+            left.range_splice(position, right)
+        }
+        "range_splice_set_zero" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 0, 3, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 0, 0, "D", "d", false), 10);
+            left.range_splice(1, right)
+        }
+        "range_splice_anonymous_metadata" => {
+            let left = multi_val_sequence(anonymous_metadata_set(ctx, 3), 1);
+            let right = multi_val_sequence(anonymous_metadata_set(ctx, 2), 10);
+            left.range_splice(1, right)
+        }
+        "range_splice_nested_inputs" => {
+            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
+                .expect("map space")
+                .wrap();
+            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 1))
+                .expect("map space")
+                .wrap();
+            multi_val_sequence(left_space, 1).range_splice(1, multi_val_sequence(right_space, 10))
+        }
+        "range_splice_map_end" => {
+            let left = map_multi_val(ctx, 1, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 1, 2, 2, "D", "d", false, 10);
+            left.range_splice(3, right)
+        }
+        "range_splice_align" => {
+            let left = map_multi_val(ctx, 2, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 2, 2, 2, "D", "d", true, 10);
+            left.range_splice(1, right)
+        }
+        "range_splice_set" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 1, 3, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 1, 2, "D", "d", false), 10);
+            left.range_splice(1, right)
+        }
+        "range_splice_map" => {
+            let left = map_multi_val(ctx, 1, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 1, 2, 2, "D", "d", false, 10);
+            left.range_splice(1, right)
+        }
+        "splice_start" | "splice_end" => {
+            let left = map_multi_val(ctx, 1, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 1, 1, 2, "D", "d", false, 10);
+            if operation == "splice_start" {
+                left.splice(0, 0, right)
+            } else {
+                left.splice(2, 3, right)
+            }
+        }
+        "splice_zero" => {
+            let left = map_multi_val(ctx, 1, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 1, 0, 0, "D", "d", false, 10);
+            left.splice(1, 1, right)
+        }
+        "splice_align" => {
+            let left = map_multi_val(ctx, 2, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 2, 1, 2, "D", "d", true, 10);
+            left.splice(1, 2, right)
+        }
+        "splice_set" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 1, 3, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 1, 2, "D", "d", false), 10);
+            left.splice(0, 1, right)
+        }
+        "splice" => {
+            let left = map_multi_val(ctx, 1, 2, 3, "B", "b", false, 1);
+            let right = map_multi_val(ctx, 1, 1, 2, "D", "d", false, 10);
+            left.splice(1, 2, right)
+        }
+        "align_add" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 2, 2, "R", "r", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 2, 2, "R", "r", true), 10);
+            left.add(right)
+        }
+        "align_range_product" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 2, 2, "B", "b", false), 1);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 2, 2, "D", "d", true), 10);
+            left.range_product(right)
+        }
+        "mod" => {
+            multi_val_sequence(named_multi_val_set(ctx, 0, 3, "V", "v", false), -5).mod_floor(2)
+        }
+        "mod_multi" => {
+            let left = multi_val_sequence(named_multi_val_set(ctx, 0, 3, "V", "v", false), -5);
+            let right = multi_val_sequence(named_multi_val_set(ctx, 0, 3, "V", "v", false), 2);
+            left.mod_floor_multi(right)
+        }
+        "neg" | "add_constant" | "scale" | "scale_down" | "add" | "sub" | "min" | "max"
+        | "scale_multi" | "scale_down_multi" => {
+            let left = fraction_multi_val(ctx, false);
+            match operation {
+                "neg" => left.neg(),
+                "add_constant" => left.add_constant(ctx.val_fraction(2, 3)),
+                "scale" => left.scale(ctx.val_fraction(-2, 3)),
+                "scale_down" => left.scale_down(ctx.val_fraction(-2, 3)),
+                "add" => left.add(fraction_multi_val(ctx, true)),
+                "sub" => left.sub(fraction_multi_val(ctx, true)),
+                "min" => left.min(fraction_multi_val(ctx, true)),
+                "max" => left.max(fraction_multi_val(ctx, true)),
+                "scale_multi" => left.scale_multi(fraction_multi_val(ctx, true)),
+                "scale_down_multi" => left.scale_down_multi(fraction_multi_val(ctx, true)),
+                _ => unreachable!(),
+            }
+        }
+        _ => panic!("unknown MultiVal operation {operation}"),
+    }
+}
+
+#[test]
+fn same_source_multi_val_operations_match_c() {
+    const OPERATIONS: &[&str] = &[
+        "base",
+        "zero",
+        "from_range",
+        "set_at",
+        "metadata",
+        "metadata_ids",
+        "reset_metadata_ids",
+        "insert_domain_zero",
+        "insert_domain_zero_map",
+        "insert_domain_zero_unnamed_set",
+        "insert_domain_zero_named_map_invalid_pos",
+        "insert_params",
+        "add_params",
+        "insert_domain",
+        "add_domain",
+        "drop_params",
+        "drop_domain",
+        "drop_range",
+        "project_domain_params",
+        "range_product_set",
+        "flat_range_product_set",
+        "product_set",
+        "factor_range",
+        "range_product_zero_left",
+        "range_product_zero_right",
+        "flatten_range_zero_right",
+        "factor_range_zero_right",
+        "product_zero_right",
+        "range_product_anonymous_metadata",
+        "flatten_range_anonymous_metadata",
+        "factor_range_anonymous_metadata",
+        "range_product_nested_inputs",
+        "flatten_range_nested_inputs",
+        "factor_range_nested_inputs",
+        "range_product_map",
+        "flat_range_product_map",
+        "product_map",
+        "range_factor_domain_map",
+        "range_factor_range_map",
+        "range_splice_set_start",
+        "range_splice_set_end",
+        "range_splice_set_zero",
+        "range_splice_anonymous_metadata",
+        "range_splice_nested_inputs",
+        "range_splice_map_end",
+        "range_splice_align",
+        "range_splice_set",
+        "range_splice_map",
+        "splice_start",
+        "splice_end",
+        "splice_zero",
+        "splice_align",
+        "splice_set",
+        "splice",
+        "align_add",
+        "align_range_product",
+        "neg",
+        "add_constant",
+        "scale",
+        "scale_down",
+        "mod",
+        "add",
+        "sub",
+        "min",
+        "max",
+        "scale_multi",
+        "scale_down_multi",
+        "mod_multi",
+    ];
+
+    for operation in OPERATIONS {
+        let c = run_oracle(&["MVALOP".into(), (*operation).into()]);
+        Context::with(|ctx| {
+            let rust = render_multi_val(&rust_multi_val_operation(&ctx, operation));
+            assert_eq!(rust, c, "MultiVal operation {operation}");
+        });
+    }
+}
+
+#[test]
+fn multi_val_equal_anonymous_parameters_do_not_require_alignment() {
+    Context::with(|ctx| {
+        let left = MultiVal::new(
+            SetSpace::try_from_space(ctx.set_space(2, 2)).expect("set space"),
+            vec![ctx.val(1), ctx.val(2)],
+        );
+        let right = MultiVal::new(
+            SetSpace::try_from_space(ctx.set_space(2, 2)).expect("set space"),
+            vec![ctx.val(10), ctx.val(20)],
+        );
+        let sum = left.add(right);
+        assert_eq!(sum.space().n_param(), 2);
+        assert_eq!(
+            sum.iter()
+                .map(|value| value.to_i64().expect("integer"))
+                .collect::<Vec<_>>(),
+            [11, 22]
+        );
+    });
+}
+
+fn multi_id_sequence<'id>(space: SetSpace<'id>, prefix: &str) -> MultiId<'id> {
+    let count = space.as_space().dim(SpaceDim::Set).expect("set dimension");
+    let ctx = space.as_space().ctx().clone();
+    MultiId::new(
+        space,
+        (0..count)
+            .map(|position| ctx.id(format!("{prefix}{position}")))
+            .collect(),
+    )
+}
+
+fn map_multi_id<'id>(
+    ctx: &Context<'id>,
+    parameters: usize,
+    outputs: usize,
+    range_tuple: &str,
+    range_prefix: &str,
+    reverse_parameters: bool,
+    id_prefix: &str,
+) -> MultiId<'id> {
+    multi_id_sequence(
+        named_multi_val_set(
+            ctx,
+            parameters,
+            outputs,
+            range_tuple,
+            range_prefix,
+            reverse_parameters,
+        ),
+        id_prefix,
+    )
+    .from_range()
+}
+
+fn render_multi_id(multi: &MultiId<'_>) -> String {
+    let ids = multi
+        .iter()
+        .map(|id| id.name().expect("named test ID").to_owned())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "MID|{}|{}|{ids}|W{}",
+        render_space_tree(multi.space()),
+        multi.len(),
+        usize::from(multi.range_is_wrapping())
+    )
+}
+
+fn rust_multi_val_query(ctx: &Context<'_>, query: &str) -> String {
+    match query {
+        "access" => {
+            let multi = map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1);
+            let values = multi
+                .iter()
+                .map(|value| value.to_i64().expect("integer").to_string())
+                .collect::<Vec<_>>();
+            for (position, value) in values.iter().enumerate() {
+                assert_eq!(
+                    multi.at(position).to_i64().expect("integer").to_string(),
+                    *value
+                );
+            }
+            let dim_id = multi.dim_id(SpaceDim::Out, 1).expect("output dimension ID");
+            let domain = multi.domain_space();
+            format!(
+                "MVALQ|ACCESS|C{}|S{}|E{}|D{},{},{},{}|V{}|F{},{}|T{},{},{}|H{},{}|SPACE{}|DOMAIN{}",
+                usize::from(multi.ctx().val(1).to_i64() == Some(1)),
+                multi.len(),
+                usize::from(multi.is_empty()),
+                multi.dim(SpaceDim::Param),
+                multi.dim(SpaceDim::In),
+                multi.dim(SpaceDim::Out),
+                multi.total_dim(),
+                values.join(","),
+                multi
+                    .find_dim_by_id(SpaceDim::Out, dim_id)
+                    .expect("dimension by ID"),
+                multi
+                    .find_dim_by_name(SpaceDim::Out, "r1")
+                    .expect("dimension by name"),
+                multi
+                    .tuple_id(SpaceTuple::In)
+                    .and_then(Id::name)
+                    .unwrap_or("-"),
+                multi.tuple_name(SpaceTuple::In).unwrap_or("-"),
+                multi.range_tuple_id().and_then(Id::name).unwrap_or("-"),
+                usize::from(multi.has_tuple_id(SpaceTuple::In)),
+                usize::from(multi.has_range_tuple_id()),
+                render_space_tree(multi.space()),
+                render_space_tree(&domain),
+            )
+        }
+        "predicates" => {
+            let zero = MultiVal::zero(named_multi_val_set(ctx, 0, 2, "R", "r", false));
+            let nonzero = multi_val_sequence(named_multi_val_set(ctx, 0, 2, "R", "r", false), 1);
+            let equal = multi_val_sequence(named_multi_val_set(ctx, 0, 2, "R", "r", false), 1);
+            let nan = MultiVal::new(
+                named_multi_val_set(ctx, 0, 1, "N", "n", false),
+                vec![ctx.val_nan()],
+            );
+            let empty = MultiVal::zero(named_multi_val_set(ctx, 0, 0, "E", "e", false));
+            format!(
+                "MVALQ|PRED|Z{},{}|N{},{}|EQ{},{},{}|I{}|E{}",
+                usize::from(zero.is_zero()),
+                usize::from(nonzero.is_zero()),
+                usize::from(nonzero.involves_nan()),
+                usize::from(nan.involves_nan()),
+                usize::from(nonzero.plain_is_equal(&equal)),
+                usize::from(nonzero.is_equal(&equal)),
+                usize::from(nan.plain_is_equal(&nan)),
+                usize::from(nonzero.involves_dims(SpaceDim::Out, 0..2)),
+                usize::from(empty.is_empty()),
+            )
+        }
+        _ => panic!("unknown MultiVal query {query}"),
+    }
+}
+
+fn rust_multi_id_query(ctx: &Context<'_>, query: &str) -> String {
+    assert_eq!(query, "access", "unknown MultiId query");
+    let multi = map_multi_id(ctx, 1, 3, "R", "r", false, "x");
+    let copy = multi.clone();
+    let equal = map_multi_id(ctx, 1, 3, "R", "r", false, "x");
+    let identity_space = named_multi_val_set(ctx, 0, 1, "A", "a", false);
+    let first = MultiId::new(identity_space.clone(), vec![ctx.anonymous_id()]);
+    let second = MultiId::new(identity_space, vec![ctx.anonymous_id()]);
+    let empty = multi_id_sequence(named_multi_val_set(ctx, 0, 0, "E", "e", false), "z");
+    let ids = multi
+        .iter()
+        .map(|id| id.name().expect("named ID").to_owned())
+        .collect::<Vec<_>>();
+    for (position, name) in ids.iter().enumerate() {
+        assert_eq!(multi.at(position).name(), Some(name.as_str()));
+    }
+    let domain = multi.domain_space();
+    format!(
+        "MIDQ|ACCESS|C{}|S{}|E{}|V{}|EQ{},{},{}|SPACE{}|DOMAIN{}|EMPTY{}",
+        usize::from(multi.ctx().id("context-probe").name() == Some("context-probe")),
+        multi.len(),
+        usize::from(multi.is_empty()),
+        ids.join(","),
+        usize::from(multi.plain_is_equal(&copy)),
+        usize::from(multi.plain_is_equal(&equal)),
+        usize::from(first.plain_is_equal(&second)),
+        render_space_tree(multi.space()),
+        render_space_tree(&domain),
+        usize::from(empty.is_empty()),
+    )
+}
+
+#[test]
+fn same_source_multi_queries_match_c() {
+    for query in ["access", "predicates"] {
+        let c = run_oracle(&["MVALQUERY".into(), query.into()]);
+        Context::with(|ctx| {
+            assert_eq!(rust_multi_val_query(&ctx, query), c, "MultiVal {query}");
+        });
+    }
+    let c = run_oracle(&["MIDQUERY".into(), "access".into()]);
+    Context::with(|ctx| {
+        assert_eq!(rust_multi_id_query(&ctx, "access"), c, "MultiId access");
+    });
+}
+
+#[test]
+fn generated_multi_operation_cases_match_c() {
+    const PRODUCTS: &[(&str, usize, usize)] = &[
+        ("range_product", 0, 0),
+        ("range_product", 0, 3),
+        ("range_product", 2, 0),
+        ("range_product", 1, 4),
+        ("flatten_range", 2, 3),
+        ("flatten_range", 4, 1),
+        ("factor_range", 0, 3),
+        ("factor_range", 3, 0),
+        ("factor_range", 2, 4),
+    ];
+    for &(operation, left_len, right_len) in PRODUCTS {
+        let args = [
+            "MVALGEN".to_owned(),
+            operation.to_owned(),
+            left_len.to_string(),
+            right_len.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let left =
+                multi_val_sequence(named_multi_val_set(&ctx, 0, left_len, "B", "b", false), 1);
+            let right =
+                multi_val_sequence(named_multi_val_set(&ctx, 0, right_len, "D", "d", false), 10);
+            let product = left.range_product(right);
+            let rust = match operation {
+                "range_product" => product,
+                "flatten_range" => product.flatten_range(),
+                "factor_range" => product.factor_range(),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                render_multi_val(&rust),
+                c,
+                "{operation} left={left_len} right={right_len}"
+            );
+        });
+    }
+
+    const RANGE_SPLICES: &[(usize, usize, usize)] = &[
+        (0, 0, 0),
+        (0, 3, 0),
+        (3, 0, 0),
+        (3, 0, 3),
+        (4, 2, 0),
+        (4, 2, 2),
+        (4, 2, 4),
+    ];
+    for &(left_len, right_len, position) in RANGE_SPLICES {
+        let args = [
+            "MVALGEN".to_owned(),
+            "range_splice".to_owned(),
+            left_len.to_string(),
+            right_len.to_string(),
+            position.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let left =
+                multi_val_sequence(named_multi_val_set(&ctx, 0, left_len, "B", "b", false), 1);
+            let right =
+                multi_val_sequence(named_multi_val_set(&ctx, 0, right_len, "D", "d", false), 10);
+            assert_eq!(
+                render_multi_val(&left.range_splice(position, right)),
+                c,
+                "range_splice left={left_len} right={right_len} at={position}"
+            );
+        });
+    }
+
+    const SPLICES: &[(usize, usize, usize, usize, usize, usize)] = &[
+        (0, 0, 0, 0, 0, 0),
+        (2, 3, 1, 2, 0, 0),
+        (2, 3, 1, 2, 2, 3),
+        (3, 1, 2, 4, 1, 1),
+    ];
+    for &(left_in, left_out, right_in, right_out, in_pos, out_pos) in SPLICES {
+        let args = [
+            "MVALGEN".to_owned(),
+            "splice".to_owned(),
+            left_in.to_string(),
+            left_out.to_string(),
+            right_in.to_string(),
+            right_out.to_string(),
+            in_pos.to_string(),
+            out_pos.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let left = map_multi_val(&ctx, 0, left_in, left_out, "B", "b", false, 1);
+            let right = map_multi_val(&ctx, 0, right_in, right_out, "D", "d", false, 10);
+            assert_eq!(
+                render_multi_val(&left.splice(in_pos, out_pos, right)),
+                c,
+                "splice ({left_in},{left_out}) + ({right_in},{right_out}) at ({in_pos},{out_pos})"
+            );
+        });
+    }
+
+    const SURGERY: &[(&str, usize, usize, usize, usize, usize)] = &[
+        ("insert_param", 0, 0, 0, 0, 0),
+        ("insert_param", 2, 2, 3, 0, 2),
+        ("insert_param", 2, 2, 3, 2, 1),
+        ("insert_domain", 2, 0, 3, 0, 2),
+        ("insert_domain", 2, 3, 3, 0, 1),
+        ("insert_domain", 2, 3, 3, 3, 2),
+        ("drop_param", 3, 2, 3, 0, 0),
+        ("drop_param", 3, 2, 3, 1, 2),
+        ("drop_domain", 2, 4, 3, 0, 1),
+        ("drop_domain", 2, 4, 3, 2, 2),
+        ("drop_range", 2, 3, 4, 0, 1),
+        ("drop_range", 2, 3, 4, 1, 2),
+        ("drop_range", 2, 3, 4, 4, 0),
+    ];
+    for &(operation, parameters, inputs, outputs, position, count) in SURGERY {
+        let args = [
+            "MVALGEN".to_owned(),
+            "surgery".to_owned(),
+            operation.to_owned(),
+            parameters.to_string(),
+            inputs.to_string(),
+            outputs.to_string(),
+            position.to_string(),
+            count.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let multi = map_multi_val(&ctx, parameters, inputs, outputs, "R", "r", false, 1);
+            let rust = match operation {
+                "insert_param" => multi.insert_params(position, count),
+                "insert_domain" => multi.insert_domain_dims(position, count),
+                "drop_param" => multi.project_out_params(position..position + count),
+                "drop_domain" => multi.project_out_domain(position..position + count),
+                "drop_range" => multi.project_out_range(position..position + count),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                render_multi_val(&rust),
+                c,
+                "{operation} p={parameters} in={inputs} out={outputs} at={position} count={count}"
+            );
+        });
+    }
+
+    const ARITHMETIC: &[(&str, usize, i64, i64)] = &[
+        ("add", 0, -3, 4),
+        ("add", 4, -3, 4),
+        ("sub", 1, 5, -2),
+        ("min", 4, -3, 1),
+        ("max", 5, -2, -4),
+        ("neg", 3, -4, 9),
+        ("scale", 4, -2, -3),
+        ("mod", 5, -4, 3),
+    ];
+    for &(operation, len, left_first, right_first) in ARITHMETIC {
+        let args = [
+            "MVALGEN".to_owned(),
+            "arithmetic".to_owned(),
+            operation.to_owned(),
+            len.to_string(),
+            left_first.to_string(),
+            right_first.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let left = multi_val_sequence(
+                named_multi_val_set(&ctx, 0, len, "V", "v", false),
+                left_first,
+            );
+            let right = multi_val_sequence(
+                named_multi_val_set(&ctx, 0, len, "V", "v", false),
+                right_first,
+            );
+            let rust = match operation {
+                "add" => left + right,
+                "sub" => left - right,
+                "min" => left.min(right),
+                "max" => left.max(right),
+                "neg" => -left,
+                "scale" => left.scale(right_first),
+                "mod" => left.mod_floor(right_first),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                render_multi_val(&rust),
+                c,
+                "{operation} len={len} left={left_first} right={right_first}"
+            );
+        });
+    }
+
+    const ID_PRODUCTS: &[(&str, usize, usize)] = &[
+        ("range_product", 0, 0),
+        ("range_product", 0, 3),
+        ("range_product", 2, 0),
+        ("range_product", 2, 4),
+        ("flatten_range", 3, 2),
+        ("factor_range", 0, 3),
+        ("factor_range", 3, 0),
+        ("factor_range", 2, 4),
+    ];
+    for &(operation, left_len, right_len) in ID_PRODUCTS {
+        let args = [
+            "MIDGEN".to_owned(),
+            operation.to_owned(),
+            left_len.to_string(),
+            right_len.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let left =
+                multi_id_sequence(named_multi_val_set(&ctx, 0, left_len, "B", "b", false), "x");
+            let right = multi_id_sequence(
+                named_multi_val_set(&ctx, 0, right_len, "D", "d", false),
+                "y",
+            );
+            let product = left.range_product(right);
+            let rust = match operation {
+                "range_product" => product,
+                "flatten_range" => product.flatten_range(),
+                "factor_range" => product.factor_range(),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                render_multi_id(&rust),
+                c,
+                "MultiId {operation} left={left_len} right={right_len}"
+            );
+        });
+    }
+
+    for &(left_len, right_len, position) in RANGE_SPLICES {
+        let args = [
+            "MIDGEN".to_owned(),
+            "range_splice".to_owned(),
+            left_len.to_string(),
+            right_len.to_string(),
+            position.to_string(),
+        ];
+        let c = run_oracle(&args);
+        Context::with(|ctx| {
+            let left =
+                multi_id_sequence(named_multi_val_set(&ctx, 0, left_len, "B", "b", false), "x");
+            let right = multi_id_sequence(
+                named_multi_val_set(&ctx, 0, right_len, "D", "d", false),
+                "y",
+            );
+            assert_eq!(
+                render_multi_id(&left.range_splice(position, right)),
+                c,
+                "MultiId range_splice left={left_len} right={right_len} at={position}"
+            );
+        });
+    }
+}
+
+fn rust_multi_id_operation<'id>(ctx: &Context<'id>, operation: &str) -> MultiId<'id> {
+    match operation {
+        "base" => multi_id_sequence(named_multi_val_set(ctx, 2, 3, "R", "r", false), "x"),
+        "from_range" => map_multi_id(ctx, 1, 3, "R", "r", false, "x"),
+        "set_at" => multi_id_sequence(named_multi_val_set(ctx, 1, 3, "R", "r", false), "x")
+            .set_at(1, ctx.id("changed")),
+        "align" => {
+            let multi = multi_id_sequence(named_multi_val_set(ctx, 2, 2, "R", "r", false), "x");
+            let model = named_multi_val_set(ctx, 2, 1, "M", "m", true);
+            multi.align_params(model.as_space())
+        }
+        "range_product_zero_left" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 0, 0, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 0, 2, "D", "d", false), "y");
+            left.range_product(right)
+        }
+        "range_product_zero_right" | "flatten_range_zero_right" | "factor_range_zero_right" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 0, 2, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 0, 0, "D", "d", false), "y");
+            let product = left.range_product(right);
+            match operation {
+                "range_product_zero_right" => product,
+                "flatten_range_zero_right" => product.flatten_range(),
+                "factor_range_zero_right" => product.factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_product_anonymous_metadata"
+        | "flatten_range_anonymous_metadata"
+        | "factor_range_anonymous_metadata" => {
+            let left = multi_id_sequence(anonymous_metadata_set(ctx, 2), "x");
+            let right = multi_id_sequence(anonymous_metadata_set(ctx, 3), "y");
+            let product = left.range_product(right);
+            match operation {
+                "range_product_anonymous_metadata" => product,
+                "flatten_range_anonymous_metadata" => product.flatten_range(),
+                "factor_range_anonymous_metadata" => product.factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_product_nested_inputs"
+        | "flatten_range_nested_inputs"
+        | "factor_range_nested_inputs" => {
+            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
+                .expect("map space")
+                .wrap();
+            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 2, 1))
+                .expect("map space")
+                .wrap();
+            let product = multi_id_sequence(left_space, "x")
+                .range_product(multi_id_sequence(right_space, "y"));
+            match operation {
+                "range_product_nested_inputs" => product,
+                "flatten_range_nested_inputs" => product.flatten_range(),
+                "factor_range_nested_inputs" => product.factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_product_set" | "flat_range_product_set" | "factor_range" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 1, 2, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 1, 3, "D", "d", false), "y");
+            let product = left.range_product(right);
+            match operation {
+                "range_product_set" => product,
+                "flat_range_product_set" => product.flatten_range(),
+                "factor_range" => product.factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_product_map"
+        | "flat_range_product_map"
+        | "range_factor_domain_map"
+        | "range_factor_range_map" => {
+            let left = map_multi_id(ctx, 1, 2, "B", "b", false, "x");
+            let right = map_multi_id(ctx, 1, 3, "D", "d", false, "y");
+            let product = left.range_product(right);
+            match operation {
+                "range_product_map" => product,
+                "flat_range_product_map" => product.flatten_range(),
+                "range_factor_domain_map" => product.range_factor_domain(),
+                "range_factor_range_map" => product.range_factor_range(),
+                _ => unreachable!(),
+            }
+        }
+        "range_splice_set_start" | "range_splice_set_end" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 1, 3, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 1, 2, "D", "d", false), "y");
+            let position = if operation == "range_splice_set_start" {
+                0
+            } else {
+                3
+            };
+            left.range_splice(position, right)
+        }
+        "range_splice_set_zero" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 0, 3, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 0, 0, "D", "d", false), "y");
+            left.range_splice(1, right)
+        }
+        "range_splice_anonymous_metadata" => {
+            let left = multi_id_sequence(anonymous_metadata_set(ctx, 3), "x");
+            let right = multi_id_sequence(anonymous_metadata_set(ctx, 2), "y");
+            left.range_splice(1, right)
+        }
+        "range_splice_nested_inputs" => {
+            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
+                .expect("map space")
+                .wrap();
+            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 1))
+                .expect("map space")
+                .wrap();
+            multi_id_sequence(left_space, "x").range_splice(1, multi_id_sequence(right_space, "y"))
+        }
+        "range_splice_map_end" => {
+            let left = map_multi_id(ctx, 1, 3, "B", "b", false, "x");
+            let right = map_multi_id(ctx, 1, 2, "D", "d", false, "y");
+            left.range_splice(3, right)
+        }
+        "range_splice_align" => {
+            let left = map_multi_id(ctx, 2, 3, "B", "b", false, "x");
+            let right = map_multi_id(ctx, 2, 2, "D", "d", true, "y");
+            left.range_splice(1, right)
+        }
+        "range_splice_set" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 1, 3, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 1, 2, "D", "d", false), "y");
+            left.range_splice(1, right)
+        }
+        "range_splice_map" => {
+            let left = map_multi_id(ctx, 1, 3, "B", "b", false, "x");
+            let right = map_multi_id(ctx, 1, 2, "D", "d", false, "y");
+            left.range_splice(1, right)
+        }
+        "align_range_product" => {
+            let left = multi_id_sequence(named_multi_val_set(ctx, 2, 2, "B", "b", false), "x");
+            let right = multi_id_sequence(named_multi_val_set(ctx, 2, 2, "D", "d", true), "y");
+            left.range_product(right)
+        }
+        _ => panic!("unknown MultiId operation {operation}"),
+    }
+}
+
+#[test]
+fn same_source_multi_id_operations_match_c() {
+    const OPERATIONS: &[&str] = &[
+        "base",
+        "from_range",
+        "set_at",
+        "align",
+        "range_product_set",
+        "flat_range_product_set",
+        "factor_range",
+        "range_product_zero_left",
+        "range_product_zero_right",
+        "flatten_range_zero_right",
+        "factor_range_zero_right",
+        "range_product_anonymous_metadata",
+        "flatten_range_anonymous_metadata",
+        "factor_range_anonymous_metadata",
+        "range_product_nested_inputs",
+        "flatten_range_nested_inputs",
+        "factor_range_nested_inputs",
+        "range_product_map",
+        "flat_range_product_map",
+        "range_factor_domain_map",
+        "range_factor_range_map",
+        "range_splice_set_start",
+        "range_splice_set_end",
+        "range_splice_set_zero",
+        "range_splice_anonymous_metadata",
+        "range_splice_nested_inputs",
+        "range_splice_map_end",
+        "range_splice_align",
+        "range_splice_set",
+        "range_splice_map",
+        "align_range_product",
+    ];
+
+    for operation in OPERATIONS {
+        let c = run_oracle(&["MIDOP".into(), (*operation).into()]);
+        Context::with(|ctx| {
+            let rust = render_multi_id(&rust_multi_id_operation(&ctx, operation));
+            assert_eq!(rust, c, "MultiId operation {operation}");
+        });
+    }
+}
+
+#[test]
+fn multi_id_equal_anonymous_parameters_do_not_require_alignment() {
+    Context::with(|ctx| {
+        let left = MultiId::new(
+            SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
+            vec![ctx.id("left")],
+        );
+        let right = MultiId::new(
+            SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
+            vec![ctx.id("right")],
+        );
+        let product = left.range_product(right);
+        assert_eq!(product.space().n_param(), 2);
+        assert_eq!(
+            product
+                .iter()
+                .map(|id| id.name().expect("named ID").to_owned())
+                .collect::<Vec<_>>(),
+            ["left", "right"]
+        );
+    });
+}
+
+#[test]
+fn multi_factor_operations_reject_the_same_invalid_shapes_as_c() {
+    for (mode, operation) in [
+        ("MVALOP", "factor_range_map"),
+        ("MVALOP", "range_factor_domain_set"),
+        ("MVALOP", "range_factor_range_set"),
+        ("MIDOP", "factor_range_map"),
+        ("MIDOP", "range_factor_domain_set"),
+        ("MIDOP", "range_factor_range_set"),
+    ] {
+        let output = Command::new(oracle_binary())
+            .args([mode, operation])
+            .output()
+            .expect("run structural C oracle");
+        assert!(
+            !output.status.success(),
+            "C unexpectedly accepted {mode} {operation}"
+        );
+    }
+
+    Context::with(|ctx| {
+        let val_set_product = || {
+            multi_val_sequence(named_multi_val_set(&ctx, 0, 1, "A", "a", false), 1).range_product(
+                multi_val_sequence(named_multi_val_set(&ctx, 0, 1, "B", "b", false), 2),
+            )
+        };
+        let val_map_product = || {
+            map_multi_val(&ctx, 0, 1, 1, "A", "a", false, 1)
+                .range_product(map_multi_val(&ctx, 0, 1, 1, "B", "b", false, 2))
+        };
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                val_map_product().factor_range()
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                val_set_product().range_factor_domain()
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                val_set_product().range_factor_range()
+            }))
+            .is_err()
+        );
+
+        let id_set_product = || {
+            multi_id_sequence(named_multi_val_set(&ctx, 0, 1, "A", "a", false), "x").range_product(
+                multi_id_sequence(named_multi_val_set(&ctx, 0, 1, "B", "b", false), "y"),
+            )
+        };
+        let id_map_product = || {
+            map_multi_id(&ctx, 0, 1, "A", "a", false, "x")
+                .range_product(map_multi_id(&ctx, 0, 1, "B", "b", false, "y"))
+        };
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                id_map_product().factor_range()
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                id_set_product().range_factor_domain()
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                id_set_product().range_factor_range()
+            }))
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn multi_alignment_rejects_mismatched_unnamed_parameters() {
+    Context::with(|ctx| {
+        let one_param = || {
+            MultiVal::new(
+                SetSpace::try_from_space(ctx.set_space(1, 1)).expect("set space"),
+                vec![ctx.val(1)],
+            )
+        };
+        let two_params = || {
+            MultiVal::new(
+                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
+                vec![ctx.val(2)],
+            )
+        };
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                one_param().add(two_params())
+            }))
+            .is_err()
+        );
+
+        let one_id_param = || {
+            MultiId::new(
+                SetSpace::try_from_space(ctx.set_space(1, 1)).expect("set space"),
+                vec![ctx.id("x")],
+            )
+        };
+        let two_id_params = || {
+            MultiId::new(
+                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
+                vec![ctx.id("y")],
+            )
+        };
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                one_id_param().range_product(two_id_params())
+            }))
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn same_source_matrix_inverse_products_match_c() {
+    fn compare(size: usize, columns: usize, left: &[i64], right: &[i64]) {
+        assert_eq!(left.len(), size * size);
+        assert_eq!(right.len(), size * columns);
+        let mut arguments = vec!["MATINV".to_owned(), size.to_string(), columns.to_string()];
+        arguments.extend(left.iter().map(ToString::to_string));
+        arguments.extend(right.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+
+        Context::with(|ctx| {
+            let mut left_matrix = IntMat::zero(&ctx, size, size);
+            for row in 0..size {
+                for column in 0..size {
+                    left_matrix = left_matrix.set_element(row, column, left[row * size + column]);
+                }
+            }
+            let mut right_matrix = IntMat::zero(&ctx, size, columns);
+            for row in 0..size {
+                for column in 0..columns {
+                    right_matrix =
+                        right_matrix.set_element(row, column, right[row * columns + column]);
+                }
+            }
+            let rust = match left_matrix.solve_matrix(right_matrix) {
+                Ok(matrix) => {
+                    let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
+                    for row in 0..matrix.rows() {
+                        for column in 0..matrix.cols() {
+                            values.push(
+                                matrix
+                                    .element(row, column)
+                                    .to_i64()
+                                    .expect("small matrix value")
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    format!(
+                        "MATINV|{}|{}|{}",
+                        matrix.rows(),
+                        matrix.cols(),
+                        values.join(",")
+                    )
+                }
+                Err(_) => "MATINV|invalid".to_owned(),
+            };
+            assert_eq!(rust, c, "size={size} columns={columns}");
+        });
+    }
+
+    compare(0, 0, &[], &[]);
+    compare(0, 3, &[], &[]);
+    compare(1, 0, &[2], &[]);
+    compare(1, 3, &[2], &[1, -2, 5]);
+    compare(2, 2, &[2, 0, 0, 3], &[1, 0, 0, 1]);
+    compare(2, 3, &[1, 2, 3, 4], &[2, -1, 3, 5, 0, -2]);
+    compare(2, 1, &[-2, 3, 5, -7], &[4, -9]);
+    compare(3, 2, &[2, 1, 0, -3, 4, 1, 5, -2, 3], &[1, 2, 3, 4, 5, 6]);
+    compare(2, 2, &[1, 2, 2, 4], &[1, 0, 0, 1]);
+}
+
+#[test]
+fn same_source_matrix_decompositions_match_c() {
+    fn compare(rows: usize, columns: usize, neg: bool, values: &[i64]) {
+        assert_eq!(values.len(), rows * columns);
+        let mut arguments = vec![
+            "MATDECOMP".to_owned(),
+            rows.to_string(),
+            columns.to_string(),
+            usize::from(neg).to_string(),
+        ];
+        arguments.extend(values.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+
+        Context::with(|ctx| {
+            let mut matrix = IntMat::zero(&ctx, rows, columns);
+            for row in 0..rows {
+                for column in 0..columns {
+                    matrix = matrix.set_element(row, column, values[row * columns + column]);
+                }
+            }
+            let rank = matrix.rank();
+            let (hermite, unimodular, inverse) = matrix.clone().left_hermite(neg);
+            let kernel = matrix.clone().right_kernel();
+            assert!(
+                matrix
+                    .clone()
+                    .product(unimodular.clone())
+                    .is_equal(&hermite)
+            );
+            assert!(hermite.clone().product(inverse.clone()).is_equal(&matrix));
+            let zero = matrix.clone().product(kernel.clone());
+            assert!(
+                (0..zero.rows())
+                    .all(|row| (0..zero.cols()).all(|column| zero.element(row, column).is_zero()))
+            );
+
+            let render = |matrix: &IntMat<'_>| {
+                let mut entries = Vec::with_capacity(matrix.rows() * matrix.cols());
+                for row in 0..matrix.rows() {
+                    for column in 0..matrix.cols() {
+                        entries.push(
+                            matrix
+                                .element(row, column)
+                                .to_i64()
+                                .expect("small decomposition value")
+                                .to_string(),
+                        );
+                    }
+                }
+                format!("{}|{}|{}", matrix.rows(), matrix.cols(), entries.join(","))
+            };
+            let rust = format!(
+                "MATDECOMP|{rank}|H|{}|U|{}|Q|{}|K|{}",
+                render(&hermite),
+                render(&unimodular),
+                render(&inverse),
+                render(&kernel),
+            );
+            assert_eq!(rust, c, "rows={rows} columns={columns} neg={neg}");
+        });
+    }
+
+    let cases: &[(usize, usize, &[i64])] = &[
+        (0, 0, &[]),
+        (0, 3, &[]),
+        (3, 0, &[]),
+        (1, 3, &[2, -3, 5]),
+        (2, 2, &[1, 2, 3, 4]),
+        (2, 3, &[1, 0, 2, 0, 1, 3]),
+        (2, 3, &[1, 2, 3, 2, 4, 6]),
+        (3, 2, &[1, 2, 3, 4, 5, 6]),
+        (3, 3, &[-2, 3, 5, 4, -1, 7, 6, 0, -3]),
+    ];
+    for &(rows, columns, values) in cases {
+        compare(rows, columns, false, values);
+        compare(rows, columns, true, values);
+    }
+}
+
+#[test]
+fn same_source_matrix_right_inverses_match_c() {
+    fn compare(rows: usize, columns: usize, values: &[i64]) {
+        assert_eq!(values.len(), rows * columns);
+        let mut arguments = vec!["MATRINV".to_owned(), rows.to_string(), columns.to_string()];
+        arguments.extend(values.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+
+        Context::with(|ctx| {
+            let mut matrix = IntMat::zero(&ctx, rows, columns);
+            for row in 0..rows {
+                for column in 0..columns {
+                    matrix = matrix.set_element(row, column, values[row * columns + column]);
+                }
+            }
+            let rust = match matrix.right_inverse() {
+                Ok(matrix) => {
+                    let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
+                    for row in 0..matrix.rows() {
+                        for column in 0..matrix.cols() {
+                            values.push(
+                                matrix
+                                    .element(row, column)
+                                    .to_i64()
+                                    .expect("small inverse value")
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    format!(
+                        "MATRINV|{}|{}|{}",
+                        matrix.rows(),
+                        matrix.cols(),
+                        values.join(",")
+                    )
+                }
+                Err(_) => "MATRINV|invalid".to_owned(),
+            };
+            assert_eq!(rust, c, "rows={rows} columns={columns}");
+        });
+    }
+
+    compare(1, 1, &[2]);
+    compare(2, 2, &[1, 2, 3, 4]);
+    compare(2, 2, &[-2, 3, 5, -7]);
+    compare(2, 2, &[1, 2, 2, 4]);
+    compare(1, 3, &[2, -3, 5]);
+    compare(2, 3, &[1, 0, 2, 0, 1, 3]);
+    compare(2, 3, &[2, 0, 4, 0, 3, 6]);
+    compare(2, 3, &[-2, 3, 5, 4, -1, 7]);
+    compare(2, 3, &[1, 2, 3, 2, 4, 6]);
+}
+
+#[test]
+fn same_source_matrix_vector_inverse_products_match_c() {
+    fn compare(size: usize, left: &[i64], right: &[i64]) {
+        assert_eq!(left.len(), size * size);
+        assert_eq!(right.len(), size);
+        let mut arguments = vec!["MATVECINV".to_owned(), size.to_string()];
+        arguments.extend(left.iter().map(ToString::to_string));
+        arguments.extend(right.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+
+        Context::with(|ctx| {
+            let mut matrix = IntMat::zero(&ctx, size, size);
+            for row in 0..size {
+                for column in 0..size {
+                    matrix = matrix.set_element(row, column, left[row * size + column]);
+                }
+            }
+            let vector = ctx.int_vec(right.iter().copied());
+            let rust = match matrix.solve_vector(vector) {
+                Ok(vector) => {
+                    let values = (0..vector.len())
+                        .map(|position| {
+                            vector
+                                .element(position)
+                                .to_i64()
+                                .expect("small vector value")
+                                .to_string()
+                        })
+                        .collect::<Vec<_>>();
+                    format!("MATVECINV|{}|{}", vector.len(), values.join(","))
+                }
+                Err(_) => "MATVECINV|invalid".to_owned(),
+            };
+            assert_eq!(rust, c, "size={size}");
+        });
+    }
+
+    compare(0, &[], &[]);
+    compare(1, &[2], &[5]);
+    compare(2, &[1, 2, 3, 4], &[5, -2]);
+    compare(2, &[-2, 3, 5, -7], &[4, -9]);
+    compare(3, &[2, 1, 0, -3, 4, 1, 5, -2, 3], &[1, 2, 3]);
+    compare(2, &[1, 2, 2, 4], &[1, 0]);
+}
+
+#[test]
+fn matrix_solve_rejects_rectangular_left_operands() {
+    Context::with(|ctx| {
+        let left = ctx.int_mat(vec![vec![1, 0, 2], vec![0, 1, 3]]);
+        let right = ctx.int_mat(vec![vec![1], vec![2]]);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                left.solve_matrix(right)
+            }))
+            .is_err()
+        );
+    });
+}
+
+#[test]
+fn same_source_local_space_intersection_matches_c_division_merge() {
+    fn compare(
+        parameters: usize,
+        set_dimensions: usize,
+        left_rows: &[Vec<i64>],
+        right_rows: &[Vec<i64>],
+    ) {
+        let base = 2 + parameters + set_dimensions;
+        let mut arguments = vec![
+            "LSINTERSECT".to_owned(),
+            parameters.to_string(),
+            set_dimensions.to_string(),
+            left_rows.len().to_string(),
+            right_rows.len().to_string(),
+        ];
+        for (position, row) in left_rows.iter().enumerate() {
+            assert_eq!(row.len(), base + position);
+            arguments.extend(row.iter().map(ToString::to_string));
+        }
+        for (position, row) in right_rows.iter().enumerate() {
+            assert_eq!(row.len(), base + position);
+            arguments.extend(row.iter().map(ToString::to_string));
+        }
+        let c = run_oracle(&arguments);
+
+        Context::with(|ctx| {
+            fn build<'id>(
+                ctx: &Context<'id>,
+                parameters: usize,
+                set_dimensions: usize,
+                rows: &[Vec<i64>],
+            ) -> LocalSpace<'id> {
+                let mut local = LocalSpace::from(ctx.set_space(parameters, set_dimensions));
+                for row in rows {
+                    if row[0] == 0 {
+                        assert!(row.iter().all(|value| *value == 0));
+                        local = local.add_unknown();
+                    } else {
+                        local = local.add_division(row[0], ctx.int_vec(row[1..].iter().copied()));
+                    }
+                }
+                local
+            }
+
+            let left = build(&ctx, parameters, set_dimensions, left_rows);
+            let right = build(&ctx, parameters, set_dimensions, right_rows);
+            let result = left.intersect(right);
+            let (rows, columns, values) = local_div_matrix_i64(&result);
+            let mut rust = format!("DIVS|{rows}|{columns}");
+            for row in values {
+                rust.push(';');
+                rust.push_str(
+                    &row.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+            }
+            assert_eq!(
+                rust, c,
+                "parameters={parameters} set_dimensions={set_dimensions} left={left_rows:?} right={right_rows:?}"
+            );
+        });
+    }
+
+    compare(0, 1, &[], &[]);
+    compare(0, 1, &[vec![2, 0, 1]], &[]);
+    compare(0, 1, &[vec![2, 0, 1]], &[vec![2, 0, 1]]);
+    compare(0, 1, &[vec![2, 0, 1]], &[vec![3, 1, 1]]);
+    compare(
+        0,
+        1,
+        &[vec![2, 0, 1], vec![5, 0, 0, 1]],
+        &[vec![2, 0, 1], vec![7, 1, 0, 1]],
+    );
+    compare(
+        1,
+        2,
+        &[vec![0, 0, 0, 0, 0], vec![3, 1, 0, 1, -1, 1]],
+        &[vec![2, 0, 1, 0, 1], vec![0, 0, 0, 0, 0, 0]],
+    );
+    compare(
+        0,
+        1,
+        &[vec![2, 0, 1], vec![3, 0, 0, 1], vec![5, 1, 0, -1, 2]],
+        &[vec![3, 1, 1], vec![2, 0, 1, 0], vec![5, 1, 0, 0, 2]],
+    );
+    let mut state = 0x9E37_79B9_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state
+    };
+    for _ in 0..128 {
+        let parameters = (next() % 3) as usize;
+        let set_dimensions = (next() % 4) as usize;
+        let left_count = (next() % 5) as usize;
+        let right_count = (next() % 5) as usize;
+        let mut rows = |count: usize| {
+            (0..count)
+                .map(|position| {
+                    let width = 2 + parameters + set_dimensions + position;
+                    if next() % 7 == 0 {
+                        vec![0; width]
+                    } else {
+                        let mut row = Vec::with_capacity(width);
+                        row.push(1);
+                        row.extend((1..width).map(|_| (next() % 7) as i64 - 3));
+                        row
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let left = rows(left_count);
+        let right = rows(right_count);
+        compare(parameters, set_dimensions, &left, &right);
+    }
+}
+
+#[test]
+fn same_source_local_space_flatten_operations_match_c() {
+    fn rename_set<'id>(space: SetSpace<'id>, name: &str) -> SetSpace<'id> {
+        SetSpace::try_from_space(space.into_space().set_tuple_name(SpaceTuple::Set, name))
+            .expect("renamed set space")
+    }
+
+    fn named_map<'id>(
+        ctx: &Context<'id>,
+        parameters: usize,
+        input: usize,
+        output: usize,
+    ) -> MapSpace<'id> {
+        MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
+            .expect("named map space")
+    }
+
+    fn fixture<'id>(ctx: &Context<'id>, operation: &str) -> Space<'id> {
+        match operation {
+            "set_range" => rename_set(named_map(ctx, 1, 1, 2).wrap(), "Wrapped").into_space(),
+            "set_range_zero" => rename_set(named_map(ctx, 0, 0, 0).wrap(), "ZeroWrap").into_space(),
+            "map_domain" => {
+                let inner = named_map(ctx, 1, 1, 2);
+                let range = rename_set(inner.clone().range(), "OuterRange");
+                let domain = rename_set(inner.wrap(), "OuterDomain");
+                MapSpace::from_domain_and_range(domain, range).into_space()
+            }
+            "map_range" => {
+                let inner = named_map(ctx, 1, 2, 1);
+                let domain = rename_set(inner.clone().domain(), "OuterDomain");
+                let range = rename_set(inner.wrap(), "OuterRange");
+                MapSpace::from_domain_and_range(domain, range).into_space()
+            }
+            "map_domain_both" | "map_range_both" => {
+                let inner = named_map(ctx, 2, 1, 1);
+                let domain = rename_set(inner.clone().wrap(), "DomainWrap");
+                let range = rename_set(inner.wrap(), "RangeWrap");
+                MapSpace::from_domain_and_range(domain, range).into_space()
+            }
+            "project_params" => named_map_space(ctx, 2, 1, 2),
+            _ => unreachable!("known local-space flatten operation"),
+        }
+    }
+
+    for operation in [
+        "set_range",
+        "set_range_zero",
+        "map_domain",
+        "map_range",
+        "map_domain_both",
+        "map_range_both",
+        "project_params",
+    ] {
+        let c = run_oracle(&["LSFLAT".to_owned(), operation.to_owned()]);
+        Context::with(|ctx| {
+            let space = fixture(&ctx, operation);
+            let coordinate_count = if space.is_set() {
+                space.dim(SpaceDim::Set).expect("set dimensions")
+            } else {
+                space.dim(SpaceDim::In).expect("input dimensions")
+                    + space.dim(SpaceDim::Out).expect("output dimensions")
+            };
+            let coefficient_count = 1 + space.n_param() + coordinate_count;
+            let coefficients = (0..coefficient_count).map(|position| 2_i64 * position as i64 + 3);
+            let local = LocalSpace::from(space).add_division(2_i64, ctx.int_vec(coefficients));
+            let transformed = if operation == "project_params" {
+                local.project_out_all_params()
+            } else if operation.contains("domain") {
+                local.flatten_domain()
+            } else {
+                local.flatten_range()
+            };
+            let (rows, columns, values) = local_div_matrix_i64(&transformed);
+            let mut rust = format!(
+                "LSFLAT|{}\nDIVS|{rows}|{columns}",
+                render_space_tree(transformed.space())
+            );
+            for row in values {
+                rust.push(';');
+                rust.push_str(
+                    &row.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+            }
+            assert_eq!(rust, c, "operation={operation}");
+        });
+    }
+}
+
+#[test]
+fn same_source_local_space_parameter_alignment_matches_c() {
+    let c = run_oracle(&["LSALIGN".to_owned()]);
+    Context::with(|ctx| {
+        let source = named_set_space(&ctx, 2, 1, "S", "s", 0);
+        let model = ctx
+            .params_space(3)
+            .set_dim_name(SpaceDim::Param, 0, "p1")
+            .set_dim_name(SpaceDim::Param, 1, "p0")
+            .set_dim_name(SpaceDim::Param, 2, "p2");
+        let aligned = LocalSpace::from(source.into_space())
+            .add_division(1_i64, ctx.int_vec([0, 2, 3, 4]))
+            .align_params(&model);
+        let (rows, columns, values) = local_div_matrix_i64(&aligned);
+        let mut rust = format!(
+            "LSALIGN|{}\nDIVS|{rows}|{columns}",
+            render_space_tree(aligned.space())
+        );
+        for row in values {
+            rust.push(';');
+            rust.push_str(
+                &row.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
+fn same_source_local_space_moves_match_c() {
+    let cases = [
+        (
+            LocalSpaceDim::In,
+            1_usize,
+            LocalSpaceDim::Param,
+            1_usize,
+            1_usize,
+        ),
+        (LocalSpaceDim::Out, 2, LocalSpaceDim::Param, 0, 2),
+        (LocalSpaceDim::Param, 1, LocalSpaceDim::In, 1, 1),
+        (LocalSpaceDim::Out, 1, LocalSpaceDim::In, 1, 1),
+        (LocalSpaceDim::Param, 2, LocalSpaceDim::Out, 0, 1),
+        (LocalSpaceDim::In, 0, LocalSpaceDim::Out, 1, 2),
+        (LocalSpaceDim::Out, 1, LocalSpaceDim::In, 2, 0),
+        (LocalSpaceDim::Div, 99, LocalSpaceDim::Param, 99, 0),
+    ];
+    let code = |dimension| match dimension {
+        LocalSpaceDim::Param => 0_usize,
+        LocalSpaceDim::In => 1,
+        LocalSpaceDim::Out => 2,
+        LocalSpaceDim::Div => 3,
+        LocalSpaceDim::Set => unreachable!("set dimension in map space"),
+    };
+
+    for (destination, destination_position, source, source_position, count) in cases {
+        let c = run_oracle(&[
+            "LSMOVE".to_owned(),
+            code(destination).to_string(),
+            destination_position.to_string(),
+            code(source).to_string(),
+            source_position.to_string(),
+            count.to_string(),
+        ]);
+        Context::with(|ctx| {
+            let local = LocalSpace::from(named_map_space(&ctx, 3, 3, 3))
+                .add_division(
+                    1_i64,
+                    ctx.int_vec([100, 200, 201, 202, 300, 301, 302, 400, 401, 402]),
+                )
+                .move_dims(
+                    destination,
+                    destination_position,
+                    source,
+                    source_position,
+                    count,
+                );
+            let (rows, columns, values) = local_div_matrix_i64(&local);
+            let mut rust = format!(
+                "LSMOVE|{}\nDIVS|{rows}|{columns}",
+                render_space_tree(local.space())
+            );
+            for row in values {
+                rust.push(';');
+                rust.push_str(
+                    &row.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+            }
+            assert_eq!(
+                rust, c,
+                "destination={destination:?}@{destination_position} source={source:?}@{source_position} count={count}"
+            );
+        });
+    }
+}
+
+#[test]
+fn same_source_extended_gcd_matches_c_coefficients() {
+    for (left, right) in [
+        (0_i64, 0_i64),
+        (0, 7),
+        (0, -7),
+        (7, 0),
+        (-7, 0),
+        (15, 25),
+        (-15, 25),
+        (15, -25),
+        (-15, -25),
+        (37, 19),
+        (144, 89),
+    ] {
+        let c = run_oracle(&[
+            "VAL".to_owned(),
+            "gcdext".to_owned(),
+            left.to_string(),
+            right.to_string(),
+        ]);
+        Context::with(|ctx| {
+            let (gcd, x, y) = ctx.val(left).gcdext(ctx.val(right));
+            let rust = format!(
+                "VALEXT|{}|{}|{}",
+                gcd.num_i64().expect("small gcd"),
+                x.num_i64().expect("small coefficient"),
+                y.num_i64().expect("small coefficient")
+            );
+            assert_eq!(rust, c, "gcdext({left}, {right})");
+        });
+    }
+}
+
+#[test]
+fn same_source_unimodular_completion_matches_c() {
+    fn compare(size: usize, rows: usize, values: &[i64]) {
+        assert_eq!(values.len(), size * size);
+        let mut arguments = vec!["MATCOMPLETE".to_owned(), size.to_string(), rows.to_string()];
+        arguments.extend(values.iter().map(ToString::to_string));
+        let c = run_oracle(&arguments);
+
+        Context::with(|ctx| {
+            let mut matrix = IntMat::zero(&ctx, size, size);
+            for row in 0..size {
+                for column in 0..size {
+                    matrix = matrix.set_element(row, column, values[row * size + column]);
+                }
+            }
+            let rust = match matrix.unimodular_complete(rows) {
+                Ok(matrix) => {
+                    let mut values = Vec::with_capacity(size * size);
+                    for row in 0..size {
+                        for column in 0..size {
+                            values.push(
+                                matrix
+                                    .element(row, column)
+                                    .to_i64()
+                                    .expect("small completion value")
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    format!("MATCOMPLETE|{size}|{size}|{}", values.join(","))
+                }
+                Err(_) => "MATCOMPLETE|invalid".to_owned(),
+            };
+            assert_eq!(rust, c, "size={size} rows={rows} values={values:?}");
+        });
+    }
+
+    compare(0, 0, &[]);
+    compare(1, 0, &[27]);
+    compare(1, 1, &[1]);
+    compare(1, 1, &[-1]);
+    compare(1, 1, &[2]);
+    compare(2, 1, &[1, 2, 91, -37]);
+    compare(2, 1, &[-1, 2, 0, 0]);
+    compare(2, 1, &[2, 3, 0, 0]);
+    compare(2, 1, &[2, 4, 0, 0]);
+    compare(2, 2, &[1, 2, 3, 5]);
+    compare(2, 2, &[1, 2, 2, 4]);
+    compare(3, 1, &[2, 3, 5, 0, 0, 0, 0, 0, 0]);
+    compare(3, 2, &[1, 2, 0, 0, 1, 3, 0, 0, 0]);
+    compare(3, 2, &[2, 0, 0, 0, 2, 0, 0, 0, 0]);
 }

@@ -7,7 +7,7 @@ fn main() {
         );
         Context::with(|right| {
             let constraint = Constraint::equality(
-                LocalSpace::from_space(right.set_space(0, 1)),
+                LocalSpace::from(right.set_space(0, 1)),
                 right.int_vec([0, 1]),
             );
             let _ = basic.add_constraint(constraint);

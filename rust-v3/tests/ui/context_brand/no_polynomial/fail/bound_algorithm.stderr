@@ -1,0 +1,43 @@
+error[E0432]: unresolved import `isl::BoundAlgorithm`
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:1:11
+  |
+1 | use isl::{BoundAlgorithm, Context, ContextOptions};
+  |           ^^^^^^^^^^^^^^ no `BoundAlgorithm` in the root
+  |
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(feature = "polynomial")]
+  |       ---------------------- the item is gated behind the `polynomial` feature
+  | pub use context::BoundAlgorithm;
+  |                  ^^^^^^^^^^^^^^
+
+error[E0599]: no method named `with_bound_algorithm` found for struct `ContextOptions` in the current scope
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:5:39
+  |
+5 |     let _ = ContextOptions::default().with_bound_algorithm(BoundAlgorithm::Range);
+  |                                       ^^^^^^^^^^^^^^^^^^^^
+  |
+help: there is a method `with_schedule_algorithm` with a similar name
+  |
+5 -     let _ = ContextOptions::default().with_bound_algorithm(BoundAlgorithm::Range);
+5 +     let _ = ContextOptions::default().with_schedule_algorithm(BoundAlgorithm::Range);
+  |
+
+error[E0599]: no method named `bound_algorithm` found for struct `isl::Context<'id>` in the current scope
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:7:21
+  |
+7 |         let _ = ctx.bound_algorithm();
+  |                     ^^^^^^^^^^^^^^^ method not found in `isl::Context<'_>`
+
+error[E0599]: no method named `set_bound_algorithm` found for struct `isl::Context<'id>` in the current scope
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:8:21
+  |
+8 |         let _ = ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
+  |                     ^^^^^^^^^^^^^^^^^^^
+  |
+help: there is a method `set_schedule_algorithm` with a similar name
+  |
+8 -         let _ = ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
+8 +         let _ = ctx.set_schedule_algorithm(BoundAlgorithm::Bernstein);
+  |

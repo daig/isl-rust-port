@@ -9,7 +9,7 @@
 //! [`Context::declare`]. Batch updates on existing values use `apply`.
 
 use crate::ast_model::{AstBuild, AstForOwned, AstIfOwned, AstMarkOwned, AstNode, AstPrintOptions};
-use crate::context::{Context, ContextOptions};
+use crate::context::{Context, ContextOptions, InactiveOptionError};
 use crate::flow_model::UnionAccessInfo;
 use crate::id::Id;
 use crate::relation::{BasicMap, BasicSet, Point};
@@ -48,20 +48,20 @@ pub struct ContextOptionsDecl {
 }
 
 impl ContextOptionsDecl {
-    #[must_use]
-    pub fn apply(self, mut options: ContextOptions) -> ContextOptions {
+    /// Apply sparse overrides, returning an error for the first inactive option.
+    pub fn apply(self, mut options: ContextOptions) -> Result<ContextOptions, InactiveOptionError> {
         if let Some(value) = self.schedule_serialize_sccs {
-            options = options.with_schedule_serialize_sccs(value);
+            options = options.with_schedule_serialize_sccs(value)?;
         }
         if let Some(value) = self.ast_build_atomic_upper_bound {
-            options = options.with_ast_build_atomic_upper_bound(value);
+            options = options.with_ast_build_atomic_upper_bound(value)?;
         }
-        options
+        Ok(options)
     }
 }
 
 impl Declare<'_> for ContextOptionsDecl {
-    type Output = ContextOptions;
+    type Output = Result<ContextOptions, InactiveOptionError>;
 
     fn declare(self, _ctx: &Context<'_>) -> Self::Output {
         self.apply(ContextOptions::default())
@@ -70,8 +70,7 @@ impl Declare<'_> for ContextOptionsDecl {
 
 impl ContextOptions {
     /// Apply declare-style option overrides.
-    #[must_use]
-    pub fn apply(self, decl: ContextOptionsDecl) -> Self {
+    pub fn apply(self, decl: ContextOptionsDecl) -> Result<Self, InactiveOptionError> {
         decl.apply(self)
     }
 }
@@ -380,7 +379,7 @@ impl<'id> MapSpace<'id> {
 // Dense storage
 // -------------------------------------------------------------------------------------------------
 
-/// Batch updates for [`IntVec::set`].
+/// Batch updates for [`IntVec::set_element`].
 #[derive(Clone, Debug)]
 pub struct IntVecDecl<'a> {
     pub values: &'a [(usize, i64)],
@@ -392,13 +391,13 @@ impl<'id> IntVec<'id> {
     pub fn apply(self, decl: IntVecDecl<'_>) -> Self {
         let mut vec = self;
         for &(position, value) in decl.values {
-            vec = vec.set(position, value);
+            vec = vec.set_element(position, value);
         }
         vec
     }
 }
 
-/// Batch updates for [`IntMat::set`].
+/// Batch updates for [`IntMat::set_element`].
 #[derive(Clone, Debug)]
 pub struct IntMatDecl<'a> {
     pub values: &'a [(usize, usize, i64)],
@@ -410,7 +409,7 @@ impl<'id> IntMat<'id> {
     pub fn apply(self, decl: IntMatDecl<'_>) -> Self {
         let mut mat = self;
         for &(row, column, value) in decl.values {
-            mat = mat.set(row, column, value);
+            mat = mat.set_element(row, column, value);
         }
         mat
     }
@@ -833,22 +832,23 @@ mod tests {
             });
             assert_eq!(space.tuple_name(SpaceTuple::Set), Some("S"));
 
-            let vec = ctx.int_vec_zero(3).apply(IntVecDecl {
+            let vec = IntVec::zero(&ctx, 3).apply(IntVecDecl {
                 values: &[(0, 1), (2, 5)],
             });
-            assert_eq!(vec.get(0).to_i64(), Some(1));
-            assert_eq!(vec.get(2).to_i64(), Some(5));
+            assert_eq!(vec.element(0).to_i64(), Some(1));
+            assert_eq!(vec.element(2).to_i64(), Some(5));
 
-            let mat = ctx.int_mat_zero(2, 2).apply(IntMatDecl {
+            let mat = IntMat::zero(&ctx, 2, 2).apply(IntMatDecl {
                 values: &[(0, 1, 7), (1, 0, 8)],
             });
-            assert_eq!(mat.get(0, 1).to_i64(), Some(7));
-            assert_eq!(mat.get(1, 0).to_i64(), Some(8));
+            assert_eq!(mat.element(0, 1).to_i64(), Some(7));
+            assert_eq!(mat.element(1, 0).to_i64(), Some(8));
 
-            let basic = BasicSet::from_local_space(LocalSpace::from_space(ctx.set_space(0, 1)))
-                .apply(BasicRelationDecl {
+            let basic = BasicSet::from_local_space(LocalSpace::from(ctx.set_space(0, 1))).apply(
+                BasicRelationDecl {
                     rational: Some(true),
-                });
+                },
+            );
             assert!(basic.is_rational());
 
             let checked = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
@@ -903,17 +903,13 @@ mod tests {
             });
             assert_eq!(node.annotation(), Some(&mark));
 
-            let opts = ContextOptions::default().apply(ContextOptionsDecl {
-                schedule_serialize_sccs: Some(true),
-                ast_build_atomic_upper_bound: Some(false),
-            });
-            let observed = Context::with_options(opts, |inner| {
-                (
-                    inner.schedule_serialize_sccs(),
-                    inner.ast_build_atomic_upper_bound(),
-                )
-            });
-            assert_eq!(observed, (true, false));
+            let error = ContextOptions::default()
+                .apply(ContextOptionsDecl {
+                    schedule_serialize_sccs: Some(true),
+                    ast_build_atomic_upper_bound: Some(false),
+                })
+                .unwrap_err();
+            assert_eq!(error.setter(), "with_schedule_serialize_sccs");
 
             let schedule = Schedule::from_domain(UnionSet::empty(ctx.params_space(0)));
             let range = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
