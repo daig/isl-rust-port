@@ -323,10 +323,48 @@ Low-regret seams (even fully sequential):
 
 ---
 
+## Work budgeting (deferred to the first Phase-4 solver)
+
+**Status:** API direction fixed; implementation deliberately absent from the
+substrate. `CancelToken` remains the independent cross-thread cancellation
+mechanism. C's persistent `isl_ctx_set_max_operations` counter is not a Rust API.
+
+The first unbounded solver, pivot loop, normalization loop, or recursive search
+introduced in Phase 4 must introduce the private semantic fuel meter in the same
+change. Every unbounded control-flow path must charge fuel from its first
+implementation; bounded structural loops continue to use cancellation
+checkpoints only.
+
+The eventual public boundary is a lexical `WorkBudget` attached to one active
+operation scope:
+
+- deterministic, documented Rust work units tied to semantic solver events such
+  as a tableau pivot, PIP node expansion, or normalization pass;
+- no promise that a Rust fuel value equals, approximates, or scales with a C isl
+  `max_operations` value;
+- a typed outer `Result` that distinguishes `WorkBudgetExceeded`, token
+  cancellation, and the caller's own error;
+- nested scopes charge parent and child budgets as specified by the operation
+  scope, with the first exhausted scope winning deterministically;
+- an invariant lexical capability prevents budgeted lazy work from escaping;
+- an RAII frame restores meter state on success, caller error, budget exhaustion,
+  token cancellation, and unrelated panic;
+- private unwinding may carry the stop signal in unwind builds, but the scope
+  catches only its own typed payload and resumes unrelated panics;
+- fuel accounting stays inside solver kernels. Public code sees the scope and
+  typed outcome, not counters, checkpoints, or backend-specific meter state.
+
+Do not pre-seed `Context`, `CancelKind`, or ordinary algebra signatures with
+budget fields before that solver exists. The meter and its first real consumer
+land together so units are calibrated against actual algorithmic events rather
+than container allocations.
+
+---
+
 ## When it is safe to omit a `Context` field
 
 `ctx` on a value pays for: universe identity, **liveness** (strong path to
-`CtxInner`), interning, options/abort/quota at edges, `ctx()` API, and **empty
+`CtxInner`), interning, options/abort/cancellation at edges, `ctx()` API, and **empty
 anchors**. Brands (`'id`) prove same-universe mixing only — they do **not** keep
 memory alive or replace intern/options.
 

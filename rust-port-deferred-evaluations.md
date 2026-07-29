@@ -6,16 +6,18 @@
 
 ## Purpose
 
-The v1 architecture is closed. This memo preserves research for two evaluations that must not
-delay implementation:
+The v1 architecture is closed. This memo preserves research for two evaluations and one approved
+deferred implementation contract that must not delay substrate work:
 
 1. **Integer backends:** use Rug/GMP first, then compare alternative implementations against that
    working correctness and performance baseline.
 2. **Compile-time literals:** ship runtime parsing in v1 and reconsider a procedural macro only
    after parser compatibility is stable.
+3. **Work budgeting:** exclude C's persistent `isl_ctx_set_max_operations` API and introduce a
+   distinct lexical `WorkBudget` only when Phase 4 adds the first solver-informed semantic meter.
 
-Neither item is an open v1 choice. The architecture owns the current contracts; this document
-records alternatives, evaluation criteria, and the gates for revisiting them.
+None is an open substrate choice. The architecture owns the current contracts; this document
+records alternatives, implementation/evaluation criteria, and the gates for revisiting them.
 
 ## Current disposition
 
@@ -23,6 +25,7 @@ records alternatives, evaluation criteria, and the gates for revisiting them.
 |---|---:|---|
 | Integer backend alternatives | After Rug/GMP passes differential end-to-end workloads | Implement a private `rug::Integer` adapter over GMP for v1. Later benchmark Dashu, Malachite, `num-bigint`, or a custom small/big representation without changing public APIs. |
 | Literal macro | After runtime parser compatibility is stable | Defer the decision. V1 exposes runtime parsing only and preserves a context-free syntax/context-bound construction boundary. |
+| Work budgeting | With the first Phase-4 pivot, normalization, or recursive-search kernel | Introduce `WorkBudget` and its private semantic fuel meter together. Charge every unbounded path, keep `CancelToken` separate, recover through a typed invariant RAII scope, and promise no numeric relationship to C operation counts. |
 
 ---
 
@@ -484,13 +487,16 @@ any macro. It also preserves the option to share syntax code with a future proc-
 
 ---
 
-# 3. Deferred evaluation gates
+# 3. Deferred implementation and evaluation gates
 
 ```text
 Rug/GMP implementation ──> differential correctness ──> representative workload baseline
                                                    └──> optional backend comparison
 
 runtime parser ──> textual compatibility suite ──> optional proc-macro reconsideration
+
+first Phase-4 solver event ──> private semantic fuel meter ──> lexical WorkBudget
+                           └──> every unbounded path charged from first implementation
 ```
 
 Implementation order:
@@ -499,9 +505,16 @@ Implementation order:
 2. Establish end-to-end correctness and performance measurements before changing integer
    representation.
 3. Keep parser syntax separate from context-bound construction while implementing runtime parsing.
-4. Revisit neither alternative backends nor a macro until its corresponding baseline is mature.
+4. Introduce the private fuel meter and public lexical `WorkBudget` in the same Phase-4 change as
+   the first real pivot, normalization loop, or recursive solver search.
+5. Define fuel in deterministic solver events, not allocations or generic container iterations.
+   Never claim numeric parity or conversion with C isl `max_operations`.
+6. Charge every unbounded control-flow path, compose independently with `CancelToken`, and restore
+   nested meter frames through typed invariant RAII scopes on every exit.
+7. Keep event weights and counters private and solver-informed.
+8. Revisit neither alternative backends nor a macro until its corresponding baseline is mature.
 
-These evaluations do not change the settled ownership, COW, context-isolation, fallibility,
+These follow-ups do not change the settled ownership, COW, context-isolation, fallibility,
 callback, kind-view, collection, dimension-selector, space-equality, or tuple-specification
 architecture.
 
@@ -519,6 +532,8 @@ architecture.
 - `Val` representation: `isl_val_private.h:9-23`, `isl_val.c:60-123`
 - Runtime textual parsing: `isl_read_from_str_templ.c:15-27`, `isl_stream.c:199-265`,
   `isl_input.c`, `doc/user.pod:4349-4413`
+- C operation limit and pivot checkpoints: `isl_ctx.c:64-130`, `isl_ctx_private.h:11-50`,
+  `isl_tab.c:1115-1170`
 
 ## External Rust references, observed 2026-07-19
 

@@ -604,6 +604,9 @@ cargo run  --manifest-path rust-v3/Cargo.toml --example minimal
 - `[INFERENCE]` Option getters/setters exist so a future activation pass can flip
   individual knobs without reshaping the type; current `InactiveOptionError` on
   every setter is deliberate scaffolding, not unfinished wiring left half-done.
+- Work budgeting and solver fuel are intentionally deferred until the first Phase-4
+  solver kernel. They will use a Rust-only lexical `WorkBudget`, not expose or emulate
+  C's persistent `isl_ctx_set_max_operations` counter.
 - `[INFERENCE]` `UnionFlow` and most `derived` types exist so future algorithms
   have stable result shapes; they are not evidence those algorithms exist.
 - Method-level authority is source / rustdoc. This file tracks the stable shape

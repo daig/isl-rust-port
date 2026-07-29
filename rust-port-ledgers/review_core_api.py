@@ -712,11 +712,11 @@ def pw_aff_list_algorithm(
             ownership=ownership,
             tuple_equation=tuple_equation,
             fallibility=(
-                "contract panic for invalid contexts/spaces or unnamed parameter alignment; cancellation/quota unwind"
+                "contract panic for invalid contexts/spaces or unnamed parameter alignment; cancellation/work-budget unwind"
                 if solver_reduction
                 else "contract panic for empty comparison slices or invalid contexts/spaces"
             ),
-            error_type="panic(contract); cancellation/quota unwind" if solver_reduction else "panic(contract)",
+            error_type="panic(contract); cancellation/work-budget unwind" if solver_reduction else "panic(contract)",
             parameter_alignment="implicit named-parameter alignment across every input expression",
             component="feasibility-normalization" if solver_reduction else "composite-lattice",
             phase="4" if solver_reduction else "3",
@@ -842,11 +842,11 @@ def core_list_reduction(
             ownership="consumes iterator elements; returns an owned reduction result",
             tuple_equation=tuple_equation,
             fallibility=(
-                "contract panic for incompatible contexts, spaces, or parameter order; cancellation/quota unwind"
+                "contract panic for incompatible contexts, spaces, or parameter order; cancellation/work-budget unwind"
                 if basic_intersection
                 else "contract panic for invalid contexts/spaces"
             ),
-            error_type="panic(contract); cancellation/quota unwind" if basic_intersection else "panic(contract)",
+            error_type="panic(contract); cancellation/work-budget unwind" if basic_intersection else "panic(contract)",
             parameter_alignment=(
                 "none; equal parameter order and spaces required across input elements"
                 if basic_intersection
@@ -1713,20 +1713,20 @@ for stem, suffixes in CORE_PREDICATE_SUFFIXES.items():
                     else f"{tuple_desc} -> bool"
                 ),
                 fallibility=(
-                    "contract panic for invalid contexts or unnamed parameter alignment; cancellation/quota unwind"
+                    "contract panic for invalid contexts or unnamed parameter alignment; cancellation/work-budget unwind"
                     if aligned and component in {"feasibility-normalization", "presburger-completion"}
-                    else "active Context cancellation/quota unwind"
+                    else "active Context cancellation/work-budget unwind"
                     if component in {"feasibility-normalization", "presburger-completion"} and not binary
-                    else "contract panic for incompatible spaces or parameter order; cancellation/quota unwind"
+                    else "contract panic for incompatible spaces or parameter order; cancellation/work-budget unwind"
                     if component in {"feasibility-normalization", "presburger-completion"}
                     else "contract panic for invalid contexts or unnamed parameter alignment"
                     if aligned
                     else "infallible"
                 ),
                 error_type=(
-                    "panic(contract); cancellation/quota unwind"
+                    "panic(contract); cancellation/work-budget unwind"
                     if component in {"feasibility-normalization", "presburger-completion"} and binary
-                    else "private cancellation/quota unwind"
+                    else "private cancellation/work-budget unwind"
                     if component in {"feasibility-normalization", "presburger-completion"}
                     else "panic(contract)"
                     if aligned
@@ -2344,8 +2344,8 @@ for stem, suffixes in CORE_HYGIENE_SUFFIXES.items():
                 receiver="self",
                 ownership="consumes self; returns the owned explicitly simplified value",
                 tuple_equation=f"{tuple_desc} -> {tuple_desc}",
-                fallibility="active Context cancellation/quota unwind; otherwise infallible",
-                error_type="private cancellation/quota unwind",
+                fallibility="active Context cancellation/work-budget unwind; otherwise infallible",
+                error_type="private cancellation/work-budget unwind",
                 component="feasibility-normalization",
                 phase="4",
                 oracle_id="core.simplification_hygiene",
@@ -3008,8 +3008,8 @@ for stem, (target_type, rust_type, left, right) in RELATION_DIMENSION_TYPES.item
         component="feasibility-normalization",
         phase="4",
         rationale="Retain Fourier-Motzkin-style dimension removal as a named operation distinct from exact existential project_out methods.",
-        fallibility="contract panic for invalid ranges; active Context cancellation/quota unwind",
-        error_type="panic(contract) or private cancellation/quota unwind",
+        fallibility="contract panic for invalid ranges; active Context cancellation/work-budget unwind",
+        error_type="panic(contract) or private cancellation/work-budget unwind",
     )
 
 
@@ -3167,8 +3167,8 @@ def projection_operation(
     rationale: str,
     receiver: str = "self",
     ownership: str = "consumes self; returns the owned projected or normalized value",
-    fallibility: str = "contract panic for invalid ranges; active Context cancellation/quota unwind",
-    error_type: str = "panic(contract) or private cancellation/quota unwind",
+    fallibility: str = "contract panic for invalid ranges; active Context cancellation/work-budget unwind",
+    error_type: str = "panic(contract) or private cancellation/work-budget unwind",
 ) -> None:
     CORE_PROJECTION_SYMBOLS.append(symbol)
     add(
@@ -3299,7 +3299,7 @@ for stem, target_type, return_type, tuple_desc in (
         component="feasibility-normalization",
         phase="4",
         rationale="Identity-based parameter projection remains useful when positions are unstable; borrowing Id avoids needless ownership transfer.",
-        fallibility="contract panic for mixed contexts; active Context cancellation/quota unwind",
+        fallibility="contract panic for mixed contexts; active Context cancellation/work-budget unwind",
     )
     projection_operation(
         f"isl_{stem}_project_out_param_id_list",
@@ -3311,7 +3311,7 @@ for stem, target_type, return_type, tuple_desc in (
         component="feasibility-normalization",
         phase="4",
         rationale="The public C IdList wrapper becomes an IntoIterator boundary while preserving identity-based parameter projection.",
-        fallibility="contract panic for mixed contexts; active Context cancellation/quota unwind",
+        fallibility="contract panic for mixed contexts; active Context cancellation/work-budget unwind",
     )
 
 
@@ -4791,8 +4791,8 @@ def core_restriction(
             receiver="self",
             ownership="consumes self and the context/restriction operand; returns the owned transformed value",
             tuple_equation=tuple_equation,
-            fallibility="contract panic for incompatible contexts/spaces or unnamed alignment parameters; cancellation/quota unwind",
-            error_type="panic(contract); cancellation/quota unwind",
+            fallibility="contract panic for incompatible contexts/spaces or unnamed alignment parameters; cancellation/work-budget unwind",
+            error_type="panic(contract); cancellation/work-budget unwind",
             parameter_alignment=parameter_alignment,
             component="feasibility-normalization",
             phase="4",
@@ -5246,8 +5246,8 @@ for symbol, target_type, item, signature, equation in SOLVER_CONVERSION_SPECS:
         phase="5",
         oracle_id="core.single_valued_conversion",
         rationale="The C conversion constructs an exact piecewise function only for single-valued relations; preserve the source on mismatch.",
-        fallibility="non-single-valued relation is returned non-lossily; cancellation/quota unwind",
-        error_type="Self; cancellation/quota unwind",
+        fallibility="non-single-valued relation is returned non-lossily; cancellation/work-budget unwind",
+        error_type="Self; cancellation/work-budget unwind",
     )
 
 
@@ -5328,8 +5328,8 @@ for symbol, target_type, item, signature, equation in (
         phase="4",
         oracle_id="core.hull",
         rationale="Replace the public list with IntoIterator while preserving the C shared-context unshifted hull algorithm.",
-        fallibility="contract panic for incompatible contexts/spaces or unnamed alignment parameters; cancellation/quota unwind",
-        error_type="panic(contract); cancellation/quota unwind",
+        fallibility="contract panic for incompatible contexts/spaces or unnamed alignment parameters; cancellation/work-budget unwind",
+        error_type="panic(contract); cancellation/work-budget unwind",
         parameter_alignment="implicit named-parameter alignment",
     )
 
@@ -5415,8 +5415,8 @@ def core_composition(
             receiver="self",
             ownership="consumes self and the composed function/relation; returns the owned exact result",
             tuple_equation=tuple_equation,
-            fallibility="contract panic for incompatible contexts/spaces or unnamed alignment parameters; cancellation/quota unwind",
-            error_type="panic(contract); cancellation/quota unwind",
+            fallibility="contract panic for incompatible contexts/spaces or unnamed alignment parameters; cancellation/work-budget unwind",
+            error_type="panic(contract); cancellation/work-budget unwind",
             parameter_alignment=parameter_alignment,
             component="presburger-completion",
             phase="5",
@@ -5610,8 +5610,8 @@ for stem, target_type, return_type, equation in (
             ownership="consumes self and returns the owned parameter-domain expression",
             tuple_equation=equation,
             weakening="domain descriptor is replaced by the statically zero-dimensional Anonymous parameter tuple",
-            fallibility="contract panic for invalid space state; cancellation/quota unwind",
-            error_type="panic(contract); cancellation/quota unwind",
+            fallibility="contract panic for invalid space state; cancellation/work-budget unwind",
+            error_type="panic(contract); cancellation/work-budget unwind",
             parameter_alignment="none",
             component="feasibility-normalization",
             phase="4",
@@ -5642,8 +5642,8 @@ def core_binding(
             receiver="self",
             ownership="consumes self and the Id tuple/space operand; returns the owned bound or unbound value",
             tuple_equation=equation,
-            fallibility="contract panic for mixed contexts, mismatched tuple identity/arity, or invalid parameter binding; cancellation/quota unwind",
-            error_type="panic(contract); cancellation/quota unwind",
+            fallibility="contract panic for mixed contexts, mismatched tuple identity/arity, or invalid parameter binding; cancellation/work-budget unwind",
+            error_type="panic(contract); cancellation/work-budget unwind",
             parameter_alignment="none; identity-based binding uses the receiver parameter order",
             component="presburger-completion",
             phase="5",
@@ -6075,7 +6075,7 @@ def scalar_constraint(
             ownership="consumes self and any owned bound operand; returns the owned constrained value",
             tuple_equation=equation,
             fallibility=fallibility,
-            error_type="panic(contract)" + ("; cancellation/quota unwind" if component == "feasibility-normalization" else ""),
+            error_type="panic(contract)" + ("; cancellation/work-budget unwind" if component == "feasibility-normalization" else ""),
             parameter_alignment=alignment,
             component=component,
             phase={"core-representations": "2", "composite-lattice": "3", "feasibility-normalization": "4"}[component],
@@ -6179,7 +6179,7 @@ for symbol, target_type, item, signature, equation, alignment, rationale in (
         equation,
         component="feasibility-normalization",
         alignment=alignment,
-        fallibility="contract panic for mixed contexts, mismatched result tuples, or unnamed parameter alignment; cancellation/quota unwind",
+        fallibility="contract panic for mixed contexts, mismatched result tuples, or unnamed parameter alignment; cancellation/work-budget unwind",
         rationale=rationale,
     )
 for item in ("lower_bound", "upper_bound"):
@@ -6478,8 +6478,8 @@ for symbol, target_type, return_type, equation in (
             ownership="consumes self; returns the owned existential parameter domain",
             tuple_equation=equation,
             weakening="all non-parameter endpoints are projected away and replaced by Anonymous",
-            fallibility="active Context cancellation/quota unwind",
-            error_type="private cancellation/quota unwind",
+            fallibility="active Context cancellation/work-budget unwind",
+            error_type="private cancellation/work-budget unwind",
             parameter_alignment="semantic union forms preserve their receiver parameter order",
             component="feasibility-normalization",
             phase="4",
@@ -6775,7 +6775,7 @@ def relation_transform(
     CORE_RELATION_TRANSFORM_SYMBOLS.append(symbol)
     if fallibility is None:
         fallibility = (
-            "contract panic for mixed contexts, incompatible spaces, or unnamed parameter alignment; cancellation/quota unwind"
+            "contract panic for mixed contexts, incompatible spaces, or unnamed parameter alignment; cancellation/work-budget unwind"
             if component == "feasibility-normalization"
             else "contract panic for mixed contexts, incompatible spaces, or unnamed parameter alignment"
             if alignment == "implicit named-parameter alignment"
@@ -6793,7 +6793,7 @@ def relation_transform(
             weakening=weakening,
             fallibility=fallibility,
             error_type=(
-                "panic(contract); cancellation/quota unwind"
+                "panic(contract); cancellation/work-budget unwind"
                 if component == "feasibility-normalization"
                 else "panic(contract)"
                 if "contract panic" in fallibility
@@ -7043,7 +7043,7 @@ def order_relation(
         if component in {"feasibility-normalization", "presburger-completion"}:
             fallibility = (
                 "contract panic for mixed contexts, incompatible spaces, invalid coordinate bounds, or unnamed parameter alignment; "
-                "cancellation/quota unwind"
+                "cancellation/work-budget unwind"
             )
         elif alignment == "implicit named-parameter alignment":
             fallibility = (
@@ -7062,8 +7062,8 @@ def order_relation(
             tuple_equation=equation,
             fallibility=fallibility,
             error_type=(
-                "panic(contract); cancellation/quota unwind"
-                if "cancellation/quota unwind" in fallibility
+                "panic(contract); cancellation/work-budget unwind"
+                if "cancellation/work-budget unwind" in fallibility
                 else "panic(contract)"
                 if "contract panic" in fallibility
                 else "Never"
@@ -7311,16 +7311,16 @@ def solver_completion(
     if fallibility is None:
         fallibility = (
             "contract panic for mixed contexts, incompatible spaces, invalid positions, unnamed parameter alignment, or an unbounded lexicographic optimum; "
-            "cancellation/quota unwind"
+            "cancellation/work-budget unwind"
             if component == "presburger-completion"
-            else "contract panic for mixed contexts, incompatible spaces, invalid positions, or unnamed parameter alignment; cancellation/quota unwind"
+            else "contract panic for mixed contexts, incompatible spaces, invalid positions, or unnamed parameter alignment; cancellation/work-budget unwind"
             if component == "feasibility-normalization"
             else "contract panic for an invalid selector or position"
         )
     if error_type is None:
         error_type = (
-            "panic(contract); cancellation/quota unwind"
-            if "cancellation/quota unwind" in fallibility
+            "panic(contract); cancellation/work-budget unwind"
+            if "cancellation/work-budget unwind" in fallibility
             else "panic(contract)"
             if "contract panic" in fallibility
             else "Never"
@@ -7369,8 +7369,8 @@ solver_completion(
     ownership="borrows self; temporary recession-cone/tableau state remains private",
     component="feasibility-normalization",
     rationale="Test whether every fiber image is bounded for fixed parameters and domain values without projecting away D.",
-    fallibility="active Context cancellation/quota unwind",
-    error_type="private cancellation/quota unwind",
+    fallibility="active Context cancellation/work-budget unwind",
+    error_type="private cancellation/work-budget unwind",
 )
 solver_completion(
     "isl_set_dim_is_bounded",
@@ -7419,8 +7419,8 @@ for symbol, target_type, item, result_type, equation in (
         ownership="consumes self; returns the owned exact or named overapproximating hull",
         component="feasibility-normalization",
         rationale="Compute the named hull in the same ambient tuple space; widening to one Basic relation is explicit in the result type and union hulls remain memberwise.",
-        fallibility="active Context cancellation/quota unwind",
-        error_type="private cancellation/quota unwind",
+        fallibility="active Context cancellation/work-budget unwind",
+        error_type="private cancellation/work-budget unwind",
     )
 
 for symbol, target_type, result_type, equation in (
@@ -7439,8 +7439,8 @@ for symbol, target_type, result_type, equation in (
         ownership="consumes self; returns an owned singleton subset or an empty basic relation in the same space",
         component="feasibility-normalization",
         rationale="Preserve C's exact feasibility witness while representing an empty homogeneous input as an empty value in its known typed space.",
-        fallibility="active Context cancellation/quota unwind",
-        error_type="private cancellation/quota unwind",
+        fallibility="active Context cancellation/work-budget unwind",
+        error_type="private cancellation/work-budget unwind",
     )
 
 for symbol, target_type, signature, equation in (
@@ -7460,8 +7460,8 @@ for symbol, target_type, signature, equation in (
         ownership="consumes self; returns an owned arbitrary witness or None when no concrete member point exists",
         component="feasibility-normalization",
         rationale="Replace the C void/parameter-only empty sentinel with Option so empty heterogeneous unions never invent a tuple descriptor.",
-        fallibility="active Context cancellation/quota unwind",
-        error_type="private cancellation/quota unwind",
+        fallibility="active Context cancellation/work-budget unwind",
+        error_type="private cancellation/work-budget unwind",
     )
 
 for symbol, target_type, point_type in (
@@ -7478,7 +7478,7 @@ for symbol, target_type, point_type in (
         ownership="borrows self and the lexical CancelScope; iterator items are owned Points",
         component="presburger-completion",
         rationale="Expose real disjointification/div computation/scan as a scope-bound lazy iterator and a fallible immediate helper.",
-        fallibility="contract panic for an unbounded set; cancellation/quota unwinds to the owning scope; caller-defined E from try_for_each_point",
+        fallibility="contract panic for an unbounded set; cancellation/work-budget unwinds to the owning scope; caller-defined E from try_for_each_point",
         error_type="panic(contract); private cancellation unwind; E",
         callback_behavior="points are produced lazily in unspecified scan/member order; the iterator cannot outlive its CancelScope",
         user_error_behavior="try_for_each_point returns E immediately after cleaning up scan state; unrelated panics resume",
@@ -7494,8 +7494,8 @@ solver_completion(
     ownership="borrows self; returns an owned exact integer Val",
     component="presburger-completion",
     rationale="Count a bounded integer set exactly without truncating to a machine usize.",
-    fallibility="contract panic for an unbounded set; active Context cancellation/quota unwind",
-    error_type="panic(contract); cancellation/quota unwind",
+    fallibility="contract panic for an unbounded set; active Context cancellation/work-budget unwind",
+    error_type="panic(contract); cancellation/work-budget unwind",
 )
 
 for stem, target_type, typed_type in (
@@ -7684,8 +7684,8 @@ for symbol, target_type, item, signature, equation, rationale in (
         ownership="borrows self; returns an owned analysis result",
         component="presburger-completion",
         rationale=rationale,
-        fallibility="contract panic for an invalid coordinate position; active Context cancellation/quota unwind",
-        error_type="panic(contract); cancellation/quota unwind",
+        fallibility="contract panic for an invalid coordinate position; active Context cancellation/work-budget unwind",
+        error_type="panic(contract); cancellation/work-budget unwind",
     )
 
 for stem, target_type, relation_type in (
@@ -7702,8 +7702,8 @@ for stem, target_type, relation_type in (
         ownership="consumes self and the converted exponent; returns the owned exact positive or inverse power",
         component="presburger-completion",
         rationale="Require a homogeneous transformation statically and preserve S through repeated composition; negative exponents reverse first.",
-        fallibility="contract panic for a mixed Context, non-integer/zero exponent, or runtime endpoint mismatch; cancellation/quota unwind",
-        error_type="panic(contract); cancellation/quota unwind",
+        fallibility="contract panic for a mixed Context, non-integer/zero exponent, or runtime endpoint mismatch; cancellation/work-budget unwind",
+        error_type="panic(contract); cancellation/work-budget unwind",
     )
     solver_completion(
         f"isl_{stem}_power",
@@ -7715,8 +7715,8 @@ for stem, target_type, relation_type in (
         ownership="consumes self; returns the owned positive-power relation and exactness flag",
         component="presburger-completion",
         rationale="Turn the power exponent into an anonymous source tuple and retain each original edge endpoint as Pair<S, S>; inexact overapproximation is a value, not an error.",
-        fallibility="contract panic for a runtime endpoint mismatch; cancellation/quota unwind",
-        error_type="panic(contract); cancellation/quota unwind",
+        fallibility="contract panic for a runtime endpoint mismatch; cancellation/work-budget unwind",
+        error_type="panic(contract); cancellation/work-budget unwind",
     )
     solver_completion(
         f"isl_{stem}_transitive_closure",
@@ -7728,8 +7728,8 @@ for stem, target_type, relation_type in (
         ownership="consumes self; returns the owned closure/overapproximation and exactness flag",
         component="presburger-completion",
         rationale="Preserve the homogeneous endpoint descriptor and expose C's exactness out-parameter as the second tuple element.",
-        fallibility="contract panic for a runtime endpoint mismatch; cancellation/quota unwind",
-        error_type="panic(contract); cancellation/quota unwind",
+        fallibility="contract panic for a runtime endpoint mismatch; cancellation/work-budget unwind",
+        error_type="panic(contract); cancellation/work-budget unwind",
     )
 
 solver_completion(
@@ -7742,8 +7742,8 @@ solver_completion(
     ownership="consumes self; returns the owned range-to-path-length relation and exactness flag",
     component="presburger-completion",
     rationale="The original range becomes the typed source S and the single path-length coordinate has an anonymous result tuple.",
-    fallibility="contract panic for a runtime endpoint mismatch; cancellation/quota unwind",
-    error_type="panic(contract); cancellation/quota unwind",
+    fallibility="contract panic for a runtime endpoint mismatch; cancellation/work-budget unwind",
+    error_type="panic(contract); cancellation/work-budget unwind",
 )
 
 
@@ -7781,8 +7781,8 @@ for symbol, target_type, signature, equation in (
             ownership="consumes self; returns the owned lifted value and any explicit local-space out-value",
             tuple_equation=equation,
             weakening="a runtime-dependent number of local divisions becomes explicit domain/set coordinates",
-            fallibility="active Context cancellation/quota unwind",
-            error_type="private cancellation/quota unwind",
+            fallibility="active Context cancellation/work-budget unwind",
+            error_type="private cancellation/work-budget unwind",
             parameter_alignment="none",
             component="feasibility-normalization",
             phase="4",
@@ -7809,8 +7809,8 @@ for stem, target_type, return_type in (
                 ownership="consumes self; returns the owned rational Farkas-dual relation",
                 tuple_equation=f"{target_type.split('<', 1)[0]}<S> -> {return_type}",
                 weakening="coefficient-space dualization moves parameters and tuple coordinates into a derived wrapped layout, so the result is Dyn",
-                fallibility="contract panic when coefficients input contains local divisions or has an invalid coefficient-space shape; cancellation/quota unwind",
-                error_type="panic(contract); cancellation/quota unwind",
+                fallibility="contract panic when coefficients input contains local divisions or has an invalid coefficient-space shape; cancellation/work-budget unwind",
+                error_type="panic(contract); cancellation/work-budget unwind",
                 parameter_alignment="semantic union members retain receiver parameter order before dualization",
                 component="presburger-completion",
                 phase="5",
@@ -7828,8 +7828,8 @@ add(
         receiver="&self",
         ownership="borrows self; returns an owned reduced integer lattice basis",
         tuple_equation="S -> IntMat",
-        fallibility="active Context cancellation/quota unwind",
-        error_type="private cancellation/quota unwind",
+        fallibility="active Context cancellation/work-budget unwind",
+        error_type="private cancellation/work-budget unwind",
         parameter_alignment="none",
         component="presburger-completion",
         phase="5",
@@ -8166,7 +8166,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         decision = DECISIONS[symbol]
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: pointwise reduction must wait for phase-4 set subtraction")
-        if "cancellation/quota unwind" not in decision["fallibility"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"]:
             errors.append(f"{symbol}: pointwise reduction lost cancellation semantics")
     semantic_core_lists = {
         "isl_basic_map_list_intersect",
@@ -8273,12 +8273,12 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         if symbol in CORE_PREDICATE_PHASE4:
             if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
                 errors.append(f"{symbol}: feasibility predicate must remain in phase 4")
-            if "cancellation/quota unwind" not in decision["fallibility"]:
+            if "cancellation/work-budget unwind" not in decision["fallibility"]:
                 errors.append(f"{symbol}: feasibility predicate lost cancellation semantics")
         elif symbol in CORE_PREDICATE_PHASE5:
             if decision["component"] != "presburger-completion" or decision["phase"] != "5":
                 errors.append(f"{symbol}: PIP/subset predicate must remain in phase 5")
-            if "cancellation/quota unwind" not in decision["fallibility"]:
+            if "cancellation/work-budget unwind" not in decision["fallibility"]:
                 errors.append(f"{symbol}: PIP/subset predicate lost cancellation semantics")
         elif decision["component"] not in {"core-representations", "composite-lattice"} or decision["phase"] not in {"2", "3"}:
             errors.append(f"{symbol}: structural predicate must remain with its representation phase")
@@ -8446,7 +8446,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             errors.append(f"{symbol}: simplification hygiene must be owned by the atomic phase-4 kernel")
         if "Result<" in decision["target_signature"] or decision["target_item"].startswith("try_"):
             errors.append(f"{symbol}: active cancellation must not create a duplicate try surface")
-        if "cancellation/quota unwind" not in decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["error_type"]:
             errors.append(f"{symbol}: active Context cancellation contract is missing")
     for symbol in CORE_AFFINE_ARITHMETIC_SYMBOLS:
         decision = DECISIONS[symbol]
@@ -8622,7 +8622,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         decision = DECISIONS[symbol]
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: elimination-backed removal has the wrong owner")
-        if "cancellation/quota unwind" not in decision["fallibility"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"]:
             errors.append(f"{symbol}: elimination-backed removal lost cancellation semantics")
         if "project_out" in decision["target_item"]:
             errors.append(f"{symbol}: approximate removal must stay distinct from exact projection")
@@ -8650,7 +8650,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         if decision["component"] == "feasibility-normalization":
             if decision["phase"] != "4":
                 errors.append(f"{symbol}: solver-backed projection/elimination must remain in phase 4")
-            if "cancellation/quota unwind" not in decision["fallibility"]:
+            if "cancellation/work-budget unwind" not in decision["fallibility"]:
                 errors.append(f"{symbol}: solver-backed projection/elimination lost cancellation semantics")
         elif decision["component"] == "core-representations":
             if decision["phase"] != "2":
@@ -9023,7 +9023,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             continue
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: restriction algebra must remain in the atomic phase-4 kernel")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: restriction algebra lost active Context cancellation semantics")
         if decision["receiver"] != "self" or "Result<" in decision["target_signature"]:
             errors.append(f"{symbol}: restriction algebra must use consuming contract-panic methods")
@@ -9105,7 +9105,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             errors.append(f"{symbol}: single-valued relation conversion must remain in phase 5")
         if "Result<" not in decision["target_signature"] or ", Self>" not in decision["target_signature"]:
             errors.append(f"{symbol}: single-valued mismatch must return the source non-lossily")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: solver conversion lost active Context cancellation semantics")
     scalar_conversion_symbols = (
         "isl_multi_aff_from_aff",
@@ -9176,7 +9176,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         decision = DECISIONS[symbol]
         if decision["component"] != "presburger-completion" or decision["phase"] != "5":
             errors.append(f"{symbol}: cross-type composition must remain in phase 5")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: composition lost active Context cancellation semantics")
         if decision["receiver"] != "self" or "Result<" in decision["target_signature"]:
             errors.append(f"{symbol}: composition must be a consuming contract-panic operation")
@@ -9238,7 +9238,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
                 errors.append(f"{symbol}: parameter-domain projection must produce an Anonymous domain")
             if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
                 errors.append(f"{symbol}: domain projection must remain in the phase-4 solver kernel")
-            if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+            if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
                 errors.append(f"{symbol}: domain projection lost active Context cancellation semantics")
             if "Weakened" in signature or "replaced" not in decision["weakening"]:
                 errors.append(f"{symbol}: domain projection must replace D with Anonymous, not weaken it")
@@ -9252,7 +9252,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             errors.append(f"{symbol}: exact binding must not weaken tuple descriptors")
         if decision["parameter_alignment"] != "none; identity-based binding uses the receiver parameter order":
             errors.append(f"{symbol}: binding parameter-order contract changed")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: binding lost active Context cancellation semantics")
     binding_equations = {
         "isl_aff_bind_id": "Aff<D> x Id -> BasicSet<D>",
@@ -9492,7 +9492,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         decision = DECISIONS[symbol]
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: symbolic bound intersection must remain in phase 4")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: symbolic bound lost active Context cancellation semantics")
         if decision["parameter_alignment"] != "implicit named-parameter alignment":
             errors.append(f"{symbol}: symbolic bound must align named parameters")
@@ -9613,7 +9613,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             errors.append(f"{symbol}: parameter projection must be named parameter_domain and return Anonymous")
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: parameter-domain projection must remain in phase 4")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: parameter-domain projection lost cancellation semantics")
     for symbol in ("isl_union_map_get_space", "isl_union_set_get_space"):
         if DECISIONS[symbol]["target_item"] != "params" or DECISIONS[symbol]["receiver"] != "&self":
@@ -9718,7 +9718,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         decision = DECISIONS[symbol]
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: complement must remain in the phase-4 normalization kernel")
-        if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+        if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
             errors.append(f"{symbol}: complement lost active Context cancellation semantics")
     for stem in ("basic_map", "map", "set"):
         symbol = f"isl_{stem}_sum"
@@ -9760,7 +9760,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
     pw_params = DECISIONS["isl_pw_aff_params"]
     if pw_params["target_item"] != "parameter_domain" or "-> Set<Anonymous>" not in pw_params["target_signature"]:
         errors.append("isl_pw_aff_params: consuming projection must be parameter_domain -> Set<Anonymous>")
-    if pw_params["component"] != "feasibility-normalization" or "cancellation/quota unwind" not in pw_params["fallibility"]:
+    if pw_params["component"] != "feasibility-normalization" or "cancellation/work-budget unwind" not in pw_params["fallibility"]:
         errors.append("isl_pw_aff_params: parameter-domain projection must retain phase-4 cancellation")
     for symbol in ("isl_union_map_universe", "isl_union_set_universe"):
         decision = DECISIONS[symbol]
@@ -9987,7 +9987,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         decision = DECISIONS[symbol]
         if result not in decision["target_signature"] or "<S, S>" not in decision["target_type"]:
             errors.append(f"{symbol}: closure/power homogeneous equation must contain {result}")
-        if decision["component"] != "presburger-completion" or "cancellation/quota unwind" not in decision["fallibility"]:
+        if decision["component"] != "presburger-completion" or "cancellation/work-budget unwind" not in decision["fallibility"]:
             errors.append(f"{symbol}: closure/power must retain phase-5 cancellation")
     completion_counts = Counter(
         (decision["status"], decision["component"])
@@ -10029,7 +10029,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
             errors.append(f"{symbol}: lift must weaken exactly the runtime-grown domain/set descriptor")
         if decision["component"] != "feasibility-normalization" or decision["phase"] != "4":
             errors.append(f"{symbol}: lift must remain in phase 4")
-        if "runtime-dependent" not in decision["weakening"] or "cancellation/quota unwind" not in decision["fallibility"]:
+        if "runtime-dependent" not in decision["weakening"] or "cancellation/work-budget unwind" not in decision["fallibility"]:
             errors.append(f"{symbol}: lift weakening/cancellation contract is incomplete")
     for stem, result in (
         ("basic_set", "BasicSet<Dyn>"),
@@ -10043,7 +10043,7 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
                 errors.append(f"{symbol}: coefficient-space dual must return derived Dyn layout")
             if decision["component"] != "presburger-completion" or decision["phase"] != "5":
                 errors.append(f"{symbol}: Farkas dual must remain in phase 5")
-            if "cancellation/quota unwind" not in decision["fallibility"] + decision["error_type"]:
+            if "cancellation/work-budget unwind" not in decision["fallibility"] + decision["error_type"]:
                 errors.append(f"{symbol}: Farkas dual lost active Context cancellation semantics")
     reduced_basis = DECISIONS["isl_basic_set_reduced_basis"]
     if reduced_basis["receiver"] != "&self" or "low_level::IntMat" not in reduced_basis["target_signature"]:

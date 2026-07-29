@@ -24,7 +24,7 @@ MODULE_PATH = ROOT / "modules.json"
 
 RUST_REQUIRED = {
     "rust.parse.trait": "pub trait Parse: Sized { fn parse(ctx: &Context, text: &str) -> Result<Self, ParseError>; }",
-    "rust.cancel.kind": "pub enum CancelKind { QuotaExceeded { limit: u64 }, TokenCancelled }",
+    "rust.cancel.kind": "pub enum CancelKind { TokenCancelled }",
     "rust.cancel.cancelled": "pub struct Cancelled { pub kind: CancelKind }",
     "rust.cancel.scope_error": "pub enum ScopeError<E> { Cancelled(Cancelled), User(E) }",
     "rust.options.bound_algorithm": "pub enum BoundAlgorithm { Bernstein, Range }",
@@ -138,7 +138,6 @@ NO_PUBLIC_SUBSTITUTE = (
 
 REQUIRED_EXCLUSION_REPLACEMENTS = {
     "isl_set_flat_product": {"api:isl_set_product"},
-    "isl_ctx_reset_operations": {"api:isl_ctx_set_max_operations"},
     "isl_id_get_free_user": {"api:isl_id_alloc", "rust.std.drop"},
     "isl_id_set_free_user": {"api:isl_id_alloc", "rust.std.drop"},
     "isl_mat_extend": {
@@ -162,7 +161,7 @@ GENERIC_NAMES = {
 }
 ASSOCIATED_OR_VARIANT_NAMES = {
     "Bernstein", "Callback", "Cancelled", "Error", "Explicit", "Feautrier", "Isl", "Item", "Name",
-    "None", "Ok", "Output", "QuotaExceeded", "Range", "Role", "Sealed", "Some", "TokenCancelled",
+    "None", "Ok", "Output", "Range", "Role", "Sealed", "Some", "TokenCancelled",
     "Unsupported", "User", "Weakened",
 }
 FORBIDDEN_PUBLIC_SYNTAX = (
@@ -416,7 +415,7 @@ pub struct CancelScope<'s>(PhantomData<&'s mut ()>);
 pub trait Parse: Sized {
     fn parse(ctx: &Context, text: &str) -> Result<Self, ParseError>;
 }
-pub enum CancelKind { QuotaExceeded { limit: u64 }, TokenCancelled }
+pub enum CancelKind { TokenCancelled }
 pub struct Cancelled { pub kind: CancelKind }
 pub enum ScopeError<E> { Cancelled(Cancelled), User(E) }
 pub enum BoundAlgorithm { Bernstein, Range }

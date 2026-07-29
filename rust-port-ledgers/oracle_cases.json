@@ -3861,7 +3861,6 @@
         "isl_ctx_abort",
         "isl_ctx_aborted",
         "isl_ctx_alloc",
-        "isl_ctx_set_max_operations",
         "isl_options_get_bound",
         "isl_options_get_coalesce_bounded_wrapping",
         "isl_options_get_coalesce_preserve_locals",

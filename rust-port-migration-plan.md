@@ -142,10 +142,12 @@ Phase 0 fixes these semantics permanently:
 - Context options use their final storage slots even when the consuming subsystem arrives later.
 - There is no mutable generic "last error". Focused errors are returned at the API boundary defined
   by the ledger.
-- `Context::operation()` and `Context::operation_with_quota(...)` establish the final checkpoint
-  contract. Every unbounded loop/recursion added later must call it from its first implementation.
-- `CancelScope<'ctx>` is unwind-only; lazy iterators borrow it. No iterator first appears as an
-  unscoped convenience and is repaired later.
+- `isl_ctx_set_max_operations` is explicitly excluded. Rust cost control is a distinct lexical
+  `WorkBudget`, deferred until Phase 4 can introduce it with the first solver-informed meter.
+- `CancelScope<'ctx>` is unwind-only and remains the independent cancellation mechanism; lazy
+  iterators borrow it. No iterator first appears as an unscoped convenience and is repaired later.
+- Every unbounded solver loop or recursion path added in Phase 4 or later charges semantic fuel from
+  its first implementation. Ordinary bounded substrate operations do not grow placeholder counters.
 
 ### 4.2 Handles, COW, and caches
 
@@ -303,18 +305,18 @@ Machine component IDs used by `rust-port-migration-phases.json`:
 infrastructure; generic SCC utility.
 
 Implement the final Rug-backed integer adapter, exact division/floor/gcd/hash helpers, shared COW
-handle machinery, context identity, all final option storage, operation/quota checkpoints, cancellation
-and scope types, Id interning and typed payloads, `Val`, `IntoVal`, foundational errors, reusable lexer/
-parser state, spans, and a formatting sink. Implement `sccs_by`/`try_sccs_by` as ordinary generic Rust
+handle machinery, context identity, all final option storage, cancellation checkpoints and scope
+types, Id interning and typed payloads, `Val`, `IntoVal`, foundational errors, reusable lexer/parser
+state, spans, and a formatting sink. Implement `sccs_by`/`try_sccs_by` as ordinary generic Rust
 algorithms.
 
 This is production behavior, not scaffolding. Context/Val/Id parsing and formatting work. Clone and
-unique-mutation behavior is measured. Cancellation unwinds correctly. There is no object parser stub,
-solver trait object, C fallback, or generic error slot.
+unique-mutation behavior is measured. Cancellation unwinds correctly. No operation-limit counter,
+solver trait object, C fallback, object parser stub, or generic error slot is pre-seeded.
 
 **Gate:** numeric property tests; C-differential Val cases; context identity/interner tests; exact Id
-payload downcasts; O(1) clone and unique-write allocation checks; nested operation/quota/cancellation
-tests; parser span/error tests.
+payload downcasts; O(1) clone and unique-write allocation checks; nested cancellation tests; parser
+span/error tests.
 
 ### Phase 1 — Spaces and coefficient model
 
@@ -399,16 +401,24 @@ Land these capabilities atomically:
 
 This grouping follows the real SCC identified in section 2. Splitting it by C file would require a fake
 solver or temporary relation representation and is therefore prohibited. Implement against the phase-2
-payload traits with static dispatch. Check cancellation in every unbounded pivot, enumeration, hull,
-and recursive normalization path from the first working version.
+payload traits with static dispatch.
+
+The first working tableau pivot, normalization loop, or recursive search introduces the private
+semantic fuel meter and the lexical `WorkBudget` API together. Charge every unbounded pivot,
+enumeration, hull, and recursive normalization path from its first implementation. Fuel units are
+documented deterministic Rust semantic events; they have no numeric equality or conversion contract
+with C isl `max_operations`. Nested scopes charge parents and children, the first exhausted scope wins,
+and an invariant RAII frame restores state on every exit. Keep event weights and counters private to
+the solver kernels. `CancelToken` remains separate and composes through nested typed `Result` scopes.
 
 Only public methods fully provided by this kernel are added. Methods participating in the PIP/map-
 equality SCC stay absent until phase 5.
 
 **Gate:** differential tests for feasibility, sample validity, normalization/finalization, equality
 elimination, affine/convex/simple hull, coalesce, subtraction, and LP; adversarial empty/unbounded/
-large-coefficient cases; cancellation at each long-running family; cache consistency before/after COW
-mutation. No solver stub or fallback remains.
+large-coefficient cases; cancellation and work-budget exhaustion at each long-running family; nested
+budget precedence; RAII restoration after success, user error, exhaustion, cancellation, and unrelated
+panic; cache consistency before/after COW mutation. No solver stub or fallback remains.
 
 ### Phase 5 — Presburger core completion
 
@@ -591,8 +601,8 @@ For each implementation phase, derive work packets from `c-dependency-map/symbol
 5. Implement and verify the whole SCC before exposing any public method that depends on it.
 
 Every packet records C symbols, target Rust items, representation invariants, cancellation points,
-cache effects, and differential cases. Translation-unit SCCs remain a review signal; function SCCs are
-the atomic implementation signal.
+semantic fuel charges for unbounded control flow, cache effects, and differential cases.
+Translation-unit SCCs remain a review signal; function SCCs are the atomic implementation signal.
 
 ## 10. No-rewrite enforcement
 

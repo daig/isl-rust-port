@@ -978,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn clone_reuse_and_cancelled_edits_never_publish_partial_tables() {
+    fn clone_reuse_and_edits_never_mutate_shared_tables() {
         let context = Context::new();
         let local = LocalSpace::from(Space::parse(&context, "{ A[i, j] }").unwrap())
             .add_dims(LocalSpaceDim::Div, 2);
@@ -995,9 +995,8 @@ mod tests {
         assert_eq!(local.dim_name(LocalSpaceDim::Set, 0), Some("i"));
         assert_eq!(edited.dim_name(LocalSpaceDim::Set, 0), Some("x"));
 
-        let result = context
-            .with_checkpoint_budget(1, |_| local.clone().insert_dims(LocalSpaceDim::Set, 1, 3));
-        assert!(result.is_err());
+        let inserted = local.clone().insert_dims(LocalSpaceDim::Set, 1, 3);
+        assert_eq!(inserted.dim(LocalSpaceDim::Set), 5);
         assert_eq!(local.space().to_string(), "{ A[i, j] }");
         assert_eq!(local.dim(LocalSpaceDim::Div), 2);
     }

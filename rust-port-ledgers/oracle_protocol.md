@@ -191,20 +191,29 @@ the exact `Iterator`, `Option`, `Result`, `Display`, `Debug`, `Write`, `Not`, an
 listed in `rust_api.tsv`; negative compile cases reject legacy list wrappers, compatibility traits,
 invalid item/error types, and nonstandard operator return types.
 
-## Cancellation profile v1
+## Cancellation and work-budget profiles
 
 `checkpoint-profile-v1` is required for every oracle family containing a row whose frozen error or
-behavior mentions cancellation. It uses real nontrivial fixtures and the production `Context`:
+behavior mentions cancellation or future work-budget exhaustion. It uses real nontrivial fixtures
+and the production `Context`.
 
-- an already-cancelled scope fails at the first documented checkpoint;
-- a deterministic operation quota cancels during a multi-step operation;
-- nested scopes restore the outer cancellation/quota state after success, error, and unwind;
-- no partial mutation or invalid cache state is observable after cancellation;
+Current cancellation cases prove:
+
+- an already-cancelled token scope fails at the first documented checkpoint;
+- nested token scopes restore the outer cancellation state after success, caller error, and unwind;
+- no partial mutation or invalid cache state is observable after cancellation; and
 - the same input without cancellation completes and matches the C executable semantically.
 
-`bounded-structural-v1` means no row in the family exposes a cancellation boundary. Such cases still
-exercise realistic maximum-small fixtures to catch accidental unbounded traversal, but do not invent
-a public cancellation result.
+When Phase 4 introduces `WorkBudget` with the first solver meter, the same profile also proves exact
+Rust fuel boundaries for every unbounded kernel, parent/child charging and first-exhausted
+precedence, typed caller-error/cancellation/budget separation, invariant lazy-scope non-escape, and
+RAII restoration after every exit. Fuel cases compare Rust runs against documented Rust semantic
+events; they never compare budget numbers to C isl `max_operations`. C remains the semantic-result
+oracle for the corresponding unbudgeted computation.
+
+`bounded-structural-v1` means no row in the family exposes a cancellation or work-budget boundary.
+Such cases still exercise realistic maximum-small fixtures to catch accidental unbounded traversal,
+but do not invent a public stop result.
 
 ## Feature matrix
 

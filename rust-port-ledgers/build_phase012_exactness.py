@@ -89,19 +89,6 @@ MANUAL_PHASE4 = {
     ),
 }
 
-# Deliberate changes to the C operation domain stay externally absent until
-# the user explicitly approves the Rust contract.  Error/null/out-parameter
-# translations that preserve the C operation's defined domain do not belong
-# here.
-API_REDESIGNS: dict[str, str] = {
-    "isl_ctx_set_max_operations": (
-        "C mutates a persistent global limit over allocation and simplex-pivot "
-        "events. Rust's lexical checkpoint budget counts different events and "
-        "restores scope state, so it is a Rust-only facility, not an exact port. "
-        "The C row has no callable implementation pending explicit approval of "
-        "a redesign or exclusion."
-    ),
-}
 
 # Exact-now rows accepted only after a durable row-specific C/Rust proof.
 # The runner path is emitted into the row rationale and is independently
@@ -907,19 +894,7 @@ def main() -> None:
         path = shortest_phase4_path(symbol, nodes, edges)
         manual = MANUAL_PHASE4.get(symbol)
 
-        if symbol in API_REDESIGNS:
-            classification = "api-redesign"
-            target_phase = "4" if path or manual else row["phase"]
-            dependency = (
-                " -> ".join(path)
-                if path
-                else manual or f"intrinsic {unit} implementation"
-            )
-            verification = "approval-pending"
-            surface = "absent"
-            approval = "pending"
-            rationale = API_REDESIGNS[symbol]
-        elif path or manual:
+        if path or manual:
             classification = "rephased"
             target_phase = "4"
             dependency = " -> ".join(path) if path else manual or ""

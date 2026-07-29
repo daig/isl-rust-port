@@ -1600,7 +1600,7 @@ mod tests {
     }
 
     #[test]
-    fn clone_is_allocation_free_unique_write_reuses_and_cancellation_rolls_back() {
+    fn clone_is_allocation_free_and_unique_write_reuses_storage() {
         let context = Context::new();
         let matrix = IntMat::zero(&context, 2, 2);
         let allocations = measure(|| {
@@ -1615,10 +1615,8 @@ mod tests {
         assert_eq!(identity, changed.handle.identity());
 
         let original = changed.clone();
-        let branch = changed;
-        let result =
-            context.with_checkpoint_budget(1, |_| branch.product(IntMat::identity(&context, 2)));
-        assert!(result.is_err());
+        let product = changed.product(IntMat::identity(&context, 2));
+        assert_eq!(product.element(0, 0).num_i64(), Some(1));
         assert_eq!(original.element(0, 0).num_i64(), Some(1));
     }
 }

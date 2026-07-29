@@ -761,7 +761,6 @@ impl Drop for ContextState<'_> {
 #[derive(Clone)]
 struct OperationFrame {
     id: u64,
-    operations: u64,
     token: Option<Arc<AtomicBool>>,
 }
 
@@ -1278,11 +1277,11 @@ impl<'id> Context<'id> {
             .inner
             .next_scope
             .set(id.checked_add(1).expect("scope id overflow"));
-        self.0.inner.frames.borrow_mut().push(OperationFrame {
-            id,
-            operations: 0,
-            token,
-        });
+        self.0
+            .inner
+            .frames
+            .borrow_mut()
+            .push(OperationFrame { id, token });
 
         let guard = FrameGuard { ctx: self, id };
         let scope = CancelScope {
@@ -1306,13 +1305,7 @@ impl<'id> Context<'id> {
     pub(crate) fn checkpoint(&self) {
         assert!(!self.0.inner.aborted.get(), "context is aborted");
         let cancelled = {
-            let mut frames = self.0.inner.frames.borrow_mut();
-            for frame in frames.iter_mut() {
-                frame.operations = frame
-                    .operations
-                    .checked_add(1)
-                    .expect("operation count overflow");
-            }
+            let frames = self.0.inner.frames.borrow();
             frames.iter().find_map(|frame| {
                 frame
                     .token

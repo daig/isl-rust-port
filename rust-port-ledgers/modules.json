@@ -157,7 +157,7 @@
       ],
       "feature": "default",
       "status": "FROZEN",
-      "rationale": "Atomic cancellation token and invariant lexical cancellation/quota scopes."
+      "rationale": "Atomic cancellation token and invariant lexical cancellation scopes; work budgeting lands with Phase 4."
     },
     {
       "module": "ctx::options",

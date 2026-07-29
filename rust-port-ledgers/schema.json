@@ -8,8 +8,8 @@
     "expected_candidates": 3433,
     "expected_binding_exports": 1112,
     "gate_a_counts": {
-      "supported_api": 2298,
-      "excluded_api": 1135,
+      "supported_api": 2297,
+      "excluded_api": 1136,
       "representations": 99,
       "modules": 118,
       "oracles": 81,
@@ -22,7 +22,7 @@
       "public_export_names": 154,
       "api_target_handle_names": 72,
       "rust_api_items": 33,
-      "excluded_api_with_replacements": 982
+      "excluded_api_with_replacements": 981
     },
     "immutable_reference": {
       "path": "rust",

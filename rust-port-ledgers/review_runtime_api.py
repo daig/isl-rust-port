@@ -103,6 +103,7 @@ DECISIONS: dict[str, dict[str, str]] = {}
 REPLACEMENT_OVERRIDES = {
     "isl_id_read_from_str": "",
     "isl_val_read_from_str": "rust.parse.trait",
+    "isl_ctx_reset_operations": "",
 }
 
 
@@ -167,15 +168,6 @@ ctx(
     ownership="borrows the Context",
     rationale="Reads the persistent Context abort flag exactly like isl_ctx_aborted.",
 )
-ctx(
-    "isl_ctx_set_max_operations",
-    "set_max_operations",
-    "pub fn set_max_operations(&self, max_operations: u64)",
-    ownership="borrows the Context; this provisional exact target remains absent pending explicit API disposition",
-    fallibility="not callable",
-    error_type="not applicable",
-    rationale="This is only the syntactic target for an exact port. C mutates a persistent allocation/pivot counter; the former lexical Rust checkpoint budget counted different events and is private. No method is callable until exact implementation or explicit exclusion approval.",
-)
 for symbol, reason in {
     "isl_bool_not": "Rust bool negation replaces the C tri-state helper.",
     "isl_bool_ok": "Rust bool values replace the C tri-state construction helper.",
@@ -187,6 +179,7 @@ for symbol, reason in {
     "isl_ctx_alloc_with_options": "The isl_arg/raw-options constructor is replaced by Context::new plus typed accessors.",
     "isl_ctx_deref": "Clone and Drop replace manual context reference counting.",
     "isl_ctx_free": "Clone and Drop replace manual context reference counting.",
+    "isl_ctx_set_max_operations": "The persistent C allocation/pivot operation limit is explicitly excluded. Phase-4 Rust cost control uses a distinct lexical WorkBudget with solver-informed fuel and is not a replacement mapping.",
     "isl_ctx_get_max_operations": "This getter is explicitly excluded and absent from the public API; no operation-limit substitute is exposed.",
     "isl_ctx_ref": "Clone and Drop replace manual context reference counting.",
     "isl_ctx_last_error": "The mutable context error slot is deliberately not ported; focused errors cross API boundaries.",
@@ -199,7 +192,7 @@ for symbol, reason in {
     "isl_ctx_options": "Opaque typed Context option accessors replace the raw options struct.",
     "isl_ctx_parse_options": "isl_arg command-line parsing is deliberately replaced by Rust CLI tooling.",
     "isl_ctx_peek_options": "Opaque typed Context option accessors replace raw isl_args lookup.",
-    "isl_ctx_reset_operations": "No operation-limit API is callable pending exact implementation or explicit disposition.",
+    "isl_ctx_reset_operations": "The C operation-counter reset is explicitly excluded with the persistent operation-limit state. Lexical Phase-4 WorkBudget frames restore themselves by RAII and are not a replacement mapping.",
     "isl_ctx_resume": "CancelToken cancellation is intentionally sticky; lexical scopes replace resume.",
     "isl_map_align_divs": "Deprecated C entry point is explicitly excluded by API design section 2.19.",
     "isl_set_align_divs": "Deprecated C entry point is explicitly excluded by API design section 2.19.",
@@ -2270,8 +2263,8 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
     if missing or extra:
         errors.append(f"runtime decision universe differs: missing={missing!r}, extra={extra!r}")
     if Counter(value["status"] for value in DECISIONS.values()) != {
-        "SUPPORTED": 279,
-        "EXCLUDED": 152,
+        "SUPPORTED": 278,
+        "EXCLUDED": 153,
     }:
         errors.append("runtime decision status counts changed")
 

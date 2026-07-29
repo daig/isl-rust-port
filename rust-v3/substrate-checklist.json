@@ -20,9 +20,9 @@
   {
     "packet": 0,
     "c_symbol": "on_error/max_operations",
-    "rust_item": "error slot",
+    "rust_item": "error slot / direct operation-limit API",
     "disposition": "excluded_plan",
-    "notes": "not options",
+    "notes": "not options; Rust cost control is a distinct Phase-4 lexical WorkBudget",
     "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
     "status": "done"
   },

@@ -441,7 +441,7 @@ APIs.
    segregated into clearly low-level modules. The `ISL_DEPRECATED` set is not ported.
 3. **Errors become structure, not sentinels.** Rust's non-null values delete the largest error
    class (NULL objects) outright; what remains splits into focused `Result` boundaries,
-   contract/internal-bug panics, and scoped quota/cancellation recovery — see §2.4.
+   contract/internal-bug panics, scoped cancellation, and later lexical work-budget recovery — see §2.4.
 4. **Don't over-generalize the object lattice.** The C template system is deliberately non-uniform;
    public mathematical objects remain concrete newtypes with exactly the op set isl gives each
    type. Orthogonal tuple-specification parameters express domain/range relationships without
@@ -596,54 +596,95 @@ Non-null wrappers collapse structural `isl_bool`, `isl_size`, and `isl_stat` res
 scheduling, printing, lazy scans, and valid-but-unsupported computations are classified
 individually. Internal invariant failures are not a public `Error::Internal`; they panic so bugs
 remain visible. OOM follows Rust's global policy (normally abort).
+### Scoped cancellation now; lexical work budgeting with Phase 4
 
-`Context::abort` and `Context::is_aborted` preserve the mapped persistent C abort flag.
-Cross-thread token cancellation is a distinctly named Rust-only facility. The former public
-checkpoint-budget methods are absent: they counted explicit Rust checkpoints and therefore were
-not an implementation of C's persistent allocation/pivot-counting
-`isl_ctx_set_max_operations`. Whether to exclude that C row or approve a separate Rust-only quota
-API is an explicit Phase 0–2 closure decision.
+`Context::abort` / `Context::is_aborted` preserve C's sticky local abort flag. `CancelToken` is a
+separate Rust-only cross-thread cancellation mechanism. It is **not** an implementation of C's
+persistent allocation/pivot-counting `isl_ctx_set_max_operations`, which is explicitly excluded
+from the Rust API.
 
 ```rust
 pub struct Cancelled { pub kind: CancelKind }
-pub enum CancelKind { QuotaExceeded { limit: u64 }, TokenCancelled }
+pub enum CancelKind { TokenCancelled }
 pub enum ScopeError<E> { Cancelled(Cancelled), User(E) }
 pub struct CancelToken { /* cloneable, Send + Sync, sticky once cancelled */ }
-pub struct CancelScope<'scope> { /* invariant lifetime; not user-constructible */ }
+pub struct CancelScope<'id, 'scope> { /* invariant lifetime; not user-constructible */ }
 
-impl Context {
-    pub fn abort(&self);
-    pub fn is_aborted(&self) -> bool;
-    pub fn cancel_token(&self) -> CancelToken;
-
+impl Context<'id> {
     #[cfg(panic = "unwind")]
     pub fn with_cancellation<T>(
         &self,
         token: &CancelToken,
-        f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> T,
+        f: impl for<'scope> FnOnce(&CancelScope<'id, 'scope>) -> T,
     ) -> Result<T, Cancelled>;
 
     #[cfg(panic = "unwind")]
     pub fn try_with_cancellation<T, E>(
         &self,
         token: &CancelToken,
-        f: impl for<'s> FnOnce(&'s CancelScope<'s>) -> Result<T, E>,
+        f: impl for<'scope> FnOnce(&CancelScope<'id, 'scope>) -> Result<T, E>,
     ) -> Result<T, ScopeError<E>>;
 }
 ```
 
-Eager operations implicitly observe the active context scope and keep their normal signatures;
-the `CancelScope` value is needed only to lifetime-bind lazy work that would otherwise escape:
-`set.points(scope)` cannot be returned from `f`. Nested budgets form a stack; the effective limit
-is the tightest active frame, child work is charged to its parents, and every frame is restored on
-success, user error, cancellation, or arbitrary panic. Internally, cancellation uses a private
-unwind payload; the scope catches only that payload and resumes every unrelated panic.
+Equivalent deterministic cost control is approved for Phase 4, but it lands with the first real
+solver kernel rather than as substrate scaffolding. Its public boundary is a distinctly named
+lexical API:
 
-**Panic-strategy decision:** recoverable quota/cancellation is available only when
-`panic = "unwind"`. Abort builds remain supported for ordinary isl computation, but the scoped
-recovery methods are not available in v1. If a real no-unwind embedder later needs recoverable
-cancellation, it requires a separate explicitly-propagating implementation flavor, not signatures
-that claim to return `Err` while aborting.
+```rust
+pub struct WorkBudget { /* immutable configured semantic fuel */ }
+pub struct WorkBudgetExceeded { /* configured budget and exhausted operation kind */ }
+pub enum WorkScopeError<E> { BudgetExceeded(WorkBudgetExceeded), User(E) }
+pub struct WorkScope<'id, 'scope> { /* invariant lifetime; not user-constructible */ }
+
+impl WorkBudget {
+    pub const fn new(fuel: u64) -> Self;
+    pub const fn fuel(self) -> u64;
+}
+
+impl Context<'id> {
+    #[cfg(panic = "unwind")]
+    pub fn with_work_budget<T>(
+        &self,
+        budget: WorkBudget,
+        f: impl for<'scope> FnOnce(&WorkScope<'id, 'scope>) -> T,
+    ) -> Result<T, WorkBudgetExceeded>;
+
+    #[cfg(panic = "unwind")]
+    pub fn try_with_work_budget<T, E>(
+        &self,
+        budget: WorkBudget,
+        f: impl for<'scope> FnOnce(&WorkScope<'id, 'scope>) -> Result<T, E>,
+    ) -> Result<T, WorkScopeError<E>>;
+}
+```
+
+The Phase-4 implementation contract is fixed:
+
+1. Introduce the private meter and its first pivot/normalization/search consumer in the same change.
+2. Charge every unbounded loop and recursion path from its first implementation.
+3. Define fuel in deterministic Rust semantic events (for example, one tableau pivot, PIP-node
+   expansion, or normalization pass), not allocations, wall time, or arbitrary loop iterations.
+4. Promise no numeric equality, approximation, or stable conversion between Rust fuel and C isl
+   `max_operations` values.
+5. Charge nested budget frames and their parents; the first exhausted active frame wins
+   deterministically.
+6. Restore every frame by RAII on success, caller error, budget exhaustion, token cancellation, or
+   unrelated panic. The invariant scope prevents budgeted lazy work from escaping.
+7. Keep `CancelToken` independent. Callers compose it by nesting `with_cancellation` and
+   `with_work_budget`; their typed `Result` layers preserve which mechanism stopped the work.
+8. Keep counters, event weights, and solver hooks private so kernels can calibrate meaningful units
+   without exposing backend state.
+
+Eager work observes active scopes without changing ordinary algebra signatures. Lazy work accepts
+the corresponding scope explicitly. Internally each scope may use a private unwind payload, catches
+only the payload owned by its frame, and resumes every unrelated panic.
+
+**Panic-strategy decision:** recoverable cancellation and work-budget exhaustion are available only
+when `panic = "unwind"`. Abort builds remain supported for ordinary isl computation, but scoped
+recovery methods are unavailable. A future no-unwind embedder needs a separate
+explicitly-propagating implementation flavor, not signatures that claim to return `Err` while
+aborting.
 
 The ctx error slot (`isl_ctx_last_error*`), `on_error` modes, `isl_die`-and-continue, and
 `isl_bool_not/ok` disappear. Result boundaries use focused errors (`ParseError`, `ScheduleError`,
@@ -910,7 +951,7 @@ remains unspecified.
 
 Not every C traversal is a structural iterator. Point enumeration makes the set disjoint, computes
 divs, and scans it (`isl_point.c:579-604`), so its iterator is tied to a `CancelScope` and cannot
-escape the quota/cancellation boundary. `try_for_each_point` additionally accepts a fallible user
+escape the cancellation boundary. `try_for_each_point` additionally accepts a fallible user
 closure. Tree visitors that control descent use `Result<Descend, E>` or `ControlFlow`, where
 `Descend::{Into, Skip}` preserves C's subtree semantics.
 
@@ -1030,8 +1071,8 @@ who want shared owned state capture an explicit `Rc<RefCell<_>>`. This is less m
 shallow `void *` copies and keeps callback state visible at the call site.
 
 Ordinary callback failure is `Result`, never panic. Arbitrary user panics retain Rust semantics and
-unwind directly through the native core; quota's private unwind payload passes through and is caught
-only by its outer `Context` scope (§2.4). The `&mut` sidecar statically prevents recursive invocation
+unwind directly through the native core; private cancellation and future work-budget payloads pass
+through and are caught only by their owning `Context` scope (§2.4). The `&mut` sidecar statically prevents recursive invocation
 of the same `FnMut`; recursive AST construction with an independent sidecar remains supported.
 `AstPrintCallbacks<'cb, E>` follows the same design and composes callback errors with `PrintError`:
 
@@ -1559,8 +1600,8 @@ opaque COW handle and calls the same algorithms.
   thread remain valid); cross-thread transport is textual (`to_string()` → `parse`), the only
   transport C offers (`user.pod:552-555`).
 - `CancelToken` is the one `Send + Sync` handle: clones share a sticky atomic flag used to cancel
-  an unwind-enabled scope from another thread. Recoverable quota/cancellation scopes are available
-  only under `panic = "unwind"` (§2.4).
+  an unwind-enabled scope from another thread. Recoverable cancellation scopes, and the future
+  work-budget scope, are available only under `panic = "unwind"` (§2.4).
 - Future options kept open (not v1): an `Arc`+atomics build flavor for `Send` object graphs, or
   branded scoped contexts for compile-time transfer of whole universes. Nothing in the v1 API
   forecloses either (no public statics, no thread-locals, ownership already explicit).
@@ -1644,8 +1685,8 @@ The focused design reviews resolved all API and v1 implementation choices:
 1. No broad `try_` twins for binary algebra in v1; named methods and operators share one
    contract-panic policy, while genuinely recoverable algorithms have focused `Result` returns.
 2. Recoverable token cancellation is unwind-only in v1. `panic = "abort"` builds support ordinary
-   computation but not scoped recovery. The former lexical checkpoint quota is not the C
-   persistent operation limit and is not public.
+   computation but not scoped recovery. C's persistent operation-limit API is excluded. A distinct
+   lexical `WorkBudget` is approved for Phase 4 and lands with the first solver-informed fuel meter.
 3. AST build/print callbacks use explicit lifetime-bearing sidecars in v1, not callback-bearing
    core handles or `'static`-only setters.
 4. `Space: PartialEq + Eq` means exactly `isl_space_is_equal`; alignment and every broader
@@ -1662,12 +1703,12 @@ The focused design reviews resolved all API and v1 implementation choices:
    strategy of a future procedural macro are deliberately deferred until parser compatibility is
    stable.
 
-Two Phase 0–2 API dispositions remain blocking and require explicit user approval:
+The Phase 0–2 API dispositions are resolved:
 
-- exclude `isl_ctx_set_max_operations` until its persistent allocation/pivot counter is ported
-  exactly, or separately approve a distinctly named Rust checkpoint-budget extension; and
-- exclude `isl_basic_map_get_div`, whose C path rejects map-shaped local spaces, or approve a
-  different explicit Rust return contract.
+- `isl_ctx_set_max_operations` is explicitly excluded; Rust cost control uses the distinct Phase-4
+  `WorkBudget` contract in §2.4 and makes no numeric-parity claim; and
+- `isl_basic_map_get_div` is excluded because its C path rejects map-shaped local spaces; the
+  set-shaped `BasicSet::local_div` contract remains.
 
 Two later evaluations are non-blocking:
 
@@ -1695,7 +1736,7 @@ Two later evaluations are non-blocking:
 | scheduler, parser, explicit printer, callback error | focused `Result` boundary |
 | `isl_ctx_abort` / `isl_ctx_aborted` | `Context::abort` / `Context::is_aborted` |
 | Rust-only token cancellation | unwind-only `CancelToken` scope |
-| `isl_ctx_set_max_operations` | absent pending exact implementation or approved redesign |
+| `isl_ctx_set_max_operations` | excluded; Phase-4 Rust-only lexical `WorkBudget` is a distinct API |
 | `isl_die(..., isl_error_invalid, …)` | contract panic (`#[track_caller]`) |
 | `isl_error_internal` | internal-bug panic |
 | `isl_dim_set` on a set | `SetDim::Set` |
@@ -1755,8 +1796,8 @@ For any of the ~717 exported functions (and the low-level rest), apply these rul
    Stored getters borrow only when a stable representation-independent borrow is possible.
 6. Classify fallibility before choosing the final return: parsing, scheduling, explicit I/O,
    valid-but-unsupported computations, and user callback errors use focused `Result`; contract
-   violations panic; internal invariant failures panic; quota/cancellation appears only at an
-   unwind-enabled context scope.
+   violations panic; internal invariant failures panic; cancellation and future work-budget
+   exhaustion appear only at unwind-enabled context scopes.
 7. Immediate foreach/every/list callbacks become iterators or one-shot helpers. AST build/print
    hooks become lifetime-bearing sidecars passed to the computation. Kind queries produce borrowed
    views; consuming kind-gated calls use owned refinements/downcasts that return the original on
@@ -1914,7 +1955,7 @@ let map = map.set_range_tuple_id("A");           // interns in map.ctx()
 // Passing an Id from another Context panics; it is never silently re-interned.
 ```
 
-**Options, operation limits, and cancellation**
+**Options, cancellation, and planned work budgets**
 
 ```c
 isl_options_set_ast_build_detect_min_max(ctx, 1);
@@ -1933,9 +1974,10 @@ let result = ctx.with_cancellation(&token, |_scope| {
 
 Lazy cancellable work accepts `scope` explicitly so it cannot escape. Recoverable scopes are
 available only with `panic = "unwind"`; ordinary computation remains available in abort builds.
-There is intentionally no Rust line corresponding to `isl_ctx_set_max_operations` yet. C counts
-allocation and simplex-pivot events; the former lexical checkpoint budget counted different
-events and is now private pending explicit disposition.
+There is intentionally no Rust line corresponding to `isl_ctx_set_max_operations`: that C API is
+excluded. The approved Phase-4 API is instead `WorkBudget::new(fuel)` plus
+`Context::with_work_budget`; it charges documented solver events, is introduced with the first
+solver meter, and promises no numeric relationship to C's allocation/pivot count.
 
 **Printing**
 

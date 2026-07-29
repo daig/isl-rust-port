@@ -81,8 +81,8 @@ COLUMNS = [
     "approval",
     "rationale",
 ]
-CLASSIFICATIONS = {"exact-now", "rephased", "api-redesign"}
-EXPECTED_PHASE_COUNTS = Counter({"0": 74, "1": 265, "2": 432})
+CLASSIFICATIONS = {"exact-now", "rephased"}
+EXPECTED_PHASE_COUNTS = Counter({"0": 73, "1": 265, "2": 432})
 
 
 def read_tsv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -140,7 +140,7 @@ def quarantine_errors() -> list[str]:
         r"(?m)^\s*pub fn (?:with_checkpoint_budget|try_with_checkpoint_budget)\b",
         cancellation,
     ):
-        errors.append("unapproved checkpoint-budget redesign remains public")
+        errors.append("removed checkpoint-budget API remains public")
     if re.search(r"(?m)^\s*pub fn local_div\b", map_model):
         errors.append("excluded BasicMap local-div remains public")
     if re.search(r"(?m)^\s*pub fn is_params\b", set_model):
@@ -183,8 +183,8 @@ def review(*, allow_incomplete: bool) -> list[str]:
         errors.append(f"{AUDIT_PATH}: missing rows: {', '.join(missing[:10])}")
     if extra:
         errors.append(f"{AUDIT_PATH}: unexpected rows: {', '.join(extra[:10])}")
-    if len(actual) != 771:
-        errors.append(f"{AUDIT_PATH}: expected 771 rows, found {len(actual)}")
+    if len(actual) != 770:
+        errors.append(f"{AUDIT_PATH}: expected 770 rows, found {len(actual)}")
 
     _, node_rows = read_tsv(NODE_PATH)
     nodes = {row["symbol"]: row for row in node_rows}
@@ -284,13 +284,6 @@ def review(*, allow_incomplete: bool) -> list[str]:
                     errors.append(
                         f"{symbol}: dependency path does not terminate in a Phase-4 kernel"
                     )
-        else:
-            if row["approval"] not in {"pending", "approved", "rejected"}:
-                errors.append(f"{symbol}: invalid redesign approval state")
-            if not allow_incomplete and row["approval"] == "pending":
-                errors.append(f"{symbol}: redesign lacks explicit approval")
-            if not allow_incomplete and row["approval"] != "approved" and row["surface"] != "absent":
-                errors.append(f"{symbol}: unapproved redesign remains callable")
 
     if Counter(row["original_phase"] for row in audit) != EXPECTED_PHASE_COUNTS:
         errors.append(f"{AUDIT_PATH}: Phase 0-2 row counts differ from API ledger")

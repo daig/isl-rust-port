@@ -28,12 +28,12 @@ SCHEMA_PATH = ROOT / "schema.json"
 MIGRATION_PATH = ROOT.parent / "rust-port-migration-phases.json"
 
 EXPECTED_COMPLETE_LANES = {
-    "API-runtime": Counter({"SUPPORTED": 279, "EXCLUDED": 152}),
+    "API-runtime": Counter({"SUPPORTED": 278, "EXCLUDED": 153}),
     "API-core": Counter({"SUPPORTED": 1345, "EXCLUDED": 587}),
     "API-high": Counter({"SUPPORTED": 560, "EXCLUDED": 319}),
     "API-low": Counter({"SUPPORTED": 114, "EXCLUDED": 77}),
 }
-EXPECTED_COMPLETE_FEATURES = Counter({"default": 2033, "polynomial": 264, "stream": 1})
+EXPECTED_COMPLETE_FEATURES = Counter({"default": 2032, "polynomial": 264, "stream": 1})
 MODULE_FEATURES = {"default", "polynomial", "stream", "test-only"}
 REPRESENTATION_FEATURES = {"default", "polynomial", "stream"}
 

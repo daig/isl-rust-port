@@ -118,13 +118,13 @@ def prove_downstream_quarantine(
         phase2_types,
     )
     reject(
-        "checkpoint budget",
+        "removed checkpoint budget",
         "use isl::Context;\n"
         "fn probe(ctx: &Context) {\n"
         "    let _ = ctx.with_checkpoint_budget(1, |_| ());\n"
         "    let _ = ctx.try_with_checkpoint_budget(1, |_| Ok::<(), ()>(()));\n"
         "}\nfn main() {}\n",
-        ("with_checkpoint_budget", "try_with_checkpoint_budget", "private"),
+        ("with_checkpoint_budget", "try_with_checkpoint_budget"),
     )
     reject(
         "LocalSpace relation methods",

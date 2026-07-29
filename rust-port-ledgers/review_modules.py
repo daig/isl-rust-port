@@ -81,7 +81,7 @@ MODULES = [
     ),
     module(
         "ctx::cancel", "src/ctx/cancel.rs", "runtime-scalars", "public-structural",
-        "Atomic cancellation token and invariant lexical cancellation/quota scopes.",
+        "Atomic cancellation token and invariant lexical cancellation scopes; work budgeting lands with Phase 4.",
         exports=("CancelToken", "CancelScope", "Cancelled"),
     ),
     module(
