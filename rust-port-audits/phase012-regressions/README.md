@@ -1,7 +1,7 @@
 # Phase 0–2 C-exactness audit
 
 This directory is the durable behavioral proof for every Phase 0–2 row retained
-as `exact-now`. The machine-readable disposition of all 783 supported rows is
+as `exact-now`. The machine-readable disposition of all 770 supported rows is
 [`../../rust-port-ledgers/phase012_exactness.tsv`](../../rust-port-ledgers/phase012_exactness.tsv).
 The classifier is
 [`../../rust-port-ledgers/build_phase012_exactness.py`](../../rust-port-ledgers/build_phase012_exactness.py);
@@ -10,14 +10,16 @@ the independent closure reviewer is
 
 ## Current disposition
 
-- 596 rows are `exact-now` and have row-specific C/Rust differential proof.
-- 185 rows are `rephased` to Phase 4 because their real C call path reaches
+- 587 rows are `exact-now` and have row-specific C/Rust differential proof.
+- 183 rows are `rephased` to Phase 4 because their real C call path reaches
   normalization, equality, sampling, or tableau code. They are absent from the
   normal callable surface.
-- Two rows are absent API-redesign candidates pending explicit approval:
-  `isl_ctx_set_max_operations` and `isl_basic_map_get_div`.
-- Phase 3 remains frozen until the two pending dispositions are resolved and
-  the full closure matrix passes.
+- `isl_basic_map_get_div` is excluded: C always rejects a genuinely map-shaped
+  local space. The useful `isl_basic_set_get_div` operation remains supported.
+- `isl_ctx_set_max_operations` is explicitly excluded. Equivalent cost control is
+  the distinct Phase-4 lexical `WorkBudget`, introduced with solver-informed fuel
+  and no numeric-parity claim.
+- Phase 3 remains frozen only until the full closure matrix passes.
 
 All Phase-2 types remain crate-private while closure is revoked. The
 differential runs through ignored, `cfg(test)` crate-internal drivers; it adds
@@ -34,10 +36,10 @@ The audit found and remediated these concrete divergence classes:
 
 1. **Invented API behavior**
 
-   - The lexical Rust checkpoint budget was presented as the replacement for
-     C's persistent allocation/pivot operation limit. It counts different
-     events and restores lexical state, so it is not `isl_ctx_set_max_operations`.
-     The budget methods are no longer public.
+   - A lexical Rust checkpoint budget was previously presented as the replacement
+     for C's persistent allocation/pivot operation limit. It counted different
+     events and restored lexical state, so the direct C API is now excluded and
+     the old budget methods and counters are removed.
    - `BasicMap::local_div` invented a successful wrapped-domain `Aff` result.
      C obtains a map-shaped `LocalSpace` and then rejects it because `isl_aff`
      cannot carry a map-shaped domain. The invented method was removed.

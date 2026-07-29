@@ -1455,17 +1455,16 @@ mod tests {
     }
 
     #[test]
-    fn bounded_operations_cancel_without_publishing_partial_updates() {
+    fn consuming_operations_on_a_clone_preserve_the_original() {
         let context = Context::new();
         let original = values(&context, &[1, 2, 3]);
-        let result = context.with_checkpoint_budget(1, |_| original.clone().neg());
-        assert!(result.is_err());
+
+        let negated = original.clone().neg();
+        assert_eq!(negated.to_string(), "{ [-1, -2, -3] }");
         assert_eq!(original.to_string(), "{ [1, 2, 3] }");
 
-        let successful = context
-            .with_checkpoint_budget(3, |_| original.clone().add_constant(1))
-            .unwrap();
-        assert_eq!(successful.to_string(), "{ [2, 3, 4] }");
+        let incremented = original.clone().add_constant(1);
+        assert_eq!(incremented.to_string(), "{ [2, 3, 4] }");
         assert_eq!(original.to_string(), "{ [1, 2, 3] }");
     }
 

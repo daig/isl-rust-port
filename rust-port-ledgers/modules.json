@@ -157,7 +157,7 @@
       ],
       "feature": "default",
       "status": "FROZEN",
-      "rationale": "Atomic cancellation token and invariant lexical cancellation/quota scopes."
+      "rationale": "Atomic cancellation token and invariant lexical cancellation scopes; work budgeting lands with Phase 4."
     },
     {
       "module": "ctx::options",
@@ -178,6 +178,11 @@
           "name": "BoundAlgorithm",
           "kind": "type",
           "feature": "polynomial"
+        },
+        {
+          "name": "InactiveOptionError",
+          "kind": "type",
+          "feature": "default"
         }
       ],
       "feature": "default",
@@ -200,7 +205,7 @@
           "feature": "default"
         },
         {
-          "name": "IdUser",
+          "name": "IdToken",
           "kind": "type",
           "feature": "default"
         },
@@ -222,7 +227,7 @@
       ],
       "feature": "default",
       "status": "FROZEN",
-      "rationale": "Interned identifiers, typed payload ownership, and context-aware identifier/name conversion."
+      "rationale": "Interned identity-only identifiers, opaque tokens, and context-aware identifier/name conversion."
     },
     {
       "module": "val",

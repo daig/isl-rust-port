@@ -489,12 +489,11 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_does_not_publish_a_partial_shared_update() {
+    fn filling_a_shared_branch_preserves_the_original() {
         let context = Context::new();
         let original = vector(&context, &[1, 2, 3]);
-        let branch = original.clone();
-        let result = context.with_checkpoint_budget(1, |_| branch.fill(9));
-        assert!(result.is_err());
+        let changed = original.clone().fill(9);
         assert_eq!(original.to_string(), "[1,2,3]");
+        assert_eq!(changed.to_string(), "[9,9,9]");
     }
 }

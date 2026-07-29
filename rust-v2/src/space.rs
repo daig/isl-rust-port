@@ -3017,7 +3017,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_alignment_leaves_the_source_and_model_unchanged() {
+    fn alignment_of_a_clone_leaves_the_source_and_model_unchanged() {
         let context = Context::new();
         let a = Id::new(&context, "A");
         let b = Id::new(&context, "B");
@@ -3029,9 +3029,9 @@ mod tests {
         let source_before = source.clone();
         let model_before = model.clone();
 
-        let result = context.with_checkpoint_budget(0, |_| source.clone().align_params(&model));
+        let aligned = source.clone().align_params(&model);
 
-        assert!(result.is_err());
+        assert_eq!(aligned.dim(SpaceDim::Param), 2);
         assert_eq!(source, source_before);
         assert_eq!(model, model_before);
     }

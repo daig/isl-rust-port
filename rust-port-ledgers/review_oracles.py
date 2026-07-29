@@ -47,7 +47,7 @@ SPECIAL_COMPARISONS = {
     "rust.language": "standard-contract",
     "runtime.scc": "graph-partition",
     "runtime.context": "context-state",
-    "runtime.id": "identity-and-text",
+    "runtime.id": "identity-only",
     "runtime.val": "exact-value",
     "low-level.vertices": "vertex-geometry",
     "polynomial.algebra": "polynomial-semantic",
@@ -107,7 +107,7 @@ REQUIRED_PROTOCOL_PHRASES = (
     "standard-ownership-profile-v1",
     "standard-type-profile-v1",
     "callback-lifetime-profile-v1",
-    "Cancellation profile v1",
+    "Cancellation and work-budget profiles",
     "Default, `polynomial`, and `stream` suites run independently",
 )
 PLACEHOLDER = re.compile(r"(?:\bTBD\b|\bTODO\b|\bplaceholder\b|\bunclassified\b)", re.I)
@@ -128,8 +128,8 @@ def observable_contract(oracle_id: str) -> str:
         "runtime.parse": "context-bound Parse trait success, structured span/category failure, and cross-type dispatch",
         "rust.language": "standard collection, iterator, ownership, formatting, option, result, and operator replacement contracts",
         "runtime.scc": "deterministic SCC partition, callback exit, and exact user-error propagation",
-        "runtime.context": "context options, operation scopes, cancellation, quotas, and restoration",
-        "runtime.id": "context-local interning, identity, payload lifetime, and text round trip",
+        "runtime.context": "context options, operation scopes, cancellation, future work budgets, and restoration",
+        "runtime.id": "context-local interning, allocation identity, opaque tokens, and owner-registry lifecycle",
         "runtime.val": "exact rational and non-finite value arithmetic, predicates, parse, and format",
         "polynomial.algebra": "polynomial, piecewise, union, fold, term, bound, and evaluation semantics",
         "schedule.model": "persistent schedule tree, cursor navigation, refinements, mutation, and parse semantics",

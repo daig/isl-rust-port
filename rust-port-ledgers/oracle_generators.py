@@ -74,12 +74,14 @@ GENERATOR_AXES = {
         "early-callback-error",
         "infallible-fallible-equivalence",
     ),
-    "identity-and-text-cases-v1": (
+    "identity-only-cases-v1": (
         "same-name-same-context",
         "same-name-cross-context",
         "anonymous-and-named",
-        "typed-payload-success-mismatch",
-        "parse-display-round-trip",
+        "same-token-same-name",
+        "same-token-different-name",
+        "plain-tokenized-separation",
+        "owner-registry-lookup-and-drop",
     ),
     "parse-contract-cases-v1": (
         "each-public-parse-family",
@@ -164,7 +166,7 @@ COMPARATORS = {
     "formatted-round-trip",
     "generated-code",
     "graph-partition",
-    "identity-and-text",
+    "identity-only",
     "parse-contract",
     "polynomial-semantic",
     "schedule-structural",
@@ -629,10 +631,22 @@ def self_test() -> int:
             {"unordered_members": [["c"], ["a", "b"]]},
             {"unordered_members": [["a"], ["b", "c"]]},
         ),
-        "identity-and-text": (
-            {"id": 1, "text": "x"},
-            {"id": 1, "text": "x"},
-            {"id": 2, "text": "x"},
+        "identity-only": (
+            {
+                "same_context_same_name": True,
+                "cross_context_same_name": False,
+                "plain_tokenized_equal": False,
+            },
+            {
+                "same_context_same_name": True,
+                "cross_context_same_name": False,
+                "plain_tokenized_equal": False,
+            },
+            {
+                "same_context_same_name": False,
+                "cross_context_same_name": False,
+                "plain_tokenized_equal": False,
+            },
         ),
         "parse-contract": (
             {"kind": "Set", "span": [0, 3]},

@@ -81,7 +81,7 @@ MODULES = [
     ),
     module(
         "ctx::cancel", "src/ctx/cancel.rs", "runtime-scalars", "public-structural",
-        "Atomic cancellation token and invariant lexical cancellation/quota scopes.",
+        "Atomic cancellation token and invariant lexical cancellation scopes; work budgeting lands with Phase 4.",
         exports=("CancelToken", "CancelScope", "Cancelled"),
     ),
     module(
@@ -90,8 +90,8 @@ MODULES = [
     ),
     module(
         "id", "src/id.rs", "runtime-scalars", "public-structural",
-        "Interned identifiers, typed payload ownership, and context-aware identifier/name conversion.",
-        exports=("Id", "IdUser", "IdArg", "IntoIdArg", "IntoName"),
+        "Interned identity-only identifiers, opaque tokens, and context-aware identifier/name conversion.",
+        exports=("Id", "IdToken", "IdArg", "IntoIdArg", "IntoName"),
     ),
     module(
         "val", "src/val.rs", "runtime-scalars", "public-structural",
@@ -606,7 +606,7 @@ MODULES = [
 ADDITIONAL_EXPORTS = {
     "error": ("Parse", "ParseErrorKind"),
     "ctx::cancel": ("CancelKind", "ScopeError"),
-    "ctx::options": ("ScheduleAlgorithm", "BoundAlgorithm"),
+    "ctx::options": ("ScheduleAlgorithm", "BoundAlgorithm", "InactiveOptionError"),
     "tuple": ("TupleMismatch",),
     "set::algorithms": ("PointIter",),
     "printer::core": ("Printable",),
@@ -653,7 +653,7 @@ REQUIRED_FACADES = {
 REQUIRED_EXPORTS = {
     "Context", "CancelToken", "CancelScope", "Cancelled", "CancelKind", "ScopeError",
     "ScheduleAlgorithm", "BoundAlgorithm", "Parse", "ParseError", "ParseErrorKind", "UnsupportedError",
-    "Id", "IdUser", "IdArg", "IntoIdArg", "Val", "IntoVal", "Dyn", "Role", "Fixed", "Exact", "Pair",
+    "Id", "IdToken", "IdArg", "IntoIdArg", "Val", "IntoVal", "Dyn", "Role", "Fixed", "Exact", "Pair",
     "Anonymous", "TupleSpec", "TupleSchema", "TupleMismatch", "Space", "SetSpace", "MapSpace", "LocalSpace",
     "IntVec", "IntMat", "MatrixError", "Constraint", "MultiVal", "MultiId", "Aff", "MultiAff",
     "BasicSet", "Set", "Point", "FixedBox", "StrideInfo", "BasicMap", "Map", "UnionSet",

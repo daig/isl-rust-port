@@ -89,27 +89,6 @@ MANUAL_PHASE4 = {
     ),
 }
 
-# Deliberate changes to the C operation domain stay externally absent until
-# the user explicitly approves the Rust contract.  Error/null/out-parameter
-# translations that preserve the C operation's defined domain do not belong
-# here.
-API_REDESIGNS: dict[str, str] = {
-    "isl_basic_map_get_div": (
-        "C obtains the map-shaped local space and then calls "
-        "isl_local_space_get_div, which rejects map spaces because isl_aff "
-        "cannot represent a map-shaped domain. Rust had invented a successful "
-        "wrapped-domain Aff result. That extension is removed; the C row has "
-        "no callable Rust implementation pending explicit approval of a "
-        "different fallible return contract or exclusion."
-    ),
-    "isl_ctx_set_max_operations": (
-        "C mutates a persistent global limit over allocation and simplex-pivot "
-        "events. Rust's lexical checkpoint budget counts different events and "
-        "restores scope state, so it is a Rust-only facility, not an exact port. "
-        "The C row has no callable implementation pending explicit approval of "
-        "a redesign or exclusion."
-    ),
-}
 
 # Exact-now rows accepted only after a durable row-specific C/Rust proof.
 # The runner path is emitted into the row rationale and is independently
@@ -118,17 +97,12 @@ VERIFIED_EXACT = {
     "isl_ctx_abort": "rust-port-audits/phase012-regressions/run.py",
     "isl_ctx_aborted": "rust-port-audits/phase012-regressions/run.py",
     "isl_ctx_alloc": "rust-port-audits/phase012-regressions/run.py",
-    "isl_id_dump": "rust-port-audits/phase012-regressions/run.py",
     "isl_id_alloc": "rust-port-audits/phase012-regressions/run.py",
     "isl_id_get_ctx": "rust-port-audits/phase012-regressions/run.py",
-    "isl_id_get_hash": "rust-port-audits/phase012-regressions/run.py",
     "isl_id_get_name": "rust-port-audits/phase012-regressions/run.py",
-    "isl_id_get_user": "rust-port-audits/phase012-regressions/run.py",
     "isl_id_list_foreach_scc": (
         "rust-port-audits/phase012-regressions/run.py"
     ),
-    "isl_id_read_from_str": "rust-port-audits/phase012-regressions/run.py",
-    "isl_id_to_str": "rust-port-audits/phase012-regressions/run.py",
     "isl_local_space_add_dims": (
         "rust-port-audits/phase012-regressions/run.py"
     ),
@@ -427,7 +401,6 @@ VERIFIED_EXACT.update(
             "isl_space_range_wrapped_domain",
             "isl_space_range_wrapped_range",
             "isl_space_reset_tuple_id",
-            "isl_space_reset_user",
             "isl_space_reverse",
             "isl_space_set_alloc",
             "isl_space_set_dim_id",
@@ -502,7 +475,6 @@ VERIFIED_EXACT.update(
             "isl_multi_id_range_is_wrapping",
             "isl_multi_id_range_product",
             "isl_multi_id_range_splice",
-            "isl_multi_id_reset_user",
             "isl_multi_id_set_at",
             "isl_multi_id_size",
             "isl_multi_id_to_str",
@@ -552,7 +524,6 @@ VERIFIED_EXACT.update(
             "isl_multi_val_range_splice",
             "isl_multi_val_reset_range_tuple_id",
             "isl_multi_val_reset_tuple_id",
-            "isl_multi_val_reset_user",
             "isl_multi_val_scale_down_multi_val",
             "isl_multi_val_scale_down_val",
             "isl_multi_val_scale_multi_val",
@@ -720,7 +691,6 @@ VERIFIED_EXACT.update(
             "isl_multi_aff_project_out_map",
             "isl_multi_aff_reset_range_tuple_id",
             "isl_multi_aff_reset_tuple_id",
-            "isl_multi_aff_reset_user",
             "isl_multi_aff_scale_down_multi_val",
             "isl_multi_aff_scale_down_val",
             "isl_multi_aff_scale_multi_val",
@@ -924,19 +894,7 @@ def main() -> None:
         path = shortest_phase4_path(symbol, nodes, edges)
         manual = MANUAL_PHASE4.get(symbol)
 
-        if symbol in API_REDESIGNS:
-            classification = "api-redesign"
-            target_phase = "4" if path or manual else row["phase"]
-            dependency = (
-                " -> ".join(path)
-                if path
-                else manual or f"intrinsic {unit} implementation"
-            )
-            verification = "approval-pending"
-            surface = "absent"
-            approval = "pending"
-            rationale = API_REDESIGNS[symbol]
-        elif path or manual:
+        if path or manual:
             classification = "rephased"
             target_phase = "4"
             dependency = " -> ".join(path) if path else manual or ""

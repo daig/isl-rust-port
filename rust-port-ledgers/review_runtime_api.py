@@ -100,6 +100,11 @@ def excluded(rationale: str) -> dict[str, str]:
 
 
 DECISIONS: dict[str, dict[str, str]] = {}
+REPLACEMENT_OVERRIDES = {
+    "isl_id_read_from_str": "",
+    "isl_val_read_from_str": "rust.parse.trait",
+    "isl_ctx_reset_operations": "",
+}
 
 
 def add(symbol: str, decision: dict[str, str]) -> None:
@@ -163,15 +168,6 @@ ctx(
     ownership="borrows the Context",
     rationale="Reads the persistent Context abort flag exactly like isl_ctx_aborted.",
 )
-ctx(
-    "isl_ctx_set_max_operations",
-    "set_max_operations",
-    "pub fn set_max_operations(&self, max_operations: u64)",
-    ownership="borrows the Context; this provisional exact target remains absent pending explicit API disposition",
-    fallibility="not callable",
-    error_type="not applicable",
-    rationale="This is only the syntactic target for an exact port. C mutates a persistent allocation/pivot counter; the former lexical Rust checkpoint budget counted different events and is private. No method is callable until exact implementation or explicit exclusion approval.",
-)
 for symbol, reason in {
     "isl_bool_not": "Rust bool negation replaces the C tri-state helper.",
     "isl_bool_ok": "Rust bool values replace the C tri-state construction helper.",
@@ -183,6 +179,7 @@ for symbol, reason in {
     "isl_ctx_alloc_with_options": "The isl_arg/raw-options constructor is replaced by Context::new plus typed accessors.",
     "isl_ctx_deref": "Clone and Drop replace manual context reference counting.",
     "isl_ctx_free": "Clone and Drop replace manual context reference counting.",
+    "isl_ctx_set_max_operations": "The persistent C allocation/pivot operation limit is explicitly excluded. Phase-4 Rust cost control uses a distinct lexical WorkBudget with solver-informed fuel and is not a replacement mapping.",
     "isl_ctx_get_max_operations": "This getter is explicitly excluded and absent from the public API; no operation-limit substitute is exposed.",
     "isl_ctx_ref": "Clone and Drop replace manual context reference counting.",
     "isl_ctx_last_error": "The mutable context error slot is deliberately not ported; focused errors cross API boundaries.",
@@ -195,7 +192,7 @@ for symbol, reason in {
     "isl_ctx_options": "Opaque typed Context option accessors replace the raw options struct.",
     "isl_ctx_parse_options": "isl_arg command-line parsing is deliberately replaced by Rust CLI tooling.",
     "isl_ctx_peek_options": "Opaque typed Context option accessors replace raw isl_args lookup.",
-    "isl_ctx_reset_operations": "No operation-limit API is callable pending exact implementation or explicit disposition.",
+    "isl_ctx_reset_operations": "The C operation-counter reset is explicitly excluded with the persistent operation-limit state. Lexical Phase-4 WorkBudget frames restore themselves by RAII and are not a replacement mapping.",
     "isl_ctx_resume": "CancelToken cancellation is intentionally sticky; lexical scopes replace resume.",
     "isl_map_align_divs": "Deprecated C entry point is explicitly excluded by API design section 2.19.",
     "isl_set_align_divs": "Deprecated C entry point is explicitly excluded by API design section 2.19.",
@@ -652,12 +649,9 @@ space(
     error_type="panic(contract)",
     rationale="Explicit tuple selection removes the nullable tuple Id.",
 )
-space(
+add(
     "isl_space_reset_user",
-    "reset_user",
-    "pub fn reset_user(self) -> Space",
-    receiver="self",
-    rationale="Strip typed payload identities recursively while retaining names and shape.",
+    excluded("Removing an identity token creates a different ID and drops owner associations; the C-shaped operation has no native contract and is explicitly excluded."),
 )
 space(
     "isl_space_read_from_str",
@@ -763,11 +757,11 @@ def id_method(
 
 id_method(
     "isl_id_alloc",
-    "new; anonymous; with_user; anonymous_with_user; IdUser; IdArg/IntoIdArg/IntoName",
-    "pub struct IdUser<T: Any>; pub fn new<'a>(ctx: &Context, name: impl IntoName<'a>) -> Id; pub fn anonymous(ctx: &Context) -> Id; pub fn with_user<'a, T: Any>(ctx: &Context, name: impl IntoName<'a>, user: &IdUser<T>) -> Id; pub fn anonymous_with_user<T: Any>(ctx: &Context, user: &IdUser<T>) -> Id",
+    "id; anonymous_id; id_with_token; anonymous_id_with_token; IdToken; IdArg/IntoIdArg/IntoName",
+    "pub struct IdToken; Context::id; Context::anonymous_id; Context::id_with_token; Context::anonymous_id_with_token; Id::token; IdArg/IntoIdArg/IntoName",
     receiver="associated(&Context)",
-    ownership="borrows Context and a reusable typed payload-identity token; returned handle is owned",
-    rationale="Preserves exact (context, nullable name, user identity) interning with a reusable typed IdUser token instead of a raw void pointer.",
+    ownership="borrows Context; returned Id owns identity/name data only and owner registries retain application data",
+    rationale="Preserves native name/token interning while IdToken plus owner-scoped HashMap registries replace C payload identity and ownership.",
 )
 id_method(
     "isl_id_get_ctx",
@@ -776,13 +770,9 @@ id_method(
     receiver="&self",
     rationale="Objects retain and borrow their originating Context.",
 )
-id_method(
+add(
     "isl_id_get_hash",
-    "hash32",
-    "pub fn hash32(&self) -> u32",
-    receiver="&self",
-    ownership="borrows the identifier",
-    rationale="Returns C's exact 32-bit FNV-derived identifier hash; std::hash::Hash remains a separate Rust container integration.",
+    excluded("The raw C pointer-derived hash is not a public representation-independent identity contract and is explicitly excluded."),
 )
 id_method(
     "isl_id_get_name",
@@ -791,44 +781,19 @@ id_method(
     receiver="&self",
     rationale="Anonymous Ids are represented by Option rather than a null C string.",
 )
-id_method(
-    "isl_id_get_user",
-    "user",
-    "pub fn user<T: Any>(&self) -> Option<&T>",
-    receiver="&self",
-    ownership="borrows the identifier and its retained typed payload identity",
-    rationale="Returns a borrow of the same payload identity after a checked Any downcast instead of exposing its raw pointer.",
-)
-id_method(
-    "isl_id_read_from_str",
-    "parse_prefix",
-    "pub fn parse_prefix(ctx: &Context, text: &str) -> Result<Id, ParseError>",
-    receiver="associated(&Context)",
-    fallibility="recoverable parsing",
-    error_type="ParseError",
-    rationale="The C-mapped method parses one identifier and ignores trailing input; strict Parse::parse and Context::parse remain explicitly Rust-only conveniences.",
-)
-id_method(
-    "isl_id_to_str",
-    "Display::fmt",
-    "impl Display for Id",
-    receiver="trait impl",
-    rationale="Display preserves the exact name plus @pointer payload-identity representation.",
-)
-id_method(
-    "isl_id_dump",
-    "dump",
-    "pub fn dump(&self)",
-    receiver="&self",
-    ownership="borrows the identifier",
-    rationale="Writes the exact isl_id_dump representation and trailing newline to standard error.",
-)
+for symbol, reason in {
+    "isl_id_get_user": "Raw payload retrieval is absent from the public identity-only core and is explicitly excluded.",
+    "isl_id_read_from_str": "No public external ID text-key contract exists; the C parser is explicitly excluded.",
+    "isl_id_to_str": "No public external ID text-key contract exists; the C string operation is explicitly excluded.",
+    "isl_id_dump": "No public external ID text-key contract exists; the C dump operation is explicitly excluded.",
+}.items():
+    add(symbol, excluded(reason))
 
 for symbol, reason in {
     "isl_id_copy": "Clone is the O(1) refcount operation.",
     "isl_id_free": "Drop replaces manual release.",
-    "isl_id_get_free_user": "Typed Any payload ownership makes raw destructor callbacks impossible and unnecessary.",
-    "isl_id_set_free_user": "Typed Any payload ownership makes raw destructor callbacks impossible and unnecessary.",
+    "isl_id_get_free_user": "Owner-scoped registries, not core Id, own and drop application data.",
+    "isl_id_set_free_user": "Owner-scoped registries, not core Id, own and drop application data.",
     "isl_printer_print_id": "The generic Printer/format trait owns explicit printing; per-type C printer entry points are redundant.",
 }.items():
     add(symbol, excluded(reason))
@@ -1038,13 +1003,9 @@ multi_id(
     error_type="ParseError",
     rationale="The C-mapped method parses one dynamic identifier tuple and ignores trailing input; strict Parse::parse remains an explicitly Rust-only convenience.",
 )
-multi_id(
+add(
     "isl_multi_id_reset_user",
-    "reset_user",
-    "impl MultiId<Dyn> { pub fn reset_user(self) -> MultiId<Dyn>; }",
-    receiver="self",
-    tuple_equation="Dyn -> Dyn",
-    rationale="The operation is available after explicit erasure because typed schemas may inspect context-local tuple Id identity.",
+    excluded("Removing identity tokens would create different IDs and discard owner associations; the C reset_user operation is explicitly excluded."),
 )
 multi_id(
     "isl_multi_id_set_at",
@@ -2193,13 +2154,9 @@ multi_val(
     error_type="panic(contract)",
     rationale="Runtime endpoint selection requires explicit full erasure.",
 )
-multi_val(
+add(
     "isl_multi_val_reset_user",
-    "reset_user",
-    "impl MultiVal<Dyn> { pub fn reset_user(self) -> MultiVal<Dyn>; }",
-    receiver="self",
-    tuple_equation="Dyn -> Dyn",
-    rationale="Typed schemas may inspect context-local tuple Ids, so stripping payload identity requires explicit erasure.",
+    excluded("Removing identity tokens would create different IDs and discard owner associations; the C reset_user operation is explicitly excluded."),
 )
 
 multi_val(
@@ -2250,7 +2207,8 @@ for symbol in (
     "isl_val_to_str",
     "isl_val_dump",
 ):
-    DECISIONS[symbol]["component"] = "syntax-format-core"
+    if DECISIONS[symbol]["status"] == "SUPPORTED":
+        DECISIONS[symbol]["component"] = "syntax-format-core"
 
 
 def load_columns() -> list[str]:
@@ -2305,8 +2263,8 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
     if missing or extra:
         errors.append(f"runtime decision universe differs: missing={missing!r}, extra={extra!r}")
     if Counter(value["status"] for value in DECISIONS.values()) != {
-        "SUPPORTED": 287,
-        "EXCLUDED": 144,
+        "SUPPORTED": 278,
+        "EXCLUDED": 153,
     }:
         errors.append("runtime decision status counts changed")
 
@@ -2456,8 +2414,27 @@ def validate_policy(rows: list[dict[str, str]]) -> list[str]:
         if item not in refinement_text:
             errors.append(f"typed space refinement contract is missing {item}")
 
-    for symbol in (
+    id_native_exclusions = {
+        "isl_id_get_hash",
+        "isl_id_get_user",
         "isl_id_read_from_str",
+        "isl_id_to_str",
+        "isl_id_dump",
+    }
+    if any(DECISIONS[symbol]["status"] != "EXCLUDED" for symbol in id_native_exclusions):
+        errors.append("C ID payload/hash/text APIs must remain excluded")
+    reset_user_symbols = {
+        "isl_space_reset_user",
+        "isl_multi_id_reset_user",
+        "isl_multi_val_reset_user",
+    }
+    if any(DECISIONS[symbol]["status"] != "EXCLUDED" for symbol in reset_user_symbols):
+        errors.append("runtime reset_user operations must remain excluded, not token stripping")
+    id_alloc = DECISIONS["isl_id_alloc"]
+    if id_alloc["status"] != "SUPPORTED" or "IdToken" not in id_alloc["target_signature"]:
+        errors.append("isl_id_alloc must map to IdToken factories and owner registries")
+
+    for symbol in (
         "isl_multi_id_read_from_str",
         "isl_space_read_from_str",
         "isl_val_read_from_str",
@@ -2497,6 +2474,13 @@ def compare_rows(rows: list[dict[str, str]]) -> list[str]:
                     f"{API_PATH}:{line_number}: {row['c_symbol']} field {field} differs: "
                     f"expected {expected[field]!r}, found {row[field]!r}"
                 )
+    by_symbol = {row["c_symbol"]: row for row in rows if row["review_lane"] == LANE}
+    for symbol, expected in REPLACEMENT_OVERRIDES.items():
+        if by_symbol[symbol]["replacement_ids"] != expected:
+            errors.append(
+                f"{API_PATH}: {symbol} replacement_ids differs: "
+                f"expected {expected!r}, found {by_symbol[symbol]['replacement_ids']!r}"
+            )
     return errors
 
 
@@ -2530,6 +2514,8 @@ def main() -> int:
             for row in rows:
                 if row["review_lane"] == LANE:
                     row.update(DECISIONS[row["c_symbol"]])
+                    if row["c_symbol"] in REPLACEMENT_OVERRIDES:
+                        row["replacement_ids"] = REPLACEMENT_OVERRIDES[row["c_symbol"]]
             write_rows(columns, rows)
         elif not arguments.write:
             errors.extend(compare_rows(rows))
