@@ -13,20 +13,23 @@ implemented.
 
 ## Documentation and authority
 
-The current project story has four sources, in this order:
+Each source has one job:
 
-1. This file: current status, settled architecture, exclusions, and direction.
-2. [`../QUICKSTART_REF.md`](../QUICKSTART_REF.md): how to use the API that exists
-   today.
+1. [`../rust-port-api-design.md`](../rust-port-api-design.md): normative target
+   architecture, including intended but unimplemented APIs.
+2. This file: current implementation status, limitations, exclusions, roadmap,
+   and verification evidence.
 3. [`src/lib.rs`](src/lib.rs) and item rustdoc: the exact public surface and
-   method contracts.
-4. [`substrate-checklist.json`](substrate-checklist.json): row-level evidence for
+   method contracts that compile today.
+4. [`../QUICKSTART_REF.md`](../QUICKSTART_REF.md): current construction and
+   usage patterns.
+5. [`substrate-checklist.json`](substrate-checklist.json): row-level evidence for
    the completed foundation.
 
-For behavior inherited from ISL, the public C headers under `include/isl/` define
-the operation inventory and the checked-in C implementation defines semantics,
-edge cases, and canonical output. No other Rust design document overrides these
-sources.
+For current behavior, source and rustdoc win. For intended Rust API shape, the
+API design controls. Public C headers under `include/isl/` define the operation
+inventory, while the checked-in C implementation defines inherited semantics,
+edge cases, and canonical output.
 
 ## Current status
 
@@ -172,7 +175,9 @@ flows, and [`src/lib.rs`](src/lib.rs) for the definitive export list.
 2. Every public context-option setter and consuming `with_*` builder currently
    returns `InactiveOptionError`. Defaults are available, but accepting changes
    before a consuming native algorithm exists would create a silent no-op.
-3. The `stream` feature is reserved and currently exposes no API.
+3. The `stream` feature is reserved and currently exposes no API. Its intended
+   heterogeneous `Value<'id>` role is specified in the
+   [API design](../rust-port-api-design.md#152-the-stream-feature).
 4. Schedule, AST, flow, derived-result, and polynomial types establish durable
    model shapes; their presence is not evidence that the corresponding engines
    exist.
@@ -242,7 +247,8 @@ coding:
 - prefix parsing versus strict whole-input conveniences;
 - default semantic `Display` versus a writer-backed multi-format printer;
 - AST formatting separately from AST parsing;
-- whether dynamic dispatch belongs behind `stream`;
+- heterogeneous `Value<'id>` dispatch behind `stream`, without implying a
+  public token/file-stream API;
 - how `FixedBox` invalid text and other non-model states are represented.
 
 Any selected parser is explicit-context and invariant-preserving. It must handle
@@ -268,34 +274,30 @@ The default object graph remains non-atomic `Rc` COW and `!Send + !Sync`. Do not
 introduce `Arc`, lock the context, add a second public “parallel” object lattice,
 or publish parallel APIs before sequential semantics match C.
 
-## Open decisions for future milestones
+## Cross-cutting contracts for future milestones
 
-The foundation is settled, but future computational APIs are not mechanically
-frozen by the C signature inventory. Each affected milestone must resolve these
-questions before publishing its surface:
+The target API design resolves the architectural questions shared by later
+milestones:
 
-- **Data-dependent compatibility failure.** Current structural constructors and
-  surgery treat a violated same-space contract as a panic. General algebra will
-  combine independently constructed runtime spaces; decide whether valid but
-  incompatible inputs require a focused `CompatibilityError` before exposing
-  `intersect`, subset, composition, or operator overloads.
-- **Low-level flow capability.** `UnionAccessInfo` models the modern union flow
-  input, but C's lower-level flow path also supports caller-defined source order
-  and restrictions. The flow milestone must either provide those capabilities
-  through borrowed Rust closures/records or disposition them explicitly.
-- **Structural iteration versus computation.** Borrowed iteration over stored
-  pieces is infallible. Point scanning, optimization, and other lazy
-  computations may fail or be cancelled and need distinct APIs whose lifetimes
-  cannot escape their operation scope.
-- **Text and AST formatting breadth.** Default ISL syntax, C-expression syntax,
-  writer-backed printers, callback-aware AST emission, and parsing are separate
-  choices. Do not infer one from another.
-- **Associative containers.** Standard Rust maps replace C wrappers only when
-  empty-input context, key identity, ordering, and callback-error behavior are
-  preserved. Non-ID map families need their own representation decision.
+- General algebra over independently constructed runtime spaces reports valid
+  incompatibility through a focused `CompatibilityError`; structural
+  constructors and surgery retain documented contract panics.
+- The modern `UnionAccessInfo` flow path is primary, while unique lower-level
+  source-order and restriction capabilities survive through one-shot borrowed
+  Rust closures or records rather than C callback wrappers.
+- Iteration over stored pieces is infallible and structural. Point scanning,
+  optimization, and other computed traversal use distinct fallible APIs tied to
+  cancellation/work scopes where necessary.
+- Typed parsing, family-default formatting, explicit printers, callback-aware
+  AST emission, and heterogeneous `stream::Value` dispatch are separate text
+  capabilities.
+- Standard containers replace C wrappers only when empty-input context, key
+  identity, ordering, and callback-error behavior are preserved. Other map
+  families receive specialized representations.
 
-Until a milestone resolves one of these questions, absence is preferred to an
-infallible or lossy placeholder API.
+Exact signatures and selected C rows still belong to each milestone inventory.
+Until that inventory and its proof exist, absence is preferred to an infallible
+or lossy placeholder API.
 
 ## Deliberate exclusions
 

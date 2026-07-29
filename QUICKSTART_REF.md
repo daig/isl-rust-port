@@ -1,8 +1,9 @@
 # QUICKSTART_REF
 
 Developer reference for the current native Rust ISL crate in
-[`rust-v3/`](rust-v3). This file documents only APIs that exist now. Project
-status, settled architecture, exclusions, and roadmap live in
+[`rust-v3/`](rust-v3). This file documents only APIs that exist now.
+[`rust-port-api-design.md`](rust-port-api-design.md) defines the complete target
+API; current status, limitations, exclusions, and roadmap live in
 [`rust-v3/README.md`](rust-v3/README.md).
 
 ## What This Library Is
@@ -313,7 +314,8 @@ so downstream callers cannot name its variants yet.
 6. `ContextOptions` exposes C-compatible defaults. Every setter and consuming
    `with_*` builder currently returns `InactiveOptionError` because no native
    consumer exists yet. `BoundAlgorithm` is public only with `polynomial`.
-7. The `stream` feature is reserved and currently empty.
+7. The `stream` feature is reserved and currently empty; its intended target is
+   heterogeneous `Value<'id>` text dispatch, not asynchronous computation.
 
 ## Verification
 
@@ -338,8 +340,10 @@ The next substantive milestone is exact relation and affine semantics rooted in
 `BasicSet` and `BasicMap`, followed by composite algebra, solver kernels,
 scheduling/flow/AST engines, and a separately activated text-interchange
 milestone. See [`rust-v3/README.md`](rust-v3/README.md#intended-direction) for the
-ordered roadmap and cross-cutting constraints.
+ordered roadmap and
+[`rust-port-api-design.md`](rust-port-api-design.md) for the complete target
+contracts.
 
 No current type should be interpreted as evidence that its future engine is
-already present. Method-level authority remains [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs)
-and item rustdoc.
+already present. Current method-level authority remains
+[`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) and item rustdoc.
