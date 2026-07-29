@@ -13,6 +13,25 @@ autotools; optional auto-generated C++ and Python bindings.
 The canonical reference for the API and concepts is `doc/user.pod` (huge). `doc/implementation.tex`
 documents the internals.
 
+## Native Rust v3
+
+This branch also contains the native Rust project under `rust-v3/`. For Rust-v3
+work, start with:
+
+- `rust-v3/README.md` — canonical current status, settled architecture,
+  exclusions, and roadmap;
+- `QUICKSTART_REF.md` — current public API and usage;
+- `rust-v3/src/lib.rs` — definitive exports and lifecycle contract;
+- `rust-v3/substrate-checklist.json` — completed foundation coverage evidence.
+
+The Rust crate is a completed foundational substrate, not yet a full ISL
+replacement. It has no production C/FFI dependency. The checked-in C headers and
+implementation remain the inventory and semantic oracle for operations being
+ported; C client conventions are not automatically Rust API decisions.
+
+Run Rust validation from `rust-v3/` with `cargo test --all-features`; the full
+matrix is documented in `rust-v3/README.md`.
+
 ## Build & test
 
 The repository as checked out is **not configured** — there is no `configure`/`Makefile` until you

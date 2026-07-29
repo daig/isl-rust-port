@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 description = "Native Rust data model for Integer Set Library objects"
+readme = "README.md"
 publish = false
 
 [features]

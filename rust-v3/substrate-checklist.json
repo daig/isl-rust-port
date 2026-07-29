@@ -3,27 +3,27 @@
     "packet": 0,
     "c_symbol": "*_reset_user",
     "rust_item": "reset_user",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "no user payload",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
     "packet": 0,
     "c_symbol": "isl_id_get_hash",
     "rust_item": "Id::hash32",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "identity Hash only",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
     "packet": 0,
     "c_symbol": "on_error/max_operations",
     "rust_item": "error slot / direct operation-limit API",
-    "disposition": "excluded_plan",
-    "notes": "not options; Rust cost control is a distinct Phase-4 lexical WorkBudget",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "disposition": "excluded",
+    "notes": "not options; Rust cost control is a future lexical WorkBudget introduced with the first unbounded solver",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -75,9 +75,9 @@
     "packet": 1,
     "c_symbol": "isl_val_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O out of scope",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -192,9 +192,9 @@
     "packet": 1,
     "c_symbol": "isl_val_infty",
     "rust_item": "infty",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "Context::val_infty; name is_infinity not is_infty",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -399,9 +399,9 @@
     "packet": 1,
     "c_symbol": "isl_val_nan",
     "rust_item": "nan",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "root construction on Context, no Val:: aliases",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -426,27 +426,27 @@
     "packet": 1,
     "c_symbol": "isl_val_neginfty",
     "rust_item": "neg_infty",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "root construction on Context, no Val:: aliases",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
     "packet": 1,
     "c_symbol": "isl_val_negone",
     "rust_item": "neg_one",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "root construction on Context, no Val:: aliases",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
     "packet": 1,
     "c_symbol": "isl_val_one",
     "rust_item": "one",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "root construction on Context, no Val:: aliases",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -462,9 +462,9 @@
     "packet": 1,
     "c_symbol": "isl_val_read_from_str",
     "rust_item": "parse_prefix",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O out of scope",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -489,9 +489,9 @@
     "packet": 1,
     "c_symbol": "isl_val_to_str",
     "rust_item": "Display::fmt",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O out of scope",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -507,9 +507,9 @@
     "packet": 1,
     "c_symbol": "isl_val_zero",
     "rust_item": "zero",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "root construction on Context, no Val:: aliases",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -1317,9 +1317,9 @@
     "packet": 4,
     "c_symbol": "isl_space_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -1767,9 +1767,9 @@
     "packet": 4,
     "c_symbol": "isl_space_read_from_str",
     "rust_item": "parse_prefix",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -1866,9 +1866,9 @@
     "packet": 4,
     "c_symbol": "isl_space_to_str",
     "rust_item": "Display::fmt",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2019,9 +2019,9 @@
     "packet": 5,
     "c_symbol": "isl_mat_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2316,9 +2316,9 @@
     "packet": 5,
     "c_symbol": "isl_printer_print_vec",
     "rust_item": "Display::fmt",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2388,9 +2388,9 @@
     "packet": 5,
     "c_symbol": "isl_vec_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2586,9 +2586,9 @@
     "packet": 6,
     "c_symbol": "isl_local_space_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2820,9 +2820,9 @@
     "packet": 6,
     "c_symbol": "isl_printer_print_local_space",
     "rust_item": "Display::fmt",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2838,9 +2838,9 @@
     "packet": 7,
     "c_symbol": "isl_multi_id_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -2991,18 +2991,18 @@
     "packet": 7,
     "c_symbol": "isl_multi_id_read_from_str",
     "rust_item": "parse_prefix",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
     "packet": 7,
     "c_symbol": "isl_multi_id_reset_user",
     "rust_item": "",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "identity-only Id; no reset_user",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -3027,9 +3027,9 @@
     "packet": 7,
     "c_symbol": "isl_multi_id_to_str",
     "rust_item": "Display::fmt",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -3090,9 +3090,9 @@
     "packet": 7,
     "c_symbol": "isl_multi_val_dump",
     "rust_item": "dump",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -3423,9 +3423,9 @@
     "packet": 7,
     "c_symbol": "isl_multi_val_read_from_str",
     "rust_item": "parse_prefix",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -3450,9 +3450,9 @@
     "packet": 7,
     "c_symbol": "isl_multi_val_reset_user",
     "rust_item": "",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "identity-only Id; no reset_user",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
@@ -3576,9 +3576,9 @@
     "packet": 7,
     "c_symbol": "isl_multi_val_to_str",
     "rust_item": "Display::fmt",
-    "disposition": "excluded_plan",
+    "disposition": "excluded",
     "notes": "text I/O",
-    "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
+    "proof": "rust-v3/README.md \u00a7 Deliberate exclusions",
     "status": "done"
   },
   {
