@@ -110,12 +110,17 @@ fn build_oracle() -> PathBuf {
         "build same-source libisl",
     );
 
+    // Multiple feature-matrix test processes may share this target directory.
+    // Give each process its own executable so one linker cannot replace a binary
+    // while another process is launching it.
+    let oracle = target.join(format!("c_structural_oracle-{}", std::process::id()));
+
     let mut compiler = Command::new(env::var_os("CC").unwrap_or_else(|| OsString::from("cc")));
     compiler
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
         .arg(manifest.join("tests/c_structural_oracle.c"))
         .arg("-o")
-        .arg(target.join("c_structural_oracle"))
+        .arg(&oracle)
         .arg(format!("-I{}", build.join("include").display()))
         .arg(format!("-I{}", source_root.join("include").display()))
         .arg(format!("-I{}", build.display()))
@@ -126,7 +131,7 @@ fn build_oracle() -> PathBuf {
     }
     compiler.arg("-lm");
     checked_output(&mut compiler, "compile structural C oracle");
-    target.join("c_structural_oracle")
+    oracle
 }
 
 fn run_oracle(arguments: &[String]) -> String {

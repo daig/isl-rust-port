@@ -77,7 +77,37 @@ impl<'id> LocalSpace<'id> {
     /// Panics if `position` is outside the local-division list.
     pub fn div_is_known(&self, position: usize) -> bool {
         assert!(position < self.n_div(), "div position out of bounds");
-        !self.0.divisions.row(position)[0].is_zero()
+        let mut state = vec![0_u8; self.n_div()];
+        self.div_is_known_recursive(position, &mut state)
+    }
+
+    fn div_is_known_recursive(&self, position: usize, state: &mut [u8]) -> bool {
+        match state[position] {
+            1 => return false,
+            2 => return true,
+            3 => return false,
+            _ => {}
+        }
+        if self.div_is_marked_unknown(position) {
+            state[position] = 3;
+            return false;
+        }
+        state[position] = 1;
+        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
+        for dependency in 0..self.n_div() {
+            if !self.0.divisions.row(position)[1 + local_start + dependency].is_zero()
+                && !self.div_is_known_recursive(dependency, state)
+            {
+                state[position] = 3;
+                return false;
+            }
+        }
+        state[position] = 2;
+        true
+    }
+
+    fn div_is_marked_unknown(&self, position: usize) -> bool {
+        self.0.divisions.row(position)[0].is_zero()
     }
 
     #[must_use]
@@ -182,7 +212,7 @@ impl<'id> LocalSpace<'id> {
 
     #[must_use]
     pub fn is_equal(&self, other: &Self) -> bool {
-        self.plain_is_equal(other)
+        self.divs_known() && other.divs_known() && self.plain_is_equal(other)
     }
 
     #[must_use]
@@ -328,10 +358,10 @@ impl<'id> LocalSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn insert_dims(self, dimension: LocalSpaceDim, position: usize, count: usize) -> Self {
-        let size = self.dim(dimension);
         if count == 0 && !self.dimension_is_named_or_nested(dimension) {
             return self;
         }
+        let size = self.dim(dimension);
         assert!(position <= size, "dimension position out of bounds");
         match dimension {
             LocalSpaceDim::Div => {
@@ -398,10 +428,12 @@ impl<'id> LocalSpace<'id> {
         assert!(self.div_is_known(position), "expression of div unknown");
         assert!(self.is_set(), "cannot represent divs of map spaces");
         let mut ls = self.clone();
-        // Drop unknown divs in reverse order, adjusting position.
+        // Drop divisions without an explicit representation in reverse order,
+        // adjusting the retained position. Explicit divisions that depend on
+        // one of these rows are retained, matching C's removal algorithm.
         let mut pos = position;
         for i in (0..ls.n_div()).rev() {
-            if !ls.div_is_known(i) {
+            if ls.div_is_marked_unknown(i) {
                 ls = ls.drop_div(i);
                 if pos > i {
                     pos -= 1;
@@ -482,7 +514,7 @@ impl<'id> LocalSpace<'id> {
 
         // Floor inequalities from known divs, remapped set→in and local→out_local.
         for div in 0..n_div {
-            if !self.div_is_known(div) {
+            if self.div_is_marked_unknown(div) {
                 continue;
             }
             let (upper, lower) = floor_div_coeffs_on_set(&self, div);
@@ -733,6 +765,9 @@ impl<'id> LocalSpace<'id> {
             position <= self.n_div(),
             "local division position out of bounds"
         );
+        if count == 0 {
+            return;
+        }
         let column = self.layout().range(CoeffCategory::Local, 1).start + position;
         let inner = crate::cow::make_mut(&mut self.0);
         inner.divisions.insert_columns(column + 1, count);
@@ -740,9 +775,6 @@ impl<'id> LocalSpace<'id> {
     }
 
     pub(crate) fn drop_local_divs_mut(&mut self, position: usize, count: usize) {
-        if count == 0 {
-            return;
-        }
         let end_position = position
             .checked_add(count)
             .expect("local division range overflow");
@@ -750,6 +782,9 @@ impl<'id> LocalSpace<'id> {
             end_position <= self.n_div(),
             "local division range out of bounds"
         );
+        if count == 0 {
+            return;
+        }
         let column = self.layout().range(CoeffCategory::Local, 1).start + position;
         let inner = crate::cow::make_mut(&mut self.0);
         inner.divisions.drop_columns(column + 1, count);
@@ -765,14 +800,14 @@ impl<'id> LocalSpace<'id> {
         source_position: usize,
         count: usize,
     ) -> Self {
-        let source_size = self.dim(source);
-        let destination_size = self.dim(destination);
         if count == 0
             && !self.dimension_is_named_or_nested(source)
             && !self.dimension_is_named_or_nested(destination)
         {
             return self;
         }
+        let source_size = self.dim(source);
+        let destination_size = self.dim(destination);
         let source_end = source_position
             .checked_add(count)
             .expect("source dimension range overflow");
@@ -796,6 +831,15 @@ impl<'id> LocalSpace<'id> {
                 "moving dimensions within the same type is unsupported"
             );
             return self;
+        }
+        if count == 0 {
+            return self.move_space_dims(
+                destination,
+                destination_position,
+                source,
+                source_position,
+                count,
+            );
         }
         self.move_space_dims(
             destination,
@@ -1393,6 +1437,27 @@ mod tests {
     }
 
     #[test]
+    fn div_extraction_drops_only_explicitly_unknown_siblings() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1))
+                .add_unknown()
+                .add_division(2_i64, ctx.int_vec([0, 0, 1]))
+                .add_division(3_i64, ctx.int_vec([1, 1, 0, 0]));
+
+            assert!(!local.div_is_known(1));
+            assert!(local.div_is_known(2));
+
+            let extracted = local.div(2);
+            assert_eq!(extracted.local_space().n_div(), 2);
+            assert!(extracted.local_space().divs_known());
+            assert_eq!(
+                vector_values(&extracted.coefficients().expect("finite affine")),
+                [Some(1), Some(1), Some(0), Some(0)]
+            );
+        });
+    }
+
+    #[test]
     fn zero_count_surgery_matches_c_validation_and_metadata_rules() {
         Context::with(|ctx| {
             let anonymous = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
@@ -1400,25 +1465,25 @@ mod tests {
                 anonymous
                     .clone()
                     .insert_dims(LocalSpaceDim::Set, usize::MAX, 0)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .insert_dims(LocalSpaceDim::Div, usize::MAX, 0)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .drop_dims(LocalSpaceDim::Div, usize::MAX..usize::MAX)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
@@ -1430,7 +1495,7 @@ mod tests {
                         usize::MAX,
                         0,
                     )
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
 
             let named =

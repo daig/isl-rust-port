@@ -378,6 +378,7 @@ impl<'id> IntVec<'id> {
                 if coefficient.is_zero() {
                     continue;
                 }
+                ctx.checkpoint();
                 product[column].0 += Integer::from(&vector[row].0 * &coefficient.0);
             }
         }
@@ -810,10 +811,10 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn swap_rows(mut self, a: usize, b: usize) -> Self {
+        assert!(a < self.rows() && b < self.rows(), "row out of bounds");
         if a == b {
             return self;
         }
-        assert!(a < self.rows() && b < self.rows(), "row out of bounds");
         self.ctx().checkpoint();
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
@@ -846,13 +847,13 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn swap_cols(mut self, a: usize, b: usize) -> Self {
-        if a == b {
-            return self;
-        }
         assert!(
             a < self.columns() && b < self.columns(),
             "column out of bounds"
         );
+        if a == b {
+            return self;
+        }
         self.ctx().checkpoint();
         let rows = self.rows();
         let cols = self.columns();
@@ -868,9 +869,6 @@ impl<'id> IntMat<'id> {
     pub fn move_cols(mut self, dst: usize, src: impl std::ops::RangeBounds<usize>) -> Self {
         let (start, end) = resolve_range(src, self.columns());
         let count = end - start;
-        if count == 0 || dst == start {
-            return self;
-        }
         let destination_end = dst
             .checked_add(count)
             .expect("matrix destination range overflow");
@@ -878,6 +876,9 @@ impl<'id> IntMat<'id> {
             destination_end <= self.columns(),
             "matrix destination range out of bounds"
         );
+        if count == 0 || dst == start {
+            return self;
+        }
         self.ctx().checkpoint();
         let rows = self.rows();
         let columns = self.columns();
@@ -988,6 +989,7 @@ impl<'id> IntMat<'id> {
                     continue;
                 }
                 for j in 0..p {
+                    ctx.checkpoint();
                     let mut term = left[i * n + k].0.clone();
                     term *= &right[k * p + j].0;
                     values[i * p + j].0 += term;
@@ -1020,6 +1022,7 @@ impl<'id> IntMat<'id> {
             let mut acc = Integer::from(0);
             for c in 0..cols {
                 if !mat[r * cols + c].is_zero() && !vec[c].is_zero() {
+                    ctx.checkpoint();
                     acc += Integer::from(&mat[r * cols + c].0 * &vec[c].0);
                 }
             }
@@ -1436,10 +1439,10 @@ fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
                 return matrix;
             }
             let column = remaining_columns - 1;
-            if let Some(pivot) = (0..=row)
-                .rev()
-                .find(|&candidate| !matrix.0.values[candidate * columns + column].is_zero())
-            {
+            if let Some(pivot) = (0..=row).rev().find(|&candidate| {
+                matrix.ctx().checkpoint();
+                !matrix.0.values[candidate * columns + column].is_zero()
+            }) {
                 break (pivot, column);
             }
             remaining_columns -= 1;
@@ -1622,12 +1625,14 @@ fn hermite_left<'id>(
     }
     let mut col = 0usize;
     for row in 0..n_row {
+        ctx.checkpoint();
         if col >= n_col {
             break;
         }
         let mut first = None;
         let mut best: Option<Integer> = None;
         for j in col..n_col {
+            ctx.checkpoint();
             let v = m.get(row, j);
             if v.is_zero() {
                 continue;
@@ -1661,7 +1666,10 @@ fn hermite_left<'id>(
         }
         let mut scan = col + 1;
         while scan < n_col {
-            let off = (scan..n_col).find(|&j| !m.get(row, j).is_zero());
+            let off = (scan..n_col).find(|&j| {
+                ctx.checkpoint();
+                !m.get(row, j).is_zero()
+            });
             let Some(j) = off else { break };
             let piv = m.get(row, col).into_integer();
             let val = m.get(row, j).into_integer();
@@ -1689,6 +1697,7 @@ fn hermite_left<'id>(
             }
         }
         for i in 0..col {
+            ctx.checkpoint();
             if m.get(row, i).is_zero() {
                 continue;
             }
@@ -1728,9 +1737,11 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
     let mut mat = mat;
     let mut inv = IntMat::identity(&ctx, n);
     for row in 0..m {
+        ctx.checkpoint();
         let mut pivot = None;
         let mut best: Option<Integer> = None;
         for j in row..n {
+            ctx.checkpoint();
             let v = mat.get(row, j);
             if v.is_zero() {
                 continue;
@@ -1754,7 +1765,10 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
         }
         let mut first = row + 1;
         while first < n {
-            let off = (first..n).find(|&j| !mat.get(row, j).is_zero());
+            let off = (first..n).find(|&j| {
+                ctx.checkpoint();
+                !mat.get(row, j).is_zero()
+            });
             let Some(j) = off else { break };
             let piv = mat.get(row, row).into_integer();
             let val = mat.get(row, j).into_integer();
@@ -1772,6 +1786,7 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
             }
         }
         for i in 0..row {
+            ctx.checkpoint();
             if mat.get(row, i).is_zero() {
                 continue;
             }
@@ -1793,6 +1808,7 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
         return Err(MatrixError::Singular);
     }
     for row in 1..m {
+        ctx.checkpoint();
         let d = mat.get(row, row).into_integer().abs();
         if d == 0 {
             return Err(MatrixError::Singular);
@@ -1800,6 +1816,7 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
         lcmv = lcm_int(lcmv, d);
     }
     for row in 0..m {
+        ctx.checkpoint();
         let d = mat.get(row, row).into_integer();
         let scale = Integer::from(&lcmv / &d);
         if scale != 1 {

@@ -549,11 +549,12 @@ impl<'id> Val<'id> {
         self.unary_owned(UnaryOperation::Inv)
     }
 
-    /// Compute `2^self` for an integer exponent that fits in `u32`.
+    /// Compute `2^self` for an integer exponent that fits in `usize`, matching
+    /// C's `unsigned long` exponent on supported Rust targets.
     ///
     /// # Panics
     ///
-    /// Panics if the exponent is not an integer or does not fit in `u32`.
+    /// Panics if the exponent is not an integer or does not fit in `usize`.
     #[must_use]
     #[track_caller]
     pub fn pow2(self) -> Self {
@@ -567,15 +568,15 @@ impl<'id> Val<'id> {
                 if negative {
                     exp.neg_assign();
                 }
-                let exp_u32 = exp
-                    .to_u32()
+                let exp = exp
+                    .to_usize()
                     .unwrap_or_else(|| panic!("pow2 exponent too large"));
                 if negative {
                     value.numerator.assign(1);
-                    value.denominator = Integer::from(1) << exp_u32;
+                    value.denominator = Integer::from(1) << exp;
                 } else {
                     // C: isl_int_mul_2exp(v->n, v->d, exp) with d == 1 for integers.
-                    value.numerator = Integer::from(1) << exp_u32;
+                    value.numerator = Integer::from(1) << exp;
                     value.denominator.assign(1);
                 }
             }

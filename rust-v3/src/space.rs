@@ -885,15 +885,15 @@ impl<'id> Space<'id> {
             .then(|| Self::tuple_for_dim(source).expect("validated source dimension"));
         let destination_tuple = (destination != SpaceDim::Param)
             .then(|| Self::tuple_for_dim(destination).expect("validated destination dimension"));
-        if count == 0 {
-            if self.is_named_or_nested(source) || self.is_named_or_nested(destination) {
-                let inner = crate::cow::make_mut(&mut self.0);
-                for tuple in [source_tuple, destination_tuple].into_iter().flatten() {
-                    let tuple = inner.tuple_mut(tuple).expect("validated tuple");
-                    tuple.id = None;
-                    tuple.nested = None;
-                }
+        if self.is_named_or_nested(source) || self.is_named_or_nested(destination) {
+            let inner = crate::cow::make_mut(&mut self.0);
+            for tuple in [source_tuple, destination_tuple].into_iter().flatten() {
+                let tuple = inner.tuple_mut(tuple).expect("validated tuple");
+                tuple.id = None;
+                tuple.nested = None;
             }
+        }
+        if count == 0 {
             return;
         }
         let source_end = source_position
@@ -910,15 +910,10 @@ impl<'id> Space<'id> {
             "moving dimensions within the same category is unsupported"
         );
 
-        let inner = crate::cow::make_mut(&mut self.0);
-        for tuple in [source_tuple, destination_tuple].into_iter().flatten() {
-            let tuple = inner.tuple_mut(tuple).expect("validated tuple");
-            tuple.id = None;
-            tuple.nested = None;
-        }
         if same {
             return;
         }
+        let inner = crate::cow::make_mut(&mut self.0);
         let moved = inner
             .dims_mut(source)
             .expect("validated source")
