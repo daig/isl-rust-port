@@ -1,0 +1,5 @@
+error[E0616]: field `value` of struct `Val` is private
+ --> tests/ui/private_integer_backend.rs:6:19
+  |
+6 |     let _ = value.value;
+  |                   ^^^^^ private field
