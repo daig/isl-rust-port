@@ -27,8 +27,8 @@
     "immutable_reference": {
       "path": "rust",
       "excluded_top_level_entries": ["target"],
-      "expected_files": 65,
-      "sha256": "accbdeed0f8cd280fc819a13be248d04596115a6e97372779087810aea922d9e"
+      "expected_files": 64,
+      "sha256": "ee42a4516f5e9a5c9334e6eb37821def36eddb5284511af7ab7a8783f37a973a"
     },
     "api_headers": [
       "aff.h",
