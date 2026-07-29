@@ -139,8 +139,8 @@ pub use id::{Id, IdArg, IdToken, IntoIdArg, IntoName};
 pub use local_space::{LocalSpace, LocalSpaceDim};
 #[cfg(feature = "polynomial")]
 pub use polynomial::{
-    FoldKind, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, Term,
-    UnionPwQPolynomial, UnionPwQPolynomialFold,
+    FoldKind, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, QPolynomialNodeKind,
+    Term, UnionPwQPolynomial, UnionPwQPolynomialFold,
 };
 pub use relation::{BasicMap, BasicSet, Map, Point, Set};
 pub use schedule::{

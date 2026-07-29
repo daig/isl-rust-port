@@ -168,17 +168,13 @@ flows, and [`src/lib.rs`](src/lib.rs) for the definitive export list.
 
 ## Known current limitations
 
-1. `QPolynomial::node_kind()` returns `QPolynomialNodeKind`, but that enum is not
-   re-exported from the private polynomial module. Downstream code cannot name
-   its variants through the crate root. This is an API defect, not a planned
-   abstraction.
-2. Every public context-option setter and consuming `with_*` builder currently
+1. Every public context-option setter and consuming `with_*` builder currently
    returns `InactiveOptionError`. Defaults are available, but accepting changes
    before a consuming native algorithm exists would create a silent no-op.
-3. The `stream` feature is reserved and currently exposes no API. Its intended
+2. The `stream` feature is reserved and currently exposes no API. Its intended
    heterogeneous `Value<'id>` role is specified in the
    [API design](../rust-port-api-design.md#152-the-stream-feature).
-4. Schedule, AST, flow, derived-result, and polynomial types establish durable
+3. Schedule, AST, flow, derived-result, and polynomial types establish durable
    model shapes; their presence is not evidence that the corresponding engines
    exist.
 

@@ -699,8 +699,9 @@ substitution, simplification, bounds, comparison, and optimization backed by
 relation and solver kernels. Fold kind, domains, parameter alignment, and zero
 or empty witnesses remain explicit.
 
-`QPolynomialNodeKind` and every other public return type must be re-exported from
-the crate root. A public method may not return an unnameable private-module type.
+`QPolynomialNodeKind` is re-exported from the crate root with every other public
+return type. Future public methods must not expose unnameable private-module
+types.
 
 ### 14.5 Derived results
 

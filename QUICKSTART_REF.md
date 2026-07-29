@@ -297,9 +297,8 @@ With `feature = "polynomial"`, the crate exports recursive, term, fold,
 piecewise, and union quasi-polynomial representations. They are structural
 models, not a completed evaluation or optimization engine.
 
-Known API defect: `QPolynomial::node_kind()` returns
-`QPolynomialNodeKind`, but that enum is not re-exported from the private module,
-so downstream callers cannot name its variants yet.
+`QPolynomialNodeKind` is re-exported at the crate root, so downstream callers
+can match the result of `QPolynomial::node_kind()`.
 
 ## Configuration and Lifecycle
 
