@@ -15,7 +15,7 @@ Use this authority order when sources disagree:
 3. Public C headers under `include/isl/` for the operation inventory and the checked-in C implementation for behavior, algorithms, special cases, and ordering.
 4. `rust-port-ledgers/api.tsv` and `rust-port-ledgers/rust_api.tsv` as coverage inventories only. Their older tuple-generic, payload-bearing ID, ownership, or spelling choices do not override this plan or the current `rust-v3` design.
 
-Do not inspect, copy, cite, compare against, or use `rust-v2/`. It is a different project iteration. The only implementation used as a semantic oracle is the reference C isl implementation in this checkout.
+The `v2` branch is an independent parallel port, not this implementation's predecessor or semantic oracle. Do not inspect, copy, cite, or compare against it unless the repository owner explicitly requests a comparison. The only implementation oracle for this plan is the checked-in C isl implementation.
 
 ## Definition of the completion surface
 

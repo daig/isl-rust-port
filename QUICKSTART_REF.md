@@ -3,9 +3,9 @@
 Native Rust data model for Integer Set Library (ISL) objects, crate path
 [`rust-v3/`](rust-v3), package name `isl`.
 
-**Scope of this file:** the implemented public API in `rust-v3`, not the older
-ports (`rust/`, `rust-v2/`), the C headers under `include/isl/`, or the broader
-future surface in `rust-port-api-design.md`.
+**Scope of this file:** the implemented public API in [`rust-v3/`](rust-v3), not the independent
+`v2` branch, the C headers under `include/isl/`, or the broader future surface in
+`rust-port-api-design.md`.
 
 **Status:** persistent object graph only. Context branding, exact coefficient
 storage, copy-on-write handles, relations, piecewise/union expressions, schedule
