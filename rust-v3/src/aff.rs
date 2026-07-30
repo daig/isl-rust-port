@@ -264,7 +264,7 @@ impl<'id> Constraint<'id> {
     #[track_caller]
     pub fn plain_cmp(&self, other: &Self) -> Ordering {
         assert!(
-            self.local_space().is_equal(other.local_space()),
+            self.local_space().plain_is_equal(other.local_space()),
             "constraint local spaces are incompatible"
         );
         let left_last = last_nonzero_variable(&self.0.coefficients);
@@ -278,7 +278,7 @@ impl<'id> Constraint<'id> {
     #[track_caller]
     pub fn cmp_last_non_zero(&self, other: &Self) -> Ordering {
         assert!(
-            self.local_space().is_equal(other.local_space()),
+            self.local_space().plain_is_equal(other.local_space()),
             "constraint local spaces are incompatible"
         );
         let left_last = last_nonzero_variable(&self.0.coefficients);
@@ -735,10 +735,10 @@ impl<'id> Aff<'id> {
     #[track_caller]
     pub fn coefficient_sign(&self, dimension: AffCoeffDim, position: usize) -> Ordering {
         let column = aff_coefficient_column(self.local_space(), dimension, position);
-        match &self.core.repr {
-            AffRepr::NaN => Ordering::Equal,
-            AffRepr::Finite { coefficients, .. } => coefficients[column].0.cmp0(),
-        }
+        let AffRepr::Finite { coefficients, .. } = &self.core.repr else {
+            panic!("cannot get the coefficient sign of NaN");
+        };
+        coefficients[column].0.cmp0()
     }
 
     #[must_use]
@@ -809,6 +809,7 @@ impl<'id> Aff<'id> {
         position: usize,
         value: impl IntoVal<'id>,
     ) -> Self {
+        let _ = aff_coefficient_column(self.local_space(), dimension, position);
         let value = value.into_val(self.ctx());
         self.set_term(dimension, position, value, false, false)
     }
@@ -826,6 +827,7 @@ impl<'id> Aff<'id> {
         position: usize,
         value: impl IntoVal<'id>,
     ) -> Self {
+        let _ = aff_coefficient_column(self.local_space(), dimension, position);
         let value = value.into_val(self.ctx());
         self.set_term(dimension, position, value, true, false)
     }
@@ -1590,7 +1592,11 @@ impl<'id> Aff<'id> {
     }
 
     fn insert_coordinate_dims(self, dimension: SpaceDim, position: usize, count: usize) -> Self {
-        let column = (count != 0).then(|| affine_column(self.local_space(), dimension, position));
+        let column = affine_column(self.local_space(), dimension, position);
+        if count == 0 && !self.local_space().space().is_named_or_nested(dimension) {
+            return self;
+        }
+        let column = (count != 0).then_some(column);
         self.with_surgery(
             |local_space| local_space.insert_dims_mut(dimension, position, count),
             |coefficients| {
@@ -1607,7 +1613,11 @@ impl<'id> Aff<'id> {
     }
 
     fn drop_coordinate_dims(self, dimension: SpaceDim, position: usize, count: usize) -> Self {
-        let column = (count != 0).then(|| affine_column(self.local_space(), dimension, position));
+        let column = affine_column(self.local_space(), dimension, position);
+        if count == 0 && !self.local_space().space().is_named_or_nested(dimension) {
+            return self;
+        }
+        let column = (count != 0).then_some(column);
         self.with_surgery(
             |local_space| local_space.drop_dims_mut(dimension, position, count),
             |coefficients| {
@@ -1626,12 +1636,17 @@ impl<'id> Aff<'id> {
         source_position: usize,
         count: usize,
     ) -> Self {
-        let columns = (count != 0).then(|| {
-            (
-                affine_column(self.local_space(), destination, destination_position),
-                affine_column(self.local_space(), source, source_position),
-            )
-        });
+        let columns = (
+            affine_column(self.local_space(), destination, destination_position),
+            affine_column(self.local_space(), source, source_position),
+        );
+        if count == 0
+            && !self.local_space().space().is_named_or_nested(destination)
+            && !self.local_space().space().is_named_or_nested(source)
+        {
+            return self;
+        }
+        let columns = (count != 0).then_some(columns);
         self.with_surgery(
             |local_space| {
                 local_space.move_dims_mut(
@@ -2854,16 +2869,19 @@ fn multi_insert_domain_space(
     count: usize,
     force_map: bool,
 ) -> crate::Space<'_> {
-    if count == 0 {
-        if space.is_map()
-            && !space.has_tuple_id(SpaceTuple::In)
-            && space.nested(SpaceTuple::In).is_none()
-        {
-            return space;
-        }
+    let current = if space.is_map() {
+        multi_dim(&space, SpaceDim::In)
     } else {
-        let current = multi_dim(&space, SpaceDim::In);
-        assert!(position <= current, "dimension position out of bounds");
+        assert!(space.is_set(), "multi value must have a set or map space");
+        0
+    };
+    assert!(position <= current, "dimension position out of bounds");
+    if count == 0
+        && space.is_map()
+        && !space.has_tuple_id(SpaceTuple::In)
+        && space.nested(SpaceTuple::In).is_none()
+    {
+        return space;
     }
     if space.is_set() && (force_map || count != 0) {
         space = space.from_range_raw();
@@ -3830,6 +3848,305 @@ mod tests {
                     validate_aff_domain(&LocalSpace::from(ctx.set_space(0, 1)).add_unknown());
                 }))
                 .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn affine_coefficient_sign_rejects_nan_and_constraint_ordering_accepts_shared_unknowns() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
+            let nan = Aff::nan_on_domain(local.clone());
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    nan.coefficient_sign(AffCoeffDim::In, 0)
+                }))
+                .is_err()
+            );
+
+            let left = Constraint::inequality(local.clone(), ctx.int_vec([1, 2, 0]));
+            let right = Constraint::inequality(local, ctx.int_vec([1, -3, 0]));
+            assert_eq!(left.plain_cmp(&right), Ordering::Greater);
+            assert_eq!(left.cmp_last_non_zero(&right), Ordering::Less);
+        });
+    }
+
+    #[test]
+    fn affine_and_constraint_updates_preserve_cow_and_strong_failure() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 2));
+            let seven = ctx.val(7);
+            let eleven = ctx.val(11);
+            let five = ctx.val(5);
+            let negative_four = ctx.val(-4);
+
+            let unique = Aff::variable_on_domain(local.clone(), AffCoeffDim::In, 0);
+            let unique_core = Rc::as_ptr(&unique.core);
+            crate::cow::reset_outer_allocations();
+            let unique = unique.set_constant(seven);
+            assert_eq!(Rc::as_ptr(&unique.core), unique_core);
+            assert_eq!(crate::cow::outer_allocations(), 0);
+            assert_eq!(unique.constant().to_i64(), Some(7));
+
+            let shared = Aff::variable_on_domain(local.clone(), AffCoeffDim::In, 0);
+            let retained = shared.clone();
+            let retained_core = Rc::as_ptr(&retained.core);
+            crate::cow::reset_outer_allocations();
+            let changed = shared.set_constant(eleven);
+            assert_eq!(Rc::as_ptr(&retained.core), retained_core);
+            assert_ne!(Rc::as_ptr(&changed.core), retained_core);
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            assert_eq!(retained.constant().to_i64(), Some(0));
+            assert_eq!(changed.constant().to_i64(), Some(11));
+
+            let source = Aff::variable_on_domain(local.clone(), AffCoeffDim::In, 0);
+            let retained = source.clone();
+            let retained_core = Rc::as_ptr(&retained.core);
+            crate::cow::reset_outer_allocations();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = source.set_coefficient(AffCoeffDim::In, 2, 9);
+                }))
+                .is_err()
+            );
+            assert_eq!(Rc::as_ptr(&retained.core), retained_core);
+            assert_eq!(crate::cow::outer_allocations(), 0);
+            assert_eq!(retained.coefficient(AffCoeffDim::In, 0).to_i64(), Some(1));
+
+            let unique = Constraint::inequality(local.clone(), ctx.int_vec([1, 2, 3]));
+            let unique_core = Rc::as_ptr(&unique.0);
+            crate::cow::reset_outer_allocations();
+            let unique = unique.set_constant(five);
+            assert_eq!(Rc::as_ptr(&unique.0), unique_core);
+            assert_eq!(crate::cow::outer_allocations(), 0);
+            assert_eq!(unique.constant().to_i64(), Some(5));
+
+            let shared = Constraint::inequality(local, ctx.int_vec([1, 2, 3]));
+            let retained = shared.clone();
+            let retained_core = Rc::as_ptr(&retained.0);
+            crate::cow::reset_outer_allocations();
+            let changed = shared.set_coefficient(LocalSpaceDim::Set, 1, negative_four);
+            assert_eq!(Rc::as_ptr(&retained.0), retained_core);
+            assert_ne!(Rc::as_ptr(&changed.0), retained_core);
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            assert_eq!(
+                retained.coefficient(LocalSpaceDim::Set, 1).to_i64(),
+                Some(3)
+            );
+            assert_eq!(
+                changed.coefficient(LocalSpaceDim::Set, 1).to_i64(),
+                Some(-4)
+            );
+        });
+    }
+
+    #[test]
+    fn affine_dimension_edits_validate_zero_width_boundaries_before_cow() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(1, 2));
+            let operations: Vec<Box<dyn FnOnce()>> = vec![
+                {
+                    let aff = Aff::zero_on_domain(local.clone());
+                    Box::new(move || {
+                        let _ = aff.insert_params(2, 0);
+                    })
+                },
+                {
+                    let aff = Aff::zero_on_domain(local.clone());
+                    Box::new(move || {
+                        let _ = aff.drop_domain_dims(3..3);
+                    })
+                },
+                {
+                    let aff = Aff::zero_on_domain(local.clone());
+                    Box::new(move || {
+                        let _ = aff.move_params_to_domain(3, 1..1);
+                    })
+                },
+                {
+                    let aff = Aff::zero_on_domain(local);
+                    Box::new(move || {
+                        let _ = aff.move_domain_to_params(2, 2..2);
+                    })
+                },
+            ];
+
+            for operation in operations {
+                crate::cow::reset_outer_allocations();
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).is_err());
+                assert_eq!(
+                    crate::cow::outer_allocations(),
+                    0,
+                    "invalid zero-width edit must fail before cloning"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn affine_nan_and_arbitrary_precision_rationals_are_exact() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1));
+            let huge =
+                ctx.val_from_chunks(1, &[0x7b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+            let rational = huge.clone() / ctx.val(3);
+            let affine = Aff::constant_on_domain(local.clone(), rational.clone());
+            assert_eq!(affine.constant(), rational);
+            assert_eq!(affine.scale(3).constant(), huge);
+
+            let nan = Aff::nan_on_domain(local.clone());
+            let finite = Aff::variable_on_domain(local, AffCoeffDim::In, 0);
+            assert!(nan.clone().add(finite.clone()).unwrap().is_nan());
+            assert!(finite.add(nan.clone()).unwrap().is_nan());
+            assert!(nan.clone().neg().is_nan());
+            assert!(nan.floor().is_nan());
+        });
+    }
+
+    #[test]
+    fn finite_affine_graph_preserves_local_division_semantics() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1));
+            let x = Aff::variable_on_domain(local.clone(), AffCoeffDim::In, 0);
+            let floored = x.scale_down(2).floor();
+            assert_eq!(floored.local_space().n_div(), 1);
+
+            let graph = floored
+                .try_into_basic_map()
+                .expect("finite affine converts to a basic map");
+            assert_eq!(graph.space().dim(SpaceDim::In), Some(1));
+            assert_eq!(graph.space().dim(SpaceDim::Out), Some(1));
+            assert_eq!(graph.local_space().n_div(), 1);
+
+            let (denominator, coefficients) = graph
+                .local_space()
+                .division(0)
+                .expect("floor division remains known");
+            assert_eq!(denominator.to_i64(), Some(2));
+            assert_eq!(
+                (0..coefficients.len())
+                    .map(|position| coefficients.element(position).to_i64().unwrap())
+                    .collect::<Vec<_>>(),
+                [0, 1, 0]
+            );
+
+            let constraints = graph.constraints();
+            assert_eq!(constraints.len(), 1);
+            let coefficients = constraints[0].coefficients();
+            assert_eq!(
+                (0..coefficients.len())
+                    .map(|position| coefficients.element(position).to_i64().unwrap())
+                    .collect::<Vec<_>>(),
+                [0, 0, -1, 1]
+            );
+
+            let nan = Aff::nan_on_domain(local);
+            let returned = nan
+                .try_into_basic_map()
+                .expect_err("NaN cannot convert to a basic map");
+            assert!(returned.is_nan());
+        });
+    }
+
+    #[test]
+    fn affine_parameter_alignment_preserves_metadata_and_merges_divisions() {
+        Context::with(|ctx| {
+            let p = ctx.id("p");
+            let q = ctx.id("q");
+            let tuple = ctx.id("S");
+            let coordinate = ctx.id("x");
+            let left_space = SetSpace::try_from_space(
+                ctx.set_space(2, 1)
+                    .set_dim_id(SpaceDim::Param, 0, p.clone())
+                    .set_dim_id(SpaceDim::Param, 1, q.clone())
+                    .set_tuple_id(SpaceTuple::Set, tuple.clone())
+                    .set_dim_id(SpaceDim::Set, 0, coordinate.clone()),
+            )
+            .expect("set space");
+            let right_space = SetSpace::try_from_space(
+                ctx.set_space(2, 1)
+                    .set_dim_id(SpaceDim::Param, 0, q.clone())
+                    .set_dim_id(SpaceDim::Param, 1, p.clone())
+                    .set_tuple_id(SpaceTuple::Set, tuple)
+                    .set_dim_id(SpaceDim::Set, 0, coordinate),
+            )
+            .expect("set space");
+
+            let left = Aff::param_on_domain(left_space, &p).scale_down(2).floor();
+            let right = Aff::param_on_domain(right_space, &p).scale_down(2).floor();
+            let sum = left.add(right).expect("named parameters align");
+
+            assert_eq!(
+                sum.local_space().space().dim_id(SpaceDim::Param, 0),
+                Some(&q)
+            );
+            assert_eq!(
+                sum.local_space().space().dim_id(SpaceDim::Param, 1),
+                Some(&p)
+            );
+            assert_eq!(sum.local_space().n_div(), 1);
+            assert_eq!(sum.coefficient(AffCoeffDim::Div, 0).to_i64(), Some(2));
+            let (denominator, coefficients) = sum
+                .local_space()
+                .division(0)
+                .expect("known merged division");
+            assert_eq!(denominator.to_i64(), Some(2));
+            assert_eq!(
+                (0..coefficients.len())
+                    .map(|position| coefficients.element(position).to_i64().unwrap())
+                    .collect::<Vec<_>>(),
+                [0, 0, 1, 0]
+            );
+        });
+    }
+
+    #[test]
+    fn affine_compatibility_failures_are_classified_without_mutating_siblings() {
+        Context::with(|ctx| {
+            let unnamed_left = Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 1)));
+            let unnamed_right = Aff::zero_on_domain(LocalSpace::from(ctx.set_space(2, 1)));
+            let retained_left = unnamed_left.clone();
+            let retained_right = unnamed_right.clone();
+            let left_core = Rc::as_ptr(&retained_left.core);
+            let right_core = Rc::as_ptr(&retained_right.core);
+            crate::cow::reset_outer_allocations();
+            let error = unnamed_left
+                .add(unnamed_right)
+                .expect_err("unnamed parameter mismatch must fail");
+            assert_eq!(error.kind(), CompatibilityKind::ParameterAlignment);
+            assert_eq!(Rc::as_ptr(&retained_left.core), left_core);
+            assert_eq!(Rc::as_ptr(&retained_right.core), right_core);
+            assert_eq!(crate::cow::outer_allocations(), 0);
+
+            let tuple_left = ctx.id("left");
+            let tuple_right = ctx.id("right");
+            let left = Aff::zero_on_domain(LocalSpace::from(
+                ctx.set_space(0, 1)
+                    .set_tuple_id(SpaceTuple::Set, tuple_left),
+            ));
+            let right = Aff::zero_on_domain(LocalSpace::from(
+                ctx.set_space(0, 1)
+                    .set_tuple_id(SpaceTuple::Set, tuple_right),
+            ));
+            let retained_left = left.clone();
+            let retained_right = right.clone();
+            let error = left
+                .add(right)
+                .expect_err("distinct tuple identities must fail");
+            assert_eq!(error.kind(), CompatibilityKind::Space);
+            assert_eq!(
+                retained_left
+                    .local_space()
+                    .space()
+                    .tuple_name(SpaceTuple::Set),
+                Some("left")
+            );
+            assert_eq!(
+                retained_right
+                    .local_space()
+                    .space()
+                    .tuple_name(SpaceTuple::Set),
+                Some("right")
             );
         });
     }

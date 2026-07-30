@@ -757,6 +757,7 @@ impl<'id> Space<'id> {
             .expect("dimension category is invalid for this space");
         let affected_tuple = (dimension != SpaceDim::Param)
             .then(|| Self::tuple_for_dim(dimension).expect("validated dimension"));
+        assert!(position <= size, "dimension position out of bounds");
         if count == 0 {
             if self.is_named_or_nested(dimension) {
                 let tuple = crate::cow::make_mut(&mut self.0)
@@ -767,7 +768,6 @@ impl<'id> Space<'id> {
             }
             return;
         }
-        assert!(position <= size, "dimension position out of bounds");
         self.ctx().checkpoint();
         let inner = crate::cow::make_mut(&mut self.0);
         if let Some(tuple) = affected_tuple {
@@ -807,6 +807,10 @@ impl<'id> Space<'id> {
             .expect("dimension category is invalid for this space");
         let affected_tuple = (dimension != SpaceDim::Param)
             .then(|| Self::tuple_for_dim(dimension).expect("validated dimension"));
+        let end = position
+            .checked_add(count)
+            .expect("dimension range overflow");
+        assert!(end <= size, "dimension range out of bounds");
         if count == 0 {
             if self.is_named_or_nested(dimension) {
                 let tuple = crate::cow::make_mut(&mut self.0)
@@ -817,10 +821,6 @@ impl<'id> Space<'id> {
             }
             return;
         }
-        let end = position
-            .checked_add(count)
-            .expect("dimension range overflow");
-        assert!(end <= size, "dimension range out of bounds");
         let inner = crate::cow::make_mut(&mut self.0);
         if let Some(tuple) = affected_tuple {
             let tuple = inner.tuple_mut(tuple).expect("validated tuple");
@@ -885,6 +885,19 @@ impl<'id> Space<'id> {
             .then(|| Self::tuple_for_dim(source).expect("validated source dimension"));
         let destination_tuple = (destination != SpaceDim::Param)
             .then(|| Self::tuple_for_dim(destination).expect("validated destination dimension"));
+        let source_end = source_position
+            .checked_add(count)
+            .expect("source range overflow");
+        assert!(source_end <= source_size, "source range out of bounds");
+        assert!(
+            destination_position <= destination_size,
+            "destination position out of bounds"
+        );
+        let same = source == destination;
+        assert!(
+            count == 0 || !same || destination_position == source_position,
+            "moving dimensions within the same category is unsupported"
+        );
         if self.is_named_or_nested(source) || self.is_named_or_nested(destination) {
             let inner = crate::cow::make_mut(&mut self.0);
             for tuple in [source_tuple, destination_tuple].into_iter().flatten() {
@@ -896,19 +909,6 @@ impl<'id> Space<'id> {
         if count == 0 {
             return;
         }
-        let source_end = source_position
-            .checked_add(count)
-            .expect("source range overflow");
-        assert!(source_end <= source_size, "source range out of bounds");
-        assert!(
-            destination_position <= destination_size,
-            "destination position out of bounds"
-        );
-        let same = source == destination;
-        assert!(
-            !same || destination_position == source_position,
-            "moving dimensions within the same category is unsupported"
-        );
 
         if same {
             return;
@@ -2630,6 +2630,45 @@ mod tests {
             assert!(nested.nested(SpaceTuple::Set).is_none());
             assert!(nested.tuple_id(SpaceTuple::Set).is_none());
             assert_eq!(nested.tuple_dim(SpaceTuple::Set), Some(2));
+        });
+    }
+
+    #[test]
+    fn zero_width_dimension_edits_validate_offsets_before_tuple_reset() {
+        Context::with(|ctx| {
+            let source = ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "named");
+
+            for operation in [
+                {
+                    let space = source.clone();
+                    Box::new(move || {
+                        let _ = space.insert_dims(SpaceDim::Set, 3, 0);
+                    }) as Box<dyn FnOnce()>
+                },
+                {
+                    let space = source.clone();
+                    Box::new(move || {
+                        let _ = space.drop_dims(SpaceDim::Set, 3, 0);
+                    })
+                },
+                {
+                    let space = source.clone();
+                    Box::new(move || {
+                        let _ = space.move_dims(SpaceDim::Param, 1, SpaceDim::Set, 2, 0);
+                    })
+                },
+                {
+                    let space = source.clone();
+                    Box::new(move || {
+                        let _ = space.move_dims(SpaceDim::Param, 0, SpaceDim::Set, 3, 0);
+                    })
+                },
+            ] {
+                crate::cow::reset_outer_allocations();
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).is_err());
+                assert_eq!(crate::cow::outer_allocations(), 0);
+                assert_eq!(source.tuple_name(SpaceTuple::Set), Some("named"));
+            }
         });
     }
 

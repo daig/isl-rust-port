@@ -3498,16 +3498,6 @@ static isl_multi_val *apply_multi_val_operation(isl_ctx *ctx,
 		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
 		return isl_multi_val_insert_dims(left, isl_dim_in, 1, 0);
 	}
-	if (!strcmp(operation, "insert_domain_zero_unnamed_set")) {
-		left = multi_val_sequence(isl_space_set_alloc(ctx, 0, 3), 1);
-		return isl_multi_val_insert_dims(left, isl_dim_in,
-			(unsigned)-1, 0);
-	}
-	if (!strcmp(operation, "insert_domain_zero_named_map_invalid_pos")) {
-		left = map_multi_val(ctx, 1, 2, 3, "R", "r", 0, 1);
-		return isl_multi_val_insert_dims(left, isl_dim_in,
-			(unsigned)-1, 0);
-	}
 	if (!strcmp(operation, "insert_params")) {
 		left = map_multi_val(ctx, 2, 2, 3, "R", "r", 0, 1);
 		return isl_multi_val_insert_dims(left, isl_dim_param, 1, 2);

@@ -61,7 +61,7 @@ availability, and compile-time brand rules have separate observable tests.
 [`../relation-affine-semantics-plan.md`](../relation-affine-semantics-plan.md)
 is the sole active completion contract. Its machine inventory is
 [`relation-affine-checklist.json`](relation-affine-checklist.json), which
-currently has 0 of 282 rows formally closed. Existing or in-progress methods do
+currently has 80 of 282 rows formally closed. Existing or in-progress methods do
 not count as closed until their required implementation, Rust, same-source C,
 COW, failure, and cancellation/budget evidence exists.
 

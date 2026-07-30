@@ -864,17 +864,19 @@ impl<'id> LocalSpace<'id> {
     }
 
     pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
-        if count == 0 {
-            crate::cow::make_mut(&mut self.0)
-                .space
-                .insert_dims_mut(dimension, position, count);
-            return;
-        }
         let size = self
             .space()
             .dim(dimension)
             .expect("dimension category is invalid for this local space");
         assert!(position <= size, "dimension position out of bounds");
+        if count == 0 {
+            if self.space().is_named_or_nested(dimension) {
+                crate::cow::make_mut(&mut self.0)
+                    .space
+                    .insert_dims_mut(dimension, position, count);
+            }
+            return;
+        }
         let column = coefficient_column(self.space(), dimension, position, self.n_div());
         let inner = crate::cow::make_mut(&mut self.0);
         inner.space.insert_dims_mut(dimension, position, count);
@@ -929,12 +931,6 @@ impl<'id> LocalSpace<'id> {
     }
 
     pub(crate) fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
-        if count == 0 {
-            crate::cow::make_mut(&mut self.0)
-                .space
-                .drop_dims_mut(dimension, position, count);
-            return;
-        }
         let size = self
             .space()
             .dim(dimension)
@@ -943,6 +939,14 @@ impl<'id> LocalSpace<'id> {
             .checked_add(count)
             .expect("dimension range overflow");
         assert!(end_position <= size, "dimension range out of bounds");
+        if count == 0 {
+            if self.space().is_named_or_nested(dimension) {
+                crate::cow::make_mut(&mut self.0)
+                    .space
+                    .drop_dims_mut(dimension, position, count);
+            }
+            return;
+        }
         let column = coefficient_column(self.space(), dimension, position, self.n_div());
         let inner = crate::cow::make_mut(&mut self.0);
         inner.space.drop_dims_mut(dimension, position, count);
@@ -1155,14 +1159,39 @@ impl<'id> LocalSpace<'id> {
         source_position: usize,
         count: usize,
     ) {
+        let source_size = self
+            .space()
+            .dim(source)
+            .expect("source category is invalid for this local space");
+        let destination_size = self
+            .space()
+            .dim(destination)
+            .expect("destination category is invalid for this local space");
+        let source_end = source_position
+            .checked_add(count)
+            .expect("source range overflow");
+        assert!(source_end <= source_size, "source range out of bounds");
+        assert!(
+            destination_position <= destination_size,
+            "destination position out of bounds"
+        );
+        let same = source == destination;
+        assert!(
+            count == 0 || !same || destination_position == source_position,
+            "moving dimensions within the same category is unsupported"
+        );
         if count == 0 {
-            crate::cow::make_mut(&mut self.0).space.move_dims_mut(
-                destination,
-                destination_position,
-                source,
-                source_position,
-                count,
-            );
+            if self.space().is_named_or_nested(source)
+                || self.space().is_named_or_nested(destination)
+            {
+                crate::cow::make_mut(&mut self.0).space.move_dims_mut(
+                    destination,
+                    destination_position,
+                    source,
+                    source_position,
+                    count,
+                );
+            }
             return;
         }
         let source_column = coefficient_column(self.space(), source, source_position, self.n_div());

@@ -1797,9 +1797,9 @@ fn surgery_cases() -> Vec<SurgeryCase> {
             cases.push(SurgeryCase {
                 operation: "M",
                 destination,
-                destination_position: 99,
+                destination_position: 3,
                 source,
-                source_position: 99,
+                source_position: 3,
                 count: 0,
             });
             for count in 1..=3 {
@@ -3739,12 +3739,6 @@ fn rust_multi_val_operation<'id>(ctx: &Context<'id>, operation: &str) -> MultiVa
         "insert_domain_zero_map" => {
             map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).insert_domain_dims(1, 0)
         }
-        "insert_domain_zero_unnamed_set" => {
-            multi_val_sequence(SetSpace::anonymous(ctx, 0, 3), 1).insert_domain_dims(usize::MAX, 0)
-        }
-        "insert_domain_zero_named_map_invalid_pos" => {
-            map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).insert_domain_dims(usize::MAX, 0)
-        }
         "insert_params" => map_multi_val(ctx, 2, 2, 3, "R", "r", false, 1).insert_params(1, 2),
         "add_params" => map_multi_val(ctx, 2, 2, 3, "R", "r", false, 1).add_params(2),
         "insert_domain" => map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1).insert_domain_dims(1, 2),
@@ -3973,8 +3967,6 @@ fn same_source_multi_val_operations_match_c() {
         "reset_metadata_ids",
         "insert_domain_zero",
         "insert_domain_zero_map",
-        "insert_domain_zero_unnamed_set",
-        "insert_domain_zero_named_map_invalid_pos",
         "insert_params",
         "add_params",
         "insert_domain",
@@ -4041,6 +4033,27 @@ fn same_source_multi_val_operations_match_c() {
             assert_eq!(rust, c, "MultiVal operation {operation}");
         });
     }
+}
+
+#[test]
+fn multi_val_zero_width_domain_insert_rejects_invalid_position() {
+    Context::with(|ctx| {
+        let sources = vec![
+            multi_val_sequence(SetSpace::anonymous(&ctx, 0, 3), 1),
+            map_multi_val(&ctx, 1, 2, 3, "R", "r", false, 1),
+        ];
+        for source in sources {
+            let expected = render_multi_val(&source);
+            let retained = source.clone();
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = source.insert_domain_dims(usize::MAX, 0);
+                }))
+                .is_err()
+            );
+            assert_eq!(render_multi_val(&retained), expected);
+        }
+    });
 }
 
 #[test]

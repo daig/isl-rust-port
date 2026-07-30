@@ -6,10 +6,15 @@
 #include <isl/mat.h>
 #include <isl/space.h>
 #include <isl/val.h>
+#include <isl/map.h>
+#include <isl/set.h>
 #include <isl/vec.h>
 #include <isl_aff_private.h>
 #include <isl_constraint_private.h>
 #include <isl_local_space_private.h>
+#include <isl_space_private.h>
+#include <isl_val_private.h>
+#include <isl_vec_private.h>
 
 #include <limits.h>
 #include <stdint.h>
@@ -18,9 +23,36 @@
 #include <string.h>
 
 #define WIRE_MAGIC "ISL_RELATION_AFFINE_ORACLE"
-#define WIRE_VERSION "1"
+#define WIRE_VERSION "2"
 #define MAX_WIRE_COUNT ((size_t)1000000)
 #define NO_ID_REF SIZE_MAX
+struct oracle_basic_map_view {
+	int ref;
+	unsigned flags;
+	isl_ctx *ctx;
+	isl_space *dim;
+	unsigned extra;
+	unsigned n_eq;
+	unsigned n_ineq;
+	size_t c_size;
+	isl_int **eq;
+	isl_int **ineq;
+	unsigned n_div;
+	isl_int **div;
+	isl_vec *sample;
+};
+
+struct oracle_map_view {
+	int ref;
+	unsigned flags;
+	void *cached_simple_hull[2];
+	isl_ctx *ctx;
+	isl_space *dim;
+	int n;
+	size_t size;
+	isl_basic_map *p[1];
+};
+
 
 struct token {
 	const unsigned char *data;
@@ -213,6 +245,62 @@ static size_t read_size(struct reader *reader)
 {
 	return parse_size_token(next_token(reader));
 }
+static void write_token(const char *text);
+static void write_size(size_t value);
+
+struct packet1_case {
+	char *symbol;
+	char *item;
+	size_t scenario;
+};
+
+static char *copy_token_string(struct token token, const char *field)
+{
+	char *value;
+
+	if (token.len == 0)
+		parse_fail(field);
+	value = checked_malloc(checked_add(token.len, 1,
+		"Packet 1 discriminator length overflow"));
+	memcpy(value, token.data, token.len);
+	value[token.len] = '\0';
+	return value;
+}
+
+static struct packet1_case read_packet1_case(struct reader *reader)
+{
+	struct packet1_case result;
+
+	expect_token(reader, "CASE");
+	expect_token(reader, "SYMBOL");
+	result.symbol = copy_token_string(next_token(reader),
+		"empty Packet 1 C symbol");
+	expect_token(reader, "ITEM");
+	result.item = copy_token_string(next_token(reader),
+		"empty Packet 1 Rust item");
+	expect_token(reader, "SCENARIO");
+	result.scenario = read_size(reader);
+	return result;
+}
+
+static void free_packet1_case(struct packet1_case *packet_case)
+{
+	free(packet_case->symbol);
+	free(packet_case->item);
+	packet_case->symbol = NULL;
+	packet_case->item = NULL;
+}
+
+static void write_packet1_case(const struct packet1_case *packet_case)
+{
+	write_token("CASE");
+	write_token("SYMBOL");
+	write_token(packet_case->symbol);
+	write_token("ITEM");
+	write_token(packet_case->item);
+	write_token("SCENARIO");
+	write_size(packet_case->scenario);
+}
 
 static void reader_finish(struct reader *reader)
 {
@@ -364,17 +452,24 @@ static isl_space *set_tuple_id(isl_space *space, enum isl_dim_type type,
 	return space;
 }
 
-static isl_space *read_space(struct reader *reader, isl_ctx *ctx,
-	const struct id_input *ids)
+static isl_space *read_space_at_depth(struct reader *reader, isl_ctx *ctx,
+	const struct id_input *ids, size_t depth)
 {
 	struct token shape;
+	struct token nested_state;
 	struct refs params;
 	struct refs domain;
 	struct refs range;
 	size_t domain_tuple;
 	size_t range_tuple;
+	isl_space *domain_nested = NULL;
+	isl_space *range_nested = NULL;
 	isl_space *space;
+	isl_bool equal;
+	isl_size nested_dimensions;
 
+	if (depth > 64)
+		parse_fail("space nesting depth exceeds wire limit");
 	expect_token(reader, "SPACE");
 	shape = next_token(reader);
 	params = read_refs(reader, "PARAMS", ids->count);
@@ -383,15 +478,28 @@ static isl_space *read_space(struct reader *reader, isl_ctx *ctx,
 	range_tuple = read_ref(reader, ids->count);
 	domain = read_refs(reader, "DOMAIN", ids->count);
 	range = read_refs(reader, "RANGE", ids->count);
+	expect_token(reader, "DOMAIN_NESTED");
+	nested_state = next_token(reader);
+	if (token_is(nested_state, "SOME"))
+		domain_nested = read_space_at_depth(reader, ctx, ids, depth + 1);
+	else if (!token_is(nested_state, "NONE"))
+		parse_fail("invalid nested-space state");
+	expect_token(reader, "RANGE_NESTED");
+	nested_state = next_token(reader);
+	if (token_is(nested_state, "SOME"))
+		range_nested = read_space_at_depth(reader, ctx, ids, depth + 1);
+	else if (!token_is(nested_state, "NONE"))
+		parse_fail("invalid nested-space state");
 
 	if (token_is(shape, "PARAMS")) {
 		if (domain_tuple != NO_ID_REF || range_tuple != NO_ID_REF ||
-		    domain.count != 0 || range.count != 0)
+		    domain.count != 0 || range.count != 0 || domain_nested ||
+		    range_nested)
 			parse_fail("parameter space contains tuple metadata");
 		space = isl_space_params_alloc(ctx, checked_unsigned(params.count,
 			"parameter count exceeds C API"));
 	} else if (token_is(shape, "SET")) {
-		if (range_tuple != NO_ID_REF || range.count != 0)
+		if (range_tuple != NO_ID_REF || range.count != 0 || range_nested)
 			parse_fail("set space contains range metadata");
 		space = isl_space_set_alloc(ctx, checked_unsigned(params.count,
 			"parameter count exceeds C API"),
@@ -419,10 +527,36 @@ static isl_space *read_space(struct reader *reader, isl_ctx *ctx,
 		space = set_dim_ids(space, isl_dim_in, &domain, ids);
 		space = set_dim_ids(space, isl_dim_out, &range, ids);
 	}
+	if (domain_nested) {
+		equal = isl_space_has_equal_params(space, domain_nested);
+		if (equal != isl_bool_true || isl_space_is_map(domain_nested) != isl_bool_true)
+			parse_fail("invalid nested domain space");
+		nested_dimensions = isl_space_dim(domain_nested, isl_dim_all);
+		if (nested_dimensions < 0 ||
+		    (size_t)nested_dimensions - params.count != domain.count)
+			parse_fail("nested domain dimension count mismatch");
+		space->nested[token_is(shape, "SET") ? 1 : 0] = domain_nested;
+	}
+	if (range_nested) {
+		equal = isl_space_has_equal_params(space, range_nested);
+		if (equal != isl_bool_true || isl_space_is_map(range_nested) != isl_bool_true)
+			parse_fail("invalid nested range space");
+		nested_dimensions = isl_space_dim(range_nested, isl_dim_all);
+		if (nested_dimensions < 0 ||
+		    (size_t)nested_dimensions - params.count != range.count)
+			parse_fail("nested range dimension count mismatch");
+		space->nested[1] = range_nested;
+	}
 	free_refs(&params);
 	free_refs(&domain);
 	free_refs(&range);
 	return space;
+}
+
+static isl_space *read_space(struct reader *reader, isl_ctx *ctx,
+	const struct id_input *ids)
+{
+	return read_space_at_depth(reader, ctx, ids, 0);
 }
 
 static unsigned hex_value(unsigned char byte)
@@ -848,6 +982,14 @@ static void collect_space_ids(struct output_ids *ids, isl_space *space)
 			collect_id(ids, get_dim_id(space, isl_dim_out,
 				checked_unsigned(i, "output index exceeds C API")));
 	}
+	if (shape == 1 && space->nested[1])
+		collect_space_ids(ids, space->nested[1]);
+	else if (shape == 2) {
+		if (space->nested[0])
+			collect_space_ids(ids, space->nested[0]);
+		if (space->nested[1])
+			collect_space_ids(ids, space->nested[1]);
+	}
 }
 
 static size_t output_id_index(const struct output_ids *ids, isl_id *id)
@@ -926,6 +1068,21 @@ static void write_space(const struct output_ids *ids, isl_space *space)
 	write_dim_refs(ids, space, "DOMAIN",
 		shape == 1 ? isl_dim_set : isl_dim_in, domain);
 	write_dim_refs(ids, space, "RANGE", isl_dim_out, range);
+	write_token("DOMAIN_NESTED");
+	if ((shape == 1 && space->nested[1]) ||
+	    (shape == 2 && space->nested[0])) {
+		write_token("SOME");
+		write_space(ids, shape == 1 ? space->nested[1] : space->nested[0]);
+	} else {
+		write_token("NONE");
+	}
+	write_token("RANGE_NESTED");
+	if (shape == 2 && space->nested[1]) {
+		write_token("SOME");
+		write_space(ids, space->nested[1]);
+	} else {
+		write_token("NONE");
+	}
 }
 
 static void write_local_space(const struct output_ids *ids,
@@ -1046,6 +1203,319 @@ static void write_affine(const struct output_ids *ids, isl_aff *affine,
 		isl_val_free(coefficient);
 	}
 }
+static void write_response_header(const char *operation);
+
+static void write_value(isl_val *value)
+{
+	isl_bool is_nan;
+	isl_bool is_infty;
+	isl_bool is_negative;
+	isl_val *numerator;
+	isl_val *denominator;
+
+	if (!value)
+		oracle_fail("attempted to serialize a null value");
+	is_nan = isl_val_is_nan(value);
+	is_infty = isl_val_is_infty(value);
+	if (is_nan < 0 || is_infty < 0)
+		oracle_fail("classifying value failed");
+	write_token("VALUE");
+	if (is_nan == isl_bool_true) {
+		write_token("NAN");
+		return;
+	}
+	if (is_infty == isl_bool_true) {
+		is_negative = isl_val_is_neg(value);
+		if (is_negative < 0)
+			oracle_fail("classifying infinity failed");
+		write_token(is_negative == isl_bool_true ?
+			"NEGATIVE_INFINITY" : "POSITIVE_INFINITY");
+		return;
+	}
+	if (isl_val_is_rat(value) != isl_bool_true)
+		oracle_fail("attempted to serialize a non-rational finite value");
+	numerator = isl_val_int_from_isl_int(isl_val_get_ctx(value), value->n);
+	denominator = isl_val_int_from_isl_int(isl_val_get_ctx(value), value->d);
+	if (!numerator || !denominator)
+		oracle_fail("extracting rational parts failed");
+	write_token("RATIONAL");
+	write_integer(numerator);
+	write_integer(denominator);
+	isl_val_free(numerator);
+	isl_val_free(denominator);
+}
+
+static void collect_basic_relation_ids(struct output_ids *ids,
+	isl_basic_map *basic)
+{
+	isl_local_space *local = isl_basic_map_get_local_space(basic);
+
+	if (!local)
+		oracle_fail("isl_basic_map_get_local_space failed");
+	collect_space_ids(ids, local->dim);
+	isl_local_space_free(local);
+}
+
+static void write_relation_row(isl_basic_map *basic, int equality,
+	size_t row, size_t width)
+{
+	struct oracle_basic_map_view *view =
+		(struct oracle_basic_map_view *)basic;
+	isl_int *values = equality ? view->eq[row] : view->ineq[row];
+	size_t column;
+
+	write_token("ROW");
+	write_token(equality ? "EQUALITY" : "INEQUALITY");
+	write_token("COEFFS");
+	write_size(width);
+	for (column = 0; column < width; ++column) {
+		isl_val *value = isl_val_int_from_isl_int(view->ctx,
+			values[column]);
+		if (!value)
+			oracle_fail("serializing relation coefficient failed");
+		write_integer(value);
+		isl_val_free(value);
+	}
+}
+
+static void write_relation(const struct output_ids *ids, isl_map *map)
+{
+	struct oracle_map_view *map_view =
+		(struct oracle_map_view *)map;
+	isl_space *space;
+	int i;
+
+	if (!map)
+		oracle_fail("attempted to serialize a null relation");
+	space = isl_map_get_space(map);
+	if (!space)
+		oracle_fail("isl_map_get_space failed");
+	write_token("RELATION");
+	write_space(ids, space);
+	write_token("BASICS");
+	write_size((size_t)map_view->n);
+	for (i = 0; i < map_view->n; ++i) {
+		isl_basic_map *basic = map_view->p[i];
+		struct oracle_basic_map_view *basic_view =
+			(struct oracle_basic_map_view *)basic;
+		isl_local_space *local = isl_basic_map_get_local_space(basic);
+		isl_bool rational = isl_basic_map_is_rational(basic);
+		isl_size total = isl_space_dim(basic_view->dim, isl_dim_all);
+		size_t width;
+		size_t row;
+
+		if (!local || rational < 0 || total < 0)
+			oracle_fail("reading basic relation metadata failed");
+		width = checked_add(checked_add(1, (size_t)total,
+			"relation row width overflow"), basic_view->n_div,
+			"relation row width overflow");
+		write_token("BASIC");
+		write_token("RATIONAL");
+		write_token(rational == isl_bool_true ? "TRUE" : "FALSE");
+		write_local_space(ids, local);
+		write_token("ROWS");
+		write_size(checked_add(basic_view->n_eq, basic_view->n_ineq,
+			"relation row count overflow"));
+		for (row = 0; row < basic_view->n_eq; ++row)
+			write_relation_row(basic, 1, row, width);
+		for (row = 0; row < basic_view->n_ineq; ++row)
+			write_relation_row(basic, 0, row, width);
+		isl_local_space_free(local);
+	}
+	isl_space_free(space);
+}
+
+static void packet1_begin(const struct packet1_case *packet_case,
+	const struct output_ids *ids)
+{
+	write_response_header("PACKET1");
+	write_token("OK");
+	write_packet1_case(packet_case);
+	write_ids(ids);
+}
+
+static void packet1_end(void)
+{
+	write_token("END");
+}
+
+static void write_packet1_affine(const struct packet1_case *packet_case,
+	isl_aff *affine)
+{
+	struct output_ids ids;
+	isl_space *function_space = isl_aff_get_space(affine);
+
+	if (!affine || !function_space)
+		oracle_fail("reading Packet 1 affine result failed");
+	output_ids_init(&ids);
+	collect_space_ids(&ids, affine->ls->dim);
+	collect_space_ids(&ids, function_space);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("AFFINE");
+	write_affine(&ids, affine, function_space);
+	packet1_end();
+	output_ids_free(&ids);
+	isl_space_free(function_space);
+}
+
+static void write_packet1_constraint(const struct packet1_case *packet_case,
+	isl_constraint *constraint)
+{
+	struct output_ids ids;
+
+	if (!constraint)
+		oracle_fail("reading Packet 1 constraint result failed");
+	output_ids_init(&ids);
+	collect_space_ids(&ids, constraint->ls->dim);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("CONSTRAINT");
+	write_constraint(&ids, constraint);
+	packet1_end();
+	output_ids_free(&ids);
+}
+
+static void write_packet1_space(const struct packet1_case *packet_case,
+	isl_space *space)
+{
+	struct output_ids ids;
+
+	if (!space)
+		oracle_fail("reading Packet 1 space result failed");
+	output_ids_init(&ids);
+	collect_space_ids(&ids, space);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("SPACE");
+	write_space(&ids, space);
+	packet1_end();
+	output_ids_free(&ids);
+}
+
+static void write_packet1_local_space(
+	const struct packet1_case *packet_case, isl_local_space *local)
+{
+	struct output_ids ids;
+
+	if (!local)
+		oracle_fail("reading Packet 1 local-space result failed");
+	output_ids_init(&ids);
+	collect_space_ids(&ids, local->dim);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("LOCAL_SPACE");
+	write_local_space(&ids, local);
+	packet1_end();
+	output_ids_free(&ids);
+}
+
+static void write_packet1_value(const struct packet1_case *packet_case,
+	isl_val *value)
+{
+	struct output_ids ids;
+
+	output_ids_init(&ids);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("VALUE");
+	write_value(value);
+	packet1_end();
+	output_ids_free(&ids);
+}
+
+static void write_packet1_fact_prefix(
+	const struct packet1_case *packet_case, const char *kind)
+{
+	struct output_ids ids;
+
+	output_ids_init(&ids);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("FACTS");
+	write_token("FACTS");
+	write_size(1);
+	write_token("FACT");
+	write_token(kind);
+	output_ids_free(&ids);
+}
+
+static void write_packet1_bool(const struct packet1_case *packet_case,
+	int value)
+{
+	write_packet1_fact_prefix(packet_case, "BOOL");
+	write_token(value ? "TRUE" : "FALSE");
+	packet1_end();
+}
+
+static void write_packet1_ordering(const struct packet1_case *packet_case,
+	int value)
+{
+	write_packet1_fact_prefix(packet_case, "ORDERING");
+	write_token(value < 0 ? "LESS" : value > 0 ? "GREATER" : "EQUAL");
+	packet1_end();
+}
+
+static void write_packet1_count(const struct packet1_case *packet_case,
+	size_t value)
+{
+	write_packet1_fact_prefix(packet_case, "COUNT");
+	write_size(value);
+	packet1_end();
+}
+
+static void write_packet1_index(const struct packet1_case *packet_case,
+	int value)
+{
+	write_packet1_fact_prefix(packet_case, "INDEX");
+	if (value < 0) {
+		write_token("NONE");
+	} else {
+		write_token("SOME");
+		write_size((size_t)value);
+	}
+	packet1_end();
+}
+
+static void write_packet1_text(const struct packet1_case *packet_case,
+	const char *value)
+{
+	write_packet1_fact_prefix(packet_case, "TEXT");
+	if (value) {
+		write_token("SOME");
+		write_token(value);
+	} else {
+		write_token("NONE");
+	}
+	packet1_end();
+}
+
+static void write_packet1_relation(const struct packet1_case *packet_case,
+	isl_map *map)
+{
+	struct output_ids ids;
+	struct oracle_map_view *map_view =
+		(struct oracle_map_view *)map;
+	isl_space *space;
+	int i;
+
+	if (!map)
+		oracle_fail("reading Packet 1 relation result failed");
+	space = isl_map_get_space(map);
+	if (!space)
+		oracle_fail("isl_map_get_space failed");
+	output_ids_init(&ids);
+	collect_space_ids(&ids, space);
+	for (i = 0; i < map_view->n; ++i)
+		collect_basic_relation_ids(&ids, map_view->p[i]);
+	packet1_begin(packet_case, &ids);
+	write_token("RESULT");
+	write_token("RELATION");
+	write_relation(&ids, map);
+	packet1_end();
+	output_ids_free(&ids);
+	isl_space_free(space);
+}
 
 static void write_response_header(const char *operation)
 {
@@ -1095,6 +1565,861 @@ static void write_affine_success(isl_aff *affine)
 	output_ids_free(&ids);
 	isl_space_free(function_space);
 }
+static isl_vec *vec_from_i64(isl_ctx *ctx, const long *values, size_t count)
+{
+	isl_vec *vector = isl_vec_alloc(ctx,
+		checked_int(count, "vector length exceeds C API"));
+	size_t i;
+
+	if (!vector)
+		oracle_fail("isl_vec_alloc failed");
+	for (i = 0; i < count; ++i)
+		isl_int_set_si(vector->el[i], values[i]);
+	return vector;
+}
+
+static isl_aff *aff_from_i64(isl_local_space *local, long denominator,
+	const long *coefficients, size_t count)
+{
+	isl_vec *vector;
+	long *values;
+	size_t i;
+
+	values = checked_malloc(checked_add(count, 1,
+		"affine vector length overflow") * sizeof(*values));
+	values[0] = denominator;
+	for (i = 0; i < count; ++i)
+		values[i + 1] = coefficients[i];
+	vector = vec_from_i64(isl_local_space_get_ctx(local), values, count + 1);
+	free(values);
+	return isl_aff_alloc_vec(local, vector);
+}
+
+static isl_constraint *constraint_from_i64(isl_local_space *local,
+	int equality, const long *coefficients, size_t count)
+{
+	isl_constraint *constraint = equality ?
+		isl_constraint_alloc_equality(local) :
+		isl_constraint_alloc_inequality(local);
+	isl_size width;
+	size_t i;
+
+	if (!constraint)
+		oracle_fail("allocating fixture constraint failed");
+	width = isl_vec_size(constraint->v);
+	if (width < 0 || (size_t)width != count)
+		oracle_fail("fixture constraint width mismatch");
+	for (i = 0; i < count; ++i)
+		isl_int_set_si(constraint->v->el[i], coefficients[i]);
+	return constraint;
+}
+
+static isl_val *val_fraction(isl_ctx *ctx, long numerator, long denominator)
+{
+	isl_val *left = isl_val_int_from_si(ctx, numerator);
+	isl_val *right = isl_val_int_from_si(ctx, denominator);
+
+	if (!left || !right)
+		oracle_fail("allocating fixture rational failed");
+	left = isl_val_div(left, right);
+	if (!left)
+		oracle_fail("constructing fixture rational failed");
+	return left;
+}
+
+struct packet1_fixture {
+	isl_id *parameter;
+	isl_id *other_parameter;
+	isl_id *replacement;
+	isl_space *space;
+	isl_local_space *local;
+	isl_aff *left;
+	isl_aff *right;
+	isl_aff *plain_left;
+	isl_aff *plain_right;
+	isl_constraint *constraint;
+	isl_constraint *other_constraint;
+};
+
+static struct packet1_fixture packet1_fixture_alloc(isl_ctx *ctx)
+{
+	struct packet1_fixture fixture;
+	isl_id *x;
+	isl_id *y;
+	isl_id *tuple;
+	isl_vec *division;
+	isl_local_space *plain_local;
+	const long first_division[] = { 5, 3, 2, -1, 4, -2 };
+	const long second_division[] = { 7, -1, 1, 0, 0, 2, 3 };
+	const long left_coefficients[] = { 7, 3, -2, 5, -4, 2, -3 };
+	const long right_coefficients[] = { -11, -1, 4, 2, 3, -5, 1 };
+	const long plain_left_coefficients[] = { 7, 3, -2, 5, -4 };
+	const long plain_right_coefficients[] = { -11, -1, 4, 2, 3 };
+	const long constraint_coefficients[] = { 9, -2, 3, 4, -5, 6, -7 };
+	const long other_constraint_coefficients[] = {
+		9, -2, 3, 4, -5, 6, 8
+	};
+
+	fixture.parameter = isl_id_alloc(ctx, "p", NULL);
+	fixture.other_parameter = isl_id_alloc(ctx, "q", NULL);
+	fixture.replacement = isl_id_alloc(ctx, "replacement", NULL);
+	x = isl_id_alloc(ctx, "x", NULL);
+	y = isl_id_alloc(ctx, "y", NULL);
+	tuple = isl_id_alloc(ctx, "S", NULL);
+	if (!fixture.parameter || !fixture.other_parameter ||
+	    !fixture.replacement || !x || !y || !tuple)
+		oracle_fail("allocating Packet 1 fixture IDs failed");
+	fixture.space = isl_space_set_alloc(ctx, 2, 2);
+	fixture.space = isl_space_set_dim_id(fixture.space, isl_dim_param, 0,
+		isl_id_copy(fixture.parameter));
+	fixture.space = isl_space_set_dim_id(fixture.space, isl_dim_param, 1,
+		isl_id_copy(fixture.other_parameter));
+	fixture.space = isl_space_set_dim_id(fixture.space, isl_dim_set, 0, x);
+	fixture.space = isl_space_set_dim_id(fixture.space, isl_dim_set, 1, y);
+	fixture.space = isl_space_set_tuple_id(fixture.space, isl_dim_set, tuple);
+	if (!fixture.space)
+		oracle_fail("constructing Packet 1 fixture space failed");
+	plain_local = isl_local_space_from_space(
+		isl_space_copy(fixture.space));
+	fixture.plain_left = aff_from_i64(
+		isl_local_space_copy(plain_local), 6,
+		plain_left_coefficients,
+		sizeof(plain_left_coefficients) /
+			sizeof(plain_left_coefficients[0]));
+	fixture.plain_right = aff_from_i64(plain_local, 10,
+		plain_right_coefficients,
+		sizeof(plain_right_coefficients) /
+			sizeof(plain_right_coefficients[0]));
+	fixture.local = isl_local_space_from_space(
+		isl_space_copy(fixture.space));
+	division = vec_from_i64(ctx, first_division,
+		sizeof(first_division) / sizeof(first_division[0]));
+	fixture.local = isl_local_space_add_div(fixture.local, division);
+	division = vec_from_i64(ctx, second_division,
+		sizeof(second_division) / sizeof(second_division[0]));
+	fixture.local = isl_local_space_add_div(fixture.local, division);
+	if (!fixture.local)
+		oracle_fail("constructing Packet 1 fixture local space failed");
+	fixture.left = aff_from_i64(isl_local_space_copy(fixture.local), 6,
+		left_coefficients,
+		sizeof(left_coefficients) / sizeof(left_coefficients[0]));
+	fixture.right = aff_from_i64(isl_local_space_copy(fixture.local), 10,
+		right_coefficients,
+		sizeof(right_coefficients) / sizeof(right_coefficients[0]));
+	fixture.constraint = constraint_from_i64(
+		isl_local_space_copy(fixture.local), 0, constraint_coefficients,
+		sizeof(constraint_coefficients) /
+			sizeof(constraint_coefficients[0]));
+	fixture.other_constraint = constraint_from_i64(
+		isl_local_space_copy(fixture.local), 0,
+		other_constraint_coefficients,
+		sizeof(other_constraint_coefficients) /
+			sizeof(other_constraint_coefficients[0]));
+	if (!fixture.left || !fixture.right || !fixture.plain_left ||
+	    !fixture.plain_right || !fixture.constraint ||
+	    !fixture.other_constraint)
+		oracle_fail("constructing Packet 1 affine fixture failed");
+	return fixture;
+}
+
+static void packet1_fixture_free(struct packet1_fixture *fixture)
+{
+	isl_constraint_free(fixture->other_constraint);
+	isl_constraint_free(fixture->constraint);
+	isl_aff_free(fixture->plain_right);
+	isl_aff_free(fixture->plain_left);
+	isl_aff_free(fixture->right);
+	isl_aff_free(fixture->left);
+	isl_local_space_free(fixture->local);
+	isl_space_free(fixture->space);
+	isl_id_free(fixture->replacement);
+	isl_id_free(fixture->other_parameter);
+	isl_id_free(fixture->parameter);
+}
+
+static isl_space *packet1_alignment_model(
+	const struct packet1_fixture *fixture)
+{
+	isl_ctx *ctx = isl_space_get_ctx(fixture->space);
+	isl_space *space = isl_space_params_alloc(ctx, 3);
+	isl_id *r = isl_id_alloc(ctx, "r", NULL);
+
+	space = isl_space_set_dim_id(space, isl_dim_param, 0,
+		isl_id_copy(fixture->other_parameter));
+	space = isl_space_set_dim_id(space, isl_dim_param, 1,
+		isl_id_copy(fixture->parameter));
+	space = isl_space_set_dim_id(space, isl_dim_param, 2, r);
+	if (!space)
+		oracle_fail("constructing Packet 1 alignment model failed");
+	return space;
+}
+
+static isl_aff *packet1_nested_aff(isl_ctx *ctx,
+	const struct packet1_fixture *fixture)
+{
+	isl_space *space = isl_space_alloc(ctx, 2, 1, 1);
+	isl_id *domain = isl_id_alloc(ctx, "A", NULL);
+	isl_id *range = isl_id_alloc(ctx, "B", NULL);
+	isl_id *a = isl_id_alloc(ctx, "a", NULL);
+	isl_id *b = isl_id_alloc(ctx, "b", NULL);
+	isl_local_space *local;
+	const long coefficients[] = { 5, 2, -1, 7, -4 };
+	isl_aff *affine;
+
+	if (!space || !domain || !range || !a || !b)
+		oracle_fail("allocating nested affine fixture failed");
+	space = isl_space_set_dim_id(space, isl_dim_param, 0,
+		isl_id_copy(fixture->parameter));
+	space = isl_space_set_dim_id(space, isl_dim_param, 1,
+		isl_id_copy(fixture->other_parameter));
+	space = isl_space_set_tuple_id(space, isl_dim_in, domain);
+	space = isl_space_set_tuple_id(space, isl_dim_out, range);
+	space = isl_space_set_dim_id(space, isl_dim_in, 0, a);
+	space = isl_space_set_dim_id(space, isl_dim_out, 0, b);
+	space = isl_space_wrap(space);
+	local = isl_local_space_from_space(space);
+	affine = aff_from_i64(local, 3, coefficients,
+		sizeof(coefficients) / sizeof(coefficients[0]));
+	if (!affine)
+		oracle_fail("constructing nested affine fixture failed");
+	return affine;
+}
+
+static isl_point *packet1_point(const struct packet1_fixture *fixture)
+{
+	isl_ctx *ctx = isl_space_get_ctx(fixture->space);
+	isl_point *point = isl_point_zero(isl_space_copy(fixture->space));
+
+	point = isl_point_set_coordinate_val(point, isl_dim_param, 0,
+		isl_val_int_from_si(ctx, 2));
+	point = isl_point_set_coordinate_val(point, isl_dim_param, 1,
+		isl_val_int_from_si(ctx, -1));
+	point = isl_point_set_coordinate_val(point, isl_dim_set, 0,
+		isl_val_int_from_si(ctx, 3));
+	point = isl_point_set_coordinate_val(point, isl_dim_set, 1,
+		isl_val_int_from_si(ctx, 5));
+	if (!point)
+		oracle_fail("constructing Packet 1 point failed");
+	return point;
+}
+
+static void run_packet1(isl_ctx *ctx,
+	const struct packet1_case *packet_case)
+{
+	struct packet1_fixture fixture = packet1_fixture_alloc(ctx);
+
+#define REQUIRE_PACKET1_CASE(symbol_value, item_value) do { \
+	if (strcmp(packet_case->symbol, (symbol_value)) != 0 || \
+	    strcmp(packet_case->item, (item_value)) != 0) \
+		parse_fail("Packet 1 case discriminator mismatch"); \
+} while (0)
+#define EMIT_AFF(expression) do { \
+	isl_aff *result_ = (expression); \
+	if (!result_) oracle_fail("Packet 1 affine operation failed"); \
+	write_packet1_affine(packet_case, result_); \
+	isl_aff_free(result_); \
+} while (0)
+#define EMIT_CONSTRAINT(expression) do { \
+	isl_constraint *result_ = (expression); \
+	if (!result_) oracle_fail("Packet 1 constraint operation failed"); \
+	write_packet1_constraint(packet_case, result_); \
+	isl_constraint_free(result_); \
+} while (0)
+#define EMIT_SPACE(expression) do { \
+	isl_space *result_ = (expression); \
+	if (!result_) oracle_fail("Packet 1 space operation failed"); \
+	write_packet1_space(packet_case, result_); \
+	isl_space_free(result_); \
+} while (0)
+#define EMIT_LOCAL_SPACE(expression) do { \
+	isl_local_space *result_ = (expression); \
+	if (!result_) oracle_fail("Packet 1 local-space operation failed"); \
+	write_packet1_local_space(packet_case, result_); \
+	isl_local_space_free(result_); \
+} while (0)
+#define EMIT_VALUE(expression) do { \
+	isl_val *result_ = (expression); \
+	if (!result_) oracle_fail("Packet 1 value operation failed"); \
+	write_packet1_value(packet_case, result_); \
+	isl_val_free(result_); \
+} while (0)
+#define EMIT_BOOL(expression) do { \
+	int result_ = (int)(expression); \
+	if (result_ < 0) oracle_fail("Packet 1 predicate failed"); \
+	write_packet1_bool(packet_case, result_ == 1); \
+} while (0)
+#define EMIT_COUNT(expression) do { \
+	isl_size result_ = (expression); \
+	if (result_ < 0) oracle_fail("Packet 1 dimension query failed"); \
+	write_packet1_count(packet_case, (size_t)result_); \
+} while (0)
+#define EMIT_ORDERING(expression) do { \
+	int result_ = (expression); \
+	write_packet1_ordering(packet_case, result_); \
+} while (0)
+#define EMIT_SET(expression) do { \
+	isl_set *result_ = (expression); \
+	if (!result_) oracle_fail("Packet 1 set operation failed"); \
+	write_packet1_relation(packet_case, (isl_map *)result_); \
+	isl_set_free(result_); \
+} while (0)
+#define EMIT_BASIC_SET(expression) do { \
+	isl_basic_set *basic_ = (expression); \
+	isl_set *result_; \
+	if (!basic_) oracle_fail("Packet 1 basic-set operation failed"); \
+	result_ = isl_set_from_basic_set(basic_); \
+	if (!result_) oracle_fail("wrapping Packet 1 basic set failed"); \
+	write_packet1_relation(packet_case, (isl_map *)result_); \
+	isl_set_free(result_); \
+} while (0)
+#define EMIT_BASIC_MAP(expression) do { \
+	isl_basic_map *basic_ = (expression); \
+	isl_map *result_; \
+	if (!basic_) oracle_fail("Packet 1 basic-map operation failed"); \
+	result_ = isl_map_from_basic_map(basic_); \
+	if (!result_) oracle_fail("wrapping Packet 1 basic map failed"); \
+	write_packet1_relation(packet_case, result_); \
+	isl_map_free(result_); \
+} while (0)
+
+	switch (packet_case->scenario) {
+	case 0:
+		REQUIRE_PACKET1_CASE("isl_aff_add", "add");
+		EMIT_AFF(isl_aff_add(isl_aff_copy(fixture.left),
+			isl_aff_copy(fixture.right)));
+		break;
+	case 1:
+		REQUIRE_PACKET1_CASE("isl_aff_add_coefficient_val",
+			"add_coefficient");
+		EMIT_AFF(isl_aff_add_coefficient_val(
+			isl_aff_copy(fixture.left), isl_dim_in, 1,
+			val_fraction(ctx, -9, 13)));
+		break;
+	case 2:
+		REQUIRE_PACKET1_CASE("isl_aff_add_constant_val", "add_constant");
+		EMIT_AFF(isl_aff_add_constant_val(
+			isl_aff_copy(fixture.left), val_fraction(ctx, 5, 7)));
+		break;
+	case 3:
+		REQUIRE_PACKET1_CASE("isl_aff_add_dims", "add_params");
+		EMIT_AFF(isl_aff_add_dims(isl_aff_copy(fixture.left),
+			isl_dim_param, 2));
+		break;
+	case 4:
+		REQUIRE_PACKET1_CASE("isl_aff_add_dims", "add_domain_dims");
+		EMIT_AFF(isl_aff_add_dims(isl_aff_copy(fixture.left),
+			isl_dim_in, 2));
+		break;
+	case 5:
+		REQUIRE_PACKET1_CASE("isl_aff_add_dims", "add_local_divs");
+		EMIT_AFF(isl_aff_add_dims(isl_aff_copy(fixture.left),
+			isl_dim_div, 2));
+		break;
+	case 6:
+		REQUIRE_PACKET1_CASE("isl_aff_align_params", "align_params");
+		EMIT_AFF(isl_aff_align_params(isl_aff_copy(fixture.left),
+			packet1_alignment_model(&fixture)));
+		break;
+	case 7:
+		REQUIRE_PACKET1_CASE("isl_aff_ceil", "ceil");
+		EMIT_AFF(isl_aff_ceil(isl_aff_copy(fixture.left)));
+		break;
+	case 8:
+		REQUIRE_PACKET1_CASE("isl_aff_coefficient_sgn",
+			"coefficient_sign");
+		EMIT_ORDERING(isl_aff_coefficient_sgn(fixture.left,
+			isl_dim_param, 1));
+		break;
+	case 9:
+		REQUIRE_PACKET1_CASE("isl_aff_dim", "dim");
+		EMIT_COUNT(isl_aff_dim(fixture.left, isl_dim_div));
+		break;
+	case 10:
+		REQUIRE_PACKET1_CASE("isl_aff_dim", "total_dim");
+		EMIT_COUNT(isl_aff_dim(fixture.left, isl_dim_all));
+		break;
+	case 11:
+		REQUIRE_PACKET1_CASE("isl_aff_div", "div");
+		EMIT_AFF(isl_aff_div(isl_aff_copy(fixture.left),
+			isl_aff_val_on_domain(isl_local_space_copy(fixture.local),
+				val_fraction(ctx, -3, 4))));
+		break;
+	case 12:
+		REQUIRE_PACKET1_CASE("isl_aff_domain_reverse",
+			"domain_reverse");
+		EMIT_AFF(isl_aff_domain_reverse(
+			packet1_nested_aff(ctx, &fixture)));
+		break;
+	case 13:
+		REQUIRE_PACKET1_CASE("isl_aff_drop_dims", "drop_params");
+		EMIT_AFF(isl_aff_drop_dims(isl_aff_copy(fixture.left),
+			isl_dim_param, 0, 1));
+		break;
+	case 14:
+		REQUIRE_PACKET1_CASE("isl_aff_drop_dims", "drop_domain_dims");
+		EMIT_AFF(isl_aff_drop_dims(isl_aff_copy(fixture.left),
+			isl_dim_in, 0, 1));
+		break;
+	case 15:
+		REQUIRE_PACKET1_CASE("isl_aff_drop_dims", "drop_local_divs");
+		EMIT_AFF(isl_aff_drop_dims(isl_aff_copy(fixture.left),
+			isl_dim_div, 0, 1));
+		break;
+	case 16:
+		REQUIRE_PACKET1_CASE("isl_aff_eq_set", "eq_set");
+		EMIT_SET(isl_aff_eq_set(isl_aff_copy(fixture.plain_left),
+			isl_aff_copy(fixture.plain_right)));
+		break;
+	case 17:
+		REQUIRE_PACKET1_CASE("isl_aff_eval", "eval");
+		EMIT_VALUE(isl_aff_eval(isl_aff_copy(fixture.left),
+			packet1_point(&fixture)));
+		break;
+	case 18: {
+		int result;
+		REQUIRE_PACKET1_CASE("isl_aff_find_dim_by_name",
+			"find_dim_by_name");
+		result = isl_aff_find_dim_by_name(fixture.left, isl_dim_in,
+			"y");
+		if (result < 0)
+			oracle_fail("isl_aff_find_dim_by_name failed");
+		write_packet1_index(packet_case, result);
+		break;
+	}
+	case 19:
+		REQUIRE_PACKET1_CASE("isl_aff_floor", "floor");
+		EMIT_AFF(isl_aff_floor(isl_aff_copy(fixture.left)));
+		break;
+	case 20:
+		REQUIRE_PACKET1_CASE("isl_aff_ge_set", "ge_set");
+		EMIT_SET(isl_aff_ge_set(isl_aff_copy(fixture.plain_left),
+			isl_aff_copy(fixture.plain_right)));
+		break;
+	case 21:
+		REQUIRE_PACKET1_CASE("isl_aff_get_coefficient_val",
+			"coefficient");
+		EMIT_VALUE(isl_aff_get_coefficient_val(fixture.left,
+			isl_dim_div, 1));
+		break;
+	case 22:
+		REQUIRE_PACKET1_CASE("isl_aff_get_constant_val", "constant");
+		EMIT_VALUE(isl_aff_get_constant_val(fixture.left));
+		break;
+	case 23:
+		REQUIRE_PACKET1_CASE("isl_aff_get_ctx", "ctx");
+		write_packet1_bool(packet_case,
+			isl_aff_get_ctx(fixture.left) == ctx);
+		break;
+	case 24:
+		REQUIRE_PACKET1_CASE("isl_aff_get_denominator_val",
+			"denominator");
+		EMIT_VALUE(isl_aff_get_denominator_val(fixture.left));
+		break;
+	case 25:
+		REQUIRE_PACKET1_CASE("isl_aff_get_dim_name", "dim_name");
+		write_packet1_text(packet_case,
+			isl_aff_get_dim_name(fixture.left, isl_dim_in, 0));
+		break;
+	case 26:
+		REQUIRE_PACKET1_CASE("isl_aff_get_div", "local_div");
+		EMIT_AFF(isl_aff_get_div(fixture.left, 1));
+		break;
+	case 27:
+		REQUIRE_PACKET1_CASE("isl_aff_get_domain_local_space",
+			"local_space");
+		EMIT_LOCAL_SPACE(
+			isl_aff_get_domain_local_space(fixture.left));
+		break;
+	case 28:
+		REQUIRE_PACKET1_CASE("isl_aff_get_domain_space",
+			"domain_space");
+		EMIT_SPACE(isl_aff_get_domain_space(fixture.left));
+		break;
+	case 29:
+		REQUIRE_PACKET1_CASE("isl_aff_get_local_space",
+			"function_local_space");
+		EMIT_LOCAL_SPACE(isl_aff_get_local_space(fixture.left));
+		break;
+	case 30:
+		REQUIRE_PACKET1_CASE("isl_aff_get_space", "function_space");
+		EMIT_SPACE(isl_aff_get_space(fixture.left));
+		break;
+	case 31:
+		REQUIRE_PACKET1_CASE("isl_aff_gt_set", "gt_set");
+		EMIT_SET(isl_aff_gt_set(isl_aff_copy(fixture.plain_left),
+			isl_aff_copy(fixture.plain_right)));
+		break;
+	case 32:
+		REQUIRE_PACKET1_CASE("isl_aff_insert_dims", "insert_params");
+		EMIT_AFF(isl_aff_insert_dims(isl_aff_copy(fixture.left),
+			isl_dim_param, 1, 2));
+		break;
+	case 33:
+		REQUIRE_PACKET1_CASE("isl_aff_insert_dims",
+			"insert_domain_dims");
+		EMIT_AFF(isl_aff_insert_dims(isl_aff_copy(fixture.left),
+			isl_dim_in, 1, 2));
+		break;
+	case 34:
+		REQUIRE_PACKET1_CASE("isl_aff_insert_dims",
+			"insert_local_divs");
+		EMIT_AFF(isl_aff_insert_dims(isl_aff_copy(fixture.left),
+			isl_dim_div, 1, 2));
+		break;
+	case 35:
+		REQUIRE_PACKET1_CASE("isl_aff_involves_dims", "involves_dims");
+		EMIT_BOOL(isl_aff_involves_dims(fixture.left, isl_dim_in,
+			0, 2));
+		break;
+	case 36:
+		REQUIRE_PACKET1_CASE("isl_aff_involves_locals",
+			"involves_locals");
+		EMIT_BOOL(isl_aff_involves_locals(fixture.left));
+		break;
+	case 37: {
+		isl_aff *constant;
+		REQUIRE_PACKET1_CASE("isl_aff_is_cst", "is_constant");
+		constant = isl_aff_val_on_domain(
+			isl_local_space_copy(fixture.local),
+			isl_val_int_from_si(ctx, 7));
+		if (!constant)
+			oracle_fail("constructing constant affine failed");
+		EMIT_BOOL(isl_aff_is_cst(constant));
+		isl_aff_free(constant);
+		break;
+	}
+	case 38: {
+		isl_aff *nan;
+		REQUIRE_PACKET1_CASE("isl_aff_is_nan", "is_nan");
+		nan = isl_aff_nan_on_domain(
+			isl_local_space_copy(fixture.local));
+		if (!nan)
+			oracle_fail("constructing NaN affine failed");
+		EMIT_BOOL(isl_aff_is_nan(nan));
+		isl_aff_free(nan);
+		break;
+	}
+	case 39:
+		REQUIRE_PACKET1_CASE("isl_aff_le_set", "le_set");
+		EMIT_SET(isl_aff_le_set(isl_aff_copy(fixture.plain_left),
+			isl_aff_copy(fixture.plain_right)));
+		break;
+	case 40:
+		REQUIRE_PACKET1_CASE("isl_aff_lt_set", "lt_set");
+		EMIT_SET(isl_aff_lt_set(isl_aff_copy(fixture.plain_left),
+			isl_aff_copy(fixture.plain_right)));
+		break;
+	case 41:
+		REQUIRE_PACKET1_CASE("isl_aff_mod_val", "mod_floor");
+		EMIT_AFF(isl_aff_mod_val(isl_aff_copy(fixture.left),
+			isl_val_int_from_si(ctx, 5)));
+		break;
+	case 42:
+		REQUIRE_PACKET1_CASE("isl_aff_move_dims",
+			"move_params_to_domain");
+		EMIT_AFF(isl_aff_move_dims(isl_aff_copy(fixture.left),
+			isl_dim_in, 1, isl_dim_param, 0, 1));
+		break;
+	case 43:
+		REQUIRE_PACKET1_CASE("isl_aff_move_dims",
+			"move_domain_to_params");
+		EMIT_AFF(isl_aff_move_dims(isl_aff_copy(fixture.left),
+			isl_dim_param, 1, isl_dim_in, 0, 1));
+		break;
+	case 44:
+		REQUIRE_PACKET1_CASE("isl_aff_mul", "mul");
+		EMIT_AFF(isl_aff_mul(isl_aff_copy(fixture.left),
+			isl_aff_val_on_domain(isl_local_space_copy(fixture.local),
+				val_fraction(ctx, 2, 3))));
+		break;
+	case 45:
+		REQUIRE_PACKET1_CASE("isl_aff_nan_on_domain", "nan_on_domain");
+		EMIT_AFF(isl_aff_nan_on_domain(
+			isl_local_space_copy(fixture.local)));
+		break;
+	case 46:
+		REQUIRE_PACKET1_CASE("isl_aff_ne_set", "ne_set");
+		EMIT_SET(isl_aff_ne_set(isl_aff_copy(fixture.plain_left),
+			isl_aff_copy(fixture.plain_right)));
+		break;
+	case 47:
+		REQUIRE_PACKET1_CASE("isl_aff_neg", "neg");
+		EMIT_AFF(isl_aff_neg(isl_aff_copy(fixture.left)));
+		break;
+	case 48:
+		REQUIRE_PACKET1_CASE("isl_aff_neg", "Neg::neg");
+		EMIT_AFF(isl_aff_neg(isl_aff_copy(fixture.left)));
+		break;
+	case 49:
+		REQUIRE_PACKET1_CASE("isl_aff_param_on_domain_space_id",
+			"param_on_domain");
+		EMIT_AFF(isl_aff_param_on_domain_space_id(
+			isl_space_copy(fixture.space),
+			isl_id_copy(fixture.parameter)));
+		break;
+	case 50:
+		REQUIRE_PACKET1_CASE("isl_aff_plain_is_equal",
+			"plain_is_equal");
+		EMIT_BOOL(isl_aff_plain_is_equal(fixture.left, fixture.left));
+		break;
+	case 51: {
+		isl_aff *zero;
+		REQUIRE_PACKET1_CASE("isl_aff_plain_is_zero",
+			"plain_is_zero");
+		zero = isl_aff_zero_on_domain(
+			isl_local_space_copy(fixture.local));
+		if (!zero)
+			oracle_fail("constructing zero affine failed");
+		EMIT_BOOL(isl_aff_plain_is_zero(zero));
+		isl_aff_free(zero);
+		break;
+	}
+	case 52:
+		REQUIRE_PACKET1_CASE("isl_aff_scale_down_val", "scale_down");
+		EMIT_AFF(isl_aff_scale_down_val(isl_aff_copy(fixture.left),
+			val_fraction(ctx, 7, 11)));
+		break;
+	case 53:
+		REQUIRE_PACKET1_CASE("isl_aff_scale_val", "scale");
+		EMIT_AFF(isl_aff_scale_val(isl_aff_copy(fixture.left),
+			val_fraction(ctx, -7, 11)));
+		break;
+	case 54:
+		REQUIRE_PACKET1_CASE("isl_aff_set_coefficient_val",
+			"set_coefficient");
+		EMIT_AFF(isl_aff_set_coefficient_val(
+			isl_aff_copy(fixture.left), isl_dim_in, 1,
+			val_fraction(ctx, -9, 13)));
+		break;
+	case 55:
+		REQUIRE_PACKET1_CASE("isl_aff_set_constant_val",
+			"set_constant");
+		EMIT_AFF(isl_aff_set_constant_val(isl_aff_copy(fixture.left),
+			val_fraction(ctx, 5, 7)));
+		break;
+	case 56:
+		REQUIRE_PACKET1_CASE("isl_aff_set_dim_id", "set_dim_id");
+		EMIT_AFF(isl_aff_set_dim_id(isl_aff_copy(fixture.left),
+			isl_dim_in, 0, isl_id_copy(fixture.replacement)));
+		break;
+	case 57:
+		REQUIRE_PACKET1_CASE("isl_aff_set_dim_name", "set_dim_name");
+		EMIT_AFF(isl_aff_set_dim_name(isl_aff_copy(fixture.left),
+			isl_dim_in, 0, "renamed"));
+		break;
+	case 58:
+		REQUIRE_PACKET1_CASE("isl_aff_set_tuple_id",
+			"set_domain_tuple_id");
+		EMIT_AFF(isl_aff_set_tuple_id(isl_aff_copy(fixture.left),
+			isl_dim_in, isl_id_copy(fixture.replacement)));
+		break;
+	case 59:
+		REQUIRE_PACKET1_CASE("isl_aff_sub", "sub");
+		EMIT_AFF(isl_aff_sub(isl_aff_copy(fixture.left),
+			isl_aff_copy(fixture.right)));
+		break;
+	case 60:
+		REQUIRE_PACKET1_CASE("isl_aff_val_on_domain",
+			"constant_on_domain");
+		EMIT_AFF(isl_aff_val_on_domain(
+			isl_local_space_copy(fixture.local),
+			val_fraction(ctx, -7, 11)));
+		break;
+	case 61:
+		REQUIRE_PACKET1_CASE("isl_aff_var_on_domain",
+			"variable_on_domain");
+		EMIT_AFF(isl_aff_var_on_domain(
+			isl_local_space_copy(fixture.local), isl_dim_div, 1));
+		break;
+	case 62:
+		REQUIRE_PACKET1_CASE("isl_aff_zero_on_domain",
+			"zero_on_domain");
+		EMIT_AFF(isl_aff_zero_on_domain(
+			isl_local_space_copy(fixture.local)));
+		break;
+	case 63:
+		REQUIRE_PACKET1_CASE("isl_basic_map_from_aff",
+			"try_into_basic_map");
+		EMIT_BASIC_MAP(isl_basic_map_from_aff(
+			isl_aff_copy(fixture.plain_left)));
+		break;
+	case 64:
+		REQUIRE_PACKET1_CASE("isl_constraint_alloc_equality",
+			"equality");
+		EMIT_CONSTRAINT(isl_constraint_alloc_equality(
+			isl_local_space_copy(fixture.local)));
+		break;
+	case 65:
+		REQUIRE_PACKET1_CASE("isl_constraint_alloc_inequality",
+			"inequality");
+		EMIT_CONSTRAINT(isl_constraint_alloc_inequality(
+			isl_local_space_copy(fixture.local)));
+		break;
+	case 66:
+		REQUIRE_PACKET1_CASE("isl_constraint_cmp_last_non_zero",
+			"cmp_last_non_zero");
+		EMIT_ORDERING(isl_constraint_cmp_last_non_zero(
+			fixture.constraint, fixture.other_constraint));
+		break;
+	case 67:
+		REQUIRE_PACKET1_CASE("isl_constraint_dim", "dim");
+		EMIT_COUNT(isl_constraint_dim(fixture.constraint,
+			isl_dim_div));
+		break;
+	case 68:
+		REQUIRE_PACKET1_CASE("isl_constraint_dim", "total_dim");
+		EMIT_COUNT(isl_constraint_dim(fixture.constraint,
+			isl_dim_all));
+		break;
+	case 69:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_aff", "aff");
+		EMIT_AFF(isl_constraint_get_aff(fixture.constraint));
+		break;
+	case 70:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_bound", "bound");
+		EMIT_AFF(isl_constraint_get_bound(fixture.constraint,
+			isl_dim_set, 0));
+		break;
+	case 71:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_coefficient_val",
+			"coefficient");
+		EMIT_VALUE(isl_constraint_get_coefficient_val(
+			fixture.constraint, isl_dim_div, 1));
+		break;
+	case 72:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_constant_val",
+			"constant");
+		EMIT_VALUE(isl_constraint_get_constant_val(
+			fixture.constraint));
+		break;
+	case 73:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_ctx", "ctx");
+		write_packet1_bool(packet_case,
+			isl_constraint_get_ctx(fixture.constraint) == ctx);
+		break;
+	case 74:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_dim_name",
+			"dim_name");
+		write_packet1_text(packet_case,
+			isl_constraint_get_dim_name(fixture.constraint,
+				isl_dim_set, 0));
+		break;
+	case 75:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_div", "local_div");
+		EMIT_AFF(isl_constraint_get_div(fixture.constraint, 1));
+		break;
+	case 76:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_local_space",
+			"local_space");
+		EMIT_LOCAL_SPACE(
+			isl_constraint_get_local_space(fixture.constraint));
+		break;
+	case 77:
+		REQUIRE_PACKET1_CASE("isl_constraint_get_space", "space");
+		EMIT_SPACE(isl_constraint_get_space(fixture.constraint));
+		break;
+	case 78:
+		REQUIRE_PACKET1_CASE("isl_constraint_involves_dims",
+			"involves_dims");
+		EMIT_BOOL(isl_constraint_involves_dims(fixture.constraint,
+			isl_dim_set, 0, 2));
+		break;
+	case 79: {
+		const long coefficients[] = { 3, 2, -1, 4, -2, -5, 0 };
+		isl_constraint *div_constraint;
+		REQUIRE_PACKET1_CASE("isl_constraint_is_div_constraint",
+			"is_div_constraint");
+		div_constraint = constraint_from_i64(
+			isl_local_space_copy(fixture.local), 0, coefficients,
+			sizeof(coefficients) / sizeof(coefficients[0]));
+		EMIT_BOOL(isl_constraint_is_div_constraint(div_constraint));
+		isl_constraint_free(div_constraint);
+		break;
+	}
+	case 80:
+		REQUIRE_PACKET1_CASE("isl_constraint_is_equal", "is_equal");
+		EMIT_BOOL(isl_constraint_is_equal(fixture.constraint,
+			fixture.constraint));
+		break;
+	case 81: {
+		const long coefficients[] = { 9, -2, 3, 4, -5, 6, -7 };
+		isl_constraint *equality;
+		REQUIRE_PACKET1_CASE("isl_constraint_is_equality",
+			"is_equality");
+		equality = constraint_from_i64(
+			isl_local_space_copy(fixture.local), 1, coefficients,
+			sizeof(coefficients) / sizeof(coefficients[0]));
+		EMIT_BOOL(isl_constraint_is_equality(equality));
+		isl_constraint_free(equality);
+		break;
+	}
+	case 82:
+		REQUIRE_PACKET1_CASE("isl_constraint_is_lower_bound",
+			"is_lower_bound");
+		EMIT_BOOL(isl_constraint_is_lower_bound(fixture.constraint,
+			isl_dim_set, 0));
+		break;
+	case 83:
+		REQUIRE_PACKET1_CASE("isl_constraint_is_upper_bound",
+			"is_upper_bound");
+		EMIT_BOOL(isl_constraint_is_upper_bound(fixture.constraint,
+			isl_dim_set, 1));
+		break;
+	case 84:
+		REQUIRE_PACKET1_CASE("isl_constraint_negate", "negate");
+		EMIT_CONSTRAINT(isl_constraint_negate(
+			isl_constraint_copy(fixture.constraint)));
+		break;
+	case 85:
+		REQUIRE_PACKET1_CASE("isl_constraint_plain_cmp", "plain_cmp");
+		EMIT_ORDERING(isl_constraint_plain_cmp(fixture.constraint,
+			fixture.other_constraint));
+		break;
+	case 86:
+		REQUIRE_PACKET1_CASE("isl_constraint_set_coefficient_val",
+			"set_coefficient");
+		EMIT_CONSTRAINT(isl_constraint_set_coefficient_val(
+			isl_constraint_copy(fixture.constraint), isl_dim_set, 1,
+			isl_val_int_from_si(ctx, -13)));
+		break;
+	case 87:
+		REQUIRE_PACKET1_CASE("isl_constraint_set_constant_val",
+			"set_constant");
+		EMIT_CONSTRAINT(isl_constraint_set_constant_val(
+			isl_constraint_copy(fixture.constraint),
+			isl_val_int_from_si(ctx, 17)));
+		break;
+	case 88:
+		REQUIRE_PACKET1_CASE("isl_equality_from_aff",
+			"equality_from_aff");
+		EMIT_CONSTRAINT(isl_equality_from_aff(
+			isl_aff_copy(fixture.left)));
+		break;
+	case 89:
+		REQUIRE_PACKET1_CASE("isl_inequality_from_aff",
+			"inequality_from_aff");
+		EMIT_CONSTRAINT(isl_inequality_from_aff(
+			isl_aff_copy(fixture.left)));
+		break;
+	default:
+		parse_fail("unknown Packet 1 scenario");
+	}
+
+#undef EMIT_BASIC_MAP
+#undef EMIT_BASIC_SET
+#undef EMIT_SET
+#undef EMIT_ORDERING
+#undef EMIT_COUNT
+#undef EMIT_BOOL
+#undef EMIT_VALUE
+#undef EMIT_LOCAL_SPACE
+#undef EMIT_SPACE
+#undef EMIT_CONSTRAINT
+#undef EMIT_AFF
+#undef REQUIRE_PACKET1_CASE
+
+	packet1_fixture_free(&fixture);
+}
 
 int main(void)
 {
@@ -1114,14 +2439,26 @@ int main(void)
 	expect_token(&reader, "REQUEST");
 	operation = next_token(&reader);
 	if (!token_is(operation, "CONSTRAINT_NEGATE") &&
-	    !token_is(operation, "AFF_ADD"))
+	    !token_is(operation, "AFF_ADD") &&
+	    !token_is(operation, "PACKET1"))
 		parse_fail("unknown operation discriminator");
 	ctx = isl_ctx_alloc();
 	if (!ctx)
 		oracle_fail("isl_ctx_alloc failed");
 	ids = read_ids(&reader, ctx);
 
-	if (token_is(operation, "CONSTRAINT_NEGATE")) {
+	if (token_is(operation, "PACKET1")) {
+		struct packet1_case packet_case;
+
+		if (ids.count != 0)
+			parse_fail("Packet 1 requests use internal fixture IDs");
+		packet_case = read_packet1_case(&reader);
+		expect_token(&reader, "END");
+		reader_finish(&reader);
+		free(input);
+		run_packet1(ctx, &packet_case);
+		free_packet1_case(&packet_case);
+	} else if (token_is(operation, "CONSTRAINT_NEGATE")) {
 		isl_constraint *constraint = read_constraint(&reader, ctx, &ids);
 		expect_token(&reader, "END");
 		reader_finish(&reader);
