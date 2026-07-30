@@ -1,7 +1,12 @@
 use crate::local_space::move_coefficients;
 use crate::space::normalize_range;
-use crate::storage::{CoeffCategory, Int, IntVec, realign_values};
-use crate::{Context, Id, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim, SpaceTuple, Val};
+use crate::storage::{CoeffCategory, Int, IntMat, IntVec, realign_values};
+use crate::{
+    AffCoeffDim, BasicMap, BasicSet, CompatibilityError, CompatibilityKind, Context, Id, IntoIdArg,
+    IntoName, IntoVal, LocalSpace, LocalSpaceDim, MapSpace, Point, Set, SetDim, SetSpace, Space,
+    SpaceDim, SpaceTuple, Val,
+};
+use core::cmp::Ordering;
 use core::fmt;
 use core::ops::{Add, Mul, Neg, RangeBounds, Sub};
 use rug::Integer;
@@ -80,8 +85,212 @@ impl<'id> Constraint<'id> {
     }
 
     #[must_use]
+    #[track_caller]
+    pub fn equality_from_aff(aff: Aff<'id>) -> Self {
+        Self::from_aff(aff, ConstraintKind::Equality)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn inequality_from_aff(aff: Aff<'id>) -> Self {
+        Self::from_aff(aff, ConstraintKind::Inequality)
+    }
+
+    fn from_aff(aff: Aff<'id>, kind: ConstraintKind) -> Self {
+        let inner = Rc::try_unwrap(aff.core).unwrap_or_else(|shared| (*shared).clone());
+        let AffRepr::Finite { coefficients, .. } = inner.repr else {
+            panic!("cannot construct a constraint from NaN");
+        };
+        Self(crate::cow::new(ConstraintInner {
+            local_space: inner.local_space,
+            kind,
+            coefficients,
+        }))
+    }
+
+    #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.0.local_space.ctx()
+    }
+
+    #[must_use]
+    pub fn space(&self) -> &Space<'id> {
+        self.local_space().space()
+    }
+
+    #[must_use]
+    pub fn dim(&self, dimension: LocalSpaceDim) -> usize {
+        self.local_space().dim(dimension)
+    }
+
+    #[must_use]
+    pub fn total_dim(&self) -> usize {
+        self.space()
+            .total_dim()
+            .checked_add(self.local_space().n_div())
+            .expect("constraint dimension count overflow")
+    }
+
+    #[must_use]
+    pub fn dim_name(&self, dimension: LocalSpaceDim, position: usize) -> Option<&str> {
+        self.local_space().dim_name(dimension, position)
+    }
+
+    #[must_use]
+    pub fn constant(&self) -> Val<'id> {
+        Val::from_integer(self.ctx(), self.0.coefficients[0].0.clone())
+    }
+
+    #[must_use]
+    pub fn coefficient(&self, dimension: LocalSpaceDim, position: usize) -> Val<'id> {
+        let column = constraint_column(self.local_space(), dimension, position);
+        Val::from_integer(self.ctx(), self.0.coefficients[column].0.clone())
+    }
+
+    #[must_use]
+    pub fn local_div(&self, position: usize) -> Aff<'id> {
+        self.local_space().div(position)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn aff(&self) -> Aff<'id> {
+        assert!(
+            self.local_space().is_set(),
+            "constraint affine expression requires a set-shaped local space"
+        );
+        Aff::from_finite_parts(
+            self.local_space().clone(),
+            Int::one(),
+            self.0.coefficients.clone(),
+        )
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn bound(&self, dimension: LocalSpaceDim, position: usize) -> Aff<'id> {
+        assert!(
+            self.local_space().is_set(),
+            "constraint bound requires a set-shaped local space"
+        );
+        let column = constraint_column(self.local_space(), dimension, position);
+        let target = self.0.coefficients[column].0.clone();
+        assert_ne!(target, 0, "constraint does not define a bound");
+        let mut coefficients = self.0.coefficients.clone();
+        if target > 0 {
+            for coefficient in &mut coefficients {
+                coefficient.0 = -coefficient.0.clone();
+            }
+        }
+        coefficients[column] = Int::zero();
+        Aff::from_finite_parts(
+            self.local_space().clone(),
+            Int::from_integer(target.abs()),
+            coefficients,
+        )
+    }
+
+    #[must_use]
+    pub fn set_constant(mut self, value: impl IntoVal<'id>) -> Self {
+        let value = value.into_val(self.ctx()).into_storage_integer();
+        crate::cow::make_mut(&mut self.0).coefficients[0] = Int::from_integer(value);
+        self
+    }
+
+    #[must_use]
+    pub fn set_coefficient(
+        mut self,
+        dimension: LocalSpaceDim,
+        position: usize,
+        value: impl IntoVal<'id>,
+    ) -> Self {
+        let column = constraint_column(self.local_space(), dimension, position);
+        let value = value.into_val(self.ctx()).into_storage_integer();
+        crate::cow::make_mut(&mut self.0).coefficients[column] = Int::from_integer(value);
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn negate(mut self) -> Self {
+        assert!(
+            self.kind() == ConstraintKind::Inequality,
+            "cannot negate an equality constraint"
+        );
+        let coefficients = &mut crate::cow::make_mut(&mut self.0).coefficients;
+        for coefficient in coefficients.iter_mut() {
+            coefficient.0 = -coefficient.0.clone();
+        }
+        coefficients[0].0 -= 1;
+        self
+    }
+
+    #[must_use]
+    pub fn involves_dims(&self, dimension: LocalSpaceDim, range: impl RangeBounds<usize>) -> bool {
+        let (position, count) = normalize_range(self.dim(dimension), range);
+        if count == 0 {
+            return false;
+        }
+        let start = constraint_column(self.local_space(), dimension, position) - 1;
+        let active = self.local_space().active_coefficients(&self.0.coefficients);
+        active[start..start + count].iter().any(|value| *value)
+    }
+
+    #[must_use]
+    pub fn is_equality(&self) -> bool {
+        self.kind() == ConstraintKind::Equality
+    }
+
+    #[must_use]
+    pub fn is_div_constraint(&self) -> bool {
+        !self.is_equality()
+            && (0..self.local_space().n_div()).any(|div| {
+                self.local_space()
+                    .row_is_div_constraint(&self.0.coefficients, div)
+            })
+    }
+
+    #[must_use]
+    pub fn is_lower_bound(&self, dimension: LocalSpaceDim, position: usize) -> bool {
+        self.0.coefficients[constraint_column(self.local_space(), dimension, position)].0 > 0
+    }
+
+    #[must_use]
+    pub fn is_upper_bound(&self, dimension: LocalSpaceDim, position: usize) -> bool {
+        self.0.coefficients[constraint_column(self.local_space(), dimension, position)].0 < 0
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn plain_cmp(&self, other: &Self) -> Ordering {
+        assert!(
+            self.local_space().is_equal(other.local_space()),
+            "constraint local spaces are incompatible"
+        );
+        let left_last = last_nonzero_variable(&self.0.coefficients);
+        let right_last = last_nonzero_variable(&other.0.coefficients);
+        left_last
+            .cmp(&right_last)
+            .then_with(|| compare_int_slices(&self.0.coefficients, &other.0.coefficients))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn cmp_last_non_zero(&self, other: &Self) -> Ordering {
+        assert!(
+            self.local_space().is_equal(other.local_space()),
+            "constraint local spaces are incompatible"
+        );
+        let left_last = last_nonzero_variable(&self.0.coefficients);
+        let right_last = last_nonzero_variable(&other.0.coefficients);
+        left_last.cmp(&right_last).then_with(|| match left_last {
+            Some(position) => self.0.coefficients[1 + position]
+                .0
+                .clone()
+                .abs()
+                .cmp(&other.0.coefficients[1 + position].0.clone().abs()),
+            None => Ordering::Equal,
+        })
     }
 
     #[must_use]
@@ -99,11 +308,10 @@ impl<'id> Constraint<'id> {
         IntVec::from_ints(self.ctx(), self.0.coefficients.clone())
     }
 
-    #[must_use]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn is_equal(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
             || (self.0.kind == other.0.kind
-                && self.0.local_space.plain_is_equal(&other.0.local_space)
+                && self.0.local_space.is_equal(&other.0.local_space)
                 && self.0.coefficients == other.0.coefficients)
     }
 
@@ -111,6 +319,41 @@ impl<'id> Constraint<'id> {
         let inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
         (inner.local_space, inner.kind, inner.coefficients)
     }
+}
+
+fn constraint_column(
+    local_space: &LocalSpace<'_>,
+    dimension: LocalSpaceDim,
+    position: usize,
+) -> usize {
+    let category = match dimension {
+        LocalSpaceDim::Param => CoeffCategory::Param,
+        LocalSpaceDim::Set | LocalSpaceDim::Out => CoeffCategory::Out,
+        LocalSpaceDim::In => CoeffCategory::In,
+        LocalSpaceDim::Div => CoeffCategory::Local,
+    };
+    let range = local_space.layout().range(category, 1);
+    assert!(
+        position < range.len(),
+        "constraint dimension position out of bounds"
+    );
+    range.start + position
+}
+
+fn last_nonzero_variable(coefficients: &[Int]) -> Option<usize> {
+    coefficients[1..]
+        .iter()
+        .rposition(|coefficient| !coefficient.is_zero())
+}
+
+fn compare_int_slices(left: &[Int], right: &[Int]) -> Ordering {
+    left.iter()
+        .zip(right)
+        .find_map(|(left, right)| {
+            let ordering = left.0.cmp(&right.0);
+            (ordering != Ordering::Equal).then_some(ordering)
+        })
+        .unwrap_or_else(|| left.len().cmp(&right.len()))
 }
 
 impl fmt::Debug for Constraint<'_> {
@@ -210,7 +453,7 @@ impl<'id> AffInner<'id> {
         if self.involves_nan() || other.involves_nan() {
             return false;
         }
-        self.local_space.plain_is_equal(&other.local_space)
+        self.local_space.is_equal(&other.local_space)
             && match (&self.repr, &other.repr) {
                 (
                     AffRepr::Finite {
@@ -269,6 +512,54 @@ impl<'id> Aff<'id> {
 
     #[must_use]
     #[track_caller]
+    pub fn constant_on_domain(local_space: LocalSpace<'id>, value: impl IntoVal<'id>) -> Self {
+        assert!(local_space.is_set(), "affine domain must be set-shaped");
+        let value = value.into_val(local_space.ctx());
+        if value.is_nan() {
+            return Self::nan_on_domain(local_space);
+        }
+        let Some((numerator, denominator)) = value.finite_parts() else {
+            panic!("affine constant must be rational or NaN");
+        };
+        let mut coefficients = vec![Int::zero(); local_space.layout().constraint_width()];
+        coefficients[0] = Int::from_integer(numerator.clone());
+        Self::from_finite_parts(
+            local_space,
+            Int::from_integer(denominator.clone()),
+            coefficients,
+        )
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn variable_on_domain(
+        local_space: LocalSpace<'id>,
+        dimension: AffCoeffDim,
+        position: usize,
+    ) -> Self {
+        let column = aff_coefficient_column(&local_space, dimension, position);
+        let mut result = Self::zero_on_domain(local_space);
+        let AffRepr::Finite { coefficients, .. } = &mut crate::cow::make_mut(&mut result.core).repr
+        else {
+            unreachable!("zero affine is finite");
+        };
+        coefficients[column] = Int::one();
+        result
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn param_on_domain<'name>(space: SetSpace<'id>, id: impl IntoIdArg<'id, 'name>) -> Self {
+        let id = id.into_id_arg().resolve(space.ctx());
+        let runtime = space.into_space();
+        let position = runtime
+            .find_dim_by_id(SpaceDim::Param, &id)
+            .expect("parameter not found in affine domain space");
+        Self::variable_on_domain(LocalSpace::from(runtime), AffCoeffDim::Param, position)
+    }
+
+    #[must_use]
+    #[track_caller]
     /// # Panics
     ///
     /// Panics if the domain is not set-shaped, contexts or coefficient widths differ, or the denominator is not a finite nonzero integer.
@@ -302,6 +593,30 @@ impl<'id> Aff<'id> {
         }
     }
 
+    fn from_finite_parts(
+        local_space: LocalSpace<'id>,
+        denominator: Int,
+        coefficients: Vec<Int>,
+    ) -> Self {
+        assert!(local_space.is_set(), "affine domain must be set-shaped");
+        assert_ne!(denominator.0, 0, "affine denominator must be nonzero");
+        assert_eq!(
+            coefficients.len(),
+            local_space.layout().constraint_width(),
+            "affine coefficient width mismatch"
+        );
+        let (denominator, coefficients) = normalize_aff(denominator, coefficients);
+        Self {
+            core: crate::cow::new(AffInner {
+                local_space,
+                repr: AffRepr::Finite {
+                    denominator,
+                    coefficients,
+                },
+            }),
+        }
+    }
+
     #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.core.local_space.ctx()
@@ -313,18 +628,162 @@ impl<'id> Aff<'id> {
     }
 
     #[must_use]
+    pub fn domain_space(&self) -> SetSpace<'id> {
+        SetSpace::try_from_space(self.local_space().space().clone())
+            .expect("affine domain must be set-shaped")
+    }
+
+    #[must_use]
+    pub fn function_space(&self) -> MapSpace<'id> {
+        let domain = self.domain_space();
+        let range = SetSpace::set_from_params(domain.clone().params()).insert_set_dims(0, 1);
+        MapSpace::from_domain_and_range(domain, range)
+    }
+
+    #[must_use]
+    pub fn function_local_space(&self) -> LocalSpace<'id> {
+        self.local_space()
+            .clone()
+            .from_domain()
+            .insert_dims(LocalSpaceDim::Out, 0, 1)
+    }
+
+    #[must_use]
+    pub fn dim(&self, dimension: AffCoeffDim) -> usize {
+        match dimension {
+            AffCoeffDim::Constant => 1,
+            AffCoeffDim::Param => self.local_space().dim(LocalSpaceDim::Param),
+            AffCoeffDim::In => self.local_space().dim(LocalSpaceDim::Set),
+            AffCoeffDim::Div => self.local_space().dim(LocalSpaceDim::Div),
+        }
+    }
+
+    #[must_use]
+    pub fn total_dim(&self) -> usize {
+        self.dim(AffCoeffDim::Param)
+            .checked_add(self.dim(AffCoeffDim::In))
+            .and_then(|total| total.checked_add(self.dim(AffCoeffDim::Div)))
+            .expect("affine dimension count overflow")
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn dim_name(&self, dimension: AffCoeffDim, position: usize) -> Option<&str> {
+        match dimension {
+            AffCoeffDim::Constant => {
+                assert_eq!(position, 0, "constant position out of bounds");
+                None
+            }
+            AffCoeffDim::Param => self.local_space().dim_name(LocalSpaceDim::Param, position),
+            AffCoeffDim::In => self.local_space().dim_name(LocalSpaceDim::Set, position),
+            AffCoeffDim::Div => self.local_space().dim_name(LocalSpaceDim::Div, position),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn find_dim_by_name(&self, dimension: AffCoeffDim, name: &str) -> Option<usize> {
+        match dimension {
+            AffCoeffDim::Constant => None,
+            AffCoeffDim::Param => self
+                .local_space()
+                .find_dim_by_name(LocalSpaceDim::Param, name),
+            AffCoeffDim::In => self
+                .local_space()
+                .find_dim_by_name(LocalSpaceDim::Set, name),
+            AffCoeffDim::Div => None,
+        }
+    }
+
+    #[must_use]
     pub fn is_nan(&self) -> bool {
         matches!(self.core.repr, AffRepr::NaN)
     }
 
     #[must_use]
-    pub fn denominator(&self) -> Option<Val<'id>> {
+    pub fn denominator(&self) -> Val<'id> {
         match &self.core.repr {
-            AffRepr::NaN => None,
+            AffRepr::NaN => Val::nan(self.ctx()),
             AffRepr::Finite { denominator, .. } => {
-                Some(Val::from_integer(self.ctx(), denominator.0.clone()))
+                Val::from_integer(self.ctx(), denominator.0.clone())
             }
         }
+    }
+
+    #[must_use]
+    pub fn constant(&self) -> Val<'id> {
+        self.coefficient(AffCoeffDim::Constant, 0)
+    }
+
+    #[must_use]
+    pub fn coefficient(&self, dimension: AffCoeffDim, position: usize) -> Val<'id> {
+        let column = aff_coefficient_column(self.local_space(), dimension, position);
+        match &self.core.repr {
+            AffRepr::NaN => Val::nan(self.ctx()),
+            AffRepr::Finite {
+                denominator,
+                coefficients,
+            } => Val::from_integers(
+                self.ctx(),
+                coefficients[column].0.clone(),
+                denominator.0.clone(),
+            ),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn coefficient_sign(&self, dimension: AffCoeffDim, position: usize) -> Ordering {
+        let column = aff_coefficient_column(self.local_space(), dimension, position);
+        match &self.core.repr {
+            AffRepr::NaN => Ordering::Equal,
+            AffRepr::Finite { coefficients, .. } => coefficients[column].0.cmp0(),
+        }
+    }
+
+    #[must_use]
+    pub fn local_div(&self, position: usize) -> Aff<'id> {
+        self.local_space().div(position)
+    }
+
+    #[must_use]
+    pub fn involves_dims(&self, dimension: AffCoeffDim, range: impl RangeBounds<usize>) -> bool {
+        assert!(
+            dimension != AffCoeffDim::Constant,
+            "constant is not a dimension selector"
+        );
+        let (position, count) = normalize_range(self.dim(dimension), range);
+        if count == 0 || self.is_nan() {
+            return false;
+        }
+        let start = aff_coefficient_column(self.local_space(), dimension, position) - 1;
+        let AffRepr::Finite { coefficients, .. } = &self.core.repr else {
+            unreachable!();
+        };
+        let active = self.local_space().active_coefficients(coefficients);
+        active[start..start + count].iter().any(|value| *value)
+    }
+
+    #[must_use]
+    pub fn involves_locals(&self) -> bool {
+        self.local_space().n_div() != 0
+    }
+
+    #[must_use]
+    pub fn is_constant(&self) -> bool {
+        match &self.core.repr {
+            AffRepr::NaN => true,
+            AffRepr::Finite { coefficients, .. } => coefficients[1..].iter().all(Int::is_zero),
+        }
+    }
+
+    #[must_use]
+    pub fn plain_is_zero(&self) -> bool {
+        matches!(
+            &self.core.repr,
+            AffRepr::Finite { coefficients, .. }
+                if coefficients.iter().all(Int::is_zero)
+        )
     }
 
     #[must_use]
@@ -338,10 +797,614 @@ impl<'id> Aff<'id> {
     }
 
     #[must_use]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
-        if Rc::ptr_eq(&self.core, &other.core) {
-            return !self.core.involves_nan();
+    pub fn set_constant(self, value: impl IntoVal<'id>) -> Self {
+        let value = value.into_val(self.ctx());
+        self.set_term(AffCoeffDim::Constant, 0, value, false, false)
+    }
+
+    #[must_use]
+    pub fn set_coefficient(
+        self,
+        dimension: AffCoeffDim,
+        position: usize,
+        value: impl IntoVal<'id>,
+    ) -> Self {
+        let value = value.into_val(self.ctx());
+        self.set_term(dimension, position, value, false, false)
+    }
+
+    #[must_use]
+    pub fn add_constant(self, value: impl IntoVal<'id>) -> Self {
+        let value = value.into_val(self.ctx());
+        self.set_term(AffCoeffDim::Constant, 0, value, true, true)
+    }
+
+    #[must_use]
+    pub fn add_coefficient(
+        self,
+        dimension: AffCoeffDim,
+        position: usize,
+        value: impl IntoVal<'id>,
+    ) -> Self {
+        let value = value.into_val(self.ctx());
+        self.set_term(dimension, position, value, true, false)
+    }
+
+    fn set_term(
+        mut self,
+        dimension: AffCoeffDim,
+        position: usize,
+        value: Val<'id>,
+        add: bool,
+        nan_addition: bool,
+    ) -> Self {
+        let column = aff_coefficient_column(self.local_space(), dimension, position);
+        if add && value.is_zero() {
+            return self;
         }
+        if self.is_nan() {
+            return self;
+        }
+        if value.is_nan() && add && nan_addition {
+            crate::cow::make_mut(&mut self.core).repr = AffRepr::NaN;
+            return self;
+        }
+        let Some((value_numerator, value_denominator)) = value.finite_parts() else {
+            panic!("affine coefficient must be rational");
+        };
+        let value_numerator = value_numerator.clone();
+        let value_denominator = value_denominator.clone();
+
+        if !add
+            && let AffRepr::Finite {
+                denominator,
+                coefficients,
+            } = &self.core.repr
+            && denominator.0 == value_denominator
+            && coefficients[column].0 == value_numerator
+        {
+            return self;
+        }
+
+        let core = crate::cow::make_mut(&mut self.core);
+        let AffRepr::Finite {
+            denominator,
+            coefficients,
+        } = &mut core.repr
+        else {
+            unreachable!();
+        };
+        let normalize = if add {
+            if value_denominator == 1 {
+                coefficients[column].0 += Integer::from(&denominator.0 * &value_numerator);
+                false
+            } else if denominator.0 == value_denominator {
+                coefficients[column].0 += value_numerator;
+                true
+            } else {
+                let old_denominator = denominator.0.clone();
+                for coefficient in coefficients.iter_mut() {
+                    coefficient.0 *= &value_denominator;
+                }
+                coefficients[column].0 += old_denominator * value_numerator;
+                denominator.0 *= value_denominator;
+                true
+            }
+        } else if denominator.0 == value_denominator {
+            coefficients[column].0 = value_numerator;
+            false
+        } else if value_denominator == 1 {
+            coefficients[column].0 = Integer::from(&denominator.0 * &value_numerator);
+            false
+        } else {
+            let old_denominator = denominator.0.clone();
+            for coefficient in coefficients.iter_mut() {
+                coefficient.0 *= &value_denominator;
+            }
+            coefficients[column].0 = old_denominator * value_numerator;
+            denominator.0 *= value_denominator;
+            true
+        };
+        if normalize {
+            let (normalized_denominator, normalized_coefficients) =
+                normalize_aff(denominator.clone(), core::mem::take(coefficients));
+            *denominator = normalized_denominator;
+            *coefficients = normalized_coefficients;
+        }
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_id<'name>(
+        mut self,
+        dimension: AffCoeffDim,
+        position: usize,
+        id: impl IntoIdArg<'id, 'name>,
+    ) -> Self {
+        let local_dimension = aff_metadata_dimension(dimension);
+        let local_space = self
+            .local_space()
+            .clone()
+            .set_dim_id(local_dimension, position, id);
+        crate::cow::make_mut(&mut self.core).local_space = local_space;
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_name<'name>(
+        mut self,
+        dimension: AffCoeffDim,
+        position: usize,
+        name: impl IntoName<'name>,
+    ) -> Self {
+        let local_dimension = aff_metadata_dimension(dimension);
+        let local_space = self
+            .local_space()
+            .clone()
+            .set_dim_name(local_dimension, position, name);
+        crate::cow::make_mut(&mut self.core).local_space = local_space;
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_domain_tuple_id<'name>(mut self, id: impl IntoIdArg<'id, 'name>) -> Self {
+        let local_space = self.local_space().clone().set_tuple_id(SpaceTuple::Set, id);
+        crate::cow::make_mut(&mut self.core).local_space = local_space;
+        self
+    }
+
+    pub fn align_params(mut self, model: &Space<'id>) -> Result<Self, CompatibilityError<'id>> {
+        let Some(alignment) =
+            crate::space::parameter_alignment_model(self.local_space().space(), model)?
+        else {
+            return Ok(self);
+        };
+        self.align_params_to_mut(&alignment);
+        Ok(self)
+    }
+
+    pub fn add(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
+        let (mut left, mut right) = align_aff_operands(self, other)?;
+        if left.is_nan() {
+            return Ok(left);
+        }
+        if right.is_nan() {
+            return Ok(right);
+        }
+        merge_aff_local_divisions(&mut left, &mut right);
+        let right_repr = right.core.repr.clone();
+        let AffRepr::Finite {
+            denominator: right_denominator,
+            coefficients: right_coefficients,
+        } = right_repr
+        else {
+            unreachable!();
+        };
+        let core = crate::cow::make_mut(&mut left.core);
+        let AffRepr::Finite {
+            denominator: left_denominator,
+            coefficients: left_coefficients,
+        } = &mut core.repr
+        else {
+            unreachable!();
+        };
+        let gcd = integer_gcd(left_denominator.0.clone(), right_denominator.0.clone());
+        let left_factor = Integer::from(&right_denominator.0 / &gcd);
+        let right_factor = Integer::from(&left_denominator.0 / &gcd);
+        for (left, right) in left_coefficients.iter_mut().zip(right_coefficients) {
+            left.0 *= &left_factor;
+            left.0 += right_factor.clone() * right.0;
+        }
+        left_denominator.0 *= left_factor;
+        let (denominator, coefficients) =
+            normalize_aff(left_denominator.clone(), core::mem::take(left_coefficients));
+        *left_denominator = denominator;
+        *left_coefficients = coefficients;
+        Ok(normalize_affine_representation(left))
+    }
+
+    pub fn sub(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
+        self.add(other.neg())
+    }
+
+    pub fn mul(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
+        let (mut left, mut right) = align_aff_operands(self, other)?;
+        if left.is_nan() {
+            return Ok(left);
+        }
+        if right.is_nan() {
+            return Ok(right);
+        }
+        if !right.is_constant() && left.is_constant() {
+            core::mem::swap(&mut left, &mut right);
+        }
+        assert!(
+            right.is_constant(),
+            "affine multiplication requires at least one constant operand"
+        );
+        let factor = right.constant();
+        Ok(left.scale(factor))
+    }
+
+    pub fn div(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
+        let (mut left, right) = align_aff_operands(self, other)?;
+        if left.is_nan() {
+            return Ok(left);
+        }
+        if right.is_nan() {
+            return Ok(right);
+        }
+        assert!(
+            right.is_constant(),
+            "affine division requires a constant divisor"
+        );
+        let AffRepr::Finite {
+            denominator,
+            coefficients,
+        } = &right.core.repr
+        else {
+            unreachable!();
+        };
+        let numerator = coefficients[0].0.clone();
+        if numerator == 0 {
+            crate::cow::make_mut(&mut left.core).repr = AffRepr::NaN;
+            return Ok(left);
+        }
+        Ok(left.scale_finite(denominator.0.clone(), numerator))
+    }
+
+    #[must_use]
+    pub fn neg(mut self) -> Self {
+        if let AffRepr::Finite { coefficients, .. } = &mut crate::cow::make_mut(&mut self.core).repr
+        {
+            for coefficient in coefficients {
+                coefficient.0 = -coefficient.0.clone();
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn scale(self, value: impl IntoVal<'id>) -> Self {
+        let value = value.into_val(self.ctx());
+        let Some((numerator, denominator)) = value.finite_parts() else {
+            panic!("affine scale factor must be rational");
+        };
+        self.scale_finite(numerator.clone(), denominator.clone())
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn scale_down(self, value: impl IntoVal<'id>) -> Self {
+        let value = value.into_val(self.ctx());
+        let Some((numerator, denominator)) = value.finite_parts() else {
+            panic!("affine scale-down factor must be rational");
+        };
+        assert!(numerator > &0, "affine scale-down factor must be positive");
+        self.scale_finite(denominator.clone(), numerator.clone())
+    }
+
+    fn scale_finite(mut self, numerator: Integer, denominator: Integer) -> Self {
+        debug_assert_ne!(denominator, 0);
+        if self.is_nan() {
+            return self;
+        }
+        let core = crate::cow::make_mut(&mut self.core);
+        let AffRepr::Finite {
+            denominator: affine_denominator,
+            coefficients,
+        } = &mut core.repr
+        else {
+            unreachable!();
+        };
+        for coefficient in coefficients.iter_mut() {
+            coefficient.0 *= &numerator;
+        }
+        affine_denominator.0 *= denominator;
+        let (normalized_denominator, normalized_coefficients) =
+            normalize_aff(affine_denominator.clone(), core::mem::take(coefficients));
+        *affine_denominator = normalized_denominator;
+        *coefficients = normalized_coefficients;
+        self
+    }
+
+    #[must_use]
+    pub fn floor(mut self) -> Self {
+        let AffRepr::Finite {
+            denominator,
+            coefficients,
+        } = &self.core.repr
+        else {
+            return self;
+        };
+        if denominator.0 == 1 {
+            return self;
+        }
+        if coefficients[1..].iter().all(Int::is_zero) {
+            let quotient = integer_floor_div(&coefficients[0].0, &denominator.0);
+            let core = crate::cow::make_mut(&mut self.core);
+            core.repr = AffRepr::Finite {
+                denominator: Int::one(),
+                coefficients: {
+                    let mut result =
+                        vec![Int::zero(); core.local_space.layout().constraint_width()];
+                    result[0] = Int::from_integer(quotient);
+                    result
+                },
+            };
+            return self;
+        }
+
+        let modulus = denominator.0.clone();
+        let half = integer_floor_div(&modulus, &Integer::from(2));
+        let mut quotient = Vec::with_capacity(coefficients.len() + 1);
+        let mut remainder = Vec::with_capacity(coefficients.len());
+        for coefficient in coefficients {
+            let q = integer_floor_div(&coefficient.0, &modulus);
+            let mut r = coefficient.0.clone() - Integer::from(&q * &modulus);
+            let mut q = q;
+            if r > half {
+                r -= &modulus;
+                q += 1;
+            }
+            quotient.push(Int::from_integer(q));
+            remainder.push(Int::from_integer(r));
+        }
+        let local_space = self.local_space().clone().add_division(
+            Val::from_integer(self.ctx(), modulus),
+            IntVec::from_ints(self.ctx(), remainder),
+        );
+        quotient.push(Int::one());
+        let core = crate::cow::make_mut(&mut self.core);
+        core.local_space = local_space;
+        core.repr = AffRepr::Finite {
+            denominator: Int::one(),
+            coefficients: quotient,
+        };
+        normalize_affine_representation(self)
+    }
+
+    #[must_use]
+    pub fn ceil(mut self) -> Self {
+        if let AffRepr::Finite {
+            denominator,
+            coefficients,
+        } = &mut crate::cow::make_mut(&mut self.core).repr
+        {
+            if denominator.0 != 1 {
+                coefficients[0].0 += &denominator.0;
+                coefficients[0].0 -= 1;
+            }
+        }
+        self.floor()
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn mod_floor(self, modulus: impl IntoVal<'id>) -> Self {
+        let modulus = modulus.into_val(self.ctx());
+        let Some((numerator, denominator)) = modulus.finite_parts() else {
+            panic!("affine modulus must be a positive integer");
+        };
+        assert!(
+            denominator == &1 && numerator > &0,
+            "affine modulus must be a positive integer"
+        );
+        let original = self.clone();
+        let multiple = self.scale_down(modulus.clone()).floor().scale(modulus);
+        original
+            .sub(multiple)
+            .unwrap_or_else(|_| unreachable!("derived affine spaces must remain compatible"))
+    }
+
+    pub fn eq_set(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
+        affine_comparison_set(self, other, AffineComparison::Equal)
+    }
+
+    pub fn ne_set(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
+        let less = self.clone().lt_set(other.clone())?;
+        let greater = self.gt_set(other)?;
+        Ok(less.append_same_space(greater).mark_disjoint())
+    }
+
+    pub fn le_set(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
+        affine_comparison_set(other, self, AffineComparison::NonNegative)
+    }
+
+    pub fn lt_set(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
+        affine_comparison_set(other, self, AffineComparison::Positive)
+    }
+
+    pub fn ge_set(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
+        affine_comparison_set(self, other, AffineComparison::NonNegative)
+    }
+
+    pub fn gt_set(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
+        affine_comparison_set(self, other, AffineComparison::Positive)
+    }
+
+    pub fn eval(&self, point: &Point<'id>) -> Result<Val<'id>, CompatibilityError<'id>> {
+        let original_affine_space = self.local_space().space().clone();
+        let original_point_space = point.space().clone();
+        let mut affine = self.clone();
+        let mut point = point.clone();
+        if let Some(model) =
+            crate::space::parameter_alignment_model(affine.local_space().space(), point.space())?
+        {
+            affine.align_params_to_mut(&model);
+            point = point.align_params(&model);
+        }
+        if !tuples_match(
+            affine.local_space().space(),
+            SpaceTuple::Set,
+            point.space(),
+            SpaceTuple::Set,
+        ) {
+            return Err(CompatibilityError::new(
+                CompatibilityKind::Space,
+                original_affine_space,
+                original_point_space,
+            ));
+        }
+        if affine.is_nan() || point.is_void() {
+            return Ok(Val::nan(affine.ctx()));
+        }
+        Ok(evaluate_affine_at_point(&affine, &point))
+    }
+
+    pub fn gist(mut self, mut context: Set<'id>) -> Result<Self, CompatibilityError<'id>> {
+        let aff_diagnostic = self.local_space().space().clone();
+        let context_diagnostic = context.space().clone();
+        if let Some(model) =
+            crate::space::parameter_alignment_model(self.local_space().space(), context.space())?
+        {
+            self.align_params_to_mut(&model);
+            context = context.align_params_to(&model);
+        }
+        if !tuples_match(
+            self.local_space().space(),
+            SpaceTuple::Set,
+            context.space(),
+            SpaceTuple::Set,
+        ) {
+            return Err(CompatibilityError::new(
+                CompatibilityKind::Space,
+                aff_diagnostic,
+                context_diagnostic,
+            ));
+        }
+        Ok(gist_affine_with_context_equalities(self, &context))
+    }
+
+    pub fn gist_params(mut self, mut context: Set<'id>) -> Result<Self, CompatibilityError<'id>> {
+        let aff_diagnostic = self.local_space().space().clone();
+        let context_diagnostic = context.space().clone();
+        if let Some(model) =
+            crate::space::parameter_alignment_model(self.local_space().space(), context.space())?
+        {
+            self.align_params_to_mut(&model);
+            context = context.align_params_to(&model);
+        }
+        if context.space().dim(SpaceDim::Set) != Some(0) {
+            return Err(CompatibilityError::new(
+                CompatibilityKind::Space,
+                aff_diagnostic,
+                context_diagnostic,
+            ));
+        }
+        let domain = Set::universe(self.domain_space());
+        let domain_context = domain.intersect_params(context)?;
+        self.gist(domain_context)
+    }
+
+    pub fn pullback_aff(self, function: Aff<'id>) -> Result<Self, CompatibilityError<'id>> {
+        let space = function.function_space();
+        self.pullback(MultiAff::new(space, vec![function]))
+    }
+
+    pub fn pullback(
+        mut self,
+        mut function: MultiAff<'id>,
+    ) -> Result<Self, CompatibilityError<'id>> {
+        let aff_diagnostic = self.local_space().space().clone();
+        let function_diagnostic = function.space().clone();
+        if let Some(model) =
+            crate::space::parameter_alignment_model(self.local_space().space(), function.space())?
+        {
+            self.align_params_to_mut(&model);
+            function.align_params_to_mut(&model);
+        }
+        if !tuples_match(
+            self.local_space().space(),
+            SpaceTuple::Set,
+            function.space(),
+            SpaceTuple::Out,
+        ) {
+            return Err(CompatibilityError::new(
+                CompatibilityKind::Space,
+                aff_diagnostic,
+                function_diagnostic,
+            ));
+        }
+        Ok(pullback_affine_aligned(&self, &function))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn project_domain_on_params(self) -> Self {
+        let count = self
+            .local_space()
+            .space()
+            .dim(SpaceDim::Set)
+            .expect("affine set domain");
+        assert!(
+            !self.involves_dims(AffCoeffDim::In, 0..count)
+                && !self
+                    .local_space()
+                    .divs_involving(LocalSpaceDim::Set, 0, count)
+                    .into_iter()
+                    .any(core::convert::identity),
+            "affine expression involves domain dimensions"
+        );
+        let mut result = self.drop_domain_dims(0..count);
+        let params = result.domain_space().params();
+        let domain = SetSpace::set_from_params(params).into_space();
+        crate::cow::make_mut(&mut result.core)
+            .local_space
+            .reset_space_mut(domain);
+        result
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn domain_reverse(mut self) -> Self {
+        let nested = self
+            .local_space()
+            .space()
+            .nested(SpaceTuple::Set)
+            .expect("domain_reverse requires a wrapped map domain");
+        let n_domain = nested.dim(SpaceDim::In).expect("nested map domain");
+        let n_range = nested.dim(SpaceDim::Out).expect("nested map range");
+        let start = 1 + self.local_space().space().n_param();
+        let local_space = self.local_space().clone().wrapped_domain_reverse();
+        let core = crate::cow::make_mut(&mut self.core);
+        core.local_space = local_space;
+        if let AffRepr::Finite { coefficients, .. } = &mut core.repr {
+            move_coefficients(coefficients, start + n_domain + n_range, start, n_domain);
+        }
+        self
+    }
+
+    pub fn try_into_basic_map(self) -> Result<BasicMap<'id>, Self> {
+        let AffRepr::Finite {
+            denominator,
+            coefficients,
+        } = &self.core.repr
+        else {
+            return Err(self);
+        };
+        let function_local_space = self.function_local_space();
+        let output_column = function_local_space
+            .layout()
+            .range(CoeffCategory::Out, 1)
+            .start;
+        let mut equality = coefficients.clone();
+        equality.insert(output_column, Int::from_integer(-denominator.0.clone()));
+        let constraint = Constraint::equality(
+            function_local_space.clone(),
+            IntVec::from_ints(self.ctx(), equality),
+        );
+        Ok(BasicMap::from_constraints(
+            function_local_space,
+            vec![constraint],
+        ))
+    }
+    #[must_use]
+    pub fn plain_is_equal(&self, other: &Self) -> bool {
         self.core.plain_is_equal(&other.core)
     }
 
@@ -427,13 +1490,13 @@ impl<'id> Aff<'id> {
     ///
     /// Panics if `at` is outside the local-division range or the resulting layout overflows.
     pub fn insert_local_divs(self, at: usize, count: usize) -> Self {
-        if count == 0 {
-            return self;
-        }
         assert!(
             at <= self.local_space().n_div(),
             "local division position out of bounds"
         );
+        if count == 0 {
+            return self;
+        }
         let column = self
             .local_space()
             .layout()
@@ -601,6 +1664,399 @@ impl<'id> Aff<'id> {
     }
 }
 
+impl<'id> Neg for Aff<'id> {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Aff::neg(self)
+    }
+}
+
+fn aff_coefficient_column(
+    local_space: &LocalSpace<'_>,
+    dimension: AffCoeffDim,
+    position: usize,
+) -> usize {
+    if dimension == AffCoeffDim::Constant {
+        assert_eq!(position, 0, "constant position out of bounds");
+        return 0;
+    }
+    let category = match dimension {
+        AffCoeffDim::Constant => unreachable!(),
+        AffCoeffDim::Param => CoeffCategory::Param,
+        AffCoeffDim::In => CoeffCategory::Out,
+        AffCoeffDim::Div => CoeffCategory::Local,
+    };
+    let range = local_space.layout().range(category, 1);
+    assert!(
+        position < range.len(),
+        "affine dimension position out of bounds"
+    );
+    range.start + position
+}
+
+fn aff_metadata_dimension(dimension: AffCoeffDim) -> LocalSpaceDim {
+    match dimension {
+        AffCoeffDim::Constant => panic!("constant coefficient has no metadata"),
+        AffCoeffDim::Param => LocalSpaceDim::Param,
+        AffCoeffDim::In => LocalSpaceDim::Set,
+        AffCoeffDim::Div => panic!("local divisions do not carry metadata"),
+    }
+}
+
+fn align_aff_operands<'id>(
+    mut left: Aff<'id>,
+    mut right: Aff<'id>,
+) -> Result<(Aff<'id>, Aff<'id>), CompatibilityError<'id>> {
+    let left_diagnostic = left.local_space().space().clone();
+    let right_diagnostic = right.local_space().space().clone();
+    if let Some(model) = crate::space::parameter_alignment_model(
+        left.local_space().space(),
+        right.local_space().space(),
+    )? {
+        left.align_params_to_mut(&model);
+        right.align_params_to_mut(&model);
+    }
+    if left.local_space().space() != right.local_space().space() {
+        return Err(CompatibilityError::new(
+            CompatibilityKind::Space,
+            left_diagnostic,
+            right_diagnostic,
+        ));
+    }
+    Ok((left, right))
+}
+
+fn merge_aff_local_divisions<'id>(left: &mut Aff<'id>, right: &mut Aff<'id>) {
+    if left.local_space().is_equal(right.local_space()) {
+        return;
+    }
+    let left_count = left.local_space().n_div();
+    let right_count = right.local_space().n_div();
+    let (merged, left_expansion, right_expansion) =
+        left.local_space().merge_for_aff(right.local_space());
+    expand_aff_local_divisions(left, merged.clone(), left_count, &left_expansion);
+    expand_aff_local_divisions(right, merged, right_count, &right_expansion);
+}
+
+fn expand_aff_local_divisions<'id>(
+    aff: &mut Aff<'id>,
+    local_space: LocalSpace<'id>,
+    source_count: usize,
+    expansion: &[usize],
+) {
+    let core = crate::cow::make_mut(&mut aff.core);
+    if let AffRepr::Finite { coefficients, .. } = &mut core.repr {
+        let non_local = coefficients.len() - source_count;
+        let mut expanded = vec![Int::zero(); non_local + local_space.n_div()];
+        expanded[..non_local].clone_from_slice(&coefficients[..non_local]);
+        for (source, destination) in expansion.iter().copied().enumerate() {
+            expanded[non_local + destination] = coefficients[non_local + source].clone();
+        }
+        *coefficients = expanded;
+    }
+    core.local_space = local_space;
+}
+
+fn aligned_multi_aff_elements<'id>(function: &MultiAff<'id>) -> (LocalSpace<'id>, Vec<Aff<'id>>) {
+    let domain = MapSpace::try_from_space(function.space().clone())
+        .expect("multi-affine map space")
+        .domain()
+        .into_space();
+    let mut elements = Vec::with_capacity(function.len());
+    let mut merged = LocalSpace::from(domain);
+    for mut element in function.iter().cloned() {
+        if elements.is_empty() {
+            merged = element.local_space().clone();
+            elements.push(element);
+            continue;
+        }
+        let old_count = merged.n_div();
+        let element_count = element.local_space().n_div();
+        let (next, old_expansion, element_expansion) = merged.merge_for_aff(element.local_space());
+        for existing in &mut elements {
+            expand_aff_local_divisions(existing, next.clone(), old_count, &old_expansion);
+        }
+        expand_aff_local_divisions(
+            &mut element,
+            next.clone(),
+            element_count,
+            &element_expansion,
+        );
+        merged = next;
+        elements.push(element);
+    }
+    (merged, elements)
+}
+
+fn integer_lcm(left: &Integer, right: &Integer) -> Integer {
+    if left == &0 || right == &0 {
+        return Integer::from(0);
+    }
+    let divisor = integer_gcd(left.clone(), right.clone());
+    let mut result = Integer::from(left / divisor);
+    result *= right;
+    result.abs_mut();
+    result
+}
+
+fn substitute_affine_coefficients(
+    source: &[Int],
+    source_params: usize,
+    source_domain: usize,
+    source_locals: usize,
+    retained_source_locals: usize,
+    functions: &[Aff<'_>],
+    function_local_space: &LocalSpace<'_>,
+) -> (Integer, Vec<Int>) {
+    assert_eq!(functions.len(), source_domain, "pullback arity mismatch");
+    assert_eq!(
+        source.len(),
+        1 + source_params + source_domain + source_locals,
+        "source affine width mismatch"
+    );
+    assert!(
+        retained_source_locals <= source_locals,
+        "retained local count out of bounds"
+    );
+    let mut scale = Integer::from(1);
+    for (position, function) in functions.iter().enumerate() {
+        if source[1 + source_params + position].is_zero() {
+            continue;
+        }
+        let AffRepr::Finite { denominator, .. } = &function.core.repr else {
+            continue;
+        };
+        scale = integer_lcm(&scale, &denominator.0);
+    }
+
+    let function_width = function_local_space.layout().constraint_width();
+    let function_locals = function_local_space.n_div();
+    let mut result = vec![Int::zero(); function_width + retained_source_locals];
+    result[0].0 = Integer::from(&source[0].0 * &scale);
+    for parameter in 0..source_params {
+        result[1 + parameter].0 = Integer::from(&source[1 + parameter].0 * &scale);
+    }
+    for (position, function) in functions.iter().enumerate() {
+        let source_coefficient = &source[1 + source_params + position].0;
+        if source_coefficient == &0 {
+            continue;
+        }
+        let AffRepr::Finite {
+            denominator,
+            coefficients,
+        } = &function.core.repr
+        else {
+            continue;
+        };
+        let factor = Integer::from(&scale / &denominator.0);
+        let factor = Integer::from(factor * source_coefficient);
+        for (target, coefficient) in result[..function_width].iter_mut().zip(coefficients) {
+            target.0 += Integer::from(&coefficient.0 * &factor);
+        }
+    }
+    let source_local_start = 1 + source_params + source_domain;
+    let target_local_start = function_local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start;
+    for local in 0..retained_source_locals {
+        result[target_local_start + function_locals + local].0 =
+            Integer::from(&source[source_local_start + local].0 * &scale);
+    }
+    (scale, result)
+}
+
+fn pullback_affine_aligned<'id>(source: &Aff<'id>, function: &MultiAff<'id>) -> Aff<'id> {
+    let source_params = source.local_space().space().n_param();
+    let source_domain = source
+        .local_space()
+        .space()
+        .dim(SpaceDim::Set)
+        .expect("affine set domain");
+    let source_locals = source.local_space().n_div();
+    let (function_local_space, functions) = aligned_multi_aff_elements(function);
+    let mut result_local_space = function_local_space.clone();
+
+    for local in 0..source_locals {
+        if let Some((denominator, coefficients)) = source.local_space().raw_division(local) {
+            let (scale, transformed) = substitute_affine_coefficients(
+                &coefficients,
+                source_params,
+                source_domain,
+                source_locals,
+                local,
+                &functions,
+                &function_local_space,
+            );
+            let denominator = Int::from_integer(Integer::from(denominator.0 * scale));
+            result_local_space = result_local_space.add_division(
+                Val::from_integer(source.ctx(), denominator.0),
+                IntVec::from_ints(source.ctx(), transformed),
+            );
+        } else {
+            result_local_space = result_local_space.add_unknown();
+        }
+    }
+
+    let AffRepr::Finite {
+        denominator,
+        coefficients,
+    } = &source.core.repr
+    else {
+        return Aff::nan_on_domain(result_local_space);
+    };
+    if functions.iter().any(Aff::is_nan) {
+        return Aff::nan_on_domain(result_local_space);
+    }
+    let (scale, transformed) = substitute_affine_coefficients(
+        coefficients,
+        source_params,
+        source_domain,
+        source_locals,
+        source_locals,
+        &functions,
+        &function_local_space,
+    );
+    Aff::from_coefficients(
+        result_local_space,
+        Val::from_integer(source.ctx(), Integer::from(&denominator.0 * scale)),
+        IntVec::from_ints(source.ctx(), transformed),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum AffineComparison {
+    Equal,
+    NonNegative,
+    Positive,
+}
+
+fn affine_comparison_set<'id>(
+    left: Aff<'id>,
+    right: Aff<'id>,
+    comparison: AffineComparison,
+) -> Result<Set<'id>, CompatibilityError<'id>> {
+    let mut difference = left.sub(right)?;
+    if difference.is_nan() {
+        return Ok(Set::from_basic_set(crate::BasicSet::empty(
+            difference.domain_space(),
+        )));
+    }
+    if matches!(comparison, AffineComparison::Positive) {
+        let AffRepr::Finite { coefficients, .. } =
+            &mut crate::cow::make_mut(&mut difference.core).repr
+        else {
+            unreachable!();
+        };
+        coefficients[0].0 -= 1;
+    }
+    let local_space = difference.local_space().clone();
+    let constraint = match comparison {
+        AffineComparison::Equal => Constraint::equality_from_aff(difference),
+        AffineComparison::NonNegative | AffineComparison::Positive => {
+            Constraint::inequality_from_aff(difference)
+        }
+    };
+    Ok(Set::from_basic_set(crate::BasicSet::from_constraints(
+        local_space,
+        vec![constraint],
+    )))
+}
+
+fn evaluate_affine_at_point<'id>(affine: &Aff<'id>, point: &Point<'id>) -> Val<'id> {
+    let AffRepr::Finite {
+        denominator,
+        coefficients,
+    } = &affine.core.repr
+    else {
+        return Val::nan(affine.ctx());
+    };
+    let mut cache = vec![None; affine.local_space().n_div()];
+    let numerator =
+        evaluate_integer_expression(affine.local_space(), coefficients, point, None, &mut cache);
+    numerator / Val::from_integer(affine.ctx(), denominator.0.clone())
+}
+
+fn evaluate_integer_expression<'id>(
+    local_space: &LocalSpace<'id>,
+    coefficients: &[Int],
+    point: &Point<'id>,
+    omitted_div: Option<usize>,
+    cache: &mut [Option<Val<'id>>],
+) -> Val<'id> {
+    let mut result = Val::from_integer(point.ctx(), coefficients[0].0.clone());
+    let n_param = local_space.space().n_param();
+    let n_set = local_space
+        .space()
+        .dim(SpaceDim::Set)
+        .expect("affine domain set");
+    for position in 0..n_param {
+        let coefficient = &coefficients[1 + position];
+        if !coefficient.is_zero() {
+            result = result
+                + Val::from_integer(point.ctx(), coefficient.0.clone())
+                    * point.coordinate(SetDim::Param, position);
+        }
+    }
+    for position in 0..n_set {
+        let coefficient = &coefficients[1 + n_param + position];
+        if !coefficient.is_zero() {
+            result = result
+                + Val::from_integer(point.ctx(), coefficient.0.clone())
+                    * point.coordinate(SetDim::Set, position);
+        }
+    }
+    let local_start = 1 + n_param + n_set;
+    for div in 0..local_space.n_div() {
+        if omitted_div == Some(div) {
+            continue;
+        }
+        let compact_div = omitted_div.map_or(div, |omitted| div - usize::from(div > omitted));
+        let coefficient = &coefficients[local_start + compact_div];
+        if coefficient.is_zero() {
+            continue;
+        }
+        let value = evaluate_local_div(local_space, div, point, cache);
+        result = result + Val::from_integer(point.ctx(), coefficient.0.clone()) * value;
+    }
+    result
+}
+
+fn evaluate_local_div<'id>(
+    local_space: &LocalSpace<'id>,
+    position: usize,
+    point: &Point<'id>,
+    cache: &mut [Option<Val<'id>>],
+) -> Val<'id> {
+    if let Some(value) = &cache[position] {
+        return value.clone();
+    }
+    let Some((denominator, coefficients)) = local_space.division(position) else {
+        panic!("cannot evaluate an active unknown local division");
+    };
+    let numerator = evaluate_integer_expression(
+        local_space,
+        &coefficients.into_values(),
+        point,
+        Some(position),
+        cache,
+    );
+    let value = (numerator / denominator).floor();
+    cache[position] = Some(value.clone());
+    value
+}
+
+fn integer_floor_div(value: &Integer, positive_divisor: &Integer) -> Integer {
+    debug_assert!(positive_divisor > &0);
+    let mut quotient = Integer::from(value / positive_divisor);
+    let remainder = Integer::from(value % positive_divisor);
+    if value < &0 && remainder != 0 {
+        quotient -= 1;
+    }
+    quotient
+}
+
 fn affine_column(local_space: &LocalSpace<'_>, dimension: SpaceDim, position: usize) -> usize {
     let category = match dimension {
         SpaceDim::Param => CoeffCategory::Param,
@@ -616,8 +2072,217 @@ fn validate_aff_domain(local_space: &LocalSpace<'_>) {
     assert!(local_space.is_set(), "affine domain must be set-shaped");
     assert!(
         local_space.divs_known(),
-        "affine domain has unknown local divisions"
+        "affine local space must have only known divisions"
     );
+}
+
+fn constraint_integer(value: Val<'_>) -> Integer {
+    let Some((numerator, denominator)) = value.finite_parts() else {
+        unreachable!("constraint coefficients are finite integers");
+    };
+    debug_assert_eq!(denominator, &1);
+    numerator.clone()
+}
+
+fn common_context_equalities<'id>(
+    context: &Set<'id>,
+    affine_local_space: &LocalSpace<'id>,
+) -> Vec<Vec<Integer>> {
+    let n_affine_div = affine_local_space.n_div();
+    let lifted_affine = BasicSet::from_local_space(affine_local_space.clone()).lift();
+    let columns = affine_local_space.layout().constraint_width();
+    let mut common = None::<Vec<Vec<Integer>>>;
+    for basic in context.basic_sets() {
+        if basic.is_empty() {
+            continue;
+        }
+        let lifted_context = basic.add_set_dims(n_affine_div);
+        let basic = lifted_context
+            .intersect(lifted_affine.clone())
+            .unwrap_or_else(|_| {
+                unreachable!("aligned affine context spaces must remain compatible")
+            })
+            .remove_divs()
+            .detect_equalities();
+        let mut rows = Vec::<Vec<Integer>>::new();
+        for constraint in basic.constraints() {
+            if !constraint.is_equality() {
+                continue;
+            }
+            let mut row = vec![constraint_integer(constraint.constant())];
+            row.extend((0..constraint.dim(LocalSpaceDim::Param)).map(|position| {
+                constraint_integer(constraint.coefficient(LocalSpaceDim::Param, position))
+            }));
+            row.extend((0..constraint.dim(LocalSpaceDim::Set)).map(|position| {
+                constraint_integer(constraint.coefficient(LocalSpaceDim::Set, position))
+            }));
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+        common = Some(match common {
+            Some(common) => intersect_integer_row_spaces(context.ctx(), common, rows, columns),
+            None => rows,
+        });
+        if common.as_ref().is_some_and(Vec::is_empty) {
+            break;
+        }
+    }
+    common.unwrap_or_default()
+}
+
+fn integer_matrix_from_rows<'id>(
+    ctx: &Context<'id>,
+    rows: Vec<Vec<Integer>>,
+    columns: usize,
+) -> IntMat<'id> {
+    assert!(
+        rows.iter().all(|row| row.len() == columns),
+        "integer row-space width mismatch"
+    );
+    let row_count = rows.len();
+    let mut matrix = IntMat::zero(ctx, row_count, columns);
+    for (row, values) in rows.into_iter().enumerate() {
+        for (column, value) in values.into_iter().enumerate() {
+            matrix = matrix.set_element(row, column, Val::from_integer(ctx, value));
+        }
+    }
+    matrix
+}
+
+fn integer_rows_from_matrix(matrix: &IntMat<'_>) -> Vec<Vec<Integer>> {
+    (0..matrix.rows())
+        .map(|row| {
+            (0..matrix.cols())
+                .map(|column| matrix.element(row, column).into_integer())
+                .collect()
+        })
+        .collect()
+}
+
+fn intersect_integer_row_spaces<'id>(
+    ctx: &Context<'id>,
+    left: Vec<Vec<Integer>>,
+    right: Vec<Vec<Integer>>,
+    columns: usize,
+) -> Vec<Vec<Integer>> {
+    if left.is_empty() || right.is_empty() {
+        return Vec::new();
+    }
+    let left_rows = left.len();
+    let right_rows = right.len();
+    let left_matrix = integer_matrix_from_rows(ctx, left.clone(), columns);
+    let mut equation_system = IntMat::zero(ctx, columns, left_rows + right_rows);
+    for (row, values) in left.into_iter().enumerate() {
+        for (column, value) in values.into_iter().enumerate() {
+            equation_system =
+                equation_system.set_element(column, row, Val::from_integer(ctx, value));
+        }
+    }
+    for (row, values) in right.into_iter().enumerate() {
+        for (column, value) in values.into_iter().enumerate() {
+            let value = -value;
+            equation_system =
+                equation_system.set_element(column, left_rows + row, Val::from_integer(ctx, value));
+        }
+    }
+
+    let kernel = equation_system.right_kernel();
+    if kernel.cols() == 0 {
+        return Vec::new();
+    }
+    let left_coefficients = kernel.drop_rows(left_rows..left_rows + right_rows);
+    let intersection = left_coefficients
+        .transpose()
+        .product(left_matrix)
+        .row_basis();
+    integer_rows_from_matrix(&intersection)
+}
+
+fn normalize_affine_representation<'id>(mut affine: Aff<'id>) -> Aff<'id> {
+    let core = crate::cow::make_mut(&mut affine.core);
+    let AffInner { local_space, repr } = core;
+    if let AffRepr::Finite { coefficients, .. } = repr {
+        local_space.normalize_affine_divisions(coefficients);
+    }
+    drop_inactive_affine_divisions(affine)
+}
+
+fn drop_inactive_affine_divisions(mut affine: Aff<'_>) -> Aff<'_> {
+    loop {
+        let Some(position) = (0..affine.local_space().n_div()).rev().find(|position| {
+            let AffRepr::Finite { coefficients, .. } = &affine.core.repr else {
+                return false;
+            };
+            let local_start = affine
+                .local_space()
+                .layout()
+                .range(CoeffCategory::Local, 1)
+                .start;
+            coefficients[local_start + position].is_zero()
+                && !affine
+                    .local_space()
+                    .divs_involving(LocalSpaceDim::Div, *position, 1)
+                    .into_iter()
+                    .any(core::convert::identity)
+        }) else {
+            return affine;
+        };
+        affine = affine.drop_local_divs(position..position + 1);
+    }
+}
+
+fn gist_affine_with_context_equalities<'id>(mut affine: Aff<'id>, context: &Set<'id>) -> Aff<'id> {
+    if affine.is_nan() || context.is_empty() {
+        return affine;
+    }
+    let equalities = common_context_equalities(context, affine.local_space());
+    let AffRepr::Finite {
+        denominator,
+        coefficients,
+    } = &affine.core.repr
+    else {
+        return affine;
+    };
+    let mut next_denominator = denominator.clone();
+    let mut next_coefficients = coefficients.clone();
+    let mut changed = false;
+    for equality in equalities {
+        let Some(pivot) = (1..equality.len())
+            .rev()
+            .find(|position| equality[*position] != 0)
+        else {
+            continue;
+        };
+        let target = next_coefficients[pivot].0.clone();
+        if target == 0 {
+            continue;
+        }
+        let mut factor = equality[pivot].clone();
+        let sign = if factor < 0 {
+            factor = -factor;
+            Integer::from(-1)
+        } else {
+            Integer::from(1)
+        };
+        let signed_target = Integer::from(&sign * &target);
+        for (position, coefficient) in next_coefficients.iter_mut().enumerate() {
+            let equality_coefficient = equality.get(position).cloned().unwrap_or_else(Integer::new);
+            coefficient.0 = Integer::from(&coefficient.0 * &factor)
+                - Integer::from(equality_coefficient * &signed_target);
+        }
+        next_denominator.0 *= &factor;
+        changed = true;
+    }
+    if !changed {
+        return affine;
+    }
+    let (denominator, coefficients) = normalize_aff(next_denominator, next_coefficients);
+    crate::cow::make_mut(&mut affine.core).repr = AffRepr::Finite {
+        denominator,
+        coefficients,
+    };
+    drop_inactive_affine_divisions(affine)
 }
 
 fn normalize_aff(mut denominator: Int, mut coefficients: Vec<Int>) -> (Int, Vec<Int>) {
@@ -2168,6 +3833,82 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn affine_add_and_floor_apply_c_structural_division_normalization() {
+        Context::with(|ctx| {
+            let vector_values = |vector: &IntVec<'_>| {
+                (0..vector.len())
+                    .map(|position| {
+                        vector
+                            .element(position)
+                            .to_i64()
+                            .expect("small test integer")
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let local = LocalSpace::from(ctx.set_space(0, 1));
+            let x = Aff::variable_on_domain(local.clone(), AffCoeffDim::In, 0);
+            let half = x.clone().scale_down(2_i64).floor();
+
+            let unused = half.clone().set_coefficient(AffCoeffDim::Div, 0, 0_i64);
+            let sum = unused
+                .add(Aff::zero_on_domain(local))
+                .expect("equal affine spaces");
+            assert_eq!(sum.local_space().n_div(), 0);
+
+            let quarter = x.scale_down(4_i64).floor();
+            let nested = half
+                .add(quarter)
+                .expect("equal affine spaces")
+                .scale_down(3_i64)
+                .floor();
+            assert_eq!(nested.local_space().n_div(), 2);
+            let (first_denominator, first_coefficients) =
+                nested.local_space().division(0).expect("known first div");
+            let (second_denominator, second_coefficients) =
+                nested.local_space().division(1).expect("known second div");
+            assert_eq!(first_denominator.to_i64(), Some(4));
+            assert_eq!(vector_values(&first_coefficients), [0, 1, 0]);
+            assert_eq!(second_denominator.to_i64(), Some(6));
+            assert_eq!(vector_values(&second_coefficients), [0, 1, 2]);
+            assert_eq!(
+                vector_values(&nested.coefficients().expect("finite affine")),
+                [0, 0, 0, 1]
+            );
+        });
+    }
+    #[test]
+    fn affine_gist_uses_the_affine_hull_across_disjuncts() {
+        Context::with(|ctx| {
+            let point = |x: i64, y: i64| {
+                let local_space = LocalSpace::from(ctx.set_space(0, 2));
+                BasicSet::from_constraints(
+                    local_space.clone(),
+                    vec![
+                        Constraint::equality(local_space.clone(), ctx.int_vec([-x, 1, 0])),
+                        Constraint::equality(local_space.clone(), ctx.int_vec([-y, 0, 1])),
+                    ],
+                )
+            };
+            let local_space = LocalSpace::from(ctx.set_space(0, 2));
+            let x = Aff::variable_on_domain(local_space.clone(), AffCoeffDim::In, 0);
+            let y = Aff::variable_on_domain(local_space, AffCoeffDim::In, 1);
+            let diagonal = point(0, 0)
+                .union(point(1, 1))
+                .expect("point spaces are compatible");
+            let gist = x
+                .sub(y)
+                .expect("affine spaces are compatible")
+                .gist(diagonal)
+                .expect("gist context is compatible");
+            assert!(gist.is_constant());
+            assert_eq!(gist.constant().to_i64(), Some(0));
+            assert_eq!(gist.coefficient(AffCoeffDim::In, 0).to_i64(), Some(0));
+            assert_eq!(gist.coefficient(AffCoeffDim::In, 1).to_i64(), Some(0));
+        });
+    }
+
     #[test]
     fn multi_aff_borrow_sidecar_is_lazy_semantic_and_cow_neutral() {
         Context::with(|ctx| {

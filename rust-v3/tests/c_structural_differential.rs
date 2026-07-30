@@ -3145,7 +3145,7 @@ fn same_source_hermite_kernel_and_lift_match_c() {
         let parts: Vec<_> = c.strip_prefix("LIFT|").unwrap().split('|').collect();
         // in/out dims of resulting basic map
         assert_eq!(parts[2].parse::<i32>().unwrap_or(-1), 0);
-        assert!(lift.n_inequality() == 0 || lift.is_universe());
+        assert!(lift.n_inequality() == 0 || lift.plain_is_universe());
         let _ = parts;
     });
 }
@@ -3166,10 +3166,7 @@ fn same_source_basic_set_local_div_matches_c() {
             let Ok(div) = extracted else {
                 return "ERR".to_owned();
             };
-            let denominator = div
-                .denominator()
-                .and_then(|value| value.to_i64())
-                .expect("small denominator");
+            let denominator = div.denominator().to_i64().expect("small denominator");
             let coefficients = div.coefficients().expect("finite division");
             let mut fields = vec!["AFF".to_owned(), denominator.to_string()];
             fields.extend((0..coefficients.len()).map(|position| {
@@ -3417,7 +3414,7 @@ fn same_source_local_space_tuple_extraction_matches_c() {
                         let aff = extracted.div(position);
                         let mut values = vec![
                             aff.denominator()
-                                .and_then(|value| value.to_i64())
+                                .to_i64()
                                 .expect("finite small denominator"),
                         ];
                         let coefficients = aff.coefficients().expect("finite affine");

@@ -1977,6 +1977,13 @@ impl DenseRows {
     }
 
     #[track_caller]
+    pub(crate) fn row_mut(&mut self, position: usize) -> &mut [Int] {
+        assert!(position < self.rows(), "coefficient row out of bounds");
+        let start = position * self.columns;
+        &mut self.data[start..start + self.columns]
+    }
+
+    #[track_caller]
     pub(crate) fn push(&mut self, row: Vec<Int>) {
         assert_eq!(row.len(), self.columns, "coefficient row width mismatch");
         self.data.extend(row);

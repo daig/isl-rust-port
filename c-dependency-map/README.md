@@ -1,43 +1,63 @@
 # Original isl C dependency map
 
-This directory maps the original C implementation without using or modifying the Rust port.
-It provides three extracted physical graphs and one explicitly curated logical graph:
+This directory maps the original C implementation without using or modifying the
+Rust port. It provides three extracted physical graphs and one explicitly
+curated capability graph:
 
-1. **Lexical/active include graph** — headers, C include fragments, and preprocessor templates.
-2. **Translation-unit link graph** — configured object A has an unresolved symbol defined by object B.
-3. **Function/symbol reference graph** — a function in A directly calls or references a symbol in B.
-4. **Logical migration graph** — source ownership, deliberate cycle cuts, and a dependency-first phase order.
+1. **Lexical/active include graph** — headers, C include fragments, and
+   preprocessor templates.
+2. **Translation-unit link graph** — configured object A has an unresolved
+   symbol defined by object B.
+3. **Function/symbol reference graph** — a function in A directly calls or
+   references a symbol in B.
+4. **Capability dependency graph** — source ownership, deliberate cycle cuts,
+   and dependency-first layers.
 
-Every edge is oriented **consumer → dependency**. An arrow points at the prerequisite.
+Every edge is oriented **consumer → dependency**. An arrow points at the
+prerequisite. These artifacts describe dependency structure, not implementation
+status or the active milestone; those live only in
+[`../rust-v3/README.md`](../rust-v3/README.md).
 
 ## Artifacts
 
 | File | Purpose |
 |---|---|
-| `graph.json` | Canonical aggregate: provenance, counts, include/TU/component graphs, SCCs, logical phases, and limitations. |
+| `graph.json` | Canonical aggregate: provenance, counts, include/TU/component graphs, SCCs, dependency layers, and limitations. |
 | `translation-unit-edges.tsv` | All 836 configured object-to-object edges, including the 6,809 referenced symbols that justify them. |
 | `symbol-nodes.tsv` | Function/data symbol ownership, linkage, SCC, dependency-first layer, and cyclic status. |
 | `symbol-edges.tsv` | 32,168 direct call/address/data-reference edges with relocation counts. |
 | `include-edges.tsv` | Aggregated lexical includes, source lines, configured-GMP activity, and active translation units. |
 | `include-occurrences.tsv` | Every one of the 1,736 literal include sites before aggregation. |
 | `translation-units.dot` | Full configured translation-unit graph. |
-| `observed-components.dot` | Extracted 17-component graph; red edges violate the proposed phase order, orange edges stay within a phase. |
-| `migration-phases.dot` | Curated logical DAG and phase ranks. |
-| `components.json` | Human-reviewed source ownership, logical dependencies, phase contracts, and cycle-cut policies. |
+| `observed-components.dot` | Extracted 17-component graph; red edges cross forward into a later declared layer, while orange edges stay within one layer. |
+| `capability-layers.dot` | Curated capability DAG and dependency-layer ranks. |
+| `components.json` | Human-reviewed source ownership, logical dependencies, layer contracts, and cycle-cut policies. |
 | `analyze.py` | Reproducible extractor and consistency checks. |
 
-Regenerate from the existing read-only configured C reference build:
+Regenerate from the current C sources and a default optimized GMP build. From
+the repository root:
 
 ```sh
+test -x configure || ./autogen.sh
+build=.rust-port-completion/reference-build
+mkdir -p "$build/install"
+(cd "$build" && ../../configure --with-int=gmp --prefix="$PWD/install")
+make -C "$build" gitversion.h
+make -C "$build" -j libisl.la
 python3 c-dependency-map/analyze.py
 ```
+
+If GMP is outside the compiler's default search paths, pass its include and
+library directories through `CPPFLAGS` and `LDFLAGS` on the `configure`
+invocation. The build directory is ignored; only the analyzer outputs are
+checked in.
 
 The extractor fails rather than emitting a misleading graph if any of these invariants break:
 
 - a configured object is absent;
 - two objects define the same global symbol;
 - logical ownership does not cover every possible `libisl` translation unit exactly once;
-- a logical dependency points to the same or a later phase;
+- a logical dependency points to the same or a later declared layer;
 - the active preprocessor trace contains an edge absent from the lexical graph;
 - a translation-unit symbol edge is absent from the relocation-level graph; or
 - a source file differs from the source snapshot used to build the reference objects.
@@ -76,9 +96,10 @@ The lexical graph has **1,538 direct edges / 1,736 include sites**. The configur
 selects **1,205 project-local edges** plus **54 direct system-header edges**. The lexical graph covers
 all backends and conditional branches; `active_default_gmp` identifies the selected GMP subgraph.
 
-The object files were built from `.rust-port-completion/reference-src`. The extractor compared all
-**360 reachable non-generated source files** against the root C tree byte-for-byte: no mismatches.
-The analyzed source fingerprint is recorded in `graph.json`.
+The object files were built from the current root sources in
+`.rust-port-completion/reference-build`. The extractor compared all **360
+reachable non-generated source files** byte-for-byte: no mismatches. The
+analyzed source fingerprint is recorded in `graph.json`.
 
 ## Extracted physical graph
 
@@ -169,12 +190,12 @@ configured symbol edges over those 17 owners produces **118 observed component e
 **13-component SCC**. The C organization mixes storage, algorithms, cross-type conveniences, and
 I/O methods too heavily for those observed components to form a DAG without deliberate cuts.
 
-Against the proposed phase order:
+Against the declared dependency layers:
 
 | Observed edge class | Component edges | Referenced symbols |
 |---|---:|---:|
 | Earlier prerequisite | 93 | 3,448 |
-| Same-phase solver cycle | 2 | 56 |
+| Same-layer solver cycle | 2 | 56 |
 | Deferred back-edge | 23 | 531 |
 
 Largest deferred back-edges:
@@ -192,49 +213,56 @@ Largest deferred back-edges:
 | `local-affine → polyhedron-algorithms` | 18 | gist/optimization and other algorithm-backed affine methods |
 | `polyhedron-algorithms → containers` | 18 | union/list convenience surfaces around algorithms |
 
-The two same-phase edges are the real tableau/normalization cycle:
+The two same-layer edges are the real tableau/normalization cycle:
 
 - `polyhedron-algorithms → tableau-optimization`: 38 symbols
 - `tableau-optimization → polyhedron-algorithms`: 18 symbols
 
-Within that phase, use the function SCCs rather than imposing a false component order.
+Within that layer, use the function SCCs rather than imposing a false component
+order.
 
-## Proposed logical migration DAG
+## Curated capability dependency DAG
 
-This is a capability order, not a prescription to translate C files wholesale. Methods physically
-located in an earlier C translation unit but requiring a later representation are deliberately
-implemented in the later phase.
+This is a capability order, not a prescription to translate C files wholesale.
+Methods physically located in a lower-layer C translation unit but requiring a
+higher-layer representation belong with the capability that owns their real
+prerequisites.
 
-| Phase | Components | Completion boundary |
+| Layer | Components | Capability boundary |
 |---:|---|---|
 | 0 | `runtime`, `integer-backend` | Context/error/runtime contracts and one exact-integer backend work independently. |
-| 1 | `identity-space` | IDs, tuples, dimensions, and parameter alignment; value/map conveniences deferred. |
+| 1 | `identity-space` | IDs, tuples, dimensions, and parameter alignment; value/map conveniences wait for their owning capabilities. |
 | 2 | `value` | Scalar/special values and multi-value storage. |
-| 3 | `linear-algebra` | Sequences, vectors, matrices; polyhedron-returning matrix helpers deferred. |
+| 3 | `linear-algebra` | Sequences, vectors, matrices; polyhedron-returning matrix helpers belong with polyhedral capabilities. |
 | 4 | `local-affine` | Local-space and affine representations and intrinsic arithmetic. |
 | 5 | `polyhedron-core` | Basic/non-basic set/map storage, constraints, points, and structural operations. |
 | 6 | `tableau-optimization`, `polyhedron-algorithms` | Solver/normalization kernel, landed by function SCC. |
-| 7 | `containers` | Lists, typed maps, union set/map, and operations over the completed core. |
-| 8 | `polynomial`, `schedule-model` | High-level polynomial/fold and schedule-tree models. |
-| 9 | `analyses`, `scheduler` | Dependence/closure/stride/box analyses and affine scheduling. |
+| 7 | `containers` | Lists, typed maps, union set/map, and operations over the required completed core. |
+| 8 | `polynomial`, `schedule-model` | Independent high-level polynomial/fold and schedule-tree capabilities. |
+| 9 | `analyses`, `scheduler` | Independent dependence/closure/stride/box analyses and affine scheduling engines. |
 | 10 | `ast-codegen` | AST representation, build/graft state, and schedule-to-AST generation. |
-| 11 | `io` | All textual parsing, printing, serialization, and type adapters. |
-| 12 | `compatibility` | Deprecated C compatibility surface, only if the Rust API elects to retain it. |
+| 11 | `io` | Textual parsing, printing, serialization, and type adapters. |
+| 12 | `compatibility` | Deprecated C adapter ownership for source coverage; excluded from the native Rust target. |
 
-The phase DAG has **13 dependency-first layers** and no cycles. Its cycle cuts are rules rather than
-stubs or fake dependencies:
+The DAG has **13 dependency-first layers** and no cycles. Layer numbers are
+topological ranks, not project milestones or completion states. Components
+sharing a layer may proceed independently once their own prerequisites exist,
+except where an explicit function SCC makes an atomic landing unit.
 
-1. **Data model before convenience methods.** Add a cross-type method only when both representations
-   and its algorithm exist.
-2. **I/O adapters last.** `read_from_str`, printing, YAML, and dump functions do not make core models
-   depend on parser/printer implementation.
-3. **Solver/normalization SCCs atomically.** Phase 6 is co-owned; use the 54 cyclic function SCCs to
-   choose real atomic landing units.
-4. **Template capabilities, not driver files.** A template instantiation is assigned by the capability
-   it generates, even when its C driver also contains earlier storage code.
-5. **No whole-file parity milestones.** File parity would recreate the 56-unit SCC and the coupling
-   that made the first port hard to control.
+Its cycle cuts are rules rather than stubs or fake dependencies:
 
-`migration-phases.dot` is this intended DAG. `observed-components.dot` overlays the real configured
-symbol coupling and marks every deliberate cut, so future revisions can distinguish extracted fact
-from architectural judgment.
+1. **Data model before convenience methods.** Add a cross-type method only when
+   both representations and its algorithm exist.
+2. **I/O adapters stay separate.** `read_from_str`, printing, YAML, and dump
+   functions do not make core models depend on parser/printer implementation.
+3. **Solver/normalization SCCs atomically.** Dependency layer 6 is co-owned; use
+   the 54 cyclic function SCCs to choose real atomic landing units.
+4. **Template capabilities, not driver files.** A template instantiation is
+   assigned by the capability it generates, even when its C driver also contains
+   lower-layer storage code.
+5. **No whole-file parity milestones.** File parity would recreate the 56-unit
+   SCC and the coupling that made the first port hard to control.
+
+`capability-layers.dot` is the curated DAG. `observed-components.dot` overlays
+the real configured symbol coupling and marks every deliberate cut, so revisions
+can distinguish extracted fact from architectural judgment.

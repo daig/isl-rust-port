@@ -17,14 +17,19 @@ Each source has one job:
 
 1. [`../rust-port-api-design.md`](../rust-port-api-design.md): normative target
    architecture, including intended but unimplemented APIs.
-2. This file: current implementation status, limitations, exclusions, roadmap,
-   and verification evidence.
-3. [`src/lib.rs`](src/lib.rs) and item rustdoc: the exact public surface and
+2. This file: the sole project-level source for current status, the active
+   milestone, capability dependencies, and available forward branches.
+3. The plan and machine checklist linked under **Active milestone**: the exact
+   scope, packet order, and completion evidence for that milestone only.
+4. [`src/lib.rs`](src/lib.rs) and item rustdoc: the exact public surface and
    method contracts that compile today.
-4. [`../QUICKSTART_REF.md`](../QUICKSTART_REF.md): current construction and
+5. [`../QUICKSTART_REF.md`](../QUICKSTART_REF.md): current construction and
    usage patterns.
-5. [`substrate-checklist.json`](substrate-checklist.json): row-level evidence for
+6. [`substrate-checklist.json`](substrate-checklist.json): row-level evidence for
    the completed foundation.
+7. [`../c-dependency-map/`](../c-dependency-map/): extracted and curated C
+   component dependencies; it informs capability boundaries but never declares
+   project status.
 
 For current behavior, source and rustdoc win. For intended Rust API shape, the
 API design controls. Public C headers under `include/isl/` define the operation
@@ -51,6 +56,19 @@ space, storage, local-space, multi, SCC, and selected structural relation
 families. COW, allocation reuse, atomic failure, context isolation, feature
 availability, and compile-time brand rules have separate observable tests.
 
+### Active milestone: relation and affine semantics
+
+[`../relation-affine-semantics-plan.md`](../relation-affine-semantics-plan.md)
+is the sole active completion contract. Its machine inventory is
+[`relation-affine-checklist.json`](relation-affine-checklist.json), which
+currently has 0 of 282 rows formally closed. Existing or in-progress methods do
+not count as closed until their required implementation, Rust, same-source C,
+COW, failure, and cancellation/budget evidence exists.
+
+The milestone takes one coherent vertical slice through the local-affine,
+polyhedron-core, and solver/normalization dependency layers. Its packet order,
+not a repository-wide numbering scheme, controls work within that slice.
+
 ### Persistent model: broad but mostly structural
 
 | Area | Available now | Not implied |
@@ -73,9 +91,9 @@ facts. They do not silently invoke a missing solver.
 
 ### Release status
 
-The crate is `publish = false`. It is ready to support the next implementation
-milestone and useful for exact model construction and inspection, but it is not
-yet a general-purpose replacement for C ISL.
+The crate is `publish = false`. It supports the active semantic-kernel work and
+is useful for exact model construction and inspection, but it is not yet a
+general-purpose replacement for C ISL.
 
 ## Settled architecture
 
@@ -168,109 +186,107 @@ flows, and [`src/lib.rs`](src/lib.rs) for the definitive export list.
 
 ## Known current limitations
 
-1. Every public context-option setter and consuming `with_*` builder currently
-   returns `InactiveOptionError`. Defaults are available, but accepting changes
-   before a consuming native algorithm exists would create a silent no-op.
-2. The `stream` feature is reserved and currently exposes no API. Its intended
+1. The `stream` feature is reserved and currently exposes no API. Its intended
    heterogeneous `Value<'id>` role is specified in the
    [API design](../rust-port-api-design.md#152-the-stream-feature).
-3. Schedule, AST, flow, derived-result, and polynomial types establish durable
+2. Schedule, AST, flow, derived-result, and polynomial types establish durable
    model shapes; their presence is not evidence that the corresponding engines
    exist.
 
-## Intended direction
+## Capability dependency map
 
-Work proceeds by capability dependency, not by translating C files wholesale.
-Each milestone gets an explicit supported-row inventory, exact Rust contracts,
-and same-source C proof before implementation is called complete.
+This section is the only project-level answer to “what is active?”, “what must
+come first?”, and “what can proceed independently?”. Milestones have names, not
+numbers. Each milestone selects an explicit compatibility inventory and closes
+it as one tested contract.
 
-### 1. Relation and affine semantics — next
+A **dependency layer** is different: it is a topological rank for implementation
+capabilities. Lower layers provide prerequisites for higher layers. Components
+in one layer can usually proceed independently after their own prerequisites
+exist. A layer says nothing about project status, and a milestone may take a
+vertical slice through several adjacent layers.
 
-Build the exact semantic core rooted in `BasicSet` and `BasicMap`, then expose
-`Set`, `Map`, and affine operations on top of it. The milestone must cover its
-chosen inventory completely rather than landing representative methods.
+The detailed C-source model lives in
+[`../c-dependency-map/components.json`](../c-dependency-map/components.json);
+[`capability-layers.dot`](../c-dependency-map/capability-layers.dot) renders its
+curated DAG. Those artifacts use `consumer -> prerequisite` edges. The
+compatibility ledgers instead group public candidates with `component` and
+`oracle_id`; ledger order never schedules work.
 
-Required foundation for this stage includes:
+### Dependency layers
 
-- compatibility and parameter-alignment behavior;
-- normalization/finalization and local-division handling;
-- exact emptiness/equality/subset-style queries selected for the milestone;
-- intersection, projection, composition, and related structural transforms
-  selected from the C inventory;
-- canonical result state, COW behavior, cancellation, and strong failure;
-- differential fixtures that compare complete coefficients, spaces, metadata,
-  and errors rather than only mathematical plausibility.
+| Layer | Natural capability chunks | Dependency boundary |
+|---:|---|---|
+| 0 | Runtime; integer backend | Independent roots. |
+| 1 | Identity and spaces | Requires the runtime contracts. |
+| 2 | Exact scalar values | Requires runtime, integer backend, and identity/space. |
+| 3 | Integer linear algebra | Requires exact values and the integer backend; remains independent of polyhedral algorithms. |
+| 4 | Local spaces and affine representations | Requires identity/space, values, and linear algebra. |
+| 5 | Polyhedral representation | Requires local-affine representation plus the lower structural layers. |
+| 6 | Tableau/optimization; normalization and polyhedral algorithms | Requires the polyhedral core. These two chunks contain real bidirectional function SCCs, so each crossing SCC lands atomically rather than pretending the chunks are fully ordered. |
+| 7 | Typed containers and union algebra | Requires the exact layer-6 operations used by the selected container inventory. |
+| 8 | Polynomial capabilities; schedule model | Independent sibling chunks once their respective container and semantic prerequisites exist. Structural models already exist; that does not imply their computations do. |
+| 9 | Flow/closure/derived analyses; affine scheduler | Independent sibling engines over the shared relation, solver, container, and schedule-model prerequisites. |
+| 10 | AST construction and schedule-to-AST generation | Requires the schedule model and the selected analysis capabilities. |
+| 11 | Text interchange and AST emission | Activated per represented family; full heterogeneous I/O additionally requires every selected family and AST output capability. Text is never an algebra prerequisite. |
+| 12 | Deprecated C compatibility adapters | Source-coverage classification only; deliberately not a native Rust capability. |
 
-### 2. Composite algebra
+### Compatibility inventory groups
 
-Once base relations and affine expressions are semantic rather than merely
-structural, complete the piecewise, multi, and union operation lattice. Member
-iteration remains deterministic where promised; hash-backed unions are compared
-semantically rather than by incidental iteration order.
+For a numbered or named compatibility candidate, its ledger `component` maps it
+to the dependency DAG as follows:
 
-### 3. Solver kernels and lexical work budgets
+| Ledger `component` | Capability placement |
+|---|---|
+| `runtime-scalars`, `space-coefficients`, `substrate` | Foundation slices across layers 0–5; their selected foundation inventory is complete. |
+| `core-representations` | Local-affine and polyhedron representation, primarily layers 4–5. |
+| `feasibility-normalization`, `presburger-completion` | Layer-6 normalization, tableau, and exact Presburger capabilities. |
+| `composite-lattice` | Layer-7 piecewise, multi, and union algebra. |
+| `polynomial`, `schedule-model` | Independent layer-8 branches. |
+| `flow`, `scheduler` | Independent layer-9 engines. |
+| `ast-model`, `ast-codegen` | Layer-10 AST representation and generation; a structural model may land before its engine. |
+| `syntax-format-core`, `printer-stream` | Separately activated layer-11 text capabilities. |
+| `standard-library` in `rust_api.tsv` | Language/library substitutions, not implementation work. |
+| empty component on an excluded C row | No native capability; the row's replacement or exclusion rationale is final. |
 
-The first unbounded tableau, PIP, normalization search, or recursive solver must
-introduce semantic fuel accounting in the same change.
+This placement is intentionally rough. The active checklist assigns exact packet
+boundaries and can select rows from several groups when one observable operation
+needs them together.
 
-The intended public boundary is a lexical `WorkBudget`, with typed outcomes that
-distinguish budget exhaustion, token cancellation, and caller errors. Fuel units
-are Rust semantic events such as pivots or search-node expansion; they make no
-numeric-parity claim with C's persistent `max_operations` counter. RAII scopes
-must restore state on every exit path.
+The table is deliberately not an all-or-nothing ladder. A selected operation may
+begin as soon as its exact transitive prerequisites exist; unrelated rows in a
+lower layer need not be completed first. Same-layer placement identifies useful
+parallel branches, except for an explicitly documented SCC or shared contract.
 
-### 4. Schedule, flow, and AST engines
+### Forward capability branches
 
-After relation and solver prerequisites exist:
+The active relation/affine contract supplies the selected layer-4–6 semantic
+base, including the first exact integer-feasibility consumer and lexical work
+budget. Once that contract closes, later contracts can be cut along these
+branches rather than forced into one total order:
 
-1. dependence/flow computation;
-2. schedule synthesis;
-3. schedule-to-AST generation;
-4. callback-aware AST emission if selected.
+- **Composite algebra** and **remaining solver/Presburger capabilities** can
+  proceed independently over the common relation/affine base. An operation that
+  lifts solver behavior through piecewise or union containers waits for both.
+- **Polynomial computations** and further **schedule-model semantics** are
+  sibling layer-8 work after their own container and solver prerequisites.
+- **Flow/derived analyses** and **schedule synthesis** are sibling layer-9
+  engines. Neither is a blanket prerequisite for the other.
+- **AST construction and schedule-to-AST generation** follow the selected
+  schedule and analysis capabilities.
+- **Text interchange** may be activated separately for a frozen family set. It
+  can proceed alongside unrelated semantic branches, but cannot implement or
+  validate algebra through text round trips.
+- **Ergonomics and performance** are gated per stable capability rather than
+  postponed or applied globally. Add only consumer-driven conveniences,
+  context-free kernel boundaries, or deterministic algorithm-boundary
+  parallelism that lower to the same canonical values and algorithms.
 
-The existing schedule zipper remains the algorithm-facing editing primitive.
-Path navigation, edit batches, or a declarative tree constructor may be added as
-human-facing layers, but must lower to the same persistent tree and preserve its
-validation rules.
+The default object graph remains non-atomic `Rc` COW and `!Send + !Sync`.
+Parallel work means independent implementation or algorithm boundaries, not an
+`Arc` mirror of the public object lattice.
 
-### 5. Text interchange — separate activation decision
-
-Parsing and printing are not active work and must not become implementation
-shortcuts for algebra. A future text milestone should decide its breadth before
-coding:
-
-- which C-readable families receive parsers;
-- prefix parsing versus strict whole-input conveniences;
-- default semantic `Display` versus a writer-backed multi-format printer;
-- AST formatting separately from AST parsing;
-- heterogeneous `Value<'id>` dispatch behind `stream`, without implying a
-  public token/file-stream API;
-- how `FixedBox` invalid text and other non-model states are represented.
-
-Any selected parser is explicit-context and invariant-preserving. It must handle
-arbitrary integers, special values, nested spaces, local divisions, empty
-witnesses, metadata, and escaping; pass same-source C and corpus tests; and add no
-production C dependency.
-
-### 6. Ergonomics and performance after semantics
-
-Potential additive work, only when demanded by real consumers:
-
-- convenience constructors or sparse update declarations only when they add
-  clarity beyond the existing full-state and witness constructors;
-- schedule path/declaration sugar without replacing the zipper;
-- an optional admitted parameter-universe type for passes that repeatedly share
-  one parameter order;
-- private context-free math cores and export/import boundaries for expensive
-  kernels;
-- deterministic algorithm-boundary parallelism over independent union members,
-  sinks, or schedule components.
-
-The default object graph remains non-atomic `Rc` COW and `!Send + !Sync`. Do not
-introduce `Arc`, lock the context, add a second public “parallel” object lattice,
-or publish parallel APIs before sequential semantics match C.
-
-## Cross-cutting contracts for future milestones
+## Cross-cutting milestone contracts
 
 The target API design resolves the architectural questions shared by later
 milestones:
@@ -329,13 +345,13 @@ artifacts still depend only on `rug`.
 
 At this documentation refresh, the observed test totals were:
 
-- all features: 202 passed;
-- no default features: 193 passed;
-- polynomial only: 202 passed;
-- stream only: 193 passed;
+- all features: 203 passed;
+- no default features: 194 passed;
+- polynomial only: 203 passed;
+- stream only: 194 passed;
 - focused C structural differential: 54 passed.
 
-## Rules for the next milestone
+## Milestone execution rules
 
 - Inventory the exact supported surface before editing.
 - Read the corresponding C implementation before implementing each operation.

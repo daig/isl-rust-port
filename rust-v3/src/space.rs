@@ -1,4 +1,4 @@
-use crate::{Context, Id, IntoIdArg, IntoName};
+use crate::{CompatibilityError, CompatibilityKind, Context, Id, IntoIdArg, IntoName};
 #[cfg(test)]
 use core::cell::Cell;
 use core::fmt;
@@ -1124,6 +1124,17 @@ impl<'id> Space<'id> {
     }
 
     #[must_use]
+    pub(crate) fn has_uniquely_named_params(&self) -> bool {
+        self.has_named_params()
+            && (0..self.n_param()).all(|position| {
+                let id = self
+                    .dim_id(SpaceDim::Param, position)
+                    .expect("named parameter has no identifier");
+                (0..position).all(|earlier| self.dim_id(SpaceDim::Param, earlier) != Some(id))
+            })
+    }
+
+    #[must_use]
     pub(crate) fn is_named_or_nested(&self, dimension: SpaceDim) -> bool {
         Self::tuple_for_dim(dimension)
             .and_then(|tuple| self.tuple(tuple))
@@ -1395,6 +1406,25 @@ fn replace_parameters_mut<'id>(space: &mut Space<'id>, parameters: &SparseIds<'i
             replace_parameters_mut(nested, parameters);
         }
     }
+}
+
+/// Return C's binary parameter-alignment model: the right operand's named
+/// parameters first, followed by left-only parameters.
+pub(crate) fn parameter_alignment_model<'id>(
+    left: &Space<'id>,
+    right: &Space<'id>,
+) -> Result<Option<Space<'id>>, CompatibilityError<'id>> {
+    if left.has_equal_params(right) {
+        return Ok(None);
+    }
+    if !left.has_uniquely_named_params() || !right.has_uniquely_named_params() {
+        return Err(CompatibilityError::new(
+            CompatibilityKind::ParameterAlignment,
+            left.clone(),
+            right.clone(),
+        ));
+    }
+    Ok(Some(left.align_params_to(right).0))
 }
 
 fn named_parameters<'id>(space: &Space<'id>) -> Vec<Id<'id>> {

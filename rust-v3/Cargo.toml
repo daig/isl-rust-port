@@ -14,7 +14,7 @@ polynomial = []
 stream = []
 
 [dependencies]
-rug = { version = "1.28", default-features = false, features = ["integer"] }
+rug = { version = "1.28", default-features = false, features = ["integer", "rational"] }
 
 [dev-dependencies]
 proptest = "1.9"

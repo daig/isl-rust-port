@@ -3,8 +3,8 @@
 Developer reference for the current native Rust ISL crate in
 [`rust-v3/`](rust-v3). This file documents only APIs that exist now.
 [`rust-port-api-design.md`](rust-port-api-design.md) defines the complete target
-API; current status, limitations, exclusions, and roadmap live in
-[`rust-v3/README.md`](rust-v3/README.md).
+API; current status, the active milestone, capability dependencies, limitations,
+and exclusions live only in [`rust-v3/README.md`](rust-v3/README.md).
 
 ## What This Library Is
 
@@ -46,7 +46,7 @@ isl = { path = "rust-v3" }
 
 | Path | Role |
 |---|---|
-| [`rust-v3/README.md`](rust-v3/README.md) | Canonical current status, architecture, and roadmap |
+| [`rust-v3/README.md`](rust-v3/README.md) | Sole current status, active milestone, and capability dependency map |
 | [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) | Definitive public re-export list and crate-level lifecycle docs |
 | [`rust-v3/src/context.rs`](rust-v3/src/context.rs) | Context universes, options, abort, cancellation |
 | [`rust-v3/src/val.rs`](rust-v3/src/val.rs) | Exact extended rationals |
@@ -333,16 +333,12 @@ cargo run --manifest-path rust-v3/Cargo.toml --example minimal --all-features
 The C differential suite builds against the checked-in C source as a test oracle.
 Production code has no C dependency.
 
-## Gaps and Intended Next Step
+## Project Status
 
-The next substantive milestone is exact relation and affine semantics rooted in
-`BasicSet` and `BasicMap`, followed by composite algebra, solver kernels,
-scheduling/flow/AST engines, and a separately activated text-interchange
-milestone. See [`rust-v3/README.md`](rust-v3/README.md#intended-direction) for the
-ordered roadmap and
-[`rust-port-api-design.md`](rust-port-api-design.md) for the complete target
-contracts.
-
-No current type should be interpreted as evidence that its future engine is
-already present. Current method-level authority remains
-[`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) and item rustdoc.
+This reference intentionally does not duplicate the active milestone or forward
+dependency branches. See
+[`rust-v3/README.md`](rust-v3/README.md#capability-dependency-map) for the sole
+current status and capability map; follow the plan and checklist linked there
+for the active completion contract. The
+[`rust-port-api-design.md`](rust-port-api-design.md) defines target contracts,
+not implementation order.

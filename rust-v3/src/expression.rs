@@ -367,7 +367,7 @@ impl<'id> PwAff<'id> {
                     .core
                     .pieces
                     .iter()
-                    .all(|right| left.domain.is_plainly_disjoint(&right.domain))
+                    .all(|right| left.domain.plain_is_disjoint(&right.domain))
             }),
             "piecewise affine domains are not provably disjoint"
         );
@@ -666,23 +666,23 @@ impl<'id> PwMultiAff<'id> {
             self.core.explicit_domain.as_ref(),
             other.core.explicit_domain.as_ref(),
         ) {
-            (Some(left), Some(right)) => left.is_plainly_disjoint(right),
+            (Some(left), Some(right)) => left.plain_is_disjoint(right),
             (Some(left), None) => other
                 .core
                 .pieces
                 .iter()
-                .all(|right| left.is_plainly_disjoint(&right.domain)),
+                .all(|right| left.plain_is_disjoint(&right.domain)),
             (None, Some(right)) => self
                 .core
                 .pieces
                 .iter()
-                .all(|left| left.domain.is_plainly_disjoint(right)),
+                .all(|left| left.domain.plain_is_disjoint(right)),
             (None, None) => self.core.pieces.iter().all(|left| {
                 other
                     .core
                     .pieces
                     .iter()
-                    .all(|right| left.domain.is_plainly_disjoint(&right.domain))
+                    .all(|right| left.domain.plain_is_disjoint(&right.domain))
             }),
         };
         assert!(

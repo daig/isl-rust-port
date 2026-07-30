@@ -382,7 +382,7 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
     Context::with(|ctx| {
         let local = LocalSpace::from(ctx.set_space(0, 1));
         let aff = Aff::from_coefficients(local.clone(), -4_i64, ctx.int_vec([6, 10]));
-        assert_eq!(aff.denominator().and_then(|value| value.to_i64()), Some(2));
+        assert_eq!(aff.denominator().to_i64(), Some(2));
         let coefficients = aff.coefficients().expect("finite affine");
         assert_eq!(coefficients.element(0).to_i64(), Some(-3));
         assert_eq!(coefficients.element(1).to_i64(), Some(-5));
@@ -391,9 +391,9 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-1, 1]));
         let universe = BasicSet::from_local_space(local.clone());
         let constrained = universe.clone().add_constraint(equality.clone());
-        assert!(universe.is_universe());
+        assert!(universe.plain_is_universe());
         assert_eq!(constrained.n_equality(), 1);
-        assert!(constrained.constraints()[0].plain_is_equal(&equality));
+        assert!(constrained.constraints()[0].is_equal(&equality));
         assert!(!universe.plain_is_equal(&constrained));
 
         let rational = constrained.clone().set_rational(true);
@@ -401,8 +401,8 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
         assert!(!constrained.is_rational());
 
         let explicit_empty = BasicSet::empty(set_space(&ctx, 0, 1));
-        assert!(explicit_empty.is_explicit_empty());
-        assert!(!explicit_empty.is_universe());
+        assert!(explicit_empty.plain_is_empty());
+        assert!(!explicit_empty.plain_is_universe());
         assert!(Set::from_basic_set(explicit_empty.clone()).is_empty());
         assert!(
             Set::empty(set_space(&ctx, 0, 1))

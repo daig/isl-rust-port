@@ -510,7 +510,7 @@ not automatically canonical mathematical order.
 
 ### 11.2 Exact base kernels
 
-The next semantic layer is rooted in `BasicSet` and `BasicMap` and must provide:
+The base relation semantic layer is rooted in `BasicSet` and `BasicMap` and must provide:
 
 - normalization and finalization;
 - local-division normalization and compatibility;
@@ -861,6 +861,12 @@ For every public C candidate:
 8. define same-source C proof, including exceptional and zero-sized inputs;
 9. implement one canonical method or record an explicit replacement/exclusion.
 
+`rust-port-ledgers/api.tsv` and `rust_api.tsv` are compatibility inventories,
+not schedules. Their `component` fields collect natural implementation
+capabilities and `oracle_id` fields collect proof families. Only a named
+milestone checklist records selection or completion; dependency order and the
+active milestone live in `rust-v3/README.md`.
+
 ### 17.3 Deliberate replacements and omissions
 
 The complete port does not expose:
@@ -879,107 +885,39 @@ An obsolete wrapper may be removed while its unique capability is retained in a
 more idiomatic API. Low-level flow customization and specialized associative
 semantics are examples where dropping the C wrapper must not drop behavior.
 
-## 18. Capability roadmap
+## 18. Capability dependency contracts
 
-Work proceeds by semantic dependency, not by C file order.
+Current status, the active milestone, and the forward dependency map live only
+in [`rust-v3/README.md`](rust-v3/README.md#capability-dependency-map). The
+lower-level C component DAG and its same-layer concurrency are maintained in
+[`c-dependency-map/components.json`](c-dependency-map/components.json) and
+[`c-dependency-map/capability-layers.dot`](c-dependency-map/capability-layers.dot).
+Neither C file order nor compatibility-ledger order schedules Rust work.
 
-### 18.1 Completed foundation
+Named milestone contracts select coherent vertical slices through that DAG.
+Their inventories may cross adjacent dependency layers when an observable
+operation needs representation, normalization, and solver behavior together.
+The following boundaries remain architectural requirements:
 
-The foundation consists of generative context branding, exact values and IDs,
-options/cancellation scaffolding, SCC helpers, spaces, local spaces and local
-divisions, integer vectors/matrices, constraints and structural relations,
-affine/multi-value models, persistent piecewise/union containers, schedule/AST/
-flow/polynomial result shapes, dynamic kind refinement, declaration sugar, and
-COW/feature/compile-time proof.
+1. Implement only the transitive prerequisites needed by the selected
+   operations; unrelated lower-layer inventory does not block them.
+2. Components in one dependency layer may proceed independently after their own
+   prerequisites exist, except that tableau and normalization function SCCs land
+   atomically.
+3. Exact base relation and affine semantics precede operations lifted through
+   piecewise, multi, union, polynomial, analysis, schedule, or AST families.
+4. Advanced solver consumers require lexical work budgets, cancellation, and
+   exact outcomes in the same milestone that first exposes them.
+5. Structural schedule, flow, AST, polynomial, and derived-result models do not
+   imply their producing engines.
+6. Parsing, formatting, AST emission, and heterogeneous dispatch are separately
+   selectable capabilities. They never become prerequisites or implementation
+   shortcuts for native algebra.
+7. Ergonomic and performance work follows stability of the capability it
+   changes, not completion of an arbitrary project-wide bucket.
 
-The exact closed inventory is `rust-v3/substrate-checklist.json`; this section is
-not a substitute for status evidence.
-
-### 18.2 Relation and affine semantics
-
-Implement exact `BasicSet`/`BasicMap` kernels, then lift them to `Set`, `Map`, and
-affine operations. Close a selected inventory completely, including semantic
-queries, intersection, projection, composition, image/preimage, normalization,
-local divisions, canonical results, compatibility failures, COW, cancellation,
-and C differential fixtures.
-
-### 18.3 Composite algebra
-
-Complete piecewise, multi, and union operation lattices after their base
-relations and affine expressions are semantic. Preserve explicit witnesses,
-parameter alignment, deterministic stored order, and semantic union comparison.
-
-### 18.4 Solvers and work budgets
-
-Introduce tableau/PIP/search kernels and lexical `WorkBudget` together. Add
-sampling, hulls, extrema, lexicographic optimization, bounds, and other
-solver-backed operations only with exact outcomes and cancellation/budget proof.
-
-### 18.5 Engines
-
-In dependency order:
-
-1. flow/dependence computation, including low-level ordering/restriction
-   capability;
-2. schedule synthesis;
-3. schedule-to-AST generation;
-4. AST emission and callback-aware formatting;
-5. polynomial evaluation/bounds/optimization and derived geometric algorithms.
-
-### 18.6 Text interchange
-
-Activate typed parsing, family-correct output, explicit printers, and optional
-`stream::Value` only after their selected breadth and corpus are fixed. Text is
-not a prerequisite for native algebra and cannot be used to shortcut it.
-
-### 18.7 Ergonomics and performance
-
-After semantic parity, add only consumer-driven convenience layers: declaration
-records, path sugar, admitted parameter-universe witnesses, specialized
-containers, context-free kernel boundaries, or deterministic parallelism. Every
-layer lowers to the same canonical values and algorithms.
-
-### 18.8 Representative complete pipeline
-
-The completed API should support one branded, allocation-conscious pipeline
-without tuple phantoms or text-based internal conversions. This sketch is
-representative; exact error composition belongs to the engine milestones.
-
-```rust,ignore
-fn generate(input: &Input, state: &mut State) -> Result<String, GenerateError> {
-    Context::with(|ctx| {
-        let reads: UnionMap<'_> = ctx.parse(input.reads())?;
-        let writes: UnionMap<'_> = ctx.parse(input.writes())?;
-        let initial: UnionMap<'_> = ctx.parse(input.initial_schedule())?;
-        let domain: UnionSet<'_> = ctx.parse(input.domain())?;
-        let parameter_context: Set<'_> = ctx.parse(input.parameter_context())?;
-
-        let flow = UnionAccessInfo::from_sink(reads)
-            .set_must_source(writes)
-            .set_schedule_map(initial)
-            .compute_flow()?;
-        let dependences = flow.must_dependence();
-
-        let schedule = ScheduleConstraints::on_domain(domain)
-            .set_validity(dependences.clone())
-            .set_proximity(dependences)
-            .compute_schedule()?;
-
-        let mut callbacks = AstBuildCallbacks::fallible()
-            .try_at_each_domain(|node, build| annotate(node, build, state));
-        let tree = AstBuild::from_context(parameter_context)
-            .try_node_from_schedule_with(schedule, &mut callbacks)?;
-
-        let mut output = Vec::new();
-        tree.write_to(&mut output, Format::C)?;
-        Ok(String::from_utf8(output).expect("AST C output is UTF-8"))
-    })
-}
-```
-
-Every ISL value in the pipeline has one inferred `'id`; application state stays
-borrowed by an explicit callback sidecar; only the context-free generated string
-leaves `Context::with`.
+Every selected public row still requires its exact Rust contract and same-source
+C evidence before it is called complete.
 
 ## 19. Verification contract
 

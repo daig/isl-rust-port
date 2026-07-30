@@ -255,7 +255,9 @@ def load_component_model(path, manifest_sources, configured_objects):
     if not set(configured_objects) <= set(owner):
         fail("configured objects missing component ownership")
 
-    phase_by_component = {component["id"]: component["phase"] for component in components}
+    layer_by_component = {
+        component["id"]: component["dependency_layer"] for component in components
+    }
     logical_edges = {
         component["id"]: set(component["logical_dependencies"])
         for component in components
@@ -265,10 +267,10 @@ def load_component_model(path, manifest_sources, configured_objects):
         fail("logical component graph is not acyclic: " + repr(logical_sccs))
     for consumer, dependencies in logical_edges.items():
         for dependency in dependencies:
-            if phase_by_component[dependency] >= phase_by_component[consumer]:
-                fail("logical dependency {} -> {} does not point to an earlier phase".format(
+            if layer_by_component[dependency] >= layer_by_component[consumer]:
+                fail("logical dependency {} -> {} does not point to an earlier dependency layer".format(
                     consumer, dependency))
-    return model, owner, logical_edges, phase_by_component
+    return model, owner, logical_edges, layer_by_component
 
 
 def node_name(path, source_root, build_dir):
@@ -550,19 +552,19 @@ def write_translation_unit_dot(path, objects, source_edges, source_sccs, source_
     path.write_text("\n".join(lines) + "\n")
 
 
-def write_observed_component_dot(path, components, observed_edges, phase_by_component):
+def write_observed_component_dot(path, components, observed_edges, layer_by_component):
     lines = [
         "digraph observed_components {",
-        "  // Edges point from consumer to dependency. Red edges cross forward into a later proposed phase.",
+        "  // Edges point from consumer to dependency. Red edges cross forward into a later declared layer.",
         "  graph [rankdir=RL, label=\"Observed component dependencies (configured GMP build)\", labelloc=t];",
         "  node [shape=box, style=filled, fillcolor=lightgoldenrod1];",
     ]
     for component in sorted(components):
-        label = "{}\\nphase {}".format(component, phase_by_component[component])
+        label = "{}\\nlayer {}".format(component, layer_by_component[component])
         lines.append("  {} [label={}];".format(dot_quote(component), dot_quote(label)))
     for (consumer, dependency), record in sorted(observed_edges.items()):
-        relation = record["phase_relation"]
-        color = {"prerequisite": "gray45", "co-phase": "darkorange3", "deferred-back-edge": "red3"}[relation]
+        relation = record["layer_relation"]
+        color = {"prerequisite": "gray45", "co-layer": "darkorange3", "deferred-back-edge": "red3"}[relation]
         label = "{} symbols / {} TU edges".format(len(record["symbols"]), len(record["translation_unit_edges"]))
         lines.append("  {} -> {} [color={}, label={}];".format(
             dot_quote(consumer), dot_quote(dependency), color, dot_quote(label)))
@@ -570,24 +572,24 @@ def write_observed_component_dot(path, components, observed_edges, phase_by_comp
     path.write_text("\n".join(lines) + "\n")
 
 
-def write_migration_dot(path, model):
+def write_capability_layer_dot(path, model):
     components = {component["id"]: component for component in model["components"]}
     lines = [
-        "digraph migration_phases {",
+        "digraph capability_layers {",
         "  // Logical edges point from consumer to prerequisite.",
-        "  graph [rankdir=RL, label=\"Proposed logical migration DAG\", labelloc=t, nodesep=0.3, ranksep=0.8];",
+        "  graph [rankdir=RL, label=\"Curated capability dependency DAG\", labelloc=t, nodesep=0.3, ranksep=0.8];",
         "  node [shape=box, style=filled, fillcolor=lightcyan];",
     ]
     for component_id, component in sorted(components.items()):
-        label = "{}\\nphase {}".format(component_id, component["phase"])
+        label = "{}\\nlayer {}".format(component_id, component["dependency_layer"])
         lines.append("  {} [label={}];".format(dot_quote(component_id), dot_quote(label)))
     for component_id, component in sorted(components.items()):
         for dependency in sorted(component["logical_dependencies"]):
             lines.append("  {} -> {};".format(dot_quote(component_id), dot_quote(dependency)))
-    for phase in model["phases"]:
+    for layer in model["dependency_layers"]:
         members = sorted(
             component_id for component_id, component in components.items()
-            if component["phase"] == phase["id"]
+            if component["dependency_layer"] == layer["id"]
         )
         if members:
             lines.append("  { rank=same; " + "; ".join(dot_quote(member) for member in members) + "; }")
@@ -618,7 +620,7 @@ def main():
 
     objects, make_variables = parse_configured_objects(build_makefile)
     manifest_sources = parse_manifest_sources(source_root)
-    model, owner, logical_edges, phase_by_component = load_component_model(
+    model, owner, logical_edges, layer_by_component = load_component_model(
         args.components.resolve(), manifest_sources, objects)
     object_paths = {object_id: find_object(build_dir, object_id) for object_id in objects}
 
@@ -734,11 +736,11 @@ def main():
     component_adjacency = collections.defaultdict(set)
     for (consumer, dependency), record in component_observed_edges.items():
         component_adjacency[consumer].add(dependency)
-        consumer_phase = phase_by_component[consumer]
-        dependency_phase = phase_by_component[dependency]
-        record["phase_relation"] = (
-            "prerequisite" if dependency_phase < consumer_phase
-            else "co-phase" if dependency_phase == consumer_phase
+        consumer_layer = layer_by_component[consumer]
+        dependency_layer = layer_by_component[dependency]
+        record["layer_relation"] = (
+            "prerequisite" if dependency_layer < consumer_layer
+            else "co-layer" if dependency_layer == consumer_layer
             else "deferred-back-edge"
         )
     component_ids = [component["id"] for component in model["components"]]
@@ -940,7 +942,7 @@ def main():
             "dependency": dependency,
             "symbol_count": len(record["symbols"]),
             "translation_unit_edge_count": len(record["translation_unit_edges"]),
-            "phase_relation": record["phase_relation"],
+            "layer_relation": record["layer_relation"],
             "symbols": sorted(record["symbols"]),
             "translation_unit_edges": [list(edge) for edge in sorted(record["translation_unit_edges"])],
         })
@@ -952,7 +954,7 @@ def main():
     }
     cyclic_symbol_sccs = [component for component in symbol_sccs if component["cyclic"]]
     graph = {
-        "schema_version": 1,
+        "schema_version": 2,
         "edge_direction": "consumer -> dependency",
         "provenance": {
             "source_fingerprint_sha256": fingerprint.hexdigest(),
@@ -995,10 +997,10 @@ def main():
             "logical_components": len(component_nodes_json),
             "observed_component_edges": len(component_observed_edges),
             "observed_component_sccs": len(component_sccs),
-            "logical_migration_layers": logical_layer_count,
-            "proposed_migration_phases": len(model["phases"]),
+            "logical_topological_layers": logical_layer_count,
+            "declared_dependency_layers": len(model["dependency_layers"]),
             "deferred_observed_component_edges": sum(
-                record["phase_relation"] == "deferred-back-edge"
+                record["layer_relation"] == "deferred-back-edge"
                 for record in component_observed_edges.values()),
         },
         "translation_unit_graph": {
@@ -1025,7 +1027,7 @@ def main():
                 for consumer, dependencies in sorted(logical_edges.items())
                 for dependency in sorted(dependencies)
             ],
-            "phases": model["phases"],
+            "dependency_layers": model["dependency_layers"],
             "deferred_edge_policies": model["deferred_edge_policies"],
         },
         "external_link_symbols": external_groups,
@@ -1033,7 +1035,7 @@ def main():
             "The configured link and symbol graphs describe the default optimized GMP build; mutually exclusive imath translation units are represented in the lexical include and logical graphs only.",
             "Relocation extraction resolves direct calls and address/data references, but cannot recover runtime targets of indirect function-pointer calls.",
             "Compiler optimization may inline same-translation-unit calls, so the symbol graph is the dependency graph of the compiled object rather than an unoptimized source call graph.",
-            "Primary logical ownership is intentionally coarser than the C template output; a C translation unit can contain methods scheduled for later logical phases.",
+            "Primary logical ownership is intentionally coarser than the C template output; a C translation unit can contain methods belonging to later capability layers.",
         ],
     }
     graph_path = output_dir / "graph.json"
@@ -1051,9 +1053,9 @@ def main():
         output_dir / "observed-components.dot",
         component_ids,
         component_observed_edges,
-        phase_by_component,
+        layer_by_component,
     )
-    write_migration_dot(output_dir / "migration-phases.dot", model)
+    write_capability_layer_dot(output_dir / "capability-layers.dot", model)
 
     summary = {
         "manifest_translation_units": len(manifest_sources),

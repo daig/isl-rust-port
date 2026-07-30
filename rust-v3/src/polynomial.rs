@@ -843,7 +843,7 @@ impl<'id> PwQPolynomial<'id> {
                     .core
                     .pieces
                     .iter()
-                    .all(|right| left.domain.is_plainly_disjoint(&right.domain))
+                    .all(|right| left.domain.plain_is_disjoint(&right.domain))
             }),
             "piecewise quasi-polynomial domains are not provably disjoint"
         );
@@ -1047,7 +1047,7 @@ impl<'id> PwQPolynomialFold<'id> {
                 core.disjoint &= core
                     .pieces
                     .iter()
-                    .all(|existing| existing.domain.is_plainly_disjoint(&piece.domain));
+                    .all(|existing| existing.domain.plain_is_disjoint(&piece.domain));
                 core.pieces.push(piece);
             }
         }

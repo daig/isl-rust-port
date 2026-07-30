@@ -100,10 +100,12 @@ mod flow_model;
 mod graph;
 mod id;
 mod local_space;
+mod logic;
 #[cfg(feature = "polynomial")]
 mod polynomial;
 mod relation;
 mod schedule;
+mod solver;
 mod space;
 mod storage;
 mod val;
@@ -119,8 +121,8 @@ pub use ast_model::{
 #[cfg(feature = "polynomial")]
 pub use context::BoundAlgorithm;
 pub use context::{
-    CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions, InactiveOptionError,
-    ScheduleAlgorithm, ScopeError, SeparationBounds,
+    BudgetExceeded, CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions,
+    ScheduleAlgorithm, ScopeError, SeparationBounds, WorkBudget, WorkScope, WorkScopeError,
 };
 pub use decl::{
     AstBuildDecl, AstForDecl, AstIfDecl, AstMarkDecl, AstNodeDecl, AstPrintOptionsDecl,
@@ -129,7 +131,7 @@ pub use decl::{
     ScheduleConstraintsDecl, SetSpaceDecl, SpaceLabelsDecl, UnionAccessInfoDecl,
 };
 pub use derived::{Cell, ExternalVertex, FixedBox, StrideInfo, Vertex, Vertices};
-pub use error::{KindDowncastError, MatrixError};
+pub use error::{CompatibilityError, CompatibilityKind, KindDowncastError, MatrixError};
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };

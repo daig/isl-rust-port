@@ -90,11 +90,11 @@ note: method defined here
    |     pub fn move_dims(
    |            ^^^^^^^^^
 
-error[E0599]: no method named `div_matrix_i64` found for struct `LocalSpace<'id>` in the current scope
+error[E0599]: no method named `div_matrix_i64` found for struct `isl::LocalSpace<'id>` in the current scope
   --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:20:23
    |
 20 |         let _ = local.div_matrix_i64();
-   |                       ^^^^^^^^^^^^^^ method not found in `LocalSpace<'_>`
+   |                       ^^^^^^^^^^^^^^ method not found in `isl::LocalSpace<'_>`
 
 error[E0624]: method `plain_is_equal` is private
   --> tests/ui/context_brand/fail/removed_substrate_aliases.rs:21:23

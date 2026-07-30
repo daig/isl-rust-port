@@ -61,3 +61,4 @@ pip_test.sh
 
 # Rust build outputs and local probes
 target/
+/.rust-port-completion/

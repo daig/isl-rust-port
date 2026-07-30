@@ -1,24 +1,24 @@
-digraph migration_phases {
+digraph capability_layers {
   // Logical edges point from consumer to prerequisite.
-  graph [rankdir=RL, label="Proposed logical migration DAG", labelloc=t, nodesep=0.3, ranksep=0.8];
+  graph [rankdir=RL, label="Curated capability dependency DAG", labelloc=t, nodesep=0.3, ranksep=0.8];
   node [shape=box, style=filled, fillcolor=lightcyan];
-  "analyses" [label="analyses\\nphase 9"];
-  "ast-codegen" [label="ast-codegen\\nphase 10"];
-  "compatibility" [label="compatibility\\nphase 12"];
-  "containers" [label="containers\\nphase 7"];
-  "identity-space" [label="identity-space\\nphase 1"];
-  "integer-backend" [label="integer-backend\\nphase 0"];
-  "io" [label="io\\nphase 11"];
-  "linear-algebra" [label="linear-algebra\\nphase 3"];
-  "local-affine" [label="local-affine\\nphase 4"];
-  "polyhedron-algorithms" [label="polyhedron-algorithms\\nphase 6"];
-  "polyhedron-core" [label="polyhedron-core\\nphase 5"];
-  "polynomial" [label="polynomial\\nphase 8"];
-  "runtime" [label="runtime\\nphase 0"];
-  "schedule-model" [label="schedule-model\\nphase 8"];
-  "scheduler" [label="scheduler\\nphase 9"];
-  "tableau-optimization" [label="tableau-optimization\\nphase 6"];
-  "value" [label="value\\nphase 2"];
+  "analyses" [label="analyses\\nlayer 9"];
+  "ast-codegen" [label="ast-codegen\\nlayer 10"];
+  "compatibility" [label="compatibility\\nlayer 12"];
+  "containers" [label="containers\\nlayer 7"];
+  "identity-space" [label="identity-space\\nlayer 1"];
+  "integer-backend" [label="integer-backend\\nlayer 0"];
+  "io" [label="io\\nlayer 11"];
+  "linear-algebra" [label="linear-algebra\\nlayer 3"];
+  "local-affine" [label="local-affine\\nlayer 4"];
+  "polyhedron-algorithms" [label="polyhedron-algorithms\\nlayer 6"];
+  "polyhedron-core" [label="polyhedron-core\\nlayer 5"];
+  "polynomial" [label="polynomial\\nlayer 8"];
+  "runtime" [label="runtime\\nlayer 0"];
+  "schedule-model" [label="schedule-model\\nlayer 8"];
+  "scheduler" [label="scheduler\\nlayer 9"];
+  "tableau-optimization" [label="tableau-optimization\\nlayer 6"];
+  "value" [label="value\\nlayer 2"];
   "analyses" -> "containers";
   "analyses" -> "identity-space";
   "analyses" -> "linear-algebra";

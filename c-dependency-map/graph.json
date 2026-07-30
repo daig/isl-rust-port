@@ -3,23 +3,90 @@
     "deferred_edge_policies": [
       {
         "id": "io-adapters-late",
-        "rule": "Treat read/print/to-string methods embedded in earlier translation units as phase-11 adapters, not as prerequisites of their data models."
+        "rule": "Treat read/print/to-string methods embedded in earlier translation units as text-I/O-layer adapters, not as prerequisites of their data models."
       },
       {
         "id": "cross-type-convenience-late",
         "rule": "Create each representation before methods that convert it to or operate on a later representation; add those methods when both sides exist."
       },
       {
-        "id": "solver-normalization-co-phase",
-        "rule": "Tableau and normalization have real bidirectional calls. Use the function-level SCC order and land mutually recursive SCCs atomically inside phase 6."
+        "id": "solver-normalization-co-layer",
+        "rule": "Tableau and normalization have real bidirectional calls. Use the function-level SCC order and land mutually recursive SCCs atomically within dependency layer 6."
       },
       {
         "id": "template-capabilities-not-files",
-        "rule": "Template drivers mix base storage with high-level operations. Port generated capabilities in their logical phase rather than translating a C driver file wholesale."
+        "rule": "Template drivers mix base storage with high-level operations. Port generated capabilities in their capability group rather than translating a C driver file wholesale."
       },
       {
         "id": "function-scc-atomic",
         "rule": "A cyclic function SCC is the smallest real atomic migration unit unless its call edge is deliberately redesigned."
+      }
+    ],
+    "dependency_layers": [
+      {
+        "contract": "Context/error/runtime utilities and the selected integer backend.",
+        "id": 0,
+        "name": "runtime roots"
+      },
+      {
+        "contract": "Identifiers, tuple signatures, dimensions, and parameter reorderings; defer value/map convenience methods.",
+        "id": 1,
+        "name": "identity and spaces"
+      },
+      {
+        "contract": "Exact scalar values, special values, backend adapters, and multi-value storage.",
+        "id": 2,
+        "name": "scalar values"
+      },
+      {
+        "contract": "Integer sequences, vectors, and matrices; defer polyhedron-returning matrix helpers.",
+        "id": 3,
+        "name": "linear algebra"
+      },
+      {
+        "contract": "Local spaces and affine/multi/piecewise affine representation; defer set/map conversions and I/O adapters.",
+        "id": 4,
+        "name": "local affine expressions"
+      },
+      {
+        "contract": "Basic/non-basic map and set storage, constraints, points, locals, and structural operations.",
+        "id": 5,
+        "name": "polyhedral representation"
+      },
+      {
+        "contract": "Tableau, LP/ILP/PIP, sampling, simplification, hulls, coalescing, and related algorithms; port function SCCs atomically.",
+        "id": 6,
+        "name": "solver and normalization kernel"
+      },
+      {
+        "contract": "Lists, typed hash maps, and union set/map composition over completed core operations.",
+        "id": 7,
+        "name": "typed containers and unions"
+      },
+      {
+        "contract": "Polynomial/fold and schedule-tree data models.",
+        "id": 8,
+        "name": "high-level models"
+      },
+      {
+        "contract": "Flow/closure/stride/box analyses and the affine scheduler.",
+        "id": 9,
+        "name": "analysis and scheduling"
+      },
+      {
+        "contract": "AST model, AST build state, grafts, and schedule-to-AST generation.",
+        "id": 10,
+        "name": "AST and code generation"
+      },
+      {
+        "contract": "Printer, tokenizer, parsers, serializers, and type-specific read/print adapters.",
+        "id": 11,
+        "name": "text I/O"
+      },
+      {
+        "contract": "Deprecated compatibility entry points only.",
+        "id": 12,
+        "name": "deprecated C adapters"
       }
     ],
     "logical_edges": [
@@ -408,6 +475,7 @@
           "isl_stride",
           "isl_transitive_closure"
         ],
+        "dependency_layer": 9,
         "description": "Flow/dependence analysis, transitive closure, fixed boxes, and stride analysis.",
         "id": "analyses",
         "logical_dependencies": [
@@ -425,7 +493,6 @@
         "logical_topological_layer": 9,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 9,
         "translation_units": [
           "isl_box.c",
           "isl_flow.c",
@@ -443,6 +510,7 @@
           "isl_id_to_ast_expr",
           "isl_set_to_ast_graft_list"
         ],
+        "dependency_layer": 10,
         "description": "AST expressions/nodes, AST build state, graft composition, typed id-to-AST maps, and schedule code generation.",
         "id": "ast-codegen",
         "logical_dependencies": [
@@ -461,7 +529,6 @@
         "logical_topological_layer": 10,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 10,
         "translation_units": [
           "isl_ast.c",
           "isl_ast_build.c",
@@ -476,6 +543,7 @@
         "configured_translation_units": [
           "isl_deprecated"
         ],
+        "dependency_layer": 12,
         "description": "Deprecated API entry points retained by the C implementation.",
         "id": "compatibility",
         "logical_dependencies": [
@@ -486,7 +554,6 @@
         "logical_topological_layer": 12,
         "observed_scc": "scc-0001",
         "observed_topological_layer": 2,
-        "phase": 12,
         "translation_units": [
           "isl_deprecated.c"
         ]
@@ -498,6 +565,7 @@
           "isl_set_list",
           "isl_union_map"
         ],
+        "dependency_layer": 7,
         "description": "Generated lists, typed hash maps, and union map/set storage and operations.",
         "id": "containers",
         "logical_dependencies": [
@@ -511,7 +579,6 @@
         "logical_topological_layer": 7,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 7,
         "translation_units": [
           "isl_id_to_id.c",
           "isl_map_list.c",
@@ -525,6 +592,7 @@
           "isl_reordering",
           "isl_space"
         ],
+        "dependency_layer": 1,
         "description": "Named/user identifiers, parameter/domain/range tuple signatures, dimensions, and parameter reorderings.",
         "id": "identity-space",
         "logical_dependencies": [
@@ -533,7 +601,6 @@
         "logical_topological_layer": 1,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 1,
         "translation_units": [
           "isl_id.c",
           "isl_reordering.c",
@@ -544,13 +611,13 @@
         "configured_translation_units": [
           "isl_gmp"
         ],
+        "dependency_layer": 0,
         "description": "The isl_int backend boundary, including mutually exclusive GMP/imath implementations and the optional imath submodule wrappers.",
         "id": "integer-backend",
         "logical_dependencies": [],
         "logical_topological_layer": 0,
         "observed_scc": "scc-0002",
         "observed_topological_layer": 0,
-        "phase": 0,
         "translation_units": [
           "imath_wrap/gmp_compat.c",
           "imath_wrap/imath.c",
@@ -571,6 +638,7 @@
           "isl_stream",
           "print"
         ],
+        "dependency_layer": 11,
         "description": "Tokenizer/stream, generic object parsing, type parsers, printers, serializers, and schedule-tree reading.",
         "id": "io",
         "logical_dependencies": [
@@ -589,7 +657,6 @@
         "logical_topological_layer": 11,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 11,
         "translation_units": [
           "isl_input.c",
           "isl_obj.c",
@@ -606,6 +673,7 @@
           "isl_seq",
           "isl_vec"
         ],
+        "dependency_layer": 3,
         "description": "Low-level integer sequences, reference-counted vectors, and dense matrices.",
         "id": "linear-algebra",
         "logical_dependencies": [
@@ -616,7 +684,6 @@
         "logical_topological_layer": 3,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 3,
         "translation_units": [
           "isl_mat.c",
           "isl_seq.c",
@@ -630,6 +697,7 @@
           "isl_id_to_pw_aff",
           "isl_local_space"
         ],
+        "dependency_layer": 4,
         "description": "Local spaces/divs and affine, multi-affine, piecewise-affine, and related typed-map operations.",
         "id": "local-affine",
         "logical_dependencies": [
@@ -641,7 +709,6 @@
         "logical_topological_layer": 4,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 4,
         "translation_units": [
           "isl_aff.c",
           "isl_aff_map.c",
@@ -661,6 +728,7 @@
           "isl_map_subtract",
           "isl_morph"
         ],
+        "dependency_layer": 6,
         "description": "Simplification, equalities, affine/convex hulls, coalescing, subtraction, factorization, Farkas transforms, and morphisms.",
         "id": "polyhedron-algorithms",
         "logical_dependencies": [
@@ -674,7 +742,6 @@
         "logical_topological_layer": 6,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 6,
         "translation_units": [
           "isl_affine_hull.c",
           "isl_coalesce.c",
@@ -696,6 +763,7 @@
           "isl_map_to_basic_set",
           "isl_point"
         ],
+        "dependency_layer": 5,
         "description": "Basic/non-basic set/map representation, constraints, locals, points, dimension maps, and set/map view conversions.",
         "id": "polyhedron-core",
         "logical_dependencies": [
@@ -708,7 +776,6 @@
         "logical_topological_layer": 5,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 5,
         "translation_units": [
           "isl_constraint.c",
           "isl_dim_map.c",
@@ -727,6 +794,7 @@
           "isl_range",
           "isl_vertices"
         ],
+        "dependency_layer": 8,
         "description": "Quasi-polynomials and folds, parametric vertices, Bernstein bounds, and range/bound operations.",
         "id": "polynomial",
         "logical_dependencies": [
@@ -743,7 +811,6 @@
         "logical_topological_layer": 8,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 8,
         "translation_units": [
           "isl_bernstein.c",
           "isl_bound.c",
@@ -765,13 +832,13 @@
           "isl_tarjan",
           "isl_version"
         ],
+        "dependency_layer": 0,
         "description": "Context lifetime and errors, allocation blocks, options/arguments, hashing, sorting, Tarjan SCC, bit scans, and versioning.",
         "id": "runtime",
         "logical_dependencies": [],
         "logical_topological_layer": 0,
         "observed_scc": "scc-0003",
         "observed_topological_layer": 0,
-        "phase": 0,
         "translation_units": [
           "isl_arg.c",
           "isl_blk.c",
@@ -792,6 +859,7 @@
           "isl_schedule_node",
           "isl_schedule_tree"
         ],
+        "dependency_layer": 8,
         "description": "Schedule constraints, schedule trees, bands, and mutable schedule-node navigation.",
         "id": "schedule-model",
         "logical_dependencies": [
@@ -805,7 +873,6 @@
         "logical_topological_layer": 8,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 8,
         "translation_units": [
           "isl_schedule.c",
           "isl_schedule_band.c",
@@ -820,6 +887,7 @@
           "isl_scheduler_clustering",
           "isl_scheduler_scc"
         ],
+        "dependency_layer": 9,
         "description": "Affine scheduling, SCC scheduling, and schedule clustering.",
         "id": "scheduler",
         "logical_dependencies": [
@@ -837,7 +905,6 @@
         "logical_topological_layer": 9,
         "observed_scc": "scc-0004",
         "observed_topological_layer": 2,
-        "phase": 9,
         "translation_units": [
           "isl_scheduler.c",
           "isl_scheduler_clustering.c",
@@ -854,6 +921,7 @@
           "isl_tab",
           "isl_tab_pip"
         ],
+        "dependency_layer": 6,
         "description": "Simplex tableau, PIP, LP/ILP, sampling/scanning, and tableau basis reduction.",
         "id": "tableau-optimization",
         "logical_dependencies": [
@@ -867,7 +935,6 @@
         "logical_topological_layer": 6,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 6,
         "translation_units": [
           "basis_reduction_tab.c",
           "isl_ilp.c",
@@ -883,6 +950,7 @@
           "isl_val",
           "isl_val_gmp"
         ],
+        "dependency_layer": 2,
         "description": "Exact rational and special scalar values, multi-value instantiations, and backend conversion adapters.",
         "id": "value",
         "logical_dependencies": [
@@ -893,7 +961,6 @@
         "logical_topological_layer": 2,
         "observed_scc": "scc-0000",
         "observed_topological_layer": 1,
-        "phase": 2,
         "translation_units": [
           "isl_val.c",
           "isl_val_gmp.c",
@@ -906,7 +973,7 @@
       {
         "consumer": "analyses",
         "dependency": "containers",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 31,
         "symbols": [
           "isl_union_map_add_map",
@@ -956,7 +1023,7 @@
       {
         "consumer": "analyses",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 20,
         "symbols": [
           "isl_space_add_dims",
@@ -999,7 +1066,7 @@
       {
         "consumer": "analyses",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 34,
         "symbols": [
           "isl_multi_aff_read_from_str",
@@ -1084,7 +1151,7 @@
       {
         "consumer": "analyses",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 11,
         "symbols": [
           "isl_mat_alloc",
@@ -1122,7 +1189,7 @@
       {
         "consumer": "analyses",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 34,
         "symbols": [
           "isl_aff_add",
@@ -1183,7 +1250,7 @@
       {
         "consumer": "analyses",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 14,
         "symbols": [
           "isl_basic_map_finalize",
@@ -1244,7 +1311,7 @@
       {
         "consumer": "analyses",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 124,
         "symbols": [
           "isl_basic_map_alloc_div",
@@ -1403,7 +1470,7 @@
       {
         "consumer": "analyses",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 8,
         "symbols": [
           "isl_bool_not",
@@ -1446,7 +1513,7 @@
       {
         "consumer": "analyses",
         "dependency": "schedule-model",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 13,
         "symbols": [
           "isl_printer_print_schedule",
@@ -1478,7 +1545,7 @@
       {
         "consumer": "analyses",
         "dependency": "tableau-optimization",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 2,
         "symbols": [
           "isl_basic_set_max_val",
@@ -1499,7 +1566,7 @@
       {
         "consumer": "analyses",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 23,
         "symbols": [
           "isl_multi_val_copy",
@@ -1549,7 +1616,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "analyses",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 4,
         "symbols": [
           "isl_set_get_stride_info",
@@ -1568,7 +1635,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "containers",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 58,
         "symbols": [
           "isl_basic_set_list_add",
@@ -1657,7 +1724,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 44,
         "symbols": [
           "isl_id_alloc",
@@ -1752,7 +1819,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 45,
         "symbols": [
           "isl_multi_aff_dump",
@@ -1864,7 +1931,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 10,
         "symbols": [
           "isl_vec_alloc",
@@ -1889,7 +1956,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 120,
         "symbols": [
           "isl_aff_add",
@@ -2056,7 +2123,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 19,
         "symbols": [
           "isl_basic_set_eliminate",
@@ -2158,7 +2225,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 158,
         "symbols": [
           "isl_basic_map_copy",
@@ -2363,7 +2430,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 35,
         "symbols": [
           "isl_bool_not",
@@ -2485,7 +2552,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "schedule-model",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 24,
         "symbols": [
           "isl_schedule_free",
@@ -2532,7 +2599,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "tableau-optimization",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 2,
         "symbols": [
           "isl_set_max_val",
@@ -2553,7 +2620,7 @@
       {
         "consumer": "ast-codegen",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 42,
         "symbols": [
           "isl_multi_val_add_val",
@@ -2622,7 +2689,7 @@
       {
         "consumer": "compatibility",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 2,
         "symbols": [
           "isl_constraint_alloc_equality",
@@ -2639,7 +2706,7 @@
       {
         "consumer": "containers",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 47,
         "symbols": [
           "isl_id_copy",
@@ -2713,7 +2780,7 @@
       {
         "consumer": "containers",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 21,
         "symbols": [
           "isl_printer_end_line",
@@ -2785,7 +2852,7 @@
       {
         "consumer": "containers",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 29,
         "symbols": [
           "isl_multi_aff_domain_map",
@@ -2829,7 +2896,7 @@
       {
         "consumer": "containers",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 20,
         "symbols": [
           "isl_map_affine_hull",
@@ -2884,7 +2951,7 @@
       {
         "consumer": "containers",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 113,
         "symbols": [
           "isl_basic_map_copy",
@@ -3024,7 +3091,7 @@
       {
         "consumer": "containers",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 18,
         "symbols": [
           "isl_bool_not",
@@ -3093,7 +3160,7 @@
       {
         "consumer": "containers",
         "dependency": "tableau-optimization",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 2,
         "symbols": [
           "isl_basic_set_sample_point",
@@ -3110,7 +3177,7 @@
       {
         "consumer": "identity-space",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 17,
         "symbols": [
           "isl_printer_end_line",
@@ -3150,7 +3217,7 @@
       {
         "consumer": "identity-space",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 16,
         "symbols": [
           "isl_bool_not",
@@ -3201,7 +3268,7 @@
       {
         "consumer": "io",
         "dependency": "ast-codegen",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 8,
         "symbols": [
           "isl_ast_build_expr_from_pw_aff",
@@ -3236,7 +3303,7 @@
       {
         "consumer": "io",
         "dependency": "containers",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 19,
         "symbols": [
           "isl_id_to_id_alloc",
@@ -3290,7 +3357,7 @@
       {
         "consumer": "io",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 41,
         "symbols": [
           "isl_id_alloc",
@@ -3374,7 +3441,7 @@
       {
         "consumer": "io",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 14,
         "symbols": [
           "isl_mat_free",
@@ -3419,7 +3486,7 @@
       {
         "consumer": "io",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 131,
         "symbols": [
           "isl_aff_add",
@@ -3601,7 +3668,7 @@
       {
         "consumer": "io",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 6,
         "symbols": [
           "isl_basic_map_finalize",
@@ -3634,7 +3701,7 @@
       {
         "consumer": "io",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 75,
         "symbols": [
           "isl_basic_map_alloc",
@@ -3760,7 +3827,7 @@
       {
         "consumer": "io",
         "dependency": "polynomial",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 57,
         "symbols": [
           "isl_poly_as_cst",
@@ -3860,7 +3927,7 @@
       {
         "consumer": "io",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 17,
         "symbols": [
           "isl_bool_not",
@@ -3916,7 +3983,7 @@
       {
         "consumer": "io",
         "dependency": "schedule-model",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 31,
         "symbols": [
           "isl_printer_print_schedule",
@@ -3974,7 +4041,7 @@
       {
         "consumer": "io",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 24,
         "symbols": [
           "isl_multi_val_free",
@@ -4033,7 +4100,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 2,
         "symbols": [
           "isl_reordering_free",
@@ -4054,7 +4121,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "integer-backend",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 1,
         "symbols": [
           "isl_gmp_hash"
@@ -4070,7 +4137,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 5,
         "symbols": [
           "isl_printer_end_line",
@@ -4090,7 +4157,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 2,
         "symbols": [
           "isl_basic_set_finalize",
@@ -4107,7 +4174,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "polyhedron-core",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 6,
         "symbols": [
           "isl_basic_set_add_dims",
@@ -4128,7 +4195,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 12,
         "symbols": [
           "isl_blk_alloc",
@@ -4167,7 +4234,7 @@
       {
         "consumer": "linear-algebra",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 4,
         "symbols": [
           "isl_val_free",
@@ -4190,7 +4257,7 @@
       {
         "consumer": "local-affine",
         "dependency": "containers",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 46,
         "symbols": [
           "isl_set_from_union_set",
@@ -4259,7 +4326,7 @@
       {
         "consumer": "local-affine",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 106,
         "symbols": [
           "isl_id_copy",
@@ -4408,7 +4475,7 @@
       {
         "consumer": "local-affine",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 21,
         "symbols": [
           "isl_printer_end_line",
@@ -4472,7 +4539,7 @@
       {
         "consumer": "local-affine",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 49,
         "symbols": [
           "isl_mat_add_rows",
@@ -4560,7 +4627,7 @@
       {
         "consumer": "local-affine",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 18,
         "symbols": [
           "isl_basic_map_drop_constraints_involving_unknown_divs",
@@ -4613,7 +4680,7 @@
       {
         "consumer": "local-affine",
         "dependency": "polyhedron-core",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 147,
         "symbols": [
           "isl_basic_map_align_params",
@@ -4799,7 +4866,7 @@
       {
         "consumer": "local-affine",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 19,
         "symbols": [
           "isl_bool_not",
@@ -4861,7 +4928,7 @@
       {
         "consumer": "local-affine",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 27,
         "symbols": [
           "isl_multi_val_align_params",
@@ -4903,7 +4970,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "containers",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 18,
         "symbols": [
           "isl_basic_map_list_alloc",
@@ -4948,7 +5015,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 24,
         "symbols": [
           "isl_id_copy",
@@ -5011,7 +5078,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 1,
         "symbols": [
           "isl_basic_set_dump"
@@ -5027,7 +5094,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 73,
         "symbols": [
           "isl_basic_set_preimage",
@@ -5203,7 +5270,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 30,
         "symbols": [
           "isl_aff_alloc_vec",
@@ -5272,7 +5339,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 200,
         "symbols": [
           "isl_basic_map_add_div_constraint",
@@ -5527,7 +5594,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 18,
         "symbols": [
           "isl_blk_alloc",
@@ -5608,7 +5675,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "tableau-optimization",
-        "phase_relation": "co-phase",
+        "layer_relation": "co-layer",
         "symbol_count": 38,
         "symbols": [
           "isl_basic_map_update_from_tab",
@@ -5685,7 +5752,7 @@
       {
         "consumer": "polyhedron-algorithms",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 5,
         "symbols": [
           "isl_val_alloc",
@@ -5709,7 +5776,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "containers",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 20,
         "symbols": [
           "isl_basic_map_list_add",
@@ -5752,7 +5819,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 113,
         "symbols": [
           "isl_id_free",
@@ -5912,7 +5979,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 22,
         "symbols": [
           "isl_print_space",
@@ -5985,7 +6052,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 40,
         "symbols": [
           "isl_basic_set_preimage",
@@ -6076,7 +6143,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 76,
         "symbols": [
           "isl_aff_add",
@@ -6183,7 +6250,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 23,
         "symbols": [
           "isl_basic_map_drop_redundant_divs",
@@ -6253,7 +6320,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 23,
         "symbols": [
           "isl_blk_alloc",
@@ -6331,7 +6398,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "tableau-optimization",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 11,
         "symbols": [
           "isl_basic_map_solve_lp",
@@ -6377,7 +6444,7 @@
       {
         "consumer": "polyhedron-core",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 20,
         "symbols": [
           "isl_multi_val_alloc",
@@ -6420,7 +6487,7 @@
       {
         "consumer": "polynomial",
         "dependency": "containers",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 11,
         "symbols": [
           "isl_set_from_union_set",
@@ -6450,7 +6517,7 @@
       {
         "consumer": "polynomial",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 59,
         "symbols": [
           "isl_id_free",
@@ -6560,7 +6627,7 @@
       {
         "consumer": "polynomial",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 10,
         "symbols": [
           "isl_printer_end_line",
@@ -6597,7 +6664,7 @@
       {
         "consumer": "polynomial",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 36,
         "symbols": [
           "isl_mat_alloc",
@@ -6684,7 +6751,7 @@
       {
         "consumer": "polynomial",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 20,
         "symbols": [
           "isl_aff_alloc",
@@ -6739,7 +6806,7 @@
       {
         "consumer": "polynomial",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 25,
         "symbols": [
           "isl_basic_set_detect_equalities",
@@ -6855,7 +6922,7 @@
       {
         "consumer": "polynomial",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 97,
         "symbols": [
           "isl_basic_map_intersect_domain",
@@ -7007,7 +7074,7 @@
       {
         "consumer": "polynomial",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 18,
         "symbols": [
           "isl_bool_not",
@@ -7084,7 +7151,7 @@
       {
         "consumer": "polynomial",
         "dependency": "tableau-optimization",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 22,
         "symbols": [
           "isl_basic_set_update_from_tab",
@@ -7129,7 +7196,7 @@
       {
         "consumer": "polynomial",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 21,
         "symbols": [
           "isl_val_add",
@@ -7177,7 +7244,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "containers",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 76,
         "symbols": [
           "isl_union_map_align_params",
@@ -7292,7 +7359,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 19,
         "symbols": [
           "isl_id_copy",
@@ -7350,7 +7417,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 42,
         "symbols": [
           "isl_printer_end_line",
@@ -7435,7 +7502,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 68,
         "symbols": [
           "isl_map_from_multi_aff",
@@ -7538,7 +7605,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 31,
         "symbols": [
           "isl_map_apply_range",
@@ -7600,7 +7667,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 14,
         "symbols": [
           "isl_bool_not",
@@ -7661,7 +7728,7 @@
       {
         "consumer": "schedule-model",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 13,
         "symbols": [
           "isl_multi_val_align_params",
@@ -7697,7 +7764,7 @@
       {
         "consumer": "scheduler",
         "dependency": "containers",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 47,
         "symbols": [
           "isl_basic_set_list_foreach",
@@ -7775,7 +7842,7 @@
       {
         "consumer": "scheduler",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 24,
         "symbols": [
           "isl_id_alloc",
@@ -7826,7 +7893,7 @@
       {
         "consumer": "scheduler",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 4,
         "symbols": [
           "isl_printer_free",
@@ -7845,7 +7912,7 @@
       {
         "consumer": "scheduler",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 34,
         "symbols": [
           "isl_mat_add_rows",
@@ -7910,7 +7977,7 @@
       {
         "consumer": "scheduler",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 39,
         "symbols": [
           "isl_aff_free",
@@ -7980,7 +8047,7 @@
       {
         "consumer": "scheduler",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 14,
         "symbols": [
           "isl_basic_set_list_coefficients",
@@ -8033,7 +8100,7 @@
       {
         "consumer": "scheduler",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 80,
         "symbols": [
           "isl_basic_map_dim",
@@ -8144,7 +8211,7 @@
       {
         "consumer": "scheduler",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 28,
         "symbols": [
           "isl_bool_not",
@@ -8227,7 +8294,7 @@
       {
         "consumer": "scheduler",
         "dependency": "schedule-model",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 27,
         "symbols": [
           "isl_schedule_constraints_add",
@@ -8289,7 +8356,7 @@
       {
         "consumer": "scheduler",
         "dependency": "tableau-optimization",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 8,
         "symbols": [
           "isl_set_max_val",
@@ -8316,7 +8383,7 @@
       {
         "consumer": "scheduler",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 12,
         "symbols": [
           "isl_multi_val_copy",
@@ -8343,7 +8410,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "containers",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 1,
         "symbols": [
           "isl_union_set_copy"
@@ -8359,7 +8426,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 8,
         "symbols": [
           "isl_space_add_dims",
@@ -8390,7 +8457,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "linear-algebra",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 45,
         "symbols": [
           "isl_basic_set_preimage",
@@ -8530,7 +8597,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "local-affine",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 58,
         "symbols": [
           "isl_aff_align_params",
@@ -8627,7 +8694,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "polyhedron-algorithms",
-        "phase_relation": "co-phase",
+        "layer_relation": "co-layer",
         "symbol_count": 18,
         "symbols": [
           "isl_basic_map_detect_equalities",
@@ -8704,7 +8771,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "polyhedron-core",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 105,
         "symbols": [
           "isl_basic_map_add_dims",
@@ -8852,7 +8919,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 12,
         "symbols": [
           "isl_bool_not",
@@ -8907,7 +8974,7 @@
       {
         "consumer": "tableau-optimization",
         "dependency": "value",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 14,
         "symbols": [
           "isl_multi_val_set_val",
@@ -8944,7 +9011,7 @@
       {
         "consumer": "value",
         "dependency": "identity-space",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 44,
         "symbols": [
           "isl_id_free",
@@ -9011,7 +9078,7 @@
       {
         "consumer": "value",
         "dependency": "integer-backend",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 1,
         "symbols": [
           "isl_gmp_hash"
@@ -9027,7 +9094,7 @@
       {
         "consumer": "value",
         "dependency": "io",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 14,
         "symbols": [
           "isl_printer_end_line",
@@ -9064,7 +9131,7 @@
       {
         "consumer": "value",
         "dependency": "local-affine",
-        "phase_relation": "deferred-back-edge",
+        "layer_relation": "deferred-back-edge",
         "symbol_count": 3,
         "symbols": [
           "isl_local_space_free",
@@ -9082,7 +9149,7 @@
       {
         "consumer": "value",
         "dependency": "runtime",
-        "phase_relation": "prerequisite",
+        "layer_relation": "prerequisite",
         "symbol_count": 10,
         "symbols": [
           "isl_bool_ok",
@@ -9183,73 +9250,6 @@
           "scheduler"
         ]
       }
-    ],
-    "phases": [
-      {
-        "contract": "Context/error/runtime utilities and the selected integer backend.",
-        "id": 0,
-        "name": "foundation"
-      },
-      {
-        "contract": "Identifiers, tuple signatures, dimensions, and parameter reorderings; defer value/map convenience methods.",
-        "id": 1,
-        "name": "identity and spaces"
-      },
-      {
-        "contract": "Exact scalar values, special values, backend adapters, and multi-value storage.",
-        "id": 2,
-        "name": "scalar values"
-      },
-      {
-        "contract": "Integer sequences, vectors, and matrices; defer polyhedron-returning matrix helpers.",
-        "id": 3,
-        "name": "linear algebra"
-      },
-      {
-        "contract": "Local spaces and affine/multi/piecewise affine representation; defer set/map conversions and I/O adapters.",
-        "id": 4,
-        "name": "local affine expressions"
-      },
-      {
-        "contract": "Basic/non-basic map and set storage, constraints, points, locals, and structural operations.",
-        "id": 5,
-        "name": "polyhedral representation"
-      },
-      {
-        "contract": "Tableau, LP/ILP/PIP, sampling, simplification, hulls, coalescing, and related algorithms; port function SCCs atomically.",
-        "id": 6,
-        "name": "solver and normalization kernel"
-      },
-      {
-        "contract": "Lists, typed hash maps, and union set/map composition over completed core operations.",
-        "id": 7,
-        "name": "typed containers and unions"
-      },
-      {
-        "contract": "Polynomial/fold and schedule-tree data models.",
-        "id": 8,
-        "name": "high-level models"
-      },
-      {
-        "contract": "Flow/closure/stride/box analyses and the affine scheduler.",
-        "id": 9,
-        "name": "analysis and scheduling"
-      },
-      {
-        "contract": "AST model, AST build state, grafts, and schedule-to-AST generation.",
-        "id": 10,
-        "name": "AST and code generation"
-      },
-      {
-        "contract": "Printer, tokenizer, parsers, serializers, and type-specific read/print adapters.",
-        "id": 11,
-        "name": "text I/O"
-      },
-      {
-        "contract": "Deprecated compatibility entry points only.",
-        "id": 12,
-        "name": "compatibility"
-      }
     ]
   },
   "counts": {
@@ -9258,15 +9258,15 @@
     "active_default_project_include_edges": 1205,
     "configured_defined_global_symbols": 4979,
     "configured_translation_units": 81,
+    "declared_dependency_layers": 13,
     "deferred_observed_component_edges": 23,
     "lexical_include_edges": 1538,
     "lexical_include_occurrences": 1736,
     "logical_components": 17,
-    "logical_migration_layers": 13,
+    "logical_topological_layers": 13,
     "manifest_translation_units_all_variants": 89,
     "observed_component_edges": 118,
     "observed_component_sccs": 5,
-    "proposed_migration_phases": 13,
     "reachable_local_implementation_files_all_variants": 363,
     "symbol_cyclic_sccs": 54,
     "symbol_edges": 32168,
@@ -31200,21 +31200,21 @@
     "The configured link and symbol graphs describe the default optimized GMP build; mutually exclusive imath translation units are represented in the lexical include and logical graphs only.",
     "Relocation extraction resolves direct calls and address/data references, but cannot recover runtime targets of indirect function-pointer calls.",
     "Compiler optimization may inline same-translation-unit calls, so the symbol graph is the dependency graph of the compiled object rather than an unoptimized source call graph.",
-    "Primary logical ownership is intentionally coarser than the C template output; a C translation unit can contain methods scheduled for later logical phases."
+    "Primary logical ownership is intentionally coarser than the C template output; a C translation unit can contain methods belonging to later capability layers."
   ],
   "provenance": {
     "active_include_graph_source": "compiler -H preprocessor trace",
     "configured_build": ".rust-port-completion/reference-build",
     "configured_build_source_match_files": 360,
     "configured_build_source_mismatches": [],
-    "configured_source": ".rust-port-completion/reference-src",
+    "configured_source": ".",
     "integer_backend": "gmp",
     "lexical_include_graph_source": "literal #include directives in all Makefile.am libisl source variants",
     "object_graph_source": "nm undefined-to-defined global symbol resolution",
     "source_fingerprint_sha256": "d50f70e85e665f4afea46b90ce273f85336d8f52bc0978b9db2a94d177d5b4c0",
     "symbol_graph_source": "Mach-O text relocations assigned to nm function boundaries"
   },
-  "schema_version": 1,
+  "schema_version": 2,
   "symbol_graph": {
     "cyclic_sccs": [
       {

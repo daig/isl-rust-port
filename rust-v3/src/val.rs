@@ -206,7 +206,7 @@ impl<'id> Val<'id> {
         Self::from_integer(ctx, value)
     }
 
-    fn nan(ctx: &Context<'id>) -> Self {
+    pub(crate) fn nan(ctx: &Context<'id>) -> Self {
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
             kind: ValKind::NaN,

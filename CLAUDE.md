@@ -18,13 +18,16 @@ documents the internals.
 This branch also contains the native Rust project under `rust-v3/`. For Rust-v3
 work, start with:
 
-- `rust-port-api-design.md` — normative complete target API, including
-  unimplemented milestones;
-- `rust-v3/README.md` — canonical current status, limitations, exclusions, and
-  roadmap;
+- `rust-port-api-design.md` — normative complete target API, not an
+  implementation schedule;
+- `rust-v3/README.md` — sole current status, active-milestone pointer,
+  capability dependencies, limitations, and validation evidence;
+- the plan and checklist linked by that README — exact active scope, packet
+  order, and completion gates;
 - `QUICKSTART_REF.md` — current public API and usage;
 - `rust-v3/src/lib.rs` — definitive implemented exports and lifecycle contract;
-- `rust-v3/substrate-checklist.json` — completed foundation coverage evidence.
+- `rust-v3/substrate-checklist.json` — completed foundation coverage evidence;
+- `c-dependency-map/` — detailed C component dependencies, never project status.
 
 The Rust crate is a completed foundational substrate, not yet a full ISL
 replacement. It has no production C/FFI dependency. The checked-in C headers and
