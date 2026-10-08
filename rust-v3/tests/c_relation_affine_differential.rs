@@ -1,8 +1,9 @@
 use isl::{
-    Aff, AffCoeffDim, BasicMap, CompatibilityKind, Constraint, ConstraintKind, Context, Id,
-    IdToken, IntVec, LocalSpace, LocalSpaceDim, Point, Set, SetSpace, Space, SpaceDim, SpaceTuple,
-    Val,
+    Aff, AffCoeffDim, BasicMap, BasicSet, CompatibilityKind, Constraint, ConstraintKind, Context,
+    Id, IdToken, IntVec, LocalSpace, LocalSpaceDim, Map, MapSpace, Point, Set, SetSpace, Space,
+    SpaceDim, SpaceTuple, Val,
 };
+use sha2::{Digest as _, Sha256};
 use std::env;
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -12,10 +13,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 const WIRE_MAGIC: &str = "ISL_RELATION_AFFINE_ORACLE";
-const WIRE_VERSION: &str = "2";
+const WIRE_VERSION: &str = "3";
 const MAX_WIRE_COUNT: usize = 1_000_000;
 const PATH_HELPER_ENV: &str = "ISL_RELATION_AFFINE_ORACLE_PATH_HELPER";
 const PATH_MARKER: &str = "RELATION_AFFINE_ORACLE_PATH=";
+const CHECKLIST_JSON: &str = include_str!("../relation-affine-checklist.json");
+const CHECKLIST_EXPECTED_ROWS: usize = 282;
+const CHECKLIST_SELECTION_SHA256: &str =
+    "e41532104ae8de78977802224745dacb3452437679d87c1eca4f70fbd70d468c";
+const CHECKLIST_INVENTORY_SHA256: &str =
+    "268a333112ed58cf07c8a4a3f8e4b91c5ed01e5af91c82095462b4b90e1b6296";
+const CHECKLIST_ORACLE_COVERAGE_SHA256: &str =
+    "bdf1514bb9a611a357943f5379359e4bf61d6a9b631023964085b7eca85b2cd0";
 
 static ORACLE: LazyLock<PathBuf> = LazyLock::new(build_oracle);
 
@@ -187,7 +196,7 @@ fn run_oracle(input: &[u8], operation: Operation) -> Vec<u8> {
 enum Operation {
     ConstraintNegate,
     AffAdd,
-    Packet1,
+    Checklist,
 }
 
 impl Operation {
@@ -195,7 +204,7 @@ impl Operation {
         match self {
             Self::ConstraintNegate => "CONSTRAINT_NEGATE",
             Self::AffAdd => "AFF_ADD",
-            Self::Packet1 => "PACKET1",
+            Self::Checklist => "CHECKLIST",
         }
     }
 
@@ -203,7 +212,7 @@ impl Operation {
         match token {
             b"CONSTRAINT_NEGATE" => Ok(Self::ConstraintNegate),
             b"AFF_ADD" => Ok(Self::AffAdd),
-            b"PACKET1" => Ok(Self::Packet1),
+            b"CHECKLIST" => Ok(Self::Checklist),
             _ => Err("unknown operation discriminator".to_owned()),
         }
     }
@@ -216,11 +225,13 @@ struct Packet1Case {
 }
 
 impl Packet1Case {
-    fn wire(self) -> Packet1CaseWire {
-        Packet1CaseWire {
+    fn wire(self) -> ChecklistCaseWire {
+        ChecklistCaseWire {
+            packet: 1,
             symbol: self.symbol.to_owned(),
             item: self.item.to_owned(),
             scenario: self.scenario,
+            fixture: ChecklistFixtureWire::None,
         }
     }
 }
@@ -676,6 +687,537 @@ const PACKET1_CASES: &[Packet1Case] = &[
         item: "inequality_from_aff",
         scenario: 89,
     },
+];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Packet2Relation {
+    Map,
+    Set,
+}
+
+impl Packet2Relation {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Map => "MAP",
+            Self::Set => "SET",
+        }
+    }
+
+    fn parse(token: &[u8]) -> Result<Self, String> {
+        match token {
+            b"MAP" => Ok(Self::Map),
+            b"SET" => Ok(Self::Set),
+            _ => Err("invalid Packet 2 fixture relation kind".to_owned()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Packet2FixtureKind {
+    Zero,
+    ParameterOnly,
+    Metadata,
+    Rows,
+    Contradiction,
+    Tautology,
+    Equalities,
+    Redundancies,
+    KnownDivs,
+    MixedDivs,
+    ModuloDivs,
+    ComputableDivs,
+    NamedParams,
+    UnusedParams,
+    Rational,
+    Union,
+    Conflict,
+    Asymmetric,
+    PlainPair,
+}
+
+impl Packet2FixtureKind {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Zero => "ZERO",
+            Self::ParameterOnly => "PARAMETER_ONLY",
+            Self::Metadata => "METADATA",
+            Self::Rows => "ROWS",
+            Self::Contradiction => "CONTRADICTION",
+            Self::Tautology => "TAUTOLOGY",
+            Self::Equalities => "EQUALITIES",
+            Self::Redundancies => "REDUNDANCIES",
+            Self::KnownDivs => "KNOWN_DIVS",
+            Self::MixedDivs => "MIXED_DIVS",
+            Self::ModuloDivs => "MODULO_DIVS",
+            Self::ComputableDivs => "COMPUTABLE_DIVS",
+            Self::NamedParams => "NAMED_PARAMS",
+            Self::UnusedParams => "UNUSED_PARAMS",
+            Self::Rational => "RATIONAL",
+            Self::Union => "UNION",
+            Self::Conflict => "CONFLICT",
+            Self::Asymmetric => "ASYMMETRIC",
+            Self::PlainPair => "PLAIN_PAIR",
+        }
+    }
+
+    fn parse(token: &[u8]) -> Result<Self, String> {
+        match token {
+            b"ZERO" => Ok(Self::Zero),
+            b"PARAMETER_ONLY" => Ok(Self::ParameterOnly),
+            b"METADATA" => Ok(Self::Metadata),
+            b"ROWS" => Ok(Self::Rows),
+            b"CONTRADICTION" => Ok(Self::Contradiction),
+            b"TAUTOLOGY" => Ok(Self::Tautology),
+            b"EQUALITIES" => Ok(Self::Equalities),
+            b"REDUNDANCIES" => Ok(Self::Redundancies),
+            b"KNOWN_DIVS" => Ok(Self::KnownDivs),
+            b"MIXED_DIVS" => Ok(Self::MixedDivs),
+            b"MODULO_DIVS" => Ok(Self::ModuloDivs),
+            b"COMPUTABLE_DIVS" => Ok(Self::ComputableDivs),
+            b"NAMED_PARAMS" => Ok(Self::NamedParams),
+            b"UNUSED_PARAMS" => Ok(Self::UnusedParams),
+            b"RATIONAL" => Ok(Self::Rational),
+            b"UNION" => Ok(Self::Union),
+            b"CONFLICT" => Ok(Self::Conflict),
+            b"ASYMMETRIC" => Ok(Self::Asymmetric),
+            b"PLAIN_PAIR" => Ok(Self::PlainPair),
+            _ => Err("invalid Packet 2 fixture kind".to_owned()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Packet2Fixture {
+    relation: Packet2Relation,
+    kind: Packet2FixtureKind,
+}
+
+impl Packet2Fixture {
+    const fn map(kind: Packet2FixtureKind) -> Self {
+        Self {
+            relation: Packet2Relation::Map,
+            kind,
+        }
+    }
+
+    const fn set(kind: Packet2FixtureKind) -> Self {
+        Self {
+            relation: Packet2Relation::Set,
+            kind,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Packet2Case {
+    symbol: &'static str,
+    item: &'static str,
+    scenario: usize,
+    fixture: Packet2Fixture,
+}
+
+impl Packet2Case {
+    fn wire(self) -> ChecklistCaseWire {
+        ChecklistCaseWire {
+            packet: 2,
+            symbol: self.symbol.to_owned(),
+            item: self.item.to_owned(),
+            scenario: self.scenario,
+            fixture: ChecklistFixtureWire::Relation(self.fixture),
+        }
+    }
+}
+const PACKET2_MODULO_CASE: Packet2Case = Packet2Case {
+    symbol: "isl_basic_set_remove_divs_involving_dims",
+    item: "remove_local_divs_involving_set",
+    scenario: 45,
+    fixture: Packet2Fixture::set(Packet2FixtureKind::ModuloDivs),
+};
+
+
+const PACKET2_CASES: &[Packet2Case] = &[
+    Packet2Case {
+        symbol: "isl_basic_map_add_constraint",
+        item: "add_constraint",
+        scenario: 0,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Rows),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_align_params",
+        item: "align_params",
+        scenario: 1,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::NamedParams),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_compute_divs",
+        item: "compute_divs",
+        scenario: 2,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::ComputableDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_detect_equalities",
+        item: "detect_equalities",
+        scenario: 3,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Equalities),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_domain",
+        item: "domain",
+        scenario: 4,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::KnownDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_drop_unused_params",
+        item: "drop_unused_params",
+        scenario: 5,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::UnusedParams),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_empty",
+        item: "empty",
+        scenario: 6,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Metadata),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_foreach_constraint",
+        item: "constraints",
+        scenario: 7,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Rows),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_get_local_space",
+        item: "local_space",
+        scenario: 8,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_get_space",
+        item: "space",
+        scenario: 9,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Metadata),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_is_rational",
+        item: "is_rational",
+        scenario: 10,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Rational),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_plain_is_empty",
+        item: "plain_is_empty",
+        scenario: 11,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Metadata),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_plain_is_universe",
+        item: "plain_is_universe",
+        scenario: 12,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Zero),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_range",
+        item: "range",
+        scenario: 13,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::KnownDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_remove_divs",
+        item: "remove_divs",
+        scenario: 14,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::KnownDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_params",
+        scenario: 15,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_domain",
+        scenario: 16,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_range",
+        scenario: 17,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_local_divs",
+        scenario: 18,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_remove_redundancies",
+        item: "remove_redundancies",
+        scenario: 19,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Redundancies),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_reverse",
+        item: "reverse",
+        scenario: 20,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Asymmetric),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_union",
+        item: "union",
+        scenario: 21,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Union),
+    },
+    Packet2Case {
+        symbol: "isl_basic_map_universe",
+        item: "universe",
+        scenario: 22,
+        fixture: Packet2Fixture::map(Packet2FixtureKind::Zero),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_add_constraint",
+        item: "add_constraint",
+        scenario: 23,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Rows),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_align_params",
+        item: "align_params",
+        scenario: 24,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::NamedParams),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_compute_divs",
+        item: "compute_divs",
+        scenario: 25,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::ComputableDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_detect_equalities",
+        item: "detect_equalities",
+        scenario: 26,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Equalities),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_drop_unused_params",
+        item: "drop_unused_params",
+        scenario: 27,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::UnusedParams),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_empty",
+        item: "empty",
+        scenario: 28,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::ParameterOnly),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_foreach_constraint",
+        item: "constraints",
+        scenario: 29,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Rows),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_get_div",
+        item: "local_div",
+        scenario: 30,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::KnownDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_get_local_space",
+        item: "local_space",
+        scenario: 31,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_get_space",
+        item: "space",
+        scenario: 32,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Metadata),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_is_rational",
+        item: "is_rational",
+        scenario: 33,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Rational),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_plain_is_empty",
+        item: "plain_is_empty",
+        scenario: 34,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Contradiction),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_plain_is_equal",
+        item: "plain_is_equal",
+        scenario: 35,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::PlainPair),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_plain_is_universe",
+        item: "plain_is_universe",
+        scenario: 36,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Tautology),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_remove_divs",
+        item: "remove_divs",
+        scenario: 37,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::KnownDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_params",
+        scenario: 38,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_set",
+        scenario: 39,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_remove_divs_involving_dims",
+        item: "remove_local_divs_involving_local_divs",
+        scenario: 40,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_remove_redundancies",
+        item: "remove_redundancies",
+        scenario: 41,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Redundancies),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_remove_unknown_divs",
+        item: "remove_unknown_divs",
+        scenario: 42,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::MixedDivs),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_union",
+        item: "union",
+        scenario: 43,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::Conflict),
+    },
+    Packet2Case {
+        symbol: "isl_basic_set_universe",
+        item: "universe",
+        scenario: 44,
+        fixture: Packet2Fixture::set(Packet2FixtureKind::ParameterOnly),
+    },
+];
+
+const PACKET2_EXPECTED_SYMBOLS: &[&str] = &[
+    "isl_basic_map_add_constraint",
+    "isl_basic_map_align_params",
+    "isl_basic_map_compute_divs",
+    "isl_basic_map_detect_equalities",
+    "isl_basic_map_domain",
+    "isl_basic_map_drop_unused_params",
+    "isl_basic_map_empty",
+    "isl_basic_map_foreach_constraint",
+    "isl_basic_map_get_local_space",
+    "isl_basic_map_get_space",
+    "isl_basic_map_is_rational",
+    "isl_basic_map_plain_is_empty",
+    "isl_basic_map_plain_is_universe",
+    "isl_basic_map_range",
+    "isl_basic_map_remove_divs",
+    "isl_basic_map_remove_divs_involving_dims",
+    "isl_basic_map_remove_redundancies",
+    "isl_basic_map_reverse",
+    "isl_basic_map_union",
+    "isl_basic_map_universe",
+    "isl_basic_set_add_constraint",
+    "isl_basic_set_align_params",
+    "isl_basic_set_compute_divs",
+    "isl_basic_set_detect_equalities",
+    "isl_basic_set_drop_unused_params",
+    "isl_basic_set_empty",
+    "isl_basic_set_foreach_constraint",
+    "isl_basic_set_get_div",
+    "isl_basic_set_get_local_space",
+    "isl_basic_set_get_space",
+    "isl_basic_set_is_rational",
+    "isl_basic_set_plain_is_empty",
+    "isl_basic_set_plain_is_equal",
+    "isl_basic_set_plain_is_universe",
+    "isl_basic_set_remove_divs",
+    "isl_basic_set_remove_divs_involving_dims",
+    "isl_basic_set_remove_redundancies",
+    "isl_basic_set_remove_unknown_divs",
+    "isl_basic_set_union",
+    "isl_basic_set_universe",
+];
+
+const PACKET2_EXPECTED_PAIRS: &[(&str, &str)] = &[
+    ("isl_basic_map_add_constraint", "add_constraint"),
+    ("isl_basic_map_align_params", "align_params"),
+    ("isl_basic_map_compute_divs", "compute_divs"),
+    ("isl_basic_map_detect_equalities", "detect_equalities"),
+    ("isl_basic_map_domain", "domain"),
+    ("isl_basic_map_drop_unused_params", "drop_unused_params"),
+    ("isl_basic_map_empty", "empty"),
+    ("isl_basic_map_foreach_constraint", "constraints"),
+    ("isl_basic_map_get_local_space", "local_space"),
+    ("isl_basic_map_get_space", "space"),
+    ("isl_basic_map_is_rational", "is_rational"),
+    ("isl_basic_map_plain_is_empty", "plain_is_empty"),
+    ("isl_basic_map_plain_is_universe", "plain_is_universe"),
+    ("isl_basic_map_range", "range"),
+    ("isl_basic_map_remove_divs", "remove_divs"),
+    (
+        "isl_basic_map_remove_divs_involving_dims",
+        "remove_local_divs_involving_params",
+    ),
+    (
+        "isl_basic_map_remove_divs_involving_dims",
+        "remove_local_divs_involving_domain",
+    ),
+    (
+        "isl_basic_map_remove_divs_involving_dims",
+        "remove_local_divs_involving_range",
+    ),
+    (
+        "isl_basic_map_remove_divs_involving_dims",
+        "remove_local_divs_involving_local_divs",
+    ),
+    ("isl_basic_map_remove_redundancies", "remove_redundancies"),
+    ("isl_basic_map_reverse", "reverse"),
+    ("isl_basic_map_union", "union"),
+    ("isl_basic_map_universe", "universe"),
+    ("isl_basic_set_add_constraint", "add_constraint"),
+    ("isl_basic_set_align_params", "align_params"),
+    ("isl_basic_set_compute_divs", "compute_divs"),
+    ("isl_basic_set_detect_equalities", "detect_equalities"),
+    ("isl_basic_set_drop_unused_params", "drop_unused_params"),
+    ("isl_basic_set_empty", "empty"),
+    ("isl_basic_set_foreach_constraint", "constraints"),
+    ("isl_basic_set_get_div", "local_div"),
+    ("isl_basic_set_get_local_space", "local_space"),
+    ("isl_basic_set_get_space", "space"),
+    ("isl_basic_set_is_rational", "is_rational"),
+    ("isl_basic_set_plain_is_empty", "plain_is_empty"),
+    ("isl_basic_set_plain_is_equal", "plain_is_equal"),
+    ("isl_basic_set_plain_is_universe", "plain_is_universe"),
+    ("isl_basic_set_remove_divs", "remove_divs"),
+    (
+        "isl_basic_set_remove_divs_involving_dims",
+        "remove_local_divs_involving_params",
+    ),
+    (
+        "isl_basic_set_remove_divs_involving_dims",
+        "remove_local_divs_involving_set",
+    ),
+    (
+        "isl_basic_set_remove_divs_involving_dims",
+        "remove_local_divs_involving_local_divs",
+    ),
+    ("isl_basic_set_remove_redundancies", "remove_redundancies"),
+    ("isl_basic_set_remove_unknown_divs", "remove_unknown_divs"),
+    ("isl_basic_set_union", "union"),
+    ("isl_basic_set_universe", "universe"),
 ];
 
 #[derive(Default)]
@@ -1542,44 +2084,89 @@ fn read_affine_result(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ChecklistFixtureWire {
+    None,
+    Relation(Packet2Fixture),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Packet1CaseWire {
+struct ChecklistCaseWire {
+    packet: usize,
     symbol: String,
     item: String,
     scenario: usize,
+    fixture: ChecklistFixtureWire,
 }
 
-fn write_packet1_case(writer: &mut WireWriter, case: &Packet1CaseWire) {
-    assert!(!case.symbol.is_empty(), "Packet 1 C symbol is empty");
-    assert!(!case.item.is_empty(), "Packet 1 Rust item is empty");
+fn write_checklist_case(writer: &mut WireWriter, case: &ChecklistCaseWire) {
+    assert!(
+        matches!(
+            (case.packet, &case.fixture),
+            (1, ChecklistFixtureWire::None) | (2, ChecklistFixtureWire::Relation(_))
+        ),
+        "checklist packet and typed fixture disagree"
+    );
+    assert!(!case.symbol.is_empty(), "checklist C symbol is empty");
+    assert!(!case.item.is_empty(), "checklist Rust item is empty");
     assert!(
         case.scenario <= MAX_WIRE_COUNT,
-        "Packet 1 scenario exceeds wire limit"
+        "checklist scenario exceeds wire limit"
     );
     writer.token("CASE");
+    writer.token("PACKET");
+    writer.count(case.packet);
     writer.token("SYMBOL");
     writer.token(&case.symbol);
     writer.token("ITEM");
     writer.token(&case.item);
     writer.token("SCENARIO");
     writer.count(case.scenario);
+    writer.token("FIXTURE");
+    match case.fixture {
+        ChecklistFixtureWire::None => writer.token("NONE"),
+        ChecklistFixtureWire::Relation(fixture) => {
+            writer.token("RELATION");
+            writer.token(fixture.relation.token());
+            writer.token(fixture.kind.token());
+        }
+    }
 }
 
-fn read_packet1_case(reader: &mut WireReader<'_>) -> Result<Packet1CaseWire, String> {
+fn read_checklist_case(reader: &mut WireReader<'_>) -> Result<ChecklistCaseWire, String> {
     reader.expect("CASE")?;
+    reader.expect("PACKET")?;
+    let packet = reader.count()?;
     reader.expect("SYMBOL")?;
-    let symbol = reader.text("Packet 1 C symbol")?;
+    let symbol = reader.text("checklist C symbol")?;
     reader.expect("ITEM")?;
-    let item = reader.text("Packet 1 Rust item")?;
+    let item = reader.text("checklist Rust item")?;
     reader.expect("SCENARIO")?;
     let scenario = reader.count()?;
+    reader.expect("FIXTURE")?;
+    let fixture = match reader.next()? {
+        b"NONE" => ChecklistFixtureWire::None,
+        b"RELATION" => ChecklistFixtureWire::Relation(Packet2Fixture {
+            relation: Packet2Relation::parse(reader.next()?)?,
+            kind: Packet2FixtureKind::parse(reader.next()?)?,
+        }),
+        _ => return Err("invalid checklist fixture kind".to_owned()),
+    };
     if symbol.is_empty() || item.is_empty() {
-        return Err("Packet 1 case contains an empty discriminator".to_owned());
+        return Err("checklist case contains an empty discriminator".to_owned());
     }
-    Ok(Packet1CaseWire {
+    if !matches!(
+        (packet, &fixture),
+        (1, ChecklistFixtureWire::None) | (2, ChecklistFixtureWire::Relation(_))
+    ) {
+        return Err("checklist packet and typed fixture disagree".to_owned());
+    }
+    Ok(ChecklistCaseWire {
+        packet,
         symbol,
         item,
         scenario,
+        fixture,
     })
 }
 
@@ -1734,10 +2321,12 @@ fn read_relation(reader: &mut WireReader<'_>, id_count: usize) -> Result<Relatio
 enum Packet1ResultWire {
     Affine(AffineResultWire),
     Constraint(ConstraintWire),
+    Constraints(Vec<ConstraintWire>),
     Space(SpaceWire),
     LocalSpace(LocalSpaceWire),
     Value(ValueWire),
     Relation(RelationWire),
+    RelationFacts(RelationWire, Vec<FactWire>),
     Facts(Vec<FactWire>),
 }
 
@@ -1753,6 +2342,14 @@ fn read_packet1_result(
         b"CONSTRAINT" => Ok(Packet1ResultWire::Constraint(read_constraint(
             reader, id_count,
         )?)),
+        b"CONSTRAINTS" => {
+            reader.expect("COUNT")?;
+            let count = reader.count()?;
+            let constraints = (0..count)
+                .map(|_| read_constraint(reader, id_count))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Packet1ResultWire::Constraints(constraints))
+        }
         b"SPACE" => Ok(Packet1ResultWire::Space(read_space(reader, id_count)?)),
         b"LOCAL_SPACE" => Ok(Packet1ResultWire::LocalSpace(read_local_space(
             reader, id_count,
@@ -1761,6 +2358,10 @@ fn read_packet1_result(
         b"RELATION" => Ok(Packet1ResultWire::Relation(read_relation(
             reader, id_count,
         )?)),
+        b"RELATION_FACTS" => Ok(Packet1ResultWire::RelationFacts(
+            read_relation(reader, id_count)?,
+            read_facts(reader)?,
+        )),
         b"FACTS" => Ok(Packet1ResultWire::Facts(read_facts(reader)?)),
         _ => Err("invalid Packet 1 result kind".to_owned()),
     }
@@ -1770,7 +2371,7 @@ fn read_packet1_result(
 enum RequestPayload {
     Constraint(ConstraintWire),
     Affines(AffineInputWire, AffineInputWire),
-    Packet1(Packet1CaseWire),
+    Checklist(ChecklistCaseWire),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1795,18 +2396,19 @@ fn encode_request(request: &RequestWire) -> Vec<u8> {
             write_affine_input(&mut writer, left, request.ids.len());
             write_affine_input(&mut writer, right, request.ids.len());
         }
-        (Operation::Packet1, RequestPayload::Packet1(case)) => {
+        (Operation::Checklist, RequestPayload::Checklist(case)) => {
             assert!(
                 request.ids.is_empty(),
-                "Packet 1 cases use internal fixtures"
+                "checklist cases use internal typed fixtures"
             );
-            write_packet1_case(&mut writer, case);
+            write_checklist_case(&mut writer, case);
         }
         _ => panic!("operation and request payload disagree"),
     }
     writer.token("END");
     writer.finish()
 }
+
 fn decode_request(bytes: &[u8]) -> Result<RequestWire, String> {
     let mut reader = WireReader::new(bytes);
     reader.expect(WIRE_MAGIC)?;
@@ -1822,11 +2424,11 @@ fn decode_request(bytes: &[u8]) -> Result<RequestWire, String> {
             read_affine_input(&mut reader, ids.len())?,
             read_affine_input(&mut reader, ids.len())?,
         ),
-        Operation::Packet1 => {
+        Operation::Checklist => {
             if !ids.is_empty() {
-                return Err("Packet 1 request contains external IDs".to_owned());
+                return Err("checklist request contains external IDs".to_owned());
             }
-            RequestPayload::Packet1(read_packet1_case(&mut reader)?)
+            RequestPayload::Checklist(read_checklist_case(&mut reader)?)
         }
     };
     reader.expect("END")?;
@@ -1849,8 +2451,8 @@ enum FailureKind {
 enum ResultPayload {
     Constraint(ConstraintWire),
     Affine(AffineResultWire),
-    Packet1 {
-        case: Packet1CaseWire,
+    Checklist {
+        case: ChecklistCaseWire,
         result: Packet1ResultWire,
     },
 }
@@ -1878,8 +2480,8 @@ fn decode_response(bytes: &[u8]) -> Result<ResponseWire, String> {
     let outcome_token = reader.next()?;
     let (ids, outcome) = match outcome_token {
         b"OK" => {
-            let case = if operation == Operation::Packet1 {
-                Some(read_packet1_case(&mut reader)?)
+            let checklist_case = if operation == Operation::Checklist {
+                Some(read_checklist_case(&mut reader)?)
             } else {
                 None
             };
@@ -1891,8 +2493,8 @@ fn decode_response(bytes: &[u8]) -> Result<ResponseWire, String> {
                 Operation::AffAdd => {
                     ResultPayload::Affine(read_affine_result(&mut reader, ids.len())?)
                 }
-                Operation::Packet1 => ResultPayload::Packet1 {
-                    case: case.expect("Packet 1 response case"),
+                Operation::Checklist => ResultPayload::Checklist {
+                    case: checklist_case.expect("checklist response case"),
                     result: read_packet1_result(&mut reader, ids.len())?,
                 },
             };
@@ -2155,22 +2757,14 @@ fn integers_from_vector(vector: &IntVec<'_>) -> Vec<IntegerWire> {
 
 fn observe_local_space<'id>(local: &LocalSpace<'id>, ids: &mut IdCollector<'id>) -> LocalSpaceWire {
     let space = observe_space(local.space(), ids);
-    let coefficient_count = space
-        .total_dim()
-        .checked_add(local.n_div())
-        .expect("local division width overflow");
     let divisions = (0..local.n_div())
-        .map(|position| match local.division(position) {
-            Some((denominator, coefficients)) => DivisionWire {
-                known: true,
+        .map(|position| {
+            let (denominator, coefficients) = local.raw_division(position);
+            DivisionWire {
+                known: !denominator.is_zero(),
                 denominator: IntegerWire::from_val(&denominator),
                 coefficients: integers_from_vector(&coefficients),
-            },
-            None => DivisionWire {
-                known: false,
-                denominator: IntegerWire::zero(),
-                coefficients: vec![IntegerWire::zero(); coefficient_count],
-            },
+            }
         })
         .collect();
     LocalSpaceWire { space, divisions }
@@ -2285,6 +2879,22 @@ fn observe_set<'id>(set: &Set<'id>, collector: &mut IdCollector<'id>) -> Relatio
     RelationWire { space, basics }
 }
 
+fn observe_map<'id>(map: &Map<'id>, collector: &mut IdCollector<'id>) -> RelationWire {
+    let space = observe_space(map.space(), collector);
+    let basics = map
+        .basic_maps()
+        .map(|basic| {
+            observe_basic_relation(
+                basic.local_space(),
+                basic.is_rational(),
+                basic.constraints(),
+                collector,
+            )
+        })
+        .collect();
+    RelationWire { space, basics }
+}
+
 fn observe_basic_map<'id>(basic: &BasicMap<'id>, collector: &mut IdCollector<'id>) -> RelationWire {
     let space = observe_space(basic.space(), collector);
     let basic = observe_basic_relation(
@@ -2299,19 +2909,97 @@ fn observe_basic_map<'id>(basic: &BasicMap<'id>, collector: &mut IdCollector<'id
     }
 }
 
-fn packet1_response(
-    case: &Packet1CaseWire,
+fn checklist_response(
+    case: &ChecklistCaseWire,
     collector: IdCollector<'_>,
     result: Packet1ResultWire,
 ) -> ResponseWire {
     ResponseWire {
-        operation: Operation::Packet1,
+        operation: Operation::Checklist,
         ids: collector.wire_ids(),
-        outcome: OutcomeWire::Ok(ResultPayload::Packet1 {
+        outcome: OutcomeWire::Ok(ResultPayload::Checklist {
             case: case.clone(),
             result,
         }),
     }
+}
+
+fn checklist_failure(kind: FailureKind) -> ResponseWire {
+    ResponseWire {
+        operation: Operation::Checklist,
+        ids: Vec::new(),
+        outcome: OutcomeWire::Failure(kind),
+    }
+}
+
+fn packet2_basic_map_result<'id>(
+    basic: BasicMap<'id>,
+    collector: &mut IdCollector<'id>,
+) -> Packet1ResultWire {
+    let facts = vec![
+        FactWire::Bool(basic.plain_is_empty()),
+        FactWire::Bool(basic.plain_is_universe()),
+        FactWire::Bool(basic.is_empty()),
+        FactWire::Bool(basic.is_universe()),
+        FactWire::Bool(basic.is_rational()),
+        FactWire::Count(basic.n_equality()),
+        FactWire::Count(basic.n_inequality()),
+    ];
+    let relation = observe_map(&Map::from_basic_map(basic), collector);
+    Packet1ResultWire::RelationFacts(relation, facts)
+}
+
+fn packet2_basic_set_result<'id>(
+    basic: BasicSet<'id>,
+    collector: &mut IdCollector<'id>,
+) -> Packet1ResultWire {
+    let facts = vec![
+        FactWire::Bool(basic.plain_is_empty()),
+        FactWire::Bool(basic.plain_is_universe()),
+        FactWire::Bool(basic.is_empty()),
+        FactWire::Bool(basic.is_universe()),
+        FactWire::Bool(basic.is_rational()),
+        FactWire::Count(basic.n_equality()),
+        FactWire::Count(basic.n_inequality()),
+    ];
+    let relation = observe_set(&Set::from_basic_set(basic), collector);
+    Packet1ResultWire::RelationFacts(relation, facts)
+}
+
+fn packet2_map_result<'id>(map: Map<'id>, collector: &mut IdCollector<'id>) -> Packet1ResultWire {
+    let facts = vec![
+        FactWire::Bool(map.plain_is_empty()),
+        FactWire::Bool(map.plain_is_universe()),
+        FactWire::Bool(map.is_empty()),
+        FactWire::Bool(map.is_universe()),
+        FactWire::Count(map.n_basic_map()),
+    ];
+    let relation = observe_map(&map, collector);
+    Packet1ResultWire::RelationFacts(relation, facts)
+}
+
+fn packet2_set_result<'id>(set: Set<'id>, collector: &mut IdCollector<'id>) -> Packet1ResultWire {
+    let facts = vec![
+        FactWire::Bool(set.plain_is_empty()),
+        FactWire::Bool(set.plain_is_universe()),
+        FactWire::Bool(set.is_empty()),
+        FactWire::Bool(set.is_universe()),
+        FactWire::Count(set.n_basic_set()),
+    ];
+    let relation = observe_set(&set, collector);
+    Packet1ResultWire::RelationFacts(relation, facts)
+}
+
+fn packet2_constraints_result<'id>(
+    constraints: Vec<Constraint<'id>>,
+    collector: &mut IdCollector<'id>,
+) -> Packet1ResultWire {
+    Packet1ResultWire::Constraints(
+        constraints
+            .iter()
+            .map(|constraint| observe_constraint(constraint, collector))
+            .collect(),
+    )
 }
 
 struct Packet1Fixture<'id> {
@@ -2406,7 +3094,12 @@ fn packet1_nested_affine<'id>(ctx: &Context<'id>) -> Aff<'id> {
     )
 }
 
-fn run_rust_packet1<'id>(ctx: &Context<'id>, case: &Packet1CaseWire) -> ResponseWire {
+fn run_rust_packet1<'id>(ctx: &Context<'id>, case: &ChecklistCaseWire) -> ResponseWire {
+    assert_eq!(case.packet, 1, "Packet 1 dispatch received another packet");
+    assert!(
+        matches!(case.fixture, ChecklistFixtureWire::None),
+        "Packet 1 dispatch received a typed fixture"
+    );
     let fixture = packet1_fixture(ctx);
     let mut collector = IdCollector::new();
     macro_rules! affine {
@@ -2697,7 +3390,566 @@ fn run_rust_packet1<'id>(ctx: &Context<'id>, case: &Packet1CaseWire) -> Response
         89 => constraint!(Constraint::inequality_from_aff(fixture.left)),
         _ => panic!("unknown Packet 1 scenario {}", case.scenario),
     };
-    packet1_response(case, collector, result)
+    checklist_response(case, collector, result)
+}
+
+fn packet2_equality<'id>(
+    ctx: &Context<'id>,
+    local: &LocalSpace<'id>,
+    coefficients: &[i64],
+) -> Constraint<'id> {
+    Constraint::equality(local.clone(), ctx.int_vec(coefficients.iter().copied()))
+}
+
+fn packet2_inequality<'id>(
+    ctx: &Context<'id>,
+    local: &LocalSpace<'id>,
+    coefficients: &[i64],
+) -> Constraint<'id> {
+    Constraint::inequality(local.clone(), ctx.int_vec(coefficients.iter().copied()))
+}
+
+fn packet2_map_space<'id>(ctx: &Context<'id>, kind: Packet2FixtureKind) -> MapSpace<'id> {
+    let space = match kind {
+        Packet2FixtureKind::Zero => ctx.map_space(0, 0, 0),
+        Packet2FixtureKind::Metadata => ctx
+            .map_space(1, 2, 3)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("meta-p"))
+            .set_tuple_name(SpaceTuple::In, "Input")
+            .set_tuple_id(SpaceTuple::Out, ctx.id("OutputId"))
+            .set_dim_name(SpaceDim::In, 0, "i")
+            .set_dim_id(SpaceDim::In, 1, ctx.id("j-id"))
+            .set_dim_name(SpaceDim::Out, 0, "o0")
+            .set_dim_id(SpaceDim::Out, 1, ctx.id("o1-id")),
+        Packet2FixtureKind::NamedParams => ctx
+            .map_space(2, 1, 2)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("align-b"))
+            .set_dim_id(SpaceDim::Param, 1, ctx.id("align-a"))
+            .set_tuple_name(SpaceTuple::In, "NamedInput")
+            .set_tuple_name(SpaceTuple::Out, "NamedOutput"),
+        Packet2FixtureKind::UnusedParams => ctx
+            .map_space(2, 1, 1)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("unused"))
+            .set_dim_id(SpaceDim::Param, 1, ctx.id("used")),
+        Packet2FixtureKind::KnownDivs
+        | Packet2FixtureKind::MixedDivs
+        | Packet2FixtureKind::ComputableDivs => ctx
+            .map_space(1, 2, 1)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("div-p"))
+            .set_dim_name(SpaceDim::In, 0, "div-i0")
+            .set_dim_name(SpaceDim::In, 1, "div-i1")
+            .set_dim_name(SpaceDim::Out, 0, "div-o"),
+        Packet2FixtureKind::Asymmetric => ctx
+            .map_space(1, 1, 2)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("asym-p"))
+            .set_tuple_id(SpaceTuple::In, ctx.id("AsymDomain"))
+            .set_tuple_name(SpaceTuple::Out, "AsymRange")
+            .set_dim_name(SpaceDim::In, 0, "source")
+            .set_dim_name(SpaceDim::Out, 0, "first")
+            .set_dim_id(SpaceDim::Out, 1, ctx.id("second-id")),
+        Packet2FixtureKind::Rows
+        | Packet2FixtureKind::Equalities
+        | Packet2FixtureKind::Redundancies
+        | Packet2FixtureKind::Rational
+        | Packet2FixtureKind::Union => ctx.map_space(0, 1, 1),
+        _ => panic!("fixture {kind:?} is not map-shaped"),
+    };
+    MapSpace::try_from_space(space).expect("Packet 2 map fixture space")
+}
+
+fn packet2_set_space<'id>(ctx: &Context<'id>, kind: Packet2FixtureKind) -> SetSpace<'id> {
+    let space = match kind {
+        Packet2FixtureKind::ModuloDivs => ctx.set_space(0, 3),
+        Packet2FixtureKind::Zero => ctx.set_space(0, 0),
+        Packet2FixtureKind::ParameterOnly => ctx
+            .set_space(2, 0)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("only-p"))
+            .set_dim_id(SpaceDim::Param, 1, ctx.id("only-q"))
+            .set_tuple_name(SpaceTuple::Set, "ParameterOnly"),
+        Packet2FixtureKind::Metadata => ctx
+            .set_space(1, 2)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("set-meta-p"))
+            .set_tuple_id(SpaceTuple::Set, ctx.id("SetMetadata"))
+            .set_dim_name(SpaceDim::Set, 0, "sx")
+            .set_dim_id(SpaceDim::Set, 1, ctx.id("sy-id")),
+        Packet2FixtureKind::NamedParams => ctx
+            .set_space(2, 1)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("align-b"))
+            .set_dim_id(SpaceDim::Param, 1, ctx.id("align-a"))
+            .set_tuple_name(SpaceTuple::Set, "NamedSet"),
+        Packet2FixtureKind::UnusedParams => ctx
+            .set_space(2, 1)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("unused"))
+            .set_dim_id(SpaceDim::Param, 1, ctx.id("used")),
+        Packet2FixtureKind::KnownDivs
+        | Packet2FixtureKind::MixedDivs
+        | Packet2FixtureKind::ComputableDivs => ctx
+            .set_space(1, 2)
+            .set_dim_id(SpaceDim::Param, 0, ctx.id("div-p"))
+            .set_dim_name(SpaceDim::Set, 0, "div-s0")
+            .set_dim_name(SpaceDim::Set, 1, "div-s1"),
+        Packet2FixtureKind::Rows
+        | Packet2FixtureKind::Contradiction
+        | Packet2FixtureKind::Tautology
+        | Packet2FixtureKind::Equalities
+        | Packet2FixtureKind::Redundancies
+        | Packet2FixtureKind::Rational
+        | Packet2FixtureKind::PlainPair => ctx.set_space(0, 1),
+        _ => panic!("fixture {kind:?} is not set-shaped"),
+    };
+    SetSpace::try_from_space(space).expect("Packet 2 set fixture space")
+}
+
+fn packet2_map_fixture<'id>(ctx: &Context<'id>, kind: Packet2FixtureKind) -> BasicMap<'id> {
+    let space = packet2_map_space(ctx, kind);
+    let local = LocalSpace::from(space.clone().into_space());
+    match kind {
+        Packet2FixtureKind::Zero | Packet2FixtureKind::Metadata => BasicMap::universe(space),
+        Packet2FixtureKind::Rows => BasicMap::universe(space)
+            .add_constraint(packet2_equality(ctx, &local, &[-1, -1, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1, 0]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1, 0]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0, 0])),
+        Packet2FixtureKind::Equalities => BasicMap::universe(space)
+            .add_constraint(packet2_inequality(ctx, &local, &[0, -1, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1, -1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, -1, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0, 0])),
+        Packet2FixtureKind::Redundancies => BasicMap::universe(space)
+            .add_constraint(packet2_equality(ctx, &local, &[0, -1, 1]))
+            .add_constraint(packet2_equality(ctx, &local, &[0, -1, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1, 0]))
+            .add_constraint(packet2_inequality(ctx, &local, &[-1, 1, 0]))
+            .add_constraint(packet2_inequality(ctx, &local, &[-1, 1, 0]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0, 0])),
+        Packet2FixtureKind::KnownDivs
+        | Packet2FixtureKind::MixedDivs
+        | Packet2FixtureKind::ComputableDivs => {
+            let mut local = local
+                .add_division(2_i64, ctx.int_vec([0_i64, 1, 1, 0, 1]))
+                .add_division(3_i64, ctx.int_vec([1_i64, 0, 0, 1, 0, 1]));
+            if kind != Packet2FixtureKind::KnownDivs {
+                local = local.add_unknown();
+            }
+            let (coefficients, equality) = match kind {
+                Packet2FixtureKind::KnownDivs => (vec![0_i64, 0, 0, 0, 0, 1, -1], false),
+                Packet2FixtureKind::MixedDivs => (vec![0_i64, 0, 0, 0, 0, 1, -1, 0], false),
+                Packet2FixtureKind::ComputableDivs => (vec![0_i64, 0, 0, 0, 0, 0, -1, 1], true),
+                _ => unreachable!("matched Packet 2 division fixtures"),
+            };
+            let constraint = if equality {
+                Constraint::equality(local, ctx.int_vec(coefficients))
+            } else {
+                Constraint::inequality(local, ctx.int_vec(coefficients))
+            };
+            BasicMap::from_local_space(constraint.local_space().clone()).add_constraint(constraint)
+        }
+        Packet2FixtureKind::NamedParams => BasicMap::universe(space)
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 2, -3, 4, -5, 6])),
+        Packet2FixtureKind::UnusedParams => BasicMap::universe(space)
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0, 3, 1, -1])),
+        Packet2FixtureKind::Rational => BasicMap::universe(space)
+            .set_rational(true)
+            .add_constraint(packet2_equality(ctx, &local, &[-1, -2, 2])),
+        Packet2FixtureKind::Union => {
+            BasicMap::universe(space).add_constraint(packet2_equality(ctx, &local, &[0, -1, 1]))
+        }
+        Packet2FixtureKind::Asymmetric => BasicMap::universe(space)
+            .add_constraint(packet2_equality(ctx, &local, &[-1, 0, -1, 1, 0]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0, 0, 0, 1])),
+        _ => panic!("fixture {kind:?} has no map value"),
+    }
+}
+
+fn packet2_set_fixture<'id>(ctx: &Context<'id>, kind: Packet2FixtureKind) -> BasicSet<'id> {
+    let space = packet2_set_space(ctx, kind);
+    let local = LocalSpace::from(space.clone().into_space());
+    match kind {
+        Packet2FixtureKind::Zero
+        | Packet2FixtureKind::ParameterOnly
+        | Packet2FixtureKind::Metadata => BasicSet::universe(space),
+        Packet2FixtureKind::Rows => BasicSet::universe(space)
+            .add_constraint(packet2_equality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0])),
+        Packet2FixtureKind::Contradiction => {
+            BasicSet::universe(space).add_constraint(packet2_inequality(ctx, &local, &[-1, 0]))
+        }
+        Packet2FixtureKind::Tautology => {
+            BasicSet::universe(space).add_constraint(packet2_inequality(ctx, &local, &[0, 0]))
+        }
+        Packet2FixtureKind::Equalities => BasicSet::universe(space)
+            .set_rational(true)
+            .add_constraint(packet2_equality(ctx, &local, &[-1, 2]))
+            .set_rational(false),
+        Packet2FixtureKind::Redundancies => BasicSet::universe(space)
+            .add_constraint(packet2_equality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_equality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[-1, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[-1, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 0])),
+        Packet2FixtureKind::ModuloDivs => {
+            let local = local.add_division(2_i64, ctx.int_vec([0_i64, 0, 1, 1]));
+            BasicSet::from_local_space(local.clone())
+                .add_constraint(packet2_inequality(ctx, &local, &[0, -1, 2, 0, -4]))
+                .add_constraint(packet2_inequality(ctx, &local, &[1, 1, -2, 0, 4]))
+                .add_constraint(packet2_inequality(ctx, &local, &[0, 0, 1, 0, 0]))
+                .add_constraint(packet2_inequality(ctx, &local, &[1, 0, -1, 0, 0]))
+        }
+        Packet2FixtureKind::KnownDivs
+        | Packet2FixtureKind::MixedDivs
+        | Packet2FixtureKind::ComputableDivs => {
+            let mut local = local
+                .add_division(2_i64, ctx.int_vec([0_i64, 1, 1, 0]))
+                .add_division(3_i64, ctx.int_vec([1_i64, 0, 0, 1, 1]));
+            if kind != Packet2FixtureKind::KnownDivs {
+                local = local.add_unknown();
+            }
+            let (coefficients, equality) = match kind {
+                Packet2FixtureKind::KnownDivs => (vec![0_i64, 0, 0, 0, 1, -1], false),
+                Packet2FixtureKind::MixedDivs => (vec![0_i64, 0, 0, 0, 1, -1, 0], false),
+                Packet2FixtureKind::ComputableDivs => (vec![0_i64, 0, 0, 0, 0, -1, 1], true),
+                _ => unreachable!("matched Packet 2 division fixtures"),
+            };
+            let constraint = if equality {
+                Constraint::equality(local, ctx.int_vec(coefficients))
+            } else {
+                Constraint::inequality(local, ctx.int_vec(coefficients))
+            };
+            let result = BasicSet::from_local_space(constraint.local_space().clone())
+                .add_constraint(constraint);
+            if kind == Packet2FixtureKind::KnownDivs {
+                result.set_rational(true)
+            } else {
+                result
+            }
+        }
+        Packet2FixtureKind::NamedParams => BasicSet::universe(space)
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 2, -3, 4])),
+        Packet2FixtureKind::UnusedParams => {
+            BasicSet::universe(space).add_constraint(packet2_inequality(ctx, &local, &[0, 0, 3, 1]))
+        }
+        Packet2FixtureKind::Rational => BasicSet::universe(space)
+            .set_rational(true)
+            .add_constraint(packet2_equality(ctx, &local, &[-1, 2])),
+        Packet2FixtureKind::PlainPair => BasicSet::universe(space)
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1]))
+            .add_constraint(packet2_inequality(ctx, &local, &[0, 1])),
+        _ => panic!("fixture {kind:?} has no set value"),
+    }
+}
+
+fn packet2_alignment_model<'id>(ctx: &Context<'id>, space: &Space<'id>) -> Space<'id> {
+    let b = space
+        .dim_id(SpaceDim::Param, 0)
+        .expect("named Packet 2 parameter")
+        .clone();
+    let a = space
+        .dim_id(SpaceDim::Param, 1)
+        .expect("named Packet 2 parameter")
+        .clone();
+    ctx.params_space(3)
+        .set_dim_id(SpaceDim::Param, 0, a)
+        .set_dim_id(SpaceDim::Param, 1, ctx.id("align-c"))
+        .set_dim_id(SpaceDim::Param, 2, b)
+}
+
+fn packet2_map_union_pair<'id>(ctx: &Context<'id>) -> (BasicMap<'id>, BasicMap<'id>) {
+    let space = packet2_map_space(ctx, Packet2FixtureKind::Union);
+    let local = LocalSpace::from(space.clone().into_space());
+    let left = BasicMap::universe(space.clone()).add_constraint(packet2_equality(
+        ctx,
+        &local,
+        &[0, -1, 1],
+    ));
+    let right =
+        BasicMap::universe(space).add_constraint(packet2_equality(ctx, &local, &[-1, -1, 1]));
+    (left, right)
+}
+
+fn packet2_set_plain_pair<'id>(ctx: &Context<'id>) -> (BasicSet<'id>, BasicSet<'id>) {
+    let left = packet2_set_fixture(ctx, Packet2FixtureKind::PlainPair);
+    let space =
+        SetSpace::try_from_space(left.space().clone()).expect("Packet 2 plain-pair set space");
+    let local = LocalSpace::from(space.clone().into_space());
+    let right = BasicSet::universe(space).add_constraint(packet2_inequality(ctx, &local, &[0, 1]));
+    (left, right)
+}
+
+fn packet2_set_conflict_pair<'id>(ctx: &Context<'id>) -> (BasicSet<'id>, BasicSet<'id>) {
+    let tuple = ctx.id("ConflictSet");
+    let dimension = ctx.id("conflict-x");
+    let repeated = ctx.id("conflict-p");
+    let left_space = SetSpace::try_from_space(
+        ctx.set_space(2, 1)
+            .set_dim_id(SpaceDim::Param, 0, &repeated)
+            .set_dim_id(SpaceDim::Param, 1, &repeated)
+            .set_tuple_id(SpaceTuple::Set, &tuple)
+            .set_dim_id(SpaceDim::Set, 0, &dimension),
+    )
+    .expect("left Packet 2 conflict space");
+    let right_space = SetSpace::try_from_space(
+        ctx.set_space(2, 1)
+            .set_dim_id(SpaceDim::Param, 0, repeated)
+            .set_dim_id(SpaceDim::Param, 1, ctx.id("conflict-q"))
+            .set_tuple_id(SpaceTuple::Set, tuple)
+            .set_dim_id(SpaceDim::Set, 0, dimension),
+    )
+    .expect("right Packet 2 conflict space");
+    let left_local = LocalSpace::from(left_space.clone().into_space());
+    let right_local = LocalSpace::from(right_space.clone().into_space());
+    (
+        BasicSet::universe(left_space).add_constraint(packet2_inequality(
+            ctx,
+            &left_local,
+            &[0, 0, 0, 1],
+        )),
+        BasicSet::universe(right_space).add_constraint(packet2_inequality(
+            ctx,
+            &right_local,
+            &[0, 0, 0, 1],
+        )),
+    )
+}
+
+fn run_rust_packet2<'id>(ctx: &Context<'id>, case: &ChecklistCaseWire) -> ResponseWire {
+    assert_eq!(case.packet, 2, "Packet 2 dispatch received another packet");
+    let ChecklistFixtureWire::Relation(fixture) = case.fixture else {
+        panic!("Packet 2 dispatch requires a typed relation fixture");
+    };
+    let expected = PACKET2_CASES
+        .get(case.scenario)
+        .copied()
+        .or_else(|| (case.scenario == PACKET2_MODULO_CASE.scenario).then_some(PACKET2_MODULO_CASE))
+        .unwrap_or_else(|| panic!("unknown Packet 2 scenario {}", case.scenario));
+    assert_eq!(case.symbol, expected.symbol, "Packet 2 C symbol mismatch");
+    assert_eq!(case.item, expected.item, "Packet 2 Rust item mismatch");
+    assert_eq!(fixture, expected.fixture, "Packet 2 typed fixture mismatch");
+
+    let mut collector = IdCollector::new();
+    let result = match case.scenario {
+        0 => {
+            let map = packet2_map_fixture(ctx, Packet2FixtureKind::Rows);
+            let local = map.local_space().clone();
+            packet2_basic_map_result(
+                map.add_constraint(packet2_inequality(ctx, &local, &[-1, 0, 0])),
+                &mut collector,
+            )
+        }
+        1 => {
+            let map = packet2_map_fixture(ctx, Packet2FixtureKind::NamedParams);
+            let model = packet2_alignment_model(ctx, map.space());
+            packet2_basic_map_result(
+                map.align_params(&model)
+                    .expect("named map parameters align"),
+                &mut collector,
+            )
+        }
+        2 => packet2_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::ComputableDivs).compute_divs(),
+            &mut collector,
+        ),
+        3 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::Equalities).detect_equalities(),
+            &mut collector,
+        ),
+        4 => packet2_basic_set_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::KnownDivs).domain(),
+            &mut collector,
+        ),
+        5 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::UnusedParams).drop_unused_params(),
+            &mut collector,
+        ),
+        6 => packet2_basic_map_result(
+            BasicMap::empty(packet2_map_space(ctx, Packet2FixtureKind::Metadata)),
+            &mut collector,
+        ),
+        7 => packet2_constraints_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::Rows).constraints(),
+            &mut collector,
+        ),
+        8 => {
+            let map = packet2_map_fixture(ctx, Packet2FixtureKind::MixedDivs);
+            Packet1ResultWire::LocalSpace(observe_local_space(map.local_space(), &mut collector))
+        }
+        9 => {
+            let map = packet2_map_fixture(ctx, Packet2FixtureKind::Metadata);
+            Packet1ResultWire::Space(observe_space(map.space(), &mut collector))
+        }
+        10 => Packet1ResultWire::Facts(vec![FactWire::Bool(
+            packet2_map_fixture(ctx, Packet2FixtureKind::Rational).is_rational(),
+        )]),
+        11 => Packet1ResultWire::Facts(vec![FactWire::Bool(
+            BasicMap::empty(packet2_map_space(ctx, Packet2FixtureKind::Metadata)).plain_is_empty(),
+        )]),
+        12 => Packet1ResultWire::Facts(vec![FactWire::Bool(
+            packet2_map_fixture(ctx, Packet2FixtureKind::Zero).plain_is_universe(),
+        )]),
+        13 => packet2_basic_set_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::KnownDivs).range(),
+            &mut collector,
+        ),
+        14 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::KnownDivs).remove_divs(),
+            &mut collector,
+        ),
+        15 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_params(0..1),
+            &mut collector,
+        ),
+        16 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_domain(0..1),
+            &mut collector,
+        ),
+        17 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_range(0..1),
+            &mut collector,
+        ),
+        18 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_local_divs(0..1),
+            &mut collector,
+        ),
+        19 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::Redundancies).remove_redundancies(),
+            &mut collector,
+        ),
+        20 => packet2_basic_map_result(
+            packet2_map_fixture(ctx, Packet2FixtureKind::Asymmetric).reverse(),
+            &mut collector,
+        ),
+        21 => {
+            let (left, right) = packet2_map_union_pair(ctx);
+            packet2_map_result(
+                left.union(right).expect("compatible Packet 2 map union"),
+                &mut collector,
+            )
+        }
+        22 => packet2_basic_map_result(
+            BasicMap::universe(packet2_map_space(ctx, Packet2FixtureKind::Zero)),
+            &mut collector,
+        ),
+        23 => {
+            let set = packet2_set_fixture(ctx, Packet2FixtureKind::Rows);
+            let local = set.local_space().clone();
+            packet2_basic_set_result(
+                set.add_constraint(packet2_equality(ctx, &local, &[0, 0])),
+                &mut collector,
+            )
+        }
+        24 => {
+            let set = packet2_set_fixture(ctx, Packet2FixtureKind::NamedParams);
+            let model = packet2_alignment_model(ctx, set.space());
+            packet2_basic_set_result(
+                set.align_params(&model)
+                    .expect("named set parameters align"),
+                &mut collector,
+            )
+        }
+        25 => packet2_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::ComputableDivs).compute_divs(),
+            &mut collector,
+        ),
+        26 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::Equalities).detect_equalities(),
+            &mut collector,
+        ),
+        27 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::UnusedParams).drop_unused_params(),
+            &mut collector,
+        ),
+        28 => packet2_basic_set_result(
+            BasicSet::empty(packet2_set_space(ctx, Packet2FixtureKind::ParameterOnly)),
+            &mut collector,
+        ),
+        29 => packet2_constraints_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::Rows).constraints(),
+            &mut collector,
+        ),
+        30 => {
+            let set = packet2_set_fixture(ctx, Packet2FixtureKind::KnownDivs);
+            let affine = set.local_div(0);
+            Packet1ResultWire::Affine(observe_affine(&affine, &mut collector))
+        }
+        31 => {
+            let set = packet2_set_fixture(ctx, Packet2FixtureKind::MixedDivs);
+            Packet1ResultWire::LocalSpace(observe_local_space(set.local_space(), &mut collector))
+        }
+        32 => {
+            let set = packet2_set_fixture(ctx, Packet2FixtureKind::Metadata);
+            Packet1ResultWire::Space(observe_space(set.space(), &mut collector))
+        }
+        33 => Packet1ResultWire::Facts(vec![FactWire::Bool(
+            packet2_set_fixture(ctx, Packet2FixtureKind::Rational).is_rational(),
+        )]),
+        34 => Packet1ResultWire::Facts(vec![FactWire::Bool(
+            packet2_set_fixture(ctx, Packet2FixtureKind::Contradiction).plain_is_empty(),
+        )]),
+        35 => {
+            let (left, right) = packet2_set_plain_pair(ctx);
+            Packet1ResultWire::Facts(vec![FactWire::Bool(left.plain_is_equal(&right))])
+        }
+        36 => Packet1ResultWire::Facts(vec![FactWire::Bool(
+            packet2_set_fixture(ctx, Packet2FixtureKind::Tautology).plain_is_universe(),
+        )]),
+        37 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::KnownDivs).remove_divs(),
+            &mut collector,
+        ),
+        38 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_params(0..1),
+            &mut collector,
+        ),
+        39 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_set(0..1),
+            &mut collector,
+        ),
+        40 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::MixedDivs)
+                .remove_local_divs_involving_local_divs(0..1),
+            &mut collector,
+        ),
+        41 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::Redundancies).remove_redundancies(),
+            &mut collector,
+        ),
+        42 => packet2_basic_set_result(
+            packet2_set_fixture(ctx, Packet2FixtureKind::MixedDivs).remove_unknown_divs(),
+            &mut collector,
+        ),
+        43 => {
+            let (left, right) = packet2_set_conflict_pair(ctx);
+            return match left.union(right) {
+                Ok(set) => {
+                    let result = packet2_set_result(set, &mut collector);
+                    checklist_response(case, collector, result)
+                }
+                Err(_) => checklist_failure(FailureKind::IncompatibleSpace),
+            };
+        }
+        44 => packet2_basic_set_result(
+            BasicSet::universe(packet2_set_space(ctx, Packet2FixtureKind::ParameterOnly)),
+            &mut collector,
+        ),
+        45 => {
+            let basic = packet2_set_fixture(ctx, Packet2FixtureKind::ModuloDivs)
+                .remove_local_divs_involving_set(1..2);
+            Packet1ResultWire::Relation(observe_set(
+                &Set::from_basic_set(basic),
+                &mut collector,
+            ))
+        }
+        _ => unreachable!("Packet 2 registry validated the scenario"),
+    };
+    checklist_response(case, collector, result)
 }
 
 fn run_rust(request: &RequestWire) -> ResponseWire {
@@ -2723,9 +3975,13 @@ fn run_rust(request: &RequestWire) -> ResponseWire {
                     },
                 }
             }
-            (Operation::Packet1, RequestPayload::Packet1(case)) => {
-                assert!(ids.is_empty(), "Packet 1 fixture IDs are internal");
-                run_rust_packet1(&ctx, case)
+            (Operation::Checklist, RequestPayload::Checklist(case)) => {
+                assert!(ids.is_empty(), "checklist fixture IDs are internal");
+                match case.packet {
+                    1 => run_rust_packet1(&ctx, case),
+                    2 => run_rust_packet2(&ctx, case),
+                    _ => unreachable!("checklist grammar rejected unknown packet"),
+                }
             }
             _ => panic!("operation and request payload disagree"),
         }
@@ -3012,6 +4268,17 @@ fn compare_packet1_result(
         (Packet1ResultWire::Constraint(expected), Packet1ResultWire::Constraint(actual)) => {
             compare_constraint(&format!("{path}.constraint"), expected, actual)
         }
+        (Packet1ResultWire::Constraints(expected), Packet1ResultWire::Constraints(actual)) => {
+            compare_value(
+                &format!("{path}.constraints.len"),
+                &expected.len(),
+                &actual.len(),
+            )?;
+            for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+                compare_constraint(&format!("{path}.constraints[{index}]"), expected, actual)?;
+            }
+            Ok(())
+        }
         (Packet1ResultWire::Space(expected), Packet1ResultWire::Space(actual)) => {
             compare_space(&format!("{path}.space"), expected, actual)
         }
@@ -3023,6 +4290,25 @@ fn compare_packet1_result(
         }
         (Packet1ResultWire::Relation(expected), Packet1ResultWire::Relation(actual)) => {
             compare_relation(&format!("{path}.relation"), expected, actual)
+        }
+        (
+            Packet1ResultWire::RelationFacts(expected_relation, expected_facts),
+            Packet1ResultWire::RelationFacts(actual_relation, actual_facts),
+        ) => {
+            compare_relation(
+                &format!("{path}.relation"),
+                expected_relation,
+                actual_relation,
+            )?;
+            compare_value(
+                &format!("{path}.facts.len"),
+                &expected_facts.len(),
+                &actual_facts.len(),
+            )?;
+            for (index, (expected, actual)) in expected_facts.iter().zip(actual_facts).enumerate() {
+                compare_value(&format!("{path}.facts[{index}]"), expected, actual)?;
+            }
+            Ok(())
         }
         (Packet1ResultWire::Facts(expected), Packet1ResultWire::Facts(actual)) => {
             compare_value(&format!("{path}.facts.len"), &expected.len(), &actual.len())?;
@@ -3056,31 +4342,41 @@ fn compare_responses(expected: &ResponseWire, actual: &ResponseWire) -> Result<(
             OutcomeWire::Ok(ResultPayload::Affine(actual)),
         ) => compare_affine("result.aff", expected, actual),
         (
-            OutcomeWire::Ok(ResultPayload::Packet1 {
+            OutcomeWire::Ok(ResultPayload::Checklist {
                 case: expected_case,
                 result: expected_result,
             }),
-            OutcomeWire::Ok(ResultPayload::Packet1 {
+            OutcomeWire::Ok(ResultPayload::Checklist {
                 case: actual_case,
                 result: actual_result,
             }),
         ) => {
             compare_value(
-                "result.packet1.case.symbol",
+                "result.checklist.case.packet",
+                &expected_case.packet,
+                &actual_case.packet,
+            )?;
+            compare_value(
+                "result.checklist.case.symbol",
                 &expected_case.symbol,
                 &actual_case.symbol,
             )?;
             compare_value(
-                "result.packet1.case.item",
+                "result.checklist.case.item",
                 &expected_case.item,
                 &actual_case.item,
             )?;
             compare_value(
-                "result.packet1.case.scenario",
+                "result.checklist.case.scenario",
                 &expected_case.scenario,
                 &actual_case.scenario,
             )?;
-            compare_packet1_result("result.packet1", expected_result, actual_result)
+            compare_value(
+                "result.checklist.case.fixture",
+                &expected_case.fixture,
+                &actual_case.fixture,
+            )?;
+            compare_packet1_result("result.checklist", expected_result, actual_result)
         }
         _ => Err(format!(
             "outcome.kind: expected {:?}, actual {:?}",
@@ -3201,12 +4497,20 @@ fn affine_request() -> RequestWire {
         payload: RequestPayload::Affines(left, right),
     }
 }
-fn packet1_request(case: Packet1Case) -> RequestWire {
+fn checklist_request(case: ChecklistCaseWire) -> RequestWire {
     RequestWire {
-        operation: Operation::Packet1,
+        operation: Operation::Checklist,
         ids: Vec::new(),
-        payload: RequestPayload::Packet1(case.wire()),
+        payload: RequestPayload::Checklist(case),
     }
+}
+
+fn packet1_request(case: Packet1Case) -> RequestWire {
+    checklist_request(case.wire())
+}
+
+fn packet2_request(case: Packet2Case) -> RequestWire {
+    checklist_request(case.wire())
 }
 
 fn run_rust_from_wire(request: &RequestWire) -> ResponseWire {
@@ -3334,6 +4638,195 @@ fn affine_incompatible_tuple_metadata_matches_same_source_c_failure() {
         OutcomeWire::Failure(FailureKind::IncompatibleSpace)
     ));
 }
+fn json_values(value: &serde_json::Value) -> &[serde_json::Value] {
+    value.as_array().expect("checklist field must be an array")
+}
+
+fn json_text(value: &serde_json::Value) -> &str {
+    value.as_str().expect("checklist field must be a string")
+}
+
+fn json_usize(value: &serde_json::Value) -> usize {
+    value
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .expect("checklist field must be a usize")
+}
+
+fn canonical_json_rows(rows: &[serde_json::Value], width: usize) -> String {
+    let mut canonical = String::new();
+    for (row_index, row) in rows.iter().enumerate() {
+        if row_index != 0 {
+            canonical.push('\n');
+        }
+        let values = json_values(row);
+        assert!(
+            values.len() >= width,
+            "checklist row {row_index} has {} fields, expected at least {width}",
+            values.len()
+        );
+        for (column, value) in values[..width].iter().enumerate() {
+            if column != 0 {
+                canonical.push('\t');
+            }
+            match value {
+                serde_json::Value::String(value) => canonical.push_str(value),
+                serde_json::Value::Number(value) => {
+                    write!(canonical, "{value}").expect("writing to a String cannot fail");
+                }
+                _ => panic!("checklist row {row_index} field {column} is not a string or integer"),
+            }
+        }
+    }
+    canonical
+}
+
+fn sha256_hex(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+#[test]
+fn checklist_inventory_and_oracle_registry_are_exact() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(CHECKLIST_JSON).expect("valid relation-affine checklist JSON");
+    let rows = json_values(&manifest["rows"]);
+    assert_eq!(
+        json_usize(&manifest["expected_rows"]),
+        CHECKLIST_EXPECTED_ROWS
+    );
+    assert_eq!(rows.len(), CHECKLIST_EXPECTED_ROWS);
+    assert_eq!(
+        json_values(&manifest["fields"])
+            .iter()
+            .map(json_text)
+            .collect::<Vec<_>>(),
+        [
+            "packet",
+            "c_symbol",
+            "rust_type",
+            "rust_item",
+            "proof",
+            "status"
+        ]
+    );
+
+    let selection = rows
+        .iter()
+        .map(|row| json_text(&json_values(row)[1]))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        json_text(&manifest["selection_sha256"]),
+        CHECKLIST_SELECTION_SHA256
+    );
+    assert_eq!(sha256_hex(&selection), CHECKLIST_SELECTION_SHA256);
+    assert_eq!(
+        json_text(&manifest["inventory_sha256"]),
+        CHECKLIST_INVENTORY_SHA256
+    );
+    assert_eq!(
+        sha256_hex(&canonical_json_rows(rows, 5)),
+        CHECKLIST_INVENTORY_SHA256
+    );
+
+    let mut packet1_rows = 0;
+    let mut packet2_rows = 0;
+    let mut checklist_pairs = Vec::new();
+    for row in rows {
+        let values = json_values(row);
+        let packet = json_usize(&values[0]);
+        if packet != 1 && packet != 2 {
+            continue;
+        }
+        assert_eq!(
+            json_text(&values[5]),
+            "done",
+            "covered checklist row is not closed: {}",
+            json_text(&values[1])
+        );
+        match packet {
+            1 => packet1_rows += 1,
+            2 => packet2_rows += 1,
+            _ => unreachable!(),
+        }
+        for item in json_text(&values[3]).split("; ") {
+            checklist_pairs.push((packet, json_text(&values[1]), item));
+        }
+    }
+    assert_eq!(packet1_rows, 80, "Packet 1 checklist row count drift");
+    assert_eq!(packet2_rows, 40, "Packet 2 checklist row count drift");
+
+    let registry = &manifest["oracle_registry"];
+    assert_eq!(json_usize(&registry["schema_version"]), 1);
+    assert_eq!(
+        json_values(&registry["covered_packets"])
+            .iter()
+            .map(json_usize)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        json_values(&registry["fields"])
+            .iter()
+            .map(json_text)
+            .collect::<Vec<_>>(),
+        [
+            "packet",
+            "c_symbol",
+            "rust_item",
+            "scenario",
+            "fixture_relation",
+            "fixture_kind",
+        ]
+    );
+    let cases = json_values(&registry["cases"]);
+    assert_eq!(json_usize(&registry["expected_cases"]), cases.len());
+    assert_eq!(cases.len(), PACKET1_CASES.len() + PACKET2_CASES.len());
+    assert_eq!(
+        json_text(&registry["coverage_sha256"]),
+        CHECKLIST_ORACLE_COVERAGE_SHA256
+    );
+    assert_eq!(
+        sha256_hex(&canonical_json_rows(cases, 6)),
+        CHECKLIST_ORACLE_COVERAGE_SHA256
+    );
+
+    for (actual, expected) in cases.iter().zip(PACKET1_CASES) {
+        let actual = json_values(actual);
+        assert_eq!(json_usize(&actual[0]), 1);
+        assert_eq!(json_text(&actual[1]), expected.symbol);
+        assert_eq!(json_text(&actual[2]), expected.item);
+        assert_eq!(json_usize(&actual[3]), expected.scenario);
+        assert_eq!(json_text(&actual[4]), "NONE");
+        assert_eq!(json_text(&actual[5]), "NONE");
+    }
+    for (actual, expected) in cases.iter().skip(PACKET1_CASES.len()).zip(PACKET2_CASES) {
+        let actual = json_values(actual);
+        assert_eq!(json_usize(&actual[0]), 2);
+        assert_eq!(json_text(&actual[1]), expected.symbol);
+        assert_eq!(json_text(&actual[2]), expected.item);
+        assert_eq!(json_usize(&actual[3]), expected.scenario);
+        assert_eq!(json_text(&actual[4]), expected.fixture.relation.token());
+        assert_eq!(json_text(&actual[5]), expected.fixture.kind.token());
+    }
+
+    let registry_pairs = cases
+        .iter()
+        .map(|case| {
+            let values = json_values(case);
+            (
+                json_usize(&values[0]),
+                json_text(&values[1]),
+                json_text(&values[2]),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        registry_pairs, checklist_pairs,
+        "each covered checklist item must map to exactly one typed oracle scenario"
+    );
+}
+
 #[test]
 fn packet1_surface_matches_same_source_c() {
     assert_eq!(PACKET1_CASES.len(), 90, "Packet 1 Rust item registry drift");
@@ -3348,6 +4841,86 @@ fn packet1_surface_matches_same_source_c() {
             )
         });
     }
+}
+
+#[test]
+fn packet2_registry_is_exact_and_duplicate_free() {
+    assert_eq!(
+        PACKET2_EXPECTED_SYMBOLS.len(),
+        40,
+        "Packet 2 C symbol contract drift"
+    );
+    assert_eq!(
+        PACKET2_EXPECTED_PAIRS.len(),
+        45,
+        "Packet 2 Rust mapping contract drift"
+    );
+    assert_eq!(
+        PACKET2_CASES.len(),
+        PACKET2_EXPECTED_PAIRS.len(),
+        "Packet 2 registry item count drift"
+    );
+    for (scenario, case) in PACKET2_CASES.iter().enumerate() {
+        assert_eq!(
+            case.scenario, scenario,
+            "Packet 2 scenario numbering must be exact and contiguous"
+        );
+    }
+
+    let mut actual_pairs = PACKET2_CASES
+        .iter()
+        .map(|case| (case.symbol, case.item))
+        .collect::<Vec<_>>();
+    actual_pairs.sort_unstable();
+    assert!(
+        actual_pairs.windows(2).all(|pair| pair[0] != pair[1]),
+        "Packet 2 registry contains a duplicate C-symbol/Rust-item pair"
+    );
+    let mut expected_pairs = PACKET2_EXPECTED_PAIRS.to_vec();
+    expected_pairs.sort_unstable();
+    assert_eq!(
+        actual_pairs, expected_pairs,
+        "Packet 2 registry has a missing or unexpected exact mapping"
+    );
+
+    let mut actual_symbols = PACKET2_CASES
+        .iter()
+        .map(|case| case.symbol)
+        .collect::<Vec<_>>();
+    actual_symbols.sort_unstable();
+    actual_symbols.dedup();
+    let mut expected_symbols = PACKET2_EXPECTED_SYMBOLS.to_vec();
+    expected_symbols.sort_unstable();
+    assert_eq!(
+        actual_symbols, expected_symbols,
+        "Packet 2 registry has a missing or unexpected C symbol"
+    );
+}
+
+#[test]
+fn packet2_surface_matches_same_source_c() {
+    for &case in PACKET2_CASES {
+        let request = packet2_request(case);
+        let rust = run_rust_from_wire(&request);
+        let c = run_c(&request);
+        compare_responses(&rust, &c).unwrap_or_else(|mismatch| {
+            panic!(
+                "{} / {} (scenario {}, {:?}): {mismatch}\nRust:\n{rust:#?}\nC:\n{c:#?}",
+                case.symbol, case.item, case.scenario, case.fixture
+            )
+        });
+    }
+}
+
+#[test]
+fn detected_modulo_removal_matches_c_canonical_structure() {
+    let case = PACKET2_MODULO_CASE;
+    let request = packet2_request(case);
+    let rust = run_rust_from_wire(&request);
+    let c = run_c(&request);
+    compare_responses(&rust, &c).unwrap_or_else(|mismatch| {
+        panic!("detected-modulo removal diverged from C: {mismatch}\nRust:\n{rust:#?}\nC:\n{c:#?}")
+    });
 }
 
 #[test]
@@ -3403,6 +4976,9 @@ fn c_oracle_rejects_malformed_protocol_records() {
     let mut tokens = valid_tokens.clone();
     tokens[1] = b"999".to_vec();
     cases.push(("version", encode_tokens(&tokens)));
+    let mut tokens = valid_tokens.clone();
+    tokens[1] = b"2".to_vec();
+    cases.push(("stale version", encode_tokens(&tokens)));
 
     let mut tokens = valid_tokens.clone();
     tokens[2] = b"BOGUS".to_vec();
@@ -3429,6 +5005,15 @@ fn c_oracle_rejects_malformed_protocol_records() {
     cases.push(("trailing", trailing));
     cases.push(("length", b"01:X\n".to_vec()));
     cases.push(("truncated", b"5:abc".to_vec()));
+
+    let checklist_tokens = decode_tokens(&encode_request(&packet2_request(PACKET2_CASES[0])));
+    let mut tokens = checklist_tokens.clone();
+    replace_token_after(&mut tokens, b"PACKET", b"3");
+    cases.push(("checklist packet", encode_tokens(&tokens)));
+
+    let mut tokens = checklist_tokens;
+    replace_token_after(&mut tokens, b"FIXTURE", b"NONE");
+    cases.push(("checklist fixture", encode_tokens(&tokens)));
 
     for (case, input) in cases {
         let rust_error =
@@ -3465,6 +5050,9 @@ fn rust_decoder_rejects_malformed_protocol_records() {
     let mut tokens = valid_tokens.clone();
     tokens[1] = b"999".to_vec();
     cases.push(("version", encode_tokens(&tokens)));
+    let mut tokens = valid_tokens.clone();
+    tokens[1] = b"2".to_vec();
+    cases.push(("stale version", encode_tokens(&tokens)));
 
     let mut tokens = valid_tokens.clone();
     tokens[2] = b"BOGUS".to_vec();

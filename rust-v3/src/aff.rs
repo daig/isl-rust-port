@@ -626,6 +626,16 @@ impl<'id> Aff<'id> {
     pub fn local_space(&self) -> &LocalSpace<'id> {
         &self.core.local_space
     }
+    pub(crate) fn into_finite_parts(self) -> Option<(LocalSpace<'id>, Int, Vec<Int>)> {
+        let inner = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
+        match inner.repr {
+            AffRepr::NaN => None,
+            AffRepr::Finite {
+                denominator,
+                coefficients,
+            } => Some((inner.local_space, denominator, coefficients)),
+        }
+    }
 
     #[must_use]
     pub fn domain_space(&self) -> SetSpace<'id> {
@@ -1894,7 +1904,7 @@ fn pullback_affine_aligned<'id>(source: &Aff<'id>, function: &MultiAff<'id>) -> 
     let mut result_local_space = function_local_space.clone();
 
     for local in 0..source_locals {
-        if let Some((denominator, coefficients)) = source.local_space().raw_division(local) {
+        if let Some((denominator, coefficients)) = source.local_space().raw_division_row(local) {
             let (scale, transformed) = substitute_affine_coefficients(
                 &coefficients,
                 source_params,
@@ -2687,9 +2697,7 @@ pub(crate) fn tuples_match<'id>(
     right: &crate::Space<'id>,
     right_tuple: SpaceTuple,
 ) -> bool {
-    left.tuple_dim(left_tuple) == right.tuple_dim(right_tuple)
-        && left.tuple_id(left_tuple) == right.tuple_id(right_tuple)
-        && left.nested(left_tuple) == right.nested(right_tuple)
+    left.tuple_is_equal(left_tuple, right, right_tuple)
 }
 
 impl fmt::Debug for MultiAff<'_> {
@@ -4016,28 +4024,26 @@ mod tests {
                 .expect("finite affine converts to a basic map");
             assert_eq!(graph.space().dim(SpaceDim::In), Some(1));
             assert_eq!(graph.space().dim(SpaceDim::Out), Some(1));
-            assert_eq!(graph.local_space().n_div(), 1);
 
-            let (denominator, coefficients) = graph
-                .local_space()
-                .division(0)
-                .expect("floor division remains known");
-            assert_eq!(denominator.to_i64(), Some(2));
+            let rows = graph
+                .constraints()
+                .into_iter()
+                .map(|constraint| {
+                    let coefficients = constraint.coefficients();
+                    (
+                        constraint.kind(),
+                        (0..coefficients.len())
+                            .map(|position| coefficients.element(position).to_i64().unwrap())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>();
             assert_eq!(
-                (0..coefficients.len())
-                    .map(|position| coefficients.element(position).to_i64().unwrap())
-                    .collect::<Vec<_>>(),
-                [0, 1, 0]
-            );
-
-            let constraints = graph.constraints();
-            assert_eq!(constraints.len(), 1);
-            let coefficients = constraints[0].coefficients();
-            assert_eq!(
-                (0..coefficients.len())
-                    .map(|position| coefficients.element(position).to_i64().unwrap())
-                    .collect::<Vec<_>>(),
-                [0, 0, -1, 1]
+                rows,
+                [
+                    (ConstraintKind::Inequality, vec![0, 1, -2]),
+                    (ConstraintKind::Inequality, vec![1, -1, 2]),
+                ]
             );
 
             let nan = Aff::nan_on_domain(local);

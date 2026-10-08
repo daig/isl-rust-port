@@ -141,7 +141,8 @@ impl Formula {
         Self::from_disjuncts(self.variables, self.integer, disjuncts)
     }
 
-    pub(crate) fn negated(self) -> Self {
+    pub(crate) fn negated(self, ctx: &Context<'_>) -> Self {
+        ctx.checkpoint();
         let mut result = vec![Conjunction {
             variables: self.variables,
             atoms: Vec::new(),
@@ -158,19 +159,19 @@ impl Formula {
                     atoms: vec![negate_atom(atom, self.integer)],
                 })
                 .collect::<Vec<_>>();
-            result = result
-                .into_iter()
-                .flat_map(|prefix| {
-                    alternatives.iter().map(move |alternative| {
-                        let mut atoms = prefix.atoms.clone();
-                        atoms.extend(alternative.atoms.iter().cloned());
-                        Conjunction {
-                            variables: self.variables,
-                            atoms,
-                        }
-                    })
-                })
-                .collect();
+            let prefixes = core::mem::take(&mut result);
+            result = Vec::with_capacity(prefixes.len().saturating_mul(alternatives.len()));
+            for prefix in prefixes {
+                for alternative in &alternatives {
+                    ctx.charge_work();
+                    let mut atoms = prefix.atoms.clone();
+                    atoms.extend(alternative.atoms.iter().cloned());
+                    result.push(Conjunction {
+                        variables: self.variables,
+                        atoms,
+                    });
+                }
+            }
             if result.is_empty() {
                 break;
             }
@@ -242,6 +243,7 @@ impl Formula {
 
     fn eliminate_variable(self, ctx: &Context<'_>, variable: usize) -> Self {
         assert!(variable < self.variables, "formula variable out of bounds");
+        ctx.checkpoint();
         let mut disjuncts = Vec::new();
         for conjunction in self.disjuncts {
             if self.integer {
@@ -906,6 +908,30 @@ mod tests {
         });
     }
 
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn formula_negation_charges_before_expanding_dnf() {
+        use crate::WorkBudget;
+
+        Context::with(|ctx| {
+            let formula = Formula::from_disjuncts(
+                1,
+                true,
+                vec![Conjunction {
+                    variables: 1,
+                    atoms: vec![
+                        atom(AtomKind::NonStrict, &[0, 1]),
+                        atom(AtomKind::NonStrict, &[1, -1]),
+                    ],
+                }],
+            );
+            let error = ctx
+                .with_work_budget(WorkBudget::new(0), |_| formula.negated(&ctx))
+                .unwrap_err();
+            assert_eq!((error.limit(), error.consumed()), (0, 1));
+        });
+    }
+
     #[test]
     fn integer_projection_and_formula_negation_preserve_congruences() {
         Context::with(|ctx| {
@@ -917,7 +943,7 @@ mod tests {
                     atoms: vec![atom(AtomKind::Divisible(Integer::from(2)), &[0, 1])],
                 }],
             );
-            let odd = even.clone().negated();
+            let odd = even.clone().negated(&ctx);
             assert!(!even.clone().and(&ctx, odd.clone()).is_feasible(&ctx));
             assert!(odd.is_feasible(&ctx));
         });
@@ -934,9 +960,72 @@ mod tests {
                     atoms: vec![atom(AtomKind::NonStrict, &[0, 1])],
                 }],
             );
-            let negative = nonnegative.clone().negated();
+            let negative = nonnegative.clone().negated(&ctx);
             assert!(!nonnegative.and(&ctx, negative.clone()).is_feasible(&ctx));
             assert!(negative.is_feasible(&ctx));
+        });
+    }
+    #[test]
+    fn exact_integer_feasibility_matches_bounded_exhaustive_search() {
+        Context::with(|ctx| {
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut next_small = || {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                i64::try_from((state >> 32) % 7).expect("sample fits i64") - 3
+            };
+            for case in 0..128 {
+                let mut specifications = vec![
+                    (0_u8, [3_i64, 1, 0]),
+                    (0, [3, -1, 0]),
+                    (0, [3, 0, 1]),
+                    (0, [3, 0, -1]),
+                ];
+                for _ in 0..5 {
+                    let tag =
+                        u8::try_from(next_small().unsigned_abs()).expect("sample fits u8") % 3;
+                    specifications.push((tag, [next_small(), next_small(), next_small()]));
+                }
+                let expected = (-3_i64..=3).any(|x| {
+                    (-3_i64..=3).any(|y| {
+                        specifications.iter().all(|(tag, row)| {
+                            let value = row[0] + row[1] * x + row[2] * y;
+                            match tag {
+                                0 => value >= 0,
+                                1 => value % 2 == 0,
+                                2 => value % 2 != 0,
+                                _ => unreachable!(),
+                            }
+                        })
+                    })
+                });
+                let atoms = specifications
+                    .iter()
+                    .map(|(tag, row)| {
+                        let kind = match tag {
+                            0 => AtomKind::NonStrict,
+                            1 => AtomKind::Divisible(Integer::from(2)),
+                            2 => AtomKind::NotDivisible(Integer::from(2)),
+                            _ => unreachable!(),
+                        };
+                        atom(kind, row)
+                    })
+                    .collect();
+                let formula = Formula::from_disjuncts(
+                    2,
+                    true,
+                    vec![Conjunction {
+                        variables: 2,
+                        atoms,
+                    }],
+                );
+                assert_eq!(
+                    formula.is_feasible(&ctx),
+                    expected,
+                    "bounded integer feasibility mismatch in generated case {case}: {specifications:?}"
+                );
+            }
         });
     }
 }

@@ -1984,6 +1984,56 @@ impl DenseRows {
     }
 
     #[track_caller]
+    pub(crate) fn swap_rows_in_place(&mut self, left: usize, right: usize) {
+        assert!(
+            left < self.rows() && right < self.rows(),
+            "coefficient row out of bounds"
+        );
+        if left == right {
+            return;
+        }
+        for column in 0..self.columns {
+            self.data
+                .swap(left * self.columns + column, right * self.columns + column);
+        }
+    }
+    pub(crate) fn sort_rows_by(
+        &mut self,
+        mut compare: impl FnMut(&[Int], &[Int]) -> core::cmp::Ordering,
+    ) {
+        let rows = self.rows();
+        if rows < 2 {
+            return;
+        }
+        let columns = self.columns;
+        let mut order = (0..rows).collect::<Vec<_>>();
+        order.sort_by(|left, right| {
+            let left = *left * columns;
+            let right = *right * columns;
+            compare(
+                &self.data[left..left + columns],
+                &self.data[right..right + columns],
+            )
+        });
+
+        let mut original_at = (0..rows).collect::<Vec<_>>();
+        let mut position_of = (0..rows).collect::<Vec<_>>();
+        for destination in 0..rows {
+            let source = position_of[order[destination]];
+            if source == destination {
+                continue;
+            }
+            for column in 0..columns {
+                self.data
+                    .swap(destination * columns + column, source * columns + column);
+            }
+            original_at.swap(destination, source);
+            position_of[original_at[destination]] = destination;
+            position_of[original_at[source]] = source;
+        }
+    }
+
+    #[track_caller]
     pub(crate) fn push(&mut self, row: Vec<Int>) {
         assert_eq!(row.len(), self.columns, "coefficient row width mismatch");
         self.data.extend(row);

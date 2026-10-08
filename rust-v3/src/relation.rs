@@ -1,7 +1,7 @@
 use crate::aff::{Aff, tuples_match};
 use crate::logic::{AtomKind, Conjunction, Formula, LinearAtom};
 use crate::space::normalize_range;
-use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
+use crate::storage::{CoeffCategory, DenseRows, Int, IntMat, IntVec, realign_values};
 use crate::{
     CompatibilityError, CompatibilityKind, Constraint, ConstraintKind, Context, Id, IntoVal,
     LocalSpace, LocalSpaceDim, MapDim, MapSpace, MultiAff, MultiVal, SetDim, SetSpace, Space,
@@ -51,18 +51,27 @@ struct RelationFacts {
 
 impl RelationFacts {
     fn constructed(local_space: &LocalSpace<'_>) -> Self {
+        let has_no_local_divisions = local_space.n_div() == 0;
         Self {
             empty: TruthState::KnownFalse,
             finalized: TruthState::KnownTrue,
             sorted: TruthState::Unknown,
-            normalized_divisions: if local_space.n_div() == 0 {
+            normalized_divisions: if has_no_local_divisions {
                 TruthState::KnownTrue
             } else {
                 TruthState::Unknown
             },
-            implicit_equalities: TruthState::Unknown,
+            implicit_equalities: if has_no_local_divisions {
+                TruthState::KnownTrue
+            } else {
+                TruthState::Unknown
+            },
             redundancies_removed: TruthState::Unknown,
-            all_equalities: TruthState::Unknown,
+            all_equalities: if has_no_local_divisions {
+                TruthState::KnownTrue
+            } else {
+                TruthState::Unknown
+            },
             reduced_coefficients: TruthState::Unknown,
         }
     }
@@ -104,10 +113,14 @@ impl<'id> RelationCore<'id> {
     fn universe(local_space: LocalSpace<'id>) -> Self {
         let columns = local_space.layout().constraint_width();
         let facts = RelationFacts::constructed(&local_space);
+        let mut inequalities = DenseRows::empty(columns);
+        for row in local_space.known_division_constraints() {
+            inequalities.push(row);
+        }
         Self {
             local_space,
             equalities: DenseRows::empty(columns),
-            inequalities: DenseRows::empty(columns),
+            inequalities,
             semantic_flags: 0,
             facts: Cell::new(facts),
             memo: RelationMemo::not_computed(),
@@ -115,8 +128,13 @@ impl<'id> RelationCore<'id> {
     }
 
     fn empty(local_space: LocalSpace<'id>) -> Self {
-        let mut result = Self::universe(local_space);
+        let mut result = Self::universe(LocalSpace::from(local_space.space().clone()));
         result.semantic_flags |= FLAG_EXPLICIT_EMPTY;
+        result.equalities = DenseRows::empty(result.local_space.layout().constraint_width());
+        let mut contradiction = vec![Int::zero(); result.equalities.columns()];
+        contradiction[0] = Int::one();
+        result.equalities.push(contradiction);
+        result.inequalities = DenseRows::empty(result.equalities.columns());
         let mut facts = result.facts.get();
         facts.empty = TruthState::KnownTrue;
         result.facts.set(facts);
@@ -125,7 +143,8 @@ impl<'id> RelationCore<'id> {
     }
 
     fn plain_is_equal(&self, other: &Self) -> bool {
-        self.local_space.plain_is_equal(&other.local_space)
+        self.local_space
+            .basic_relation_plain_is_equal(&other.local_space)
             && self.equalities == other.equalities
             && self.inequalities == other.inequalities
             && self.semantic_flags == other.semantic_flags
@@ -162,6 +181,9 @@ impl<'id> RelationCore<'id> {
         }
         if rational {
             self.semantic_flags |= FLAG_RATIONAL;
+            if self.local_space.n_div() != 0 {
+                drop_redundant_relation_divs(self);
+            }
             self.invalidate(RelationChange::NumericDomainWidened);
         } else {
             self.semantic_flags &= !FLAG_RATIONAL;
@@ -178,6 +200,7 @@ impl<'id> RelationCore<'id> {
                     facts.empty = TruthState::Unknown;
                 }
                 facts.sorted = TruthState::Unknown;
+                facts.normalized_divisions = TruthState::Unknown;
                 facts.implicit_equalities = TruthState::Unknown;
                 facts.redundancies_removed = TruthState::Unknown;
                 facts.all_equalities = TruthState::Unknown;
@@ -211,12 +234,19 @@ impl<'id> RelationCore<'id> {
                 }
             }
             RelationChange::CoordinateLayoutChanged => {
+                facts.sorted = TruthState::Unknown;
+                facts.normalized_divisions = TruthState::Unknown;
+                facts.implicit_equalities = TruthState::Unknown;
+                facts.redundancies_removed = TruthState::Unknown;
+                facts.all_equalities = TruthState::Unknown;
+                facts.reduced_coefficients = TruthState::Unknown;
                 if matches!(*sample, Memo::Present(_)) {
                     *sample = Memo::NotComputed;
                 }
             }
             RelationChange::ParametersRealigned => {
                 facts.sorted = TruthState::Unknown;
+                facts.normalized_divisions = TruthState::Unknown;
                 if matches!(*sample, Memo::Present(_)) {
                     *sample = Memo::NotComputed;
                 }
@@ -231,11 +261,18 @@ impl<'id> RelationCore<'id> {
             self.local_space.plain_is_equal(&local_space),
             "constraint has a different local space"
         );
+        if self.is_explicit_empty() {
+            return;
+        }
         match kind {
             ConstraintKind::Equality => self.equalities.push(coefficients),
             ConstraintKind::Inequality => self.inequalities.push(coefficients),
         }
         self.invalidate(RelationChange::ConstraintInserted);
+        self.normalize_and_remove_redundancies(true);
+        eliminate_unit_local_equalities(self);
+        simplify_known_unit_divisions(self);
+        drop_redundant_relation_divs(self);
     }
 
     fn constraints(&self) -> Vec<Constraint<'id>> {
@@ -380,28 +417,68 @@ impl<'id> RelationCore<'id> {
 
     fn normalize_and_remove_redundancies(&mut self, detect_equalities: bool) {
         let columns = self.local_space.layout().constraint_width();
-        let (equalities, inequalities, empty) = canonicalize_relation_rows(
+        let (equalities, inequalities, mut empty) = canonicalize_relation_rows(
             &self.equalities,
             &self.inequalities,
             columns,
             detect_equalities,
+            self.is_rational(),
         );
         self.equalities = equalities;
         self.inequalities = inequalities;
+
+        if !empty {
+            let mut stable = false;
+            for _ in 0..=columns {
+                let previous_equalities = self.equalities.clone();
+                gaussian_eliminate_relation_equalities(self);
+                let (equalities, inequalities, became_empty) = canonicalize_relation_rows(
+                    &self.equalities,
+                    &self.inequalities,
+                    columns,
+                    detect_equalities,
+                    self.is_rational(),
+                );
+                self.equalities = equalities;
+                self.inequalities = inequalities;
+                empty = became_empty;
+                if empty || self.equalities == previous_equalities {
+                    stable = true;
+                    break;
+                }
+            }
+            debug_assert!(stable, "relation equality elimination did not converge");
+        }
+
         if empty {
+            let division_count = self.local_space.n_div();
+            if division_count != 0 {
+                self.drop_local_divs(0, division_count);
+            }
+            let canonical_columns = self.local_space.layout().constraint_width();
+            self.equalities = DenseRows::empty(canonical_columns);
+            self.inequalities = DenseRows::empty(canonical_columns);
+            let mut contradiction = vec![Int::zero(); canonical_columns];
+            contradiction[0] = Int::one();
+            self.equalities.push(contradiction);
             self.semantic_flags |= FLAG_EXPLICIT_EMPTY;
             let mut facts = self.facts.get();
             facts.empty = TruthState::KnownTrue;
-            facts.redundancies_removed = TruthState::KnownTrue;
+            facts.finalized = TruthState::KnownTrue;
+            facts.sorted = TruthState::KnownTrue;
+            facts.normalized_divisions = TruthState::KnownTrue;
             facts.implicit_equalities = TruthState::KnownTrue;
+            facts.redundancies_removed = TruthState::KnownTrue;
+            facts.all_equalities = TruthState::KnownTrue;
+            facts.reduced_coefficients = TruthState::KnownTrue;
             self.facts.set(facts);
             *self.memo.feasibility_sample.borrow_mut() = Memo::Absent;
         } else {
             let mut facts = self.facts.get();
-            facts.sorted = TruthState::KnownTrue;
-            facts.redundancies_removed = TruthState::KnownTrue;
-            if detect_equalities {
+            facts.finalized = TruthState::KnownTrue;
+            if self.inequalities.rows() == 0 {
                 facts.implicit_equalities = TruthState::KnownTrue;
+                facts.all_equalities = TruthState::KnownTrue;
             }
             self.facts.set(facts);
             self.memo
@@ -410,44 +487,168 @@ impl<'id> RelationCore<'id> {
                 .clone_from(&Memo::NotComputed);
         }
     }
+    fn canonicalize_semantic_empty(&mut self) -> bool {
+        if self.is_explicit_empty() || !relation_is_empty(self) {
+            return self.is_explicit_empty();
+        }
+        let rational = self.is_rational();
+        let mut empty = RelationCore::empty(self.local_space.clone());
+        empty.set_rational(rational);
+        *self = empty;
+        true
+    }
+
+    fn detect_implicit_equalities(&mut self) {
+        self.normalize_and_remove_redundancies(true);
+        if self.canonicalize_semantic_empty() || self.is_explicit_empty() {
+            return;
+        }
+        let mut position = 0;
+        while position < self.inequalities.rows() {
+            if relation_inequality_is_implicit_equality(self, position) {
+                let row = self.inequalities.row(position).to_vec();
+                self.inequalities.drop_rows(position, 1);
+                let (row, impossible) = normalize_relation_row(&row, true, self.is_rational());
+                debug_assert!(
+                    !impossible,
+                    "implicit inequality must form a feasible equality"
+                );
+                self.equalities.push(row);
+            } else {
+                position += 1;
+            }
+        }
+        self.normalize_and_remove_redundancies(true);
+        self.canonicalize_semantic_empty();
+        if !self.is_explicit_empty() {
+            let mut facts = self.facts.get();
+            facts.implicit_equalities = TruthState::KnownTrue;
+            facts.all_equalities = TruthState::KnownTrue;
+            self.facts.set(facts);
+        }
+    }
+
+    fn detect_tableau_implicit_equalities(&mut self) {
+        loop {
+            let implicit = (0..self.inequalities.rows())
+                .rev()
+                .find(|position| {
+                    relation_inequality_is_tableau_equality(self, *position)
+                });
+            let Some(position) = implicit else {
+                break;
+            };
+            let row = swap_remove_relation_row(&mut self.inequalities, position);
+            let (row, impossible) = normalize_relation_row(&row, true, self.is_rational());
+            debug_assert!(
+                !impossible,
+                "implicit inequality must form a feasible equality"
+            );
+            self.equalities.push(row);
+            self.normalize_and_remove_redundancies(true);
+            if self.canonicalize_semantic_empty() || self.is_explicit_empty() {
+                return;
+            }
+        }
+        let mut facts = self.facts.get();
+        facts.implicit_equalities = TruthState::KnownTrue;
+        facts.all_equalities = TruthState::KnownTrue;
+        self.facts.set(facts);
+    }
+
     fn remove_semantic_redundancies(&mut self, detect_equalities: bool) {
+        self.remove_semantic_redundancies_impl(detect_equalities, true);
+    }
+
+
+    fn remove_semantic_redundancies_impl(
+        &mut self,
+        detect_equalities: bool,
+        sort_constraints: bool,
+    ) {
         self.normalize_and_remove_redundancies(detect_equalities);
+        self.canonicalize_semantic_empty();
         if self.is_explicit_empty() {
             return;
         }
 
+        if sort_constraints {
+            sort_relation_inequalities_like_c(self);
+        }
         if detect_equalities {
-            let mut position = 0;
-            while position < self.inequalities.rows() {
-                if relation_inequality_is_implicit_equality(self, position) {
-                    let row = self.inequalities.row(position).to_vec();
-                    self.inequalities.drop_rows(position, 1);
-                    self.equalities.push(normalize_relation_row(&row, true));
-                } else {
-                    position += 1;
-                }
+            self.detect_tableau_implicit_equalities();
+            if self.is_explicit_empty() {
+                return;
             }
-            self.normalize_and_remove_redundancies(true);
         }
 
-        let mut equality = 0;
-        while equality < self.equalities.rows() {
-            if relation_row_is_implied_without(self, true, equality) {
-                self.equalities.drop_rows(equality, 1);
-            } else {
-                equality += 1;
+        let mut equality = self.equalities.rows();
+        while equality != 0 {
+            equality -= 1;
+            if relation_row_is_implied_without(self, true, equality, false) {
+                swap_remove_relation_row(&mut self.equalities, equality);
             }
         }
-        let mut inequality = 0;
-        while inequality < self.inequalities.rows() {
-            if relation_row_is_implied_without(self, false, inequality) {
-                self.inequalities.drop_rows(inequality, 1);
-            } else {
-                inequality += 1;
+        let mut inequality = self.inequalities.rows();
+        while inequality != 0 {
+            inequality -= 1;
+            if relation_row_is_implied_without(self, false, inequality, false) {
+                swap_remove_relation_row(&mut self.inequalities, inequality);
             }
         }
         self.normalize_and_remove_redundancies(detect_equalities);
+        self.canonicalize_semantic_empty();
+        if !self.is_explicit_empty() {
+            let mut facts = self.facts.get();
+            facts.redundancies_removed = TruthState::KnownTrue;
+            if detect_equalities {
+                facts.implicit_equalities = TruthState::KnownTrue;
+                facts.all_equalities = TruthState::KnownTrue;
+            }
+            self.facts.set(facts);
+        }
     }
+}
+
+fn swap_remove_relation_row(rows: &mut DenseRows, position: usize) -> Vec<Int> {
+    let last = rows
+        .rows()
+        .checked_sub(1)
+        .expect("cannot remove a row from an empty matrix");
+    assert!(position <= last, "relation row position out of bounds");
+    let removed = rows.row(position).to_vec();
+    if position != last {
+        rows.swap_rows_in_place(position, last);
+    }
+    rows.drop_rows(last, 1);
+    removed
+}
+
+fn remove_dominated_parallel_inequalities(rows: &mut Vec<Vec<Int>>) {
+    let mut consumed = vec![false; rows.len()];
+    for left in 0..rows.len() {
+        if consumed[left] {
+            continue;
+        }
+        for right in (left + 1)..rows.len() {
+            if consumed[right]
+                || rows[left][1..] != rows[right][1..]
+            {
+                continue;
+            }
+            if rows[left][0].0 <= rows[right][0].0 {
+                consumed[right] = true;
+            } else {
+                consumed[left] = true;
+                break;
+            }
+        }
+    }
+    *rows = core::mem::take(rows)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(position, row)| (!consumed[position]).then_some(row))
+        .collect();
 }
 
 fn canonicalize_relation_rows(
@@ -455,13 +656,18 @@ fn canonicalize_relation_rows(
     inequalities: &DenseRows,
     columns: usize,
     detect_equalities: bool,
+    rational: bool,
 ) -> (DenseRows, DenseRows, bool) {
     let mut equality_rows = Vec::new();
     let mut inequality_rows = Vec::new();
     let mut empty = false;
 
     for row in 0..equalities.rows() {
-        let row = normalize_relation_row(equalities.row(row), true);
+        let (row, impossible) = normalize_relation_row(equalities.row(row), true, rational);
+        if impossible {
+            empty = true;
+            continue;
+        }
         if row[1..].iter().all(Int::is_zero) {
             if !row[0].is_zero() {
                 empty = true;
@@ -473,7 +679,11 @@ fn canonicalize_relation_rows(
         }
     }
     for row in 0..inequalities.rows() {
-        let row = normalize_relation_row(inequalities.row(row), false);
+        let (row, impossible) = normalize_relation_row(inequalities.row(row), false, rational);
+        debug_assert!(
+            !impossible,
+            "inequality normalization cannot be contradictory"
+        );
         if row[1..].iter().all(Int::is_zero) {
             if row[0].0 < 0 {
                 empty = true;
@@ -485,22 +695,50 @@ fn canonicalize_relation_rows(
         }
     }
 
+    remove_dominated_parallel_inequalities(&mut inequality_rows);
+    for left in 0..inequality_rows.len() {
+        for right in (left + 1)..inequality_rows.len() {
+            let opposite_normals = inequality_rows[left][1..]
+                .iter()
+                .zip(&inequality_rows[right][1..])
+                .all(|(left, right)| left.0 == -right.0.clone());
+            if opposite_normals
+                && Integer::from(
+                    &inequality_rows[left][0].0
+                        + &inequality_rows[right][0].0,
+                ) < 0
+            {
+                empty = true;
+            }
+        }
+    }
+
+
     if detect_equalities {
         let mut consumed = vec![false; inequality_rows.len()];
         for left in 0..inequality_rows.len() {
             if consumed[left] {
                 continue;
             }
-            let opposite = inequality_rows[left]
-                .iter()
-                .map(|value| Int::from_integer(-value.0.clone()))
-                .collect::<Vec<_>>();
-            if let Some(right) = ((left + 1)..inequality_rows.len())
-                .find(|right| !consumed[*right] && inequality_rows[*right] == opposite)
-            {
+            if let Some(right) = ((left + 1)..inequality_rows.len()).find(|right| {
+                !consumed[*right]
+                    && inequality_rows[left][1..]
+                        .iter()
+                        .zip(&inequality_rows[*right][1..])
+                        .all(|(left, right)| left.0 == -right.0.clone())
+                    && Integer::from(
+                        &inequality_rows[left][0].0
+                            + &inequality_rows[*right][0].0,
+                    ) == 0
+            }) {
                 consumed[left] = true;
                 consumed[right] = true;
-                let equality = normalize_relation_row(&inequality_rows[left], true);
+                let (equality, impossible) =
+                    normalize_relation_row(&inequality_rows[left], true, rational);
+                debug_assert!(
+                    !impossible,
+                    "opposite inequalities form a feasible equality"
+                );
                 if !equality_rows.contains(&equality) {
                     equality_rows.push(equality);
                 }
@@ -513,8 +751,17 @@ fn canonicalize_relation_rows(
             .collect();
     }
 
-    equality_rows.sort_by(|left, right| compare_relation_rows(left, right));
-    inequality_rows.sort_by(|left, right| compare_relation_rows(left, right));
+    inequality_rows.retain(|inequality| {
+        !equality_rows.iter().any(|equality| {
+            equality == inequality
+                || equality
+                    .iter()
+                    .zip(inequality.iter())
+                    .all(|(left, right)| left.0 == -right.0.clone())
+        })
+    });
+
+    equality_rows.sort_by(|left, right| compare_equality_rows(left, right));
     let mut normalized_equalities = DenseRows::empty(columns);
     let mut normalized_inequalities = DenseRows::empty(columns);
     if !empty {
@@ -528,30 +775,168 @@ fn canonicalize_relation_rows(
     (normalized_equalities, normalized_inequalities, empty)
 }
 
-fn normalize_relation_row(row: &[Int], equality: bool) -> Vec<Int> {
+fn normalize_relation_row(row: &[Int], equality: bool, rational: bool) -> (Vec<Int>, bool) {
     let mut result = row.to_vec();
     let mut divisor = Integer::from(0);
-    for value in &result {
+    for value in &result[1..] {
         divisor = integer_gcd(divisor, value.0.clone());
         if divisor == 1 {
             break;
         }
     }
     if divisor > 1 {
-        for value in &mut result {
-            value.0 /= &divisor;
+        if rational {
+            divisor = integer_gcd(divisor, result[0].0.clone());
+        } else if equality && Integer::from(&result[0].0 % &divisor) != 0 {
+            return (result, true);
+        }
+        if divisor > 1 {
+            if !rational && !equality {
+                result[0].0 = relation_floor_div(&result[0].0, &divisor);
+                for value in &mut result[1..] {
+                    value.0 /= &divisor;
+                }
+            } else {
+                for value in &mut result {
+                    value.0 /= &divisor;
+                }
+            }
         }
     }
     if equality {
-        if let Some(first) = result.iter().find(|value| !value.is_zero()) {
-            if first.0 < 0 {
+        if let Some(last) = result[1..].iter().rfind(|value| !value.is_zero()) {
+            if last.0 < 0 {
                 for value in &mut result {
                     value.0 = -value.0.clone();
                 }
             }
         }
     }
-    result
+    (result, false)
+}
+
+fn eliminate_relation_row_with_equality(target: &mut [Int], equality: &[Int], column: usize) {
+    debug_assert_eq!(target.len(), equality.len());
+    debug_assert!(!target[column].is_zero());
+    debug_assert!(!equality[column].is_zero());
+    let target_coefficient = target[column].0.clone();
+    let equality_coefficient = equality[column].0.clone();
+    let divisor = integer_gcd(
+        target_coefficient.clone(),
+        equality_coefficient.clone(),
+    );
+    let mut target_multiplier = Integer::from(&equality_coefficient / &divisor);
+    target_multiplier.abs_mut();
+    let mut equality_multiplier = Integer::from(&target_coefficient / &divisor);
+    if equality_coefficient > 0 {
+        equality_multiplier = -equality_multiplier;
+    }
+    for (target, equality) in target.iter_mut().zip(equality) {
+        let mut value = Integer::from(&target_multiplier * &target.0);
+        value += Integer::from(&equality_multiplier * &equality.0);
+        target.0 = value;
+    }
+}
+
+fn gaussian_eliminate_relation_equalities(core: &mut RelationCore<'_>) {
+    let columns = core.equalities.columns();
+    if columns <= 1 || core.equalities.rows() == 0 {
+        return;
+    }
+    let local_start = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start;
+    let rows = core.equalities.rows();
+    let mut done = 0;
+    let mut last_column = columns - 1;
+    while done < rows && last_column != 0 {
+        let pivot_row = loop {
+            if let Some(row) =
+                (done..rows).find(|row| !core.equalities.row(*row)[last_column].is_zero())
+            {
+                break Some(row);
+            }
+            last_column -= 1;
+            if last_column == 0 {
+                break None;
+            }
+        };
+        let Some(pivot_row) = pivot_row else {
+            break;
+        };
+        core.equalities.swap_rows_in_place(done, pivot_row);
+        if core.equalities.row(done)[last_column].0 < 0 {
+            for coefficient in core.equalities.row_mut(done) {
+                coefficient.0 = -coefficient.0.clone();
+            }
+        }
+        let pivot = core.equalities.row(done).to_vec();
+
+        for row in 0..rows {
+            if row == done || core.equalities.row(row)[last_column].is_zero() {
+                continue;
+            }
+            eliminate_relation_row_with_equality(
+                core.equalities.row_mut(row),
+                &pivot,
+                last_column,
+            );
+            let (normalized, _) =
+                normalize_relation_row(core.equalities.row(row), true, core.is_rational());
+            for (target, value) in core.equalities.row_mut(row).iter_mut().zip(normalized) {
+                *target = value;
+            }
+        }
+        for row in 0..core.inequalities.rows() {
+            if core.inequalities.row(row)[last_column].is_zero() {
+                continue;
+            }
+            eliminate_relation_row_with_equality(
+                core.inequalities.row_mut(row),
+                &pivot,
+                last_column,
+            );
+            let (normalized, impossible) =
+                normalize_relation_row(core.inequalities.row(row), false, core.is_rational());
+            debug_assert!(
+                !impossible,
+                "inequality normalization cannot be contradictory"
+            );
+            for (target, value) in core.inequalities.row_mut(row).iter_mut().zip(normalized) {
+                *target = value;
+            }
+        }
+        core.local_space
+            .eliminate_variable_with_equality_mut(last_column, &pivot);
+        if last_column >= local_start {
+            core.local_space
+                .set_unknown_division_from_equality_mut(last_column - local_start, &pivot);
+        }
+        done += 1;
+    }
+}
+
+fn relation_floor_div(value: &Integer, positive_divisor: &Integer) -> Integer {
+    debug_assert!(positive_divisor > &0);
+    let mut quotient = Integer::from(value / positive_divisor);
+    if value < &0 && Integer::from(value % positive_divisor) != 0 {
+        quotient -= 1;
+    }
+    quotient
+}
+
+fn relation_ceil_div(value: &Integer, positive_divisor: &Integer) -> Integer {
+    -relation_floor_div(&(-value.clone()), positive_divisor)
+}
+
+fn compare_equality_rows(left: &[Int], right: &[Int]) -> core::cmp::Ordering {
+    let left_last = left[1..].iter().rposition(|value| !value.is_zero());
+    let right_last = right[1..].iter().rposition(|value| !value.is_zero());
+    right_last
+        .cmp(&left_last)
+        .then_with(|| compare_relation_rows(left, right))
 }
 
 fn compare_relation_rows(left: &[Int], right: &[Int]) -> core::cmp::Ordering {
@@ -573,6 +958,55 @@ fn integer_gcd(mut left: Integer, mut right: Integer) -> Integer {
     left
 }
 
+fn validate_relation_insert(space: &Space<'_>, dimension: SpaceDim, position: usize, count: usize) {
+    let size = space
+        .dim(dimension)
+        .expect("dimension category is invalid for this relation");
+    assert!(position <= size, "dimension position out of bounds");
+    size.checked_add(count)
+        .expect("resulting dimension count overflow");
+}
+
+fn relation_insert_is_identity(
+    space: &Space<'_>,
+    dimension: SpaceDim,
+    position: usize,
+    count: usize,
+) -> bool {
+    validate_relation_insert(space, dimension, position, count);
+    count == 0 && !space.is_named_or_nested(dimension)
+}
+
+fn validate_relation_drop(space: &Space<'_>, dimension: SpaceDim, position: usize, count: usize) {
+    let size = space
+        .dim(dimension)
+        .expect("dimension category is invalid for this relation");
+    let end = position
+        .checked_add(count)
+        .expect("dimension range overflow");
+    assert!(end <= size, "dimension range out of bounds");
+}
+
+fn relation_drop_is_identity(
+    space: &Space<'_>,
+    dimension: SpaceDim,
+    position: usize,
+    count: usize,
+) -> bool {
+    validate_relation_drop(space, dimension, position, count);
+    count == 0 && !space.is_named_or_nested(dimension)
+}
+
+fn validate_local_div_drop(local_space: &LocalSpace<'_>, position: usize, count: usize) {
+    let end = position
+        .checked_add(count)
+        .expect("local division range overflow");
+    assert!(
+        end <= local_space.n_div(),
+        "local division range out of bounds"
+    );
+}
+
 fn relation_move_is_identity(
     space: &Space<'_>,
     destination: SpaceDim,
@@ -581,19 +1015,30 @@ fn relation_move_is_identity(
     source_position: usize,
     count: usize,
 ) -> bool {
-    if count == 0 {
-        return false;
-    }
-    let source_end = source_position
-        .checked_add(count)
-        .expect("source dimension range overflow");
     let source_size = space
         .dim(source)
         .expect("source dimension category is invalid for this relation");
+    let destination_size = space
+        .dim(destination)
+        .expect("destination dimension category is invalid for this relation");
+    let source_end = source_position
+        .checked_add(count)
+        .expect("source dimension range overflow");
     assert!(
         source_end <= source_size,
         "source dimension range out of bounds"
     );
+    assert!(
+        destination_position <= destination_size,
+        "destination dimension position out of bounds"
+    );
+    assert!(
+        count == 0 || source != destination || destination_position == source_position,
+        "moving dimensions within the same category is unsupported"
+    );
+    if count == 0 {
+        return !space.is_named_or_nested(source) && !space.is_named_or_nested(destination);
+    }
     destination == source && destination_position == source_position
 }
 
@@ -630,17 +1075,24 @@ fn align_basic_set_operands<'id>(
 ) -> Result<(BasicSet<'id>, BasicSet<'id>), CompatibilityError<'id>> {
     let left_diagnostic = left.space().clone();
     let right_diagnostic = right.space().clone();
-    if let Some(model) = crate::space::parameter_alignment_model(left.space(), right.space())? {
-        crate::cow::make_mut(&mut left.core).align_params_to_mut(&model);
-        crate::cow::make_mut(&mut right.core).align_params_to_mut(&model);
-    }
-    if left.space() != right.space() {
+    if !tuples_match(
+        left.space(),
+        SpaceTuple::Set,
+        right.space(),
+        SpaceTuple::Set,
+    ) {
         return Err(CompatibilityError::new(
             CompatibilityKind::Space,
             left_diagnostic,
             right_diagnostic,
         ));
     }
+    let alignment = crate::space::parameter_alignment_model(left.space(), right.space())?;
+    if let Some(model) = alignment {
+        crate::cow::make_mut(&mut left.core).align_params_to_mut(&model);
+        crate::cow::make_mut(&mut right.core).align_params_to_mut(&model);
+    }
+    debug_assert_eq!(left.space(), right.space());
     Ok((left, right))
 }
 
@@ -650,17 +1102,30 @@ fn align_basic_map_operands<'id>(
 ) -> Result<(BasicMap<'id>, BasicMap<'id>), CompatibilityError<'id>> {
     let left_diagnostic = left.space().clone();
     let right_diagnostic = right.space().clone();
-    if let Some(model) = crate::space::parameter_alignment_model(left.space(), right.space())? {
-        crate::cow::make_mut(&mut left.core).align_params_to_mut(&model);
-        crate::cow::make_mut(&mut right.core).align_params_to_mut(&model);
-    }
-    if left.space() != right.space() {
+    let tuples_match = tuples_match(
+        left.space(),
+        SpaceTuple::In,
+        right.space(),
+        SpaceTuple::In,
+    ) && tuples_match(
+        left.space(),
+        SpaceTuple::Out,
+        right.space(),
+        SpaceTuple::Out,
+    );
+    if !tuples_match {
         return Err(CompatibilityError::new(
             CompatibilityKind::Space,
             left_diagnostic,
             right_diagnostic,
         ));
     }
+    let alignment = crate::space::parameter_alignment_model(left.space(), right.space())?;
+    if let Some(model) = alignment {
+        crate::cow::make_mut(&mut left.core).align_params_to_mut(&model);
+        crate::cow::make_mut(&mut right.core).align_params_to_mut(&model);
+    }
+    debug_assert_eq!(left.space(), right.space());
     Ok((left, right))
 }
 
@@ -672,16 +1137,17 @@ fn align_basic_map_endpoints<'id>(
 ) -> Result<(BasicMap<'id>, BasicMap<'id>), CompatibilityError<'id>> {
     let left_diagnostic = left.space().clone();
     let right_diagnostic = right.space().clone();
-    if let Some(model) = crate::space::parameter_alignment_model(left.space(), right.space())? {
-        crate::cow::make_mut(&mut left.core).align_params_to_mut(&model);
-        crate::cow::make_mut(&mut right.core).align_params_to_mut(&model);
-    }
     if !tuples_match(left.space(), left_tuple, right.space(), right_tuple) {
         return Err(CompatibilityError::new(
             CompatibilityKind::Space,
             left_diagnostic,
             right_diagnostic,
         ));
+    }
+    let alignment = crate::space::parameter_alignment_model(left.space(), right.space())?;
+    if let Some(model) = alignment {
+        crate::cow::make_mut(&mut left.core).align_params_to_mut(&model);
+        crate::cow::make_mut(&mut right.core).align_params_to_mut(&model);
     }
     Ok((left, right))
 }
@@ -692,16 +1158,17 @@ fn align_basic_set_map<'id>(
 ) -> Result<(BasicSet<'id>, BasicMap<'id>), CompatibilityError<'id>> {
     let set_diagnostic = set.space().clone();
     let map_diagnostic = map.space().clone();
-    if let Some(model) = crate::space::parameter_alignment_model(set.space(), map.space())? {
-        crate::cow::make_mut(&mut set.core).align_params_to_mut(&model);
-        crate::cow::make_mut(&mut map.core).align_params_to_mut(&model);
-    }
     if !tuples_match(set.space(), SpaceTuple::Set, map.space(), SpaceTuple::In) {
         return Err(CompatibilityError::new(
             CompatibilityKind::Space,
             set_diagnostic,
             map_diagnostic,
         ));
+    }
+    let alignment = crate::space::parameter_alignment_model(set.space(), map.space())?;
+    if let Some(model) = alignment {
+        crate::cow::make_mut(&mut set.core).align_params_to_mut(&model);
+        crate::cow::make_mut(&mut map.core).align_params_to_mut(&model);
     }
     Ok((set, map))
 }
@@ -713,10 +1180,6 @@ fn align_basic_map_set_endpoint<'id>(
 ) -> Result<(BasicMap<'id>, BasicSet<'id>), CompatibilityError<'id>> {
     let map_diagnostic = map.space().clone();
     let set_diagnostic = set.space().clone();
-    if let Some(model) = crate::space::parameter_alignment_model(map.space(), set.space())? {
-        crate::cow::make_mut(&mut map.core).align_params_to_mut(&model);
-        crate::cow::make_mut(&mut set.core).align_params_to_mut(&model);
-    }
     if !tuples_match(map.space(), tuple, set.space(), SpaceTuple::Set) {
         return Err(CompatibilityError::new(
             CompatibilityKind::Space,
@@ -724,22 +1187,62 @@ fn align_basic_map_set_endpoint<'id>(
             set_diagnostic,
         ));
     }
+    let alignment = crate::space::parameter_alignment_model(map.space(), set.space())?;
+    if let Some(model) = alignment {
+        crate::cow::make_mut(&mut map.core).align_params_to_mut(&model);
+        crate::cow::make_mut(&mut set.core).align_params_to_mut(&model);
+    }
     Ok((map, set))
+}
+
+fn relation_parameter_is_unused(core: &RelationCore<'_>, parameter: usize) -> bool {
+    assert!(
+        parameter < core.local_space.space().n_param(),
+        "parameter position out of bounds"
+    );
+    let column = 1 + parameter;
+    let used_by_constraints = (0..core.equalities.rows())
+        .any(|row| !core.equalities.row(row)[column].is_zero())
+        || (0..core.inequalities.rows())
+            .any(|row| !core.inequalities.row(row)[column].is_zero());
+    let used_by_divisions = (0..core.local_space.n_div())
+        .any(|div| core.local_space.known_division_uses_column(div, column));
+    !used_by_constraints && !used_by_divisions
+}
+
+fn has_unused_relation_params(core: &RelationCore<'_>) -> bool {
+    (0..core.local_space.space().n_param())
+        .any(|parameter| relation_parameter_is_unused(core, parameter))
+}
+
+fn equality_detection_is_identity(core: &RelationCore<'_>) -> bool {
+    core.is_explicit_empty() || core.facts.get().all_equalities == TruthState::KnownTrue
+}
+
+fn redundancy_removal_is_identity(core: &RelationCore<'_>) -> bool {
+    let facts = core.facts.get();
+    core.is_explicit_empty()
+        || facts.redundancies_removed == TruthState::KnownTrue
+        || (core.inequalities.rows() <= 1
+            && (core.equalities.rows() == 0
+                || facts.all_equalities == TruthState::KnownTrue))
+}
+
+fn relation_has_divs_involving(
+    core: &RelationCore<'_>,
+    dimension: LocalSpaceDim,
+    position: usize,
+    count: usize,
+) -> bool {
+    core.local_space
+        .divs_involving(dimension, position, count)
+        .into_iter()
+        .any(core::convert::identity)
 }
 
 fn drop_unused_relation_params(core: &mut RelationCore<'_>) {
     for parameter in (0..core.local_space.space().n_param()).rev() {
-        let column = 1 + parameter;
-        let used_by_constraints = (0..core.equalities.rows())
-            .any(|row| !core.equalities.row(row)[column].is_zero())
-            || (0..core.inequalities.rows())
-                .any(|row| !core.inequalities.row(row)[column].is_zero());
-        let used_by_divisions = (0..core.local_space.n_div()).any(|div| {
-            core.local_space
-                .division(div)
-                .is_some_and(|(_, coefficients)| !coefficients.into_values()[column].is_zero())
-        });
-        if !used_by_constraints && !used_by_divisions {
+        if relation_parameter_is_unused(core, parameter) {
             core.drop_dims(SpaceDim::Param, parameter, 1);
         }
     }
@@ -762,7 +1265,7 @@ fn local_space_after_projecting_divs<'id>(
         if (position..end).contains(&div) {
             continue;
         }
-        let Some((denominator, row)) = source.raw_division(div) else {
+        let Some((denominator, row)) = source.raw_division_row(div) else {
             result = result.add_unknown();
             retained.push(div);
             continue;
@@ -820,6 +1323,71 @@ fn relation_cores_after_projecting_local_divs<'id>(
         .collect()
 }
 
+fn compute_relation_divisions<'id>(source: &RelationCore<'id>) -> Vec<RelationCore<'id>> {
+    let mut initial = source.clone();
+    eliminate_unit_local_equalities(&mut initial);
+    drop_redundant_relation_divs(&mut initial);
+    let mut cores = vec![initial];
+    loop {
+        if cores.iter().all(|core| core.local_space.divs_known()) {
+            for core in &mut cores {
+                drop_redundant_relation_divs(core);
+            }
+            return cores;
+        }
+        let mut next = Vec::new();
+        for core in cores {
+            let unknown = (0..core.local_space.n_div())
+                .find(|position| !core.local_space.div_is_known(*position));
+            if let Some(position) = unknown {
+                next.extend(relation_cores_after_projecting_local_divs(
+                    &core, position, 1,
+                ));
+            } else {
+                next.push(core);
+            }
+        }
+        cores = next;
+    }
+}
+
+fn simplify_projected_relation_divisions(core: &mut RelationCore<'_>) {
+    if core.local_space.divs_known() {
+        return;
+    }
+    let mut replacements = compute_relation_divisions(core);
+    if let Some(position) = replacements.iter().position(|replacement| {
+        !replacement.is_explicit_empty()
+            && replacement.equalities.rows() == 0
+            && replacement.inequalities.rows() == 0
+    }) {
+        *core = replacements.swap_remove(position);
+        return;
+    }
+    replacements.retain(|replacement| !replacement.is_explicit_empty());
+    let integer = !core.is_rational();
+    let mut coverage = Formula::false_formula(core.local_space.space().total_dim(), integer);
+    for replacement in &replacements {
+        coverage = coverage.or(relation_visible_formula(replacement));
+    }
+    if !coverage
+        .negated(core.local_space.ctx())
+        .is_feasible(core.local_space.ctx())
+    {
+        let rational = core.is_rational();
+        let mut universe =
+            RelationCore::universe(LocalSpace::from(core.local_space.space().clone()));
+        universe.set_rational(rational);
+        *core = universe;
+        return;
+    }
+    match replacements.len() {
+        0 => *core = RelationCore::empty(LocalSpace::from(core.local_space.space().clone())),
+        1 => *core = replacements.pop().expect("single projected replacement"),
+        _ => {}
+    }
+}
+
 fn project_relation_local_divs_in_place(
     core: &mut RelationCore<'_>,
     position: usize,
@@ -840,19 +1408,1047 @@ fn project_relation_local_divs_in_place(
     }
 }
 
+fn strip_known_division_constraints(core: &mut RelationCore<'_>) {
+    let columns = core.local_space.layout().constraint_width();
+    let mut inequalities = DenseRows::empty(columns);
+    for row in 0..core.inequalities.rows() {
+        let coefficients = core.inequalities.row(row);
+        let is_definition = (0..core.local_space.n_div())
+            .any(|div| core.local_space.row_is_div_constraint(coefficients, div));
+        if !is_definition {
+            inequalities.push(coefficients.to_vec());
+        }
+    }
+    core.inequalities = inequalities;
+}
+
+fn relation_division_bounds(core: &RelationCore<'_>, div: usize) -> Option<(Vec<Int>, Vec<Int>)> {
+    let (denominator, numerator) = core.local_space.raw_division_row(div)?;
+    let column = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start
+        + div;
+    let mut upper = numerator.to_vec();
+    upper[column].0 -= &denominator.0;
+    let mut lower = numerator
+        .iter()
+        .map(|coefficient| Int(-coefficient.0.clone()))
+        .collect::<Vec<_>>();
+    lower[0].0 += &denominator.0;
+    lower[0].0 -= 1;
+    lower[column].0 += &denominator.0;
+    Some((upper, lower))
+}
+
+fn substitute_relation_local_with_unit_equality(
+    core: &mut RelationCore<'_>,
+    local: usize,
+    pivot: &[Int],
+    dropped_equality: Option<usize>,
+) {
+    let column = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start
+        + local;
+    core.local_space
+        .substitute_unit_local_equality_mut(local, pivot);
+    let columns = core.equalities.columns();
+    let mut equalities = DenseRows::empty(columns);
+    for row in 0..core.equalities.rows() {
+        if dropped_equality == Some(row) {
+            continue;
+        }
+        let source = core.equalities.row(row);
+        equalities.push(if source[column].is_zero() {
+            source.to_vec()
+        } else {
+            eliminate_row_with_equality(source, pivot, column)
+        });
+    }
+    let mut inequalities = DenseRows::empty(columns);
+    for row in 0..core.inequalities.rows() {
+        let source = core.inequalities.row(row);
+        inequalities.push(if source[column].is_zero() {
+            source.to_vec()
+        } else {
+            eliminate_row_with_equality(source, pivot, column)
+        });
+    }
+    core.equalities = equalities;
+    core.inequalities = inequalities;
+    core.drop_local_divs(local, 1);
+}
+
+fn merge_duplicate_relation_divisions(core: &mut RelationCore<'_>) -> bool {
+    for right in 1..core.local_space.n_div() {
+        let duplicate = (0..right).find(|left| {
+            match (
+                core.local_space.raw_division_row(*left),
+                core.local_space.raw_division_row(right),
+            ) {
+                (Some((left_denominator, left_row)), Some((right_denominator, right_row))) => {
+                    left_denominator == right_denominator && left_row == right_row
+                }
+                _ => false,
+            }
+        });
+        let Some(left) = duplicate else {
+            continue;
+        };
+        let local_start = core
+            .local_space
+            .layout()
+            .range(CoeffCategory::Local, 1)
+            .start;
+        let mut pivot = vec![Int::zero(); core.local_space.layout().constraint_width()];
+        pivot[local_start + left] = Int::one();
+        pivot[local_start + right] = Int(-Integer::from(1));
+        substitute_relation_local_with_unit_equality(core, right, &pivot, None);
+        return true;
+    }
+    false
+}
+
+fn merge_duplicate_relation_divisions_preferring_later(core: &mut RelationCore<'_>) -> bool {
+    for right in 1..core.local_space.n_div() {
+        let duplicate = (0..right).find(|left| {
+            match (
+                core.local_space.raw_division_row(*left),
+                core.local_space.raw_division_row(right),
+            ) {
+                (Some((left_denominator, left_row)), Some((right_denominator, right_row))) => {
+                    left_denominator == right_denominator && left_row == right_row
+                }
+                _ => false,
+            }
+        });
+        let Some(left) = duplicate else {
+            continue;
+        };
+        let local_start = core
+            .local_space
+            .layout()
+            .range(CoeffCategory::Local, 1)
+            .start;
+        let mut pivot = vec![Int::zero(); core.local_space.layout().constraint_width()];
+        pivot[local_start + left] = Int::one();
+        pivot[local_start + right] = Int(-Integer::from(1));
+        substitute_relation_local_with_unit_equality(core, left, &pivot, None);
+        return true;
+    }
+    false
+}
+
+fn rewrite_unit_relation_division_inequalities(core: &mut RelationCore<'_>) -> bool {
+    let mut changed = false;
+    for div in 0..core.local_space.n_div() {
+        let Some((denominator, numerator)) = core.local_space.raw_division_row(div) else {
+            continue;
+        };
+        if denominator.0 == 1 {
+            continue;
+        }
+        let denominator = denominator.clone();
+        let numerator = numerator.to_vec();
+        let column = core
+            .local_space
+            .layout()
+            .range(CoeffCategory::Local, 1)
+            .start
+            + div;
+        for row in 0..core.inequalities.rows() {
+            let coefficients = core.inequalities.row_mut(row);
+            let sign = coefficients[column].0.clone();
+            if sign != 1 && sign != -1 {
+                continue;
+            }
+            changed = true;
+            coefficients[column] = Int::zero();
+            for (coefficient, numerator) in coefficients.iter_mut().zip(&numerator) {
+                coefficient.0 *= &denominator.0;
+                if sign > 0 {
+                    coefficient.0 += &numerator.0;
+                } else {
+                    coefficient.0 -= &numerator.0;
+                }
+            }
+            if sign < 0 {
+                coefficients[0].0 += &denominator.0;
+                coefficients[0].0 -= 1;
+            }
+        }
+    }
+    changed
+}
+
+fn local_equality_elimination_is_order_safe(
+    core: &RelationCore<'_>,
+    local: usize,
+    equality: &[Int],
+) -> bool {
+    let local_start = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start;
+    let Some(last_local) = equality[local_start..]
+        .iter()
+        .rposition(|coefficient| !coefficient.is_zero())
+    else {
+        return true;
+    };
+    if last_local <= local {
+        return true;
+    }
+    (0..=last_local).all(|div| {
+        core.local_space
+            .raw_division_row(div)
+            .is_none_or(|(_, row)| row[local_start + local].is_zero())
+    })
+}
+
+fn eliminate_relation_division_equalities(core: &mut RelationCore<'_>) -> bool {
+    for div in (0..core.local_space.n_div()).rev() {
+        let column = core
+            .local_space
+            .layout()
+            .range(CoeffCategory::Local, 1)
+            .start
+            + div;
+        let equality = (0..core.equalities.rows()).find(|row| {
+            let coefficients = core.equalities.row(*row);
+            let coefficient = &coefficients[column].0;
+            (coefficient == &1 || coefficient == &-1)
+                && local_equality_elimination_is_order_safe(core, div, coefficients)
+        });
+        let Some(equality) = equality else {
+            continue;
+        };
+        let pivot = core.equalities.row(equality).to_vec();
+        if let Some((upper, lower)) = relation_division_bounds(core, div) {
+            core.inequalities.push(upper);
+            core.inequalities.push(lower);
+        }
+        substitute_relation_local_with_unit_equality(core, div, &pivot, Some(equality));
+        return true;
+    }
+    false
+}
+
+fn eliminate_integral_relation_divisions(core: &mut RelationCore<'_>) -> bool {
+    let integral = (0..core.local_space.n_div()).find(|div| {
+        core.local_space
+            .raw_division_row(*div)
+            .is_some_and(|(denominator, _)| denominator.0 == 1)
+    });
+    let Some(div) = integral else {
+        return false;
+    };
+    let (_, numerator) = core
+        .local_space
+        .raw_division_row(div)
+        .expect("known integral division");
+    let mut pivot = numerator.to_vec();
+    let column = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start
+        + div;
+    pivot[column].0 -= 1;
+    substitute_relation_local_with_unit_equality(core, div, &pivot, None);
+    true
+}
+
+fn eliminate_unused_relation_division(core: &mut RelationCore<'_>) -> bool {
+    let local_start = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start;
+    let candidate = (0..core.local_space.n_div()).rev().find(|div| {
+        let column = local_start + *div;
+        (0..core.equalities.rows()).all(|row| core.equalities.row(row)[column].is_zero())
+            && (0..core.local_space.n_div()).all(|other| {
+                other == *div
+                    || core
+                        .local_space
+                        .raw_division_row(other)
+                        .is_none_or(|(_, row)| row[column].is_zero())
+            })
+            && if core.local_space.div_is_known(*div) {
+                (0..core.inequalities.rows())
+                    .all(|row| core.inequalities.row(row)[column].is_zero())
+            } else {
+                (0..core.inequalities.rows()).all(|row| {
+                    let coefficient = &core.inequalities.row(row)[column].0;
+                    coefficient >= &-1 && coefficient <= &1
+                })
+            }
+    });
+    let Some(div) = candidate else {
+        return false;
+    };
+    relation_remove_local_divs_raw(core, div, 1);
+    true
+}
+
+fn simplify_known_unit_divisions(core: &mut RelationCore<'_>) {
+    if core.local_space.n_div() == 0 {
+        return;
+    }
+    core.local_space.flatten_unit_nested_divisions_mut();
+    strip_known_division_constraints(core);
+    core.local_space
+        .reduce_relation_div_coefficients(&mut core.equalities, &mut core.inequalities);
+
+    loop {
+        let mut progress = merge_duplicate_relation_divisions(core);
+        progress |= rewrite_unit_relation_division_inequalities(core);
+        progress |= eliminate_relation_division_equalities(core);
+        progress |= eliminate_integral_relation_divisions(core);
+        progress |= eliminate_unused_relation_division(core);
+        if !progress {
+            break;
+        }
+    }
+
+    for row in core.local_space.known_division_constraints() {
+        core.inequalities.push(row);
+    }
+    core.invalidate(RelationChange::CoordinateLayoutChanged);
+    core.normalize_and_remove_redundancies(true);
+    order_known_division_constraints(core);
+    let mut facts = core.facts.get();
+    facts.normalized_divisions = TruthState::KnownTrue;
+    facts.reduced_coefficients = TruthState::KnownTrue;
+    core.facts.set(facts);
+}
+
+fn order_known_division_constraints(core: &mut RelationCore<'_>) {
+    let columns = core.inequalities.columns();
+    let definitions = core.local_space.known_division_constraints();
+    let mut ordered = DenseRows::empty(columns);
+    for group in 0..3 {
+        for row in 0..core.inequalities.rows() {
+            let coefficients = core.inequalities.row(row);
+            let row_group = match definitions
+                .iter()
+                .position(|definition| definition == coefficients)
+            {
+                Some(position) if position % 2 == 1 => 0,
+                None => 1,
+                Some(_) => 2,
+            };
+            if row_group == group {
+                ordered.push(coefficients.to_vec());
+            }
+        }
+    }
+    core.inequalities = ordered;
+}
+
+fn order_detected_modulo_constraints(core: &mut RelationCore<'_>) {
+    let columns = core.inequalities.columns();
+    let bounds = (0..core.local_space.n_div())
+        .map(|div| core.local_space.known_division_constraints_at(div))
+        .collect::<Vec<_>>();
+    let mut remaining = Vec::new();
+    for row in 0..core.inequalities.rows() {
+        let coefficients = core.inequalities.row(row);
+        let is_bound = bounds.iter().any(|bound| {
+            bound
+                .as_ref()
+                .is_some_and(|[lower, upper]| coefficients == lower || coefficients == upper)
+        });
+        if !is_bound {
+            remaining.push(coefficients.to_vec());
+        }
+    }
+
+    let mut ordered = DenseRows::empty(columns);
+    if let Some(Some([lower, upper])) = bounds.first() {
+        ordered.push(lower.clone());
+        ordered.push(upper.clone());
+    }
+    for bound in bounds
+        .iter()
+        .skip(1)
+        .take(bounds.len().saturating_sub(2))
+        .flatten()
+    {
+        let [lower, upper] = bound;
+        ordered.push(upper.clone());
+        ordered.push(lower.clone());
+    }
+
+    let mut emitted = vec![false; remaining.len()];
+    for left in 0..remaining.len() {
+        if emitted[left] {
+            continue;
+        }
+        let pair = (left + 1..remaining.len()).find(|right| {
+            !emitted[*right]
+                && remaining[left][1..]
+                    .iter()
+                    .zip(&remaining[*right][1..])
+                    .all(|(left, right)| left.0 == -right.0.clone())
+        });
+        let Some(right) = pair else {
+            emitted[left] = true;
+            ordered.push(remaining[left].clone());
+            continue;
+        };
+        emitted[left] = true;
+        emitted[right] = true;
+        if remaining[left][0].0 <= remaining[right][0].0 {
+            ordered.push(remaining[left].clone());
+            ordered.push(remaining[right].clone());
+        } else {
+            ordered.push(remaining[right].clone());
+            ordered.push(remaining[left].clone());
+        }
+    }
+
+    if bounds.len() > 1 {
+        if let Some([lower, upper]) = bounds.last().and_then(Option::as_ref) {
+            ordered.push(lower.clone());
+            ordered.push(upper.clone());
+        }
+    }
+    core.inequalities = ordered;
+}
+
+fn drop_redundant_relation_divs(core: &mut RelationCore<'_>) {
+    loop {
+        let mut removed = false;
+        for div in (0..core.local_space.n_div()).rev() {
+            let column = core
+                .local_space
+                .layout()
+                .range(CoeffCategory::Local, 1)
+                .start
+                + div;
+            let used_by_equality =
+                (0..core.equalities.rows()).any(|row| !core.equalities.row(row)[column].is_zero());
+            let used_by_division = (0..core.local_space.n_div()).any(|other| {
+                other != div
+                    && core
+                        .local_space
+                        .raw_division_row(other)
+                        .is_some_and(|(_, row)| !row[column].is_zero())
+            });
+            if used_by_equality || used_by_division {
+                continue;
+            }
+
+            if core.local_space.div_is_known(div) {
+                let used_outside_definition = (0..core.inequalities.rows()).any(|row| {
+                    let coefficients = core.inequalities.row(row);
+                    !coefficients[column].is_zero()
+                        && !core.local_space.row_is_div_constraint(coefficients, div)
+                });
+                if used_outside_definition {
+                    continue;
+                }
+                let mut row = 0;
+                while row < core.inequalities.rows() {
+                    if core
+                        .local_space
+                        .row_is_div_constraint(core.inequalities.row(row), div)
+                    {
+                        core.inequalities.drop_rows(row, 1);
+                    } else {
+                        row += 1;
+                    }
+                }
+            } else if (0..core.inequalities.rows())
+                .any(|row| !core.inequalities.row(row)[column].is_zero())
+            {
+                continue;
+            }
+
+            core.drop_local_divs(div, 1);
+            removed = true;
+            break;
+        }
+        if !removed {
+            break;
+        }
+    }
+}
+
 fn remove_unknown_relation_divs(core: &mut RelationCore<'_>) {
+    let mut removed = false;
     let mut position = core.local_space.n_div();
     while position > 0 {
         position -= 1;
         if core.local_space.div_is_known(position) {
             continue;
         }
-        let before = core.local_space.n_div();
-        project_relation_local_divs_in_place(core, position, 1);
-        if core.local_space.n_div() == before {
-            return;
-        }
+        relation_remove_local_divs_raw(core, position, 1);
+        removed = true;
         position = core.local_space.n_div();
+    }
+    if removed {
+        simplify_known_unit_divisions(core);
+        order_known_division_constraints(core);
+    }
+}
+
+fn insert_bounds_on_relation_div(core: &mut RelationCore<'_>, div: usize) {
+    let Some((denominator, definition)) = core.local_space.raw_division_row(div) else {
+        return;
+    };
+    let denominator = denominator.0.clone();
+    let definition = definition.to_vec();
+    debug_assert!(denominator > 0);
+
+    let column = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start
+        + div;
+    let mut need_lower = false;
+    let mut need_upper = false;
+    for row in 0..core.inequalities.rows() {
+        match core.inequalities.row(row)[column].0.cmp0() {
+            core::cmp::Ordering::Less => need_lower = true,
+            core::cmp::Ordering::Greater => need_upper = true,
+            core::cmp::Ordering::Equal => {}
+        }
+    }
+    if !need_lower && !need_upper {
+        return;
+    }
+
+    let row_count = core.inequalities.rows();
+    let mut derived = Vec::new();
+    for row in 0..row_count {
+        let source = core.inequalities.row(row);
+        if !source[column].is_zero() {
+            continue;
+        }
+        let lower = need_lower
+            && source[1..]
+                .iter()
+                .zip(&definition[1..])
+                .all(|(left, right)| Integer::from(&left.0 - &right.0) % &denominator == 0);
+        let upper = need_upper
+            && source[1..]
+                .iter()
+                .zip(&definition[1..])
+                .all(|(left, right)| Integer::from(&left.0 + &right.0) % &denominator == 0);
+        if lower {
+            let mut bound = source
+                .iter()
+                .zip(&definition)
+                .map(|(left, right)| {
+                    Int(relation_ceil_div(
+                        &Integer::from(&left.0 - &right.0),
+                        &denominator,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            bound[column] = Int::one();
+            derived.push(bound);
+        }
+        if upper {
+            let mut bound = source
+                .iter()
+                .zip(&definition)
+                .map(|(left, right)| {
+                    Int(relation_floor_div(
+                        &Integer::from(&left.0 + &right.0),
+                        &denominator,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            bound[column] = Int(-Integer::from(1));
+            derived.push(bound);
+        }
+    }
+    for bound in derived {
+        core.inequalities.push(bound);
+    }
+}
+
+struct DetectedModulo {
+    lower_f: usize,
+    lower_g: usize,
+    modulus: Integer,
+}
+
+fn compare_c_constraint_rows(left: &[Int], right: &[Int]) -> core::cmp::Ordering {
+    debug_assert_eq!(left.len(), right.len());
+    let left_last = left[1..]
+        .iter()
+        .rposition(|coefficient| !coefficient.is_zero());
+    let right_last = right[1..]
+        .iter()
+        .rposition(|coefficient| !coefficient.is_zero());
+    let ordering = left_last.cmp(&right_last);
+    if ordering != core::cmp::Ordering::Equal {
+        return ordering;
+    }
+
+    let column = left_last.map_or(0, |position| 1 + position);
+    let ordering = left[column].0.cmp_abs(&right[column].0);
+    if ordering != core::cmp::Ordering::Equal {
+        return ordering;
+    }
+    let ordering = left[column].0.cmp(&right[column].0);
+    if ordering != core::cmp::Ordering::Equal {
+        return ordering.reverse();
+    }
+    left[1..]
+        .iter()
+        .zip(&right[1..])
+        .find_map(|(left, right)| {
+            let ordering = left.0.cmp(&right.0);
+            (ordering != core::cmp::Ordering::Equal).then_some(ordering)
+        })
+        .unwrap_or(core::cmp::Ordering::Equal)
+}
+fn sort_relation_inequalities_like_c(core: &mut RelationCore<'_>) {
+    core.inequalities.sort_rows_by(compare_c_constraint_rows);
+    let mut facts = core.facts.get();
+    facts.sorted = TruthState::KnownTrue;
+    core.facts.set(facts);
+}
+
+fn sorted_relation_inequalities(core: &RelationCore<'_>) -> Vec<usize> {
+    let mut rows = (0..core.inequalities.rows()).collect::<Vec<_>>();
+    rows.sort_by(|left, right| {
+        compare_c_constraint_rows(core.inequalities.row(*left), core.inequalities.row(*right))
+    });
+    rows
+}
+
+fn find_earlier_relation_constraint_in_pair(
+    core: &RelationCore<'_>,
+    ordered: &[usize],
+    position: usize,
+    target_variable: usize,
+    variable_count: usize,
+    bound: &Integer,
+) -> Option<(usize, usize)> {
+    debug_assert!(position < ordered.len());
+    debug_assert!(target_variable < variable_count);
+    let source = core.inequalities.row(ordered[position]);
+    let last = ((target_variable + 1)..variable_count)
+        .rev()
+        .find(|variable| !source[1 + variable].is_zero())
+        .unwrap_or(target_variable);
+    for earlier_position in (0..position).rev() {
+        let earlier = core.inequalities.row(ordered[earlier_position]);
+        if source[1 + last].0.cmp_abs(&earlier[1 + last].0) != core::cmp::Ordering::Equal {
+            return None;
+        }
+        if !(0..=last).all(|variable| source[1 + variable].0 == -earlier[1 + variable].0.clone()) {
+            continue;
+        }
+        let mut constant_sum = Integer::from(&source[0].0 + &earlier[0].0);
+        constant_sum.abs_mut();
+        return (constant_sum < *bound).then_some((earlier_position, ordered[earlier_position]));
+    }
+    None
+}
+
+fn detect_relation_modulo(core: &RelationCore<'_>, target_column: usize) -> Option<DetectedModulo> {
+    let ordered = sorted_relation_inequalities(core);
+    if ordered.len() < 4 {
+        return None;
+    }
+    let target_variable = target_column.checked_sub(1)?;
+    let variable_count = core.inequalities.columns().checked_sub(1)?;
+    let local = core.local_space.layout().range(CoeffCategory::Local, 1);
+    let visible_variable_count = local.start.checked_sub(1)?;
+    let mut first_pair = None;
+    for ordered_position in (1..ordered.len()).rev() {
+        let row = ordered[ordered_position];
+        let coefficients = core.inequalities.row(row);
+        let mut local_gcd = Integer::from(0);
+        for coefficient in &coefficients[local.clone()] {
+            local_gcd = integer_gcd(local_gcd, coefficient.0.clone());
+        }
+        if local_gcd == 0 {
+            return None;
+        }
+        let mut target_scale = coefficients[target_column].0.clone();
+        target_scale.abs_mut();
+        if target_scale == 0 {
+            continue;
+        }
+        let Some((pair_position, pair)) = find_earlier_relation_constraint_in_pair(
+            core,
+            &ordered,
+            ordered_position,
+            target_variable,
+            variable_count,
+            &target_scale,
+        ) else {
+            continue;
+        };
+        if Integer::from(&local_gcd % &target_scale) != 0 {
+            continue;
+        }
+        let mut modulus = Integer::from(&local_gcd / &target_scale);
+        modulus.abs_mut();
+        let lower_f = if coefficients[target_column].0 > 0 {
+            row
+        } else {
+            pair
+        };
+        first_pair = Some((pair_position, lower_f, target_scale, modulus));
+        break;
+    }
+    let (first_pair_position, lower_f, target_scale, modulus) = first_pair?;
+
+    for ordered_position in (1..first_pair_position).rev() {
+        let row = ordered[ordered_position];
+        let coefficients = core.inequalities.row(row);
+        if coefficients[local.clone()]
+            .iter()
+            .any(|coefficient| !coefficient.is_zero())
+        {
+            continue;
+        }
+        let target = &coefficients[target_column].0;
+        if target != &1 && target != &-1 {
+            continue;
+        }
+        let Some((_, pair)) = find_earlier_relation_constraint_in_pair(
+            core,
+            &ordered,
+            ordered_position,
+            target_variable,
+            visible_variable_count,
+            &target_scale,
+        ) else {
+            continue;
+        };
+        let lower_g = if coefficients[target_column].0 > 0 {
+            row
+        } else {
+            pair
+        };
+        return Some(DetectedModulo {
+            lower_f,
+            lower_g,
+            modulus,
+        });
+    }
+    None
+}
+
+fn lower_bound_aff_from_relation_row<'id>(
+    core: &RelationCore<'id>,
+    row: usize,
+    target_column: usize,
+    local_space: LocalSpace<'id>,
+) -> Aff<'id> {
+    let source = core.inequalities.row(row);
+    let denominator = source[target_column].0.clone();
+    debug_assert!(denominator > 0);
+    let width = local_space.layout().constraint_width();
+    let mut coefficients = source[..width]
+        .iter()
+        .map(|coefficient| Int(-coefficient.0.clone()))
+        .collect::<Vec<_>>();
+    coefficients[target_column] = Int::zero();
+    Aff::from_coefficients(
+        local_space.clone(),
+        Val::from_integer(local_space.ctx(), denominator),
+        IntVec::from_ints(local_space.ctx(), coefficients),
+    )
+}
+fn substitute_relation_rows(rows: &mut DenseRows, column: usize, affine: &[Int]) {
+    assert_eq!(rows.columns(), affine.len(), "affine row width mismatch");
+    for row in 0..rows.rows() {
+        let target = rows.row_mut(row);
+        let multiplier = core::mem::replace(&mut target[column], Int::zero());
+        if multiplier.is_zero() {
+            continue;
+        }
+        for (target, source) in target.iter_mut().zip(affine) {
+            target.0 += &multiplier.0 * &source.0;
+        }
+    }
+}
+
+fn concatenate_preimage_local_spaces<'id>(
+    source: &LocalSpace<'id>,
+    replacement: &LocalSpace<'id>,
+) -> LocalSpace<'id> {
+    assert_eq!(
+        source.space(),
+        replacement.space(),
+        "preimage local spaces must have the same visible space"
+    );
+    let non_local = 1 + source.space().total_dim();
+    let replacement_count = replacement.n_div();
+    let ctx = source.ctx().clone();
+    let mut result = LocalSpace::from(source.space().clone());
+
+    for position in 0..replacement_count {
+        let Some((denominator, definition)) = replacement.raw_division_row(position) else {
+            result = result.add_unknown();
+            continue;
+        };
+        let coefficients = definition[..non_local + position].to_vec();
+        result = result.add_division(
+            Val::from_integer(&ctx, denominator.0.clone()),
+            IntVec::from_ints(&ctx, coefficients),
+        );
+    }
+    for position in 0..source.n_div() {
+        let Some((denominator, definition)) = source.raw_division_row(position) else {
+            result = result.add_unknown();
+            continue;
+        };
+        let mut coefficients = definition[..non_local].to_vec();
+        coefficients.extend((0..replacement_count).map(|_| Int::zero()));
+        coefficients.extend(definition[non_local..non_local + position].iter().cloned());
+        result = result.add_division(
+            Val::from_integer(&ctx, denominator.0.clone()),
+            IntVec::from_ints(&ctx, coefficients),
+        );
+    }
+    result
+}
+
+fn substitute_detected_relation_modulo(
+    core: &mut RelationCore<'_>,
+    dimension: LocalSpaceDim,
+    position: usize,
+) -> bool {
+    let space_dimension = match dimension {
+        LocalSpaceDim::Set if core.local_space.is_set() => SpaceDim::Set,
+        LocalSpaceDim::In if core.local_space.space().is_map() => SpaceDim::In,
+        LocalSpaceDim::Out if core.local_space.space().is_map() => SpaceDim::Out,
+        _ => return false,
+    };
+    let target_column = relation_column(&core.local_space, space_dimension, position);
+    sort_relation_inequalities_like_c(core);
+    let Some(detected) = detect_relation_modulo(core, target_column) else {
+        return false;
+    };
+
+    let original_space = core.local_space.space().clone();
+    let affine_space = if original_space.is_map() {
+        original_space.clone().wrap()
+    } else {
+        original_space.clone()
+    };
+    let plain_local = LocalSpace::from(affine_space);
+    let f = lower_bound_aff_from_relation_row(
+        core,
+        detected.lower_f,
+        target_column,
+        plain_local.clone(),
+    );
+    let g = lower_bound_aff_from_relation_row(core, detected.lower_g, target_column, plain_local);
+    let replacement = f
+        .neg()
+        .floor()
+        .neg()
+        .sub(g.clone())
+        .unwrap_or_else(|_| unreachable!("derived affine spaces are compatible"))
+        .mod_floor(Val::from_integer(core.local_space.ctx(), detected.modulus))
+        .add(g)
+        .unwrap_or_else(|_| unreachable!("derived affine spaces are compatible"));
+    let Some((mut replacement_local, denominator, replacement_coefficients)) =
+        replacement.into_finite_parts()
+    else {
+        return false;
+    };
+    if denominator.0 != 1 {
+        return false;
+    }
+    if original_space.is_map() {
+        replacement_local.replace_visible_space_mut(original_space);
+    }
+    if replacement_local
+        .divs_involving(dimension, position, 1)
+        .into_iter()
+        .any(|involves| involves)
+    {
+        return false;
+    }
+
+    let equality_target =
+        relation_column(&replacement_local, space_dimension, position);
+    if !replacement_coefficients[equality_target].is_zero() {
+        return false;
+    }
+    let mut equality_core = RelationCore::universe(replacement_local.clone());
+    let mut equality = replacement_coefficients
+        .iter()
+        .map(|coefficient| Int(-coefficient.0.clone()))
+        .collect::<Vec<_>>();
+    equality[equality_target].0 += 1;
+    equality_core.equalities.push(equality);
+    equality_core.invalidate(RelationChange::ConstraintInserted);
+    equality_core
+        .local_space
+        .flatten_relation_division_dependencies();
+    equality_core.local_space.reduce_relation_div_coefficients(
+        &mut equality_core.equalities,
+        &mut equality_core.inequalities,
+    );
+    equality_core.normalize_and_remove_redundancies(true);
+    simplify_known_unit_divisions(&mut equality_core);
+
+    let source_involving = core.local_space.divs_involving(dimension, position, 1);
+    let all_source_involving = source_involving.iter().all(|involves| *involves);
+    let source_count = core.local_space.n_div();
+    let replacement_count = replacement_local.n_div();
+    let merged = concatenate_preimage_local_spaces(&core.local_space, &replacement_local);
+    let source_expansion = (replacement_count..replacement_count + source_count).collect::<Vec<_>>();
+    expand_relation_local_divisions(core, merged.clone(), source_count, &source_expansion);
+    for div in 0..replacement_count {
+        if let Some(bounds) = core.local_space.known_division_constraints_at(div) {
+            for bound in bounds {
+                core.inequalities.push(bound);
+            }
+        }
+    }
+
+    let non_local = replacement_coefficients.len() - replacement_count;
+    let mut coefficients = vec![Int::zero(); non_local + merged.n_div()];
+    coefficients[..non_local + replacement_count]
+        .clone_from_slice(&replacement_coefficients);
+    let target_column = relation_column(&core.local_space, space_dimension, position);
+    substitute_relation_rows(&mut core.equalities, target_column, &coefficients);
+    substitute_relation_rows(&mut core.inequalities, target_column, &coefficients);
+    core.local_space
+        .substitute_visible_affine_mut(dimension, position, &coefficients);
+    core.invalidate(RelationChange::CoordinateLayoutChanged);
+    core.local_space
+        .flatten_relation_division_dependencies();
+    core.local_space
+        .reduce_relation_div_coefficients(&mut core.equalities, &mut core.inequalities);
+    core.normalize_and_remove_redundancies(true);
+    simplify_known_unit_divisions(core);
+    drop_redundant_relation_divs(core);
+
+    let preimage_count = core.local_space.n_div();
+    let equality_count = equality_core.local_space.n_div();
+    let combined =
+        concatenate_preimage_local_spaces(&equality_core.local_space, &core.local_space);
+    let preimage_expansion = (0..preimage_count).collect::<Vec<_>>();
+    expand_relation_local_divisions(
+        core,
+        combined.clone(),
+        preimage_count,
+        &preimage_expansion,
+    );
+    let equality_expansion =
+        (preimage_count..preimage_count + equality_count).collect::<Vec<_>>();
+    expand_relation_local_divisions(
+        &mut equality_core,
+        combined,
+        equality_count,
+        &equality_expansion,
+    );
+    append_rows(&mut core.equalities, &equality_core.equalities);
+    append_rows(&mut core.inequalities, &equality_core.inequalities);
+    while merge_duplicate_relation_divisions_preferring_later(core) {}
+    core.normalize_and_remove_redundancies(true);
+    if all_source_involving {
+        remove_exactly_redundant_known_divisions(core);
+    }
+    order_detected_modulo_constraints(core);
+    true
+}
+
+fn remove_marked_relation_divs(core: &mut RelationCore<'_>, marked: &[bool]) {
+    let mut removed = false;
+    for div in (0..marked.len()).rev() {
+        if marked[div] {
+            insert_bounds_on_relation_div(core, div);
+            relation_remove_local_divs_raw(core, div, 1);
+            removed = true;
+        }
+    }
+    if removed {
+        simplify_known_unit_divisions(core);
+        order_known_division_constraints(core);
+    }
+}
+fn relation_with_visible_constraints_on_local_space<'id>(
+    visible: &RelationCore<'id>,
+    local_space: LocalSpace<'id>,
+) -> RelationCore<'id> {
+    debug_assert_eq!(visible.local_space.n_div(), 0);
+    debug_assert_eq!(visible.local_space.space(), local_space.space());
+    let rational = visible.is_rational();
+    if visible.is_explicit_empty() {
+        let mut empty = RelationCore::empty(local_space);
+        empty.set_rational(rational);
+        return empty;
+    }
+
+    let width = local_space.layout().constraint_width();
+    let mut result = RelationCore::universe(local_space.clone());
+    result.set_rational(rational);
+    for row in 0..visible.equalities.rows() {
+        let mut coefficients = visible.equalities.row(row).to_vec();
+        coefficients.resize(width, Int::zero());
+        result.equalities.push(coefficients);
+    }
+    for row in 0..visible.inequalities.rows() {
+        let mut coefficients = visible.inequalities.row(row).to_vec();
+        coefficients.resize(width, Int::zero());
+        result.inequalities.push(coefficients);
+    }
+    for coefficients in local_space.known_division_constraints() {
+        result.inequalities.push(coefficients);
+    }
+    result.normalize_and_remove_redundancies(true);
+    result
+}
+
+fn full_relation_systems_are_equal<'id>(
+    left: &RelationCore<'id>,
+    right: &RelationCore<'id>,
+) -> bool {
+    debug_assert!(left.local_space.plain_is_equal(&right.local_space));
+    debug_assert_eq!(left.is_rational(), right.is_rational());
+    let ctx = left.local_space.ctx();
+    let left = Formula::from_linear_system(&relation_system(left));
+    let right = Formula::from_linear_system(&relation_system(right));
+    if left
+        .clone()
+        .and(ctx, right.clone().negated(ctx))
+        .is_feasible(ctx)
+    {
+        return false;
+    }
+    !right.and(ctx, left.negated(ctx)).is_feasible(ctx)
+}
+
+fn remove_exactly_redundant_known_divisions(core: &mut RelationCore<'_>) {
+    let count = core.local_space.n_div();
+    if count == 0 || !core.local_space.divs_known() {
+        return;
+    }
+    let source = core.clone();
+    let mut candidate = core.clone();
+    remove_marked_relation_divs(&mut candidate, &vec![true; count]);
+    if candidate.local_space.n_div() != 0 {
+        return;
+    }
+    let lifted =
+        relation_with_visible_constraints_on_local_space(&candidate, source.local_space.clone());
+    if full_relation_systems_are_equal(&source, &lifted) {
+        *core = candidate;
     }
 }
 
@@ -863,22 +2459,30 @@ fn remove_relation_divs_involving(
     count: usize,
 ) {
     let marked = core.local_space.divs_involving(dimension, position, count);
-    for div in (0..marked.len()).rev() {
-        if marked[div] {
-            drop_relation_div(core, div);
+    let any_marked = marked.iter().any(|marked| *marked);
+    let single_visible = count == 1
+        && matches!(
+            dimension,
+            LocalSpaceDim::Set | LocalSpaceDim::In | LocalSpaceDim::Out
+        )
+        && any_marked;
+    if single_visible {
+        sort_relation_inequalities_like_c(core);
+        if substitute_detected_relation_modulo(core, dimension, position) {
+            return;
         }
     }
-}
-
-fn drop_relation_div(core: &mut RelationCore<'_>, position: usize) {
-    project_relation_local_divs_in_place(core, position, 1);
+    remove_marked_relation_divs(core, &marked);
+    if any_marked {
+        sort_relation_inequalities_like_c(core);
+    }
 }
 
 fn merge_relation_local_divisions<'id>(
     left: &mut RelationCore<'id>,
     right: &mut RelationCore<'id>,
 ) {
-    if left.local_space.is_equal(&right.local_space) {
+    if left.local_space.divs_known() && left.local_space.plain_is_equal(&right.local_space) {
         return;
     }
     let left_count = left.local_space.n_div();
@@ -955,7 +2559,7 @@ fn eliminate_relation_column(
     equalities: &mut DenseRows,
     inequalities: &mut DenseRows,
     column: usize,
-) {
+) -> bool {
     if let Some(pivot_position) =
         (0..equalities.rows()).find(|row| !equalities.row(*row)[column].is_zero())
     {
@@ -984,7 +2588,7 @@ fn eliminate_relation_column(
         }
         *equalities = next_equalities;
         *inequalities = next_inequalities;
-        return;
+        return false;
     }
 
     let columns = inequalities.columns();
@@ -1019,15 +2623,20 @@ fn eliminate_relation_column(
             );
         }
     }
+    let combined_bounds = !positive.is_empty() && !negative.is_empty();
     *inequalities = result;
+    combined_bounds
 }
 
-fn eliminate_relation_columns(core: &mut RelationCore<'_>, column: usize, count: usize) {
+fn eliminate_relation_columns(core: &mut RelationCore<'_>, column: usize, count: usize) -> bool {
     let ctx = core.local_space.ctx().clone();
+    let mut combined_bounds = false;
     for current in (column..column + count).rev() {
-        eliminate_relation_column(&ctx, &mut core.equalities, &mut core.inequalities, current);
+        ctx.checkpoint();
+        combined_bounds |=
+            eliminate_relation_column(&ctx, &mut core.equalities, &mut core.inequalities, current);
     }
-    core.normalize_and_remove_redundancies(true);
+    combined_bounds
 }
 
 fn transfer_rows_to_new_locals(
@@ -1103,13 +2712,19 @@ fn relation_project_dims(
     if core.is_rational() {
         core.local_space
             .forget_divisions_involving_space_dims(dimension, position, count);
-        eliminate_relation_columns(core, source, count);
+        let combined_bounds = eliminate_relation_columns(core, source, count);
         if remove {
             core.drop_dims(dimension, position, count);
+        }
+        if combined_bounds {
+            core.remove_semantic_redundancies(true);
+        } else {
+            core.normalize_and_remove_redundancies(true);
         }
         return;
     }
 
+    core.local_space.ctx().checkpoint();
     let local = core
         .local_space
         .layout()
@@ -1120,9 +2735,13 @@ fn relation_project_dims(
     transfer_rows_to_new_locals(&mut core.equalities, source, local, count, remove);
     transfer_rows_to_new_locals(&mut core.inequalities, source, local, count, remove);
     core.invalidate(RelationChange::CoordinateLayoutChanged);
+    let remaining = eliminate_unit_local_equalities_in_range(core, 0, count);
+    project_relation_local_divs_in_place(core, 0, remaining);
+    drop_redundant_relation_divs(core);
+    simplify_projected_relation_divisions(core);
 }
 
-fn relation_remove_local_divs(core: &mut RelationCore<'_>, position: usize, count: usize) {
+fn relation_remove_local_divs_raw(core: &mut RelationCore<'_>, position: usize, count: usize) {
     let end = position
         .checked_add(count)
         .expect("local division range overflow");
@@ -1130,7 +2749,32 @@ fn relation_remove_local_divs(core: &mut RelationCore<'_>, position: usize, coun
         end <= core.local_space.n_div(),
         "local division range out of bounds"
     );
-    project_relation_local_divs_in_place(core, position, count);
+    if count == 0 {
+        return;
+    }
+    let column = core
+        .local_space
+        .layout()
+        .range(CoeffCategory::Local, 1)
+        .start
+        + position;
+    core.local_space
+        .forget_divisions_involving_local_divs(position, count);
+    let combined_bounds = eliminate_relation_columns(core, column, count);
+    core.drop_local_divs(position, count);
+    if combined_bounds {
+        core.remove_semantic_redundancies(true);
+    } else {
+        core.normalize_and_remove_redundancies(true);
+    }
+}
+
+fn relation_remove_local_divs(core: &mut RelationCore<'_>, position: usize, count: usize) {
+    if count == 0 {
+        return;
+    }
+    relation_remove_local_divs_raw(core, position, count);
+    simplify_known_unit_divisions(core);
 }
 
 fn append_rows(destination: &mut DenseRows, source: &DenseRows) {
@@ -1173,26 +2817,40 @@ fn mapped_system_row(row: &[Integer], mapping: &[usize], variables: usize) -> Ve
     result
 }
 
-fn eliminate_unit_local_equalities(core: &mut RelationCore<'_>) {
+fn eliminate_unit_local_equalities_in_range(
+    core: &mut RelationCore<'_>,
+    position: usize,
+    mut count: usize,
+) -> usize {
+    assert!(
+        position
+            .checked_add(count)
+            .is_some_and(|end| end <= core.local_space.n_div()),
+        "local division range out of bounds"
+    );
     loop {
         let local_start = core
             .local_space
             .layout()
             .range(CoeffCategory::Local, 1)
             .start;
-        let pivot = (0..core.local_space.n_div()).find_map(|local| {
-            let column = local_start + local;
-            (0..core.equalities.rows())
-                .find(|row| {
-                    let coefficient = &core.equalities.row(*row)[column].0;
-                    coefficient == &1 || coefficient == &-1
-                })
-                .map(|row| (local, column, row))
-        });
+        let pivot = (position..position + count)
+            .filter(|local| !core.local_space.div_is_known(*local))
+            .find_map(|local| {
+                let column = local_start + local;
+                (0..core.equalities.rows())
+                    .find(|row| {
+                        let coefficient = &core.equalities.row(*row)[column].0;
+                        coefficient == &1 || coefficient == &-1
+                    })
+                    .map(|row| (local, column, row))
+            });
         let Some((local, column, pivot_position)) = pivot else {
-            break;
+            return count;
         };
         let pivot = core.equalities.row(pivot_position).to_vec();
+        core.local_space
+            .substitute_unit_local_equality_mut(local, &pivot);
         let columns = core.equalities.columns();
         let mut equalities = DenseRows::empty(columns);
         for row in 0..core.equalities.rows() {
@@ -1218,7 +2876,13 @@ fn eliminate_unit_local_equalities(core: &mut RelationCore<'_>) {
         core.equalities = equalities;
         core.inequalities = inequalities;
         core.drop_local_divs(local, 1);
+        count -= 1;
     }
+}
+
+fn eliminate_unit_local_equalities(core: &mut RelationCore<'_>) {
+    let count = core.local_space.n_div();
+    let _ = eliminate_unit_local_equalities_in_range(core, 0, count);
 }
 
 fn relation_from_mapped_systems<'id>(
@@ -1689,9 +3353,7 @@ fn multi_aff_graph<'id>(function: &MultiAff<'id>) -> BasicMap<'id> {
 
 fn relation_system(core: &RelationCore<'_>) -> crate::solver::LinearSystem {
     let variables = core.local_space.layout().constraint_width() - 1;
-    let mut inequalities = Vec::with_capacity(
-        core.inequalities.rows() + core.local_space.n_div().saturating_mul(2) + 1,
-    );
+    let mut inequalities = Vec::with_capacity(core.inequalities.rows());
     for row in 0..core.inequalities.rows() {
         inequalities.push(
             core.inequalities
@@ -1700,14 +3362,6 @@ fn relation_system(core: &RelationCore<'_>) -> crate::solver::LinearSystem {
                 .map(|value| value.0.clone())
                 .collect(),
         );
-    }
-    for row in core.local_space.known_division_constraints() {
-        inequalities.push(row.into_iter().map(|value| value.0).collect());
-    }
-    if core.is_explicit_empty() {
-        let mut contradiction = vec![Integer::from(0); variables + 1];
-        contradiction[0] = Integer::from(-1);
-        inequalities.push(contradiction);
     }
     let mut equalities = Vec::with_capacity(core.equalities.rows());
     for row in 0..core.equalities.rows() {
@@ -1764,21 +3418,54 @@ fn relation_inequality_is_implicit_equality(core: &RelationCore<'_>, position: u
         .is_feasible(core.local_space.ctx())
 }
 
+fn relation_inequality_is_tableau_equality(
+    core: &RelationCore<'_>,
+    position: usize,
+) -> bool {
+    let mut system = relation_system(core);
+    system.integer = false;
+    let mut row = core
+        .inequalities
+        .row(position)
+        .iter()
+        .map(|coefficient| coefficient.0.clone())
+        .collect::<Vec<_>>();
+    let kind = if core.is_rational() {
+        AtomKind::Strict
+    } else {
+        row[0] -= 1;
+        AtomKind::NonStrict
+    };
+    let positive = Formula::from_disjuncts(
+        system.variables,
+        false,
+        vec![Conjunction {
+            variables: system.variables,
+            atoms: vec![LinearAtom { kind, row }],
+        }],
+    );
+    !Formula::from_linear_system(&system)
+        .and(core.local_space.ctx(), positive)
+        .is_feasible(core.local_space.ctx())
+}
+
 fn relation_row_is_implied_without(
     core: &RelationCore<'_>,
     equality: bool,
     position: usize,
+    integer: bool,
 ) -> bool {
     let mut system = relation_system(core);
+    system.integer = integer;
     let expression = if equality {
         system.equalities.remove(position)
     } else {
         system.inequalities.remove(position)
     };
     let violation = if equality {
-        expression_nonzero_formula(system.variables, system.integer, expression)
+        expression_nonzero_formula(system.variables, integer, expression)
     } else {
-        inequality_violation_formula(system.variables, system.integer, expression)
+        inequality_violation_formula(system.variables, integer, expression)
     };
     !Formula::from_linear_system(&system)
         .and(core.local_space.ctx(), violation)
@@ -1814,42 +3501,336 @@ fn relation_row_is_implied_with_context(
         .is_feasible(value.local_space.ctx())
 }
 
+fn relation_row_is_implied_by_context(
+    value: &RelationCore<'_>,
+    context: &RelationCore<'_>,
+    equality: bool,
+    position: usize,
+) -> bool {
+    let integer = !value.is_rational() || !context.is_rational();
+    let expression = if equality {
+        value.equalities.row(position)
+    } else {
+        value.inequalities.row(position)
+    }
+    .iter()
+    .map(|coefficient| coefficient.0.clone())
+    .collect::<Vec<_>>();
+    let mut context_system = relation_system(context);
+    context_system.integer = integer;
+    let violation = if equality {
+        expression_nonzero_formula(context_system.variables, integer, expression)
+    } else {
+        inequality_violation_formula(context_system.variables, integer, expression)
+    };
+    !Formula::from_linear_system(&context_system)
+        .and(value.local_space.ctx(), violation)
+        .is_feasible(value.local_space.ctx())
+}
+
+fn relation_inequality_is_equality_with_context(
+    value: &RelationCore<'_>,
+    context: &RelationCore<'_>,
+    position: usize,
+) -> bool {
+    let integer = !value.is_rational() || !context.is_rational();
+    let mut value_system = relation_system(value);
+    value_system.integer = integer;
+    let expression = value_system.inequalities[position].clone();
+    let mut context_system = relation_system(context);
+    context_system.integer = integer;
+    let base = Formula::from_linear_system(&value_system).and(
+        value.local_space.ctx(),
+        Formula::from_linear_system(&context_system),
+    );
+    !base
+        .and(
+            value.local_space.ctx(),
+            expression_nonzero_formula(value_system.variables, integer, expression),
+        )
+        .is_feasible(value.local_space.ctx())
+}
+
+fn affine_lattice_has_integer_point(core: &RelationCore<'_>) -> bool {
+    let variables = core.local_space.layout().constraint_width() - 1;
+    let equalities = (0..core.equalities.rows())
+        .map(|row| {
+            core.equalities
+                .row(row)
+                .iter()
+                .map(|coefficient| coefficient.0.clone())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    crate::solver::LinearSystem {
+        variables,
+        inequalities: Vec::new(),
+        equalities,
+        integer: true,
+    }
+    .feasible_sample(core.local_space.ctx())
+    .is_some()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GistAffineLattice {
+    Ready,
+    RationallyEmpty,
+    IntegrallyEmpty,
+}
+
+fn tighten_gist_inequalities_to_affine_lattice(
+    value: &mut RelationCore<'_>,
+    affine_value: &RelationCore<'_>,
+    context: &RelationCore<'_>,
+) -> GistAffineLattice {
+    let variables = value.local_space.layout().constraint_width() - 1;
+    let mut equalities = Vec::with_capacity(
+        affine_value.equalities.rows() + context.equalities.rows(),
+    );
+    for rows in [&affine_value.equalities, &context.equalities] {
+        for row in 0..rows.rows() {
+            equalities.push(
+                rows.row(row)
+                    .iter()
+                    .map(|coefficient| coefficient.0.clone())
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    if equalities.is_empty() {
+        return GistAffineLattice::Ready;
+    }
+    let system = crate::solver::LinearSystem {
+        variables,
+        inequalities: Vec::new(),
+        equalities: equalities.clone(),
+        integer: true,
+    };
+    let mut rational_system = system.clone();
+    rational_system.integer = false;
+    if rational_system
+        .feasible_sample(value.local_space.ctx())
+        .is_none()
+    {
+        return GistAffineLattice::RationallyEmpty;
+    }
+    let Some(sample) = system.feasible_sample(value.local_space.ctx()) else {
+        return GistAffineLattice::IntegrallyEmpty;
+    };
+    let sample = sample
+        .iter()
+        .map(|coordinate| {
+            crate::solver::rational_integer(coordinate)
+                .expect("integer affine sample must have integral coordinates")
+        })
+        .collect::<Vec<_>>();
+
+    let kernel = if equalities.is_empty() {
+        IntMat::identity(value.local_space.ctx(), variables)
+    } else {
+        let mut matrix = IntMat::zero(
+            value.local_space.ctx(),
+            equalities.len(),
+            variables,
+        );
+        for (row, equality) in equalities.iter().enumerate() {
+            for (column, coefficient) in equality[1..].iter().enumerate() {
+                matrix = matrix.set_element(
+                    row,
+                    column,
+                    Val::from_integer(value.local_space.ctx(), coefficient.clone()),
+                );
+            }
+        }
+        matrix.right_kernel()
+    };
+
+    for row in 0..value.inequalities.rows() {
+        let source = value.inequalities.row(row);
+        let mut offset = source[0].0.clone();
+        for (coefficient, coordinate) in source[1..].iter().zip(&sample) {
+            offset += Integer::from(&coefficient.0 * coordinate);
+        }
+        let mut stride = Integer::from(0);
+        for basis in 0..kernel.cols() {
+            let mut step = Integer::from(0);
+            for (variable, coefficient) in source[1..].iter().enumerate() {
+                let basis_value = kernel
+                    .element(variable, basis)
+                    .into_storage_integer();
+                step += Integer::from(&coefficient.0 * basis_value);
+            }
+            stride = integer_gcd(stride, step);
+            if stride == 1 {
+                break;
+            }
+        }
+        if stride <= 1 {
+            continue;
+        }
+        let mut remainder = Integer::from(&offset % &stride);
+        if remainder < 0 {
+            remainder += &stride;
+        }
+        value.inequalities.row_mut(row)[0].0 -= remainder;
+    }
+    GistAffineLattice::Ready
+}
+
+fn projected_gist_context_equalities(
+    value: &RelationCore<'_>,
+    context: &RelationCore<'_>,
+) -> DenseRows {
+    let columns = value.local_space.layout().constraint_width();
+    let variables = columns - 1;
+    let mut involved = vec![false; variables];
+    for rows in [&value.equalities, &value.inequalities] {
+        for row in 0..rows.rows() {
+            for (variable, coefficient) in rows.row(row)[1..].iter().enumerate() {
+                involved[variable] |= !coefficient.is_zero();
+            }
+        }
+    }
+
+    let mut equalities = context.equalities.clone();
+    let mut inequalities = DenseRows::empty(columns);
+    let ctx = value.local_space.ctx().clone();
+    for (variable, involved) in involved.into_iter().enumerate() {
+        if !involved {
+            eliminate_relation_column(
+                &ctx,
+                &mut equalities,
+                &mut inequalities,
+                1 + variable,
+            );
+        }
+    }
+    let (equalities, _, _) = canonicalize_relation_rows(
+        &equalities,
+        &inequalities,
+        columns,
+        false,
+        context.is_rational(),
+    );
+    equalities
+}
+
+
 fn gist_relation_core<'id>(
     mut value: RelationCore<'id>,
     mut context: RelationCore<'id>,
 ) -> RelationCore<'id> {
     merge_relation_local_divisions(&mut value, &mut context);
+    if !value.is_explicit_empty()
+        && value.equalities.rows() == 0
+        && value.inequalities.rows() == 0
+    {
+        return value;
+    }
+    if context.is_explicit_empty() {
+        return RelationCore::universe(value.local_space);
+    }
+
+    value.remove_semantic_redundancies(true);
+    context.remove_semantic_redundancies(true);
     if relation_is_empty(&context) {
         return RelationCore::universe(value.local_space);
     }
-    if relation_is_empty(&value) {
-        return RelationCore::empty(value.local_space);
+    if value.canonicalize_semantic_empty() {
+        return value;
     }
 
-    context.remove_semantic_redundancies(true);
-    let mut result = intersect_relation_cores(value, context.clone());
-    result.remove_semantic_redundancies(true);
-    if relation_is_empty(&result) {
-        return result;
+    let mut affine_value = value.clone();
+    affine_value.detect_implicit_equalities();
+    let mut affine_context = context.clone();
+    affine_context.detect_implicit_equalities();
+    let projected_equalities =
+        projected_gist_context_equalities(&affine_value, &affine_context);
+    let mut semantic_intersection =
+        intersect_relation_cores(affine_value.clone(), affine_context.clone());
+    let intersection_empty =
+        semantic_intersection.canonicalize_semantic_empty();
+    let value_lattice_has_integer_point =
+        affine_lattice_has_integer_point(&affine_value);
+
+    value = affine_value.clone();
+    context = affine_context;
+    sort_relation_inequalities_like_c(&mut value);
+    let lattice = tighten_gist_inequalities_to_affine_lattice(
+        &mut value,
+        &affine_value,
+        &context,
+    );
+    match lattice {
+        GistAffineLattice::RationallyEmpty => {
+            debug_assert!(intersection_empty);
+            return semantic_intersection;
+        }
+        GistAffineLattice::IntegrallyEmpty
+            if !value_lattice_has_integer_point
+                || (intersection_empty && projected_equalities.rows() != 0) =>
+        {
+            return RelationCore::empty(value.local_space);
+        }
+        GistAffineLattice::Ready | GistAffineLattice::IntegrallyEmpty => {}
     }
 
-    let mut equality = 0;
-    while equality < result.equalities.rows() {
-        if relation_row_is_implied_with_context(&result, &context, true, equality) {
-            result.equalities.drop_rows(equality, 1);
-        } else {
-            equality += 1;
+    let reduce_using_equalities = projected_equalities.rows() != 0;
+    let mut result = if reduce_using_equalities {
+        let mut reduction_context =
+            RelationCore::universe(context.local_space.clone());
+        reduction_context.set_rational(context.is_rational());
+        reduction_context.equalities = projected_equalities;
+        reduction_context.normalize_and_remove_redundancies(true);
+        let mut result = intersect_relation_cores(value, reduction_context);
+        result.normalize_and_remove_redundancies(true);
+        result
+    } else {
+        value
+    };
+
+    let mut equality = result.equalities.rows();
+    while equality != 0 {
+        equality -= 1;
+        if relation_row_is_implied_by_context(&result, &context, true, equality) {
+            swap_remove_relation_row(&mut result.equalities, equality);
         }
     }
-    let mut inequality = 0;
-    while inequality < result.inequalities.rows() {
-        if relation_row_is_implied_with_context(&result, &context, false, inequality) {
-            result.inequalities.drop_rows(inequality, 1);
-        } else {
-            inequality += 1;
+    let mut converted_inequality = false;
+    let mut inequality = result.inequalities.rows();
+    while inequality != 0 {
+        inequality -= 1;
+        if relation_inequality_is_equality_with_context(
+            &result,
+            &context,
+            inequality,
+        ) {
+            let row =
+                swap_remove_relation_row(&mut result.inequalities, inequality);
+            let rational = result.is_rational();
+            let (row, impossible) =
+                normalize_relation_row(&row, true, rational);
+            if impossible {
+                let rational = result.is_rational();
+                result = RelationCore::empty(result.local_space);
+                result.set_rational(rational);
+                break;
+            }
+            result.equalities.push(row);
+            converted_inequality = true;
+        } else if relation_row_is_implied_with_context(
+            &result,
+            &context,
+            false,
+            inequality,
+        ) {
+            swap_remove_relation_row(&mut result.inequalities, inequality);
         }
     }
-    result.normalize_and_remove_redundancies(true);
+    if reduce_using_equalities || converted_inequality {
+        result.normalize_and_remove_redundancies(true);
+    }
     result
 }
 
@@ -1922,7 +3903,10 @@ fn relation_core_from_formula_conjunction_with_local_space<'id>(
             .cloned()
             .map(Int::from_integer)
             .collect::<Vec<_>>();
-        numerator.resize(1 + base_variables + local_space.n_div(), Int::zero());
+        numerator.resize(
+            1 + local_space.space().total_dim() + local_space.n_div(),
+            Int::zero(),
+        );
         local_space = local_space.add_division(
             Val::from_integer(&ctx, modulus.clone()),
             IntVec::from_ints(&ctx, numerator),
@@ -2006,6 +3990,7 @@ fn relation_cores_from_formula<'id>(
 }
 
 fn relation_is_empty(core: &RelationCore<'_>) -> bool {
+    core.local_space.ctx().checkpoint();
     if core.is_explicit_empty() {
         return true;
     }
@@ -2067,7 +4052,7 @@ fn rational_relation_is_subset_of_integer(
         .is_feasible(left.local_space.ctx())
 }
 
-fn relation_subset<'id>(left: &mut RelationCore<'id>, right: &mut RelationCore<'id>) -> bool {
+fn relation_subset(left: &RelationCore<'_>, right: &RelationCore<'_>) -> bool {
     if relation_is_empty(left) {
         return true;
     }
@@ -2087,10 +4072,10 @@ fn relation_subset<'id>(left: &mut RelationCore<'id>, right: &mut RelationCore<'
     if left.is_integer() && !right.is_integer() {
         right = right.into_integer_domain();
     }
-    !left.and(ctx, right.negated()).is_feasible(ctx)
+    !left.and(ctx, right.negated(ctx)).is_feasible(ctx)
 }
 
-fn relation_disjoint<'id>(left: &mut RelationCore<'id>, right: &mut RelationCore<'id>) -> bool {
+fn relation_disjoint(left: &RelationCore<'_>, right: &RelationCore<'_>) -> bool {
     if left.is_explicit_empty() || right.is_explicit_empty() {
         return true;
     }
@@ -2226,45 +4211,43 @@ impl<'id> BasicSet<'id> {
     }
 
     pub fn is_subset(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
-        let (mut left, mut right) = align_basic_set_operands(self.clone(), other.clone())?;
-        Ok(relation_subset(
-            crate::cow::make_mut(&mut left.core),
-            crate::cow::make_mut(&mut right.core),
-        ))
+        let (left, right) = align_basic_set_operands(self.clone(), other.clone())?;
+        Ok(relation_subset(&left.core, &right.core))
     }
 
     pub fn is_equal(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
-        let (mut left, mut right) = align_basic_set_operands(self.clone(), other.clone())?;
-        let left_subset = relation_subset(
-            crate::cow::make_mut(&mut left.core),
-            crate::cow::make_mut(&mut right.core),
-        );
-        if !left_subset {
+        let (left, right) = align_basic_set_operands(self.clone(), other.clone())?;
+        if !relation_subset(&left.core, &right.core) {
             return Ok(false);
         }
-        let (mut right, mut left) = align_basic_set_operands(other.clone(), self.clone())?;
-        Ok(relation_subset(
-            crate::cow::make_mut(&mut right.core),
-            crate::cow::make_mut(&mut left.core),
-        ))
+        Ok(relation_subset(&right.core, &left.core))
     }
 
     pub fn is_disjoint(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
-        let (mut left, mut right) = align_basic_set_operands(self.clone(), other.clone())?;
-        Ok(relation_disjoint(
-            crate::cow::make_mut(&mut left.core),
-            crate::cow::make_mut(&mut right.core),
-        ))
+        let (left, right) = align_basic_set_operands(self.clone(), other.clone())?;
+        Ok(relation_disjoint(&left.core, &right.core))
     }
 
     #[must_use]
+    #[track_caller]
     pub fn add_constraint(mut self, constraint: Constraint<'id>) -> Self {
+        assert!(
+            self.local_space()
+                .plain_is_equal(constraint.local_space()),
+            "constraint has a different local space"
+        );
+        if self.core.is_explicit_empty() {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).add_constraint(constraint);
         self
     }
 
     #[must_use]
     pub fn set_rational(mut self, rational: bool) -> Self {
+        if self.is_rational() == rational {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).set_rational(rational);
         self
     }
@@ -2291,12 +4274,18 @@ impl<'id> BasicSet<'id> {
 
     #[must_use]
     pub fn insert_params(mut self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Param, position, count);
         self
     }
 
     #[must_use]
     pub fn insert_set_dims(mut self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Set, position, count) {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Set, position, count);
         self
     }
@@ -2305,6 +4294,9 @@ impl<'id> BasicSet<'id> {
     #[track_caller]
     pub fn remove_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Param,
@@ -2326,6 +4318,9 @@ impl<'id> BasicSet<'id> {
             .dim(SpaceDim::Set)
             .expect("basic set must have a set tuple");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Set, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Set,
@@ -2340,6 +4335,10 @@ impl<'id> BasicSet<'id> {
     #[track_caller]
     pub fn remove_local_divs(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.local_space().n_div(), range);
+        validate_local_div_drop(self.local_space(), position, count);
+        if count == 0 {
+            return self;
+        }
         relation_remove_local_divs(crate::cow::make_mut(&mut self.core), position, count);
         self
     }
@@ -2352,10 +4351,22 @@ impl<'id> BasicSet<'id> {
         source: (SetDim, usize),
         count: usize,
     ) -> Self {
-        crate::cow::make_mut(&mut self.core).move_dims(
-            set_dimension(destination.0),
+        let destination_dimension = set_dimension(destination.0);
+        let source_dimension = set_dimension(source.0);
+        if relation_move_is_identity(
+            self.space(),
+            destination_dimension,
             destination.1,
-            set_dimension(source.0),
+            source_dimension,
+            source.1,
+            count,
+        ) {
+            return self;
+        }
+        crate::cow::make_mut(&mut self.core).move_dims(
+            destination_dimension,
+            destination.1,
+            source_dimension,
             source.1,
             count,
         );
@@ -2372,18 +4383,31 @@ impl<'id> BasicSet<'id> {
 
     #[must_use]
     pub fn detect_equalities(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).remove_semantic_redundancies(true);
+        if equality_detection_is_identity(&self.core) {
+            return self;
+        }
+        crate::cow::make_mut(&mut self.core).detect_implicit_equalities();
         self
     }
 
     #[must_use]
     pub fn remove_redundancies(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).remove_semantic_redundancies(false);
+        if redundancy_removal_is_identity(&self.core) {
+            return self;
+        }
+        crate::cow::make_mut(&mut self.core).remove_semantic_redundancies(true);
         self
     }
 
     #[must_use]
     pub fn drop_unused_params(mut self) -> Self {
+        assert!(
+            self.space().has_named_params(),
+            "drop_unused_params requires named parameters"
+        );
+        if !has_unused_relation_params(&self.core) {
+            return self;
+        }
         drop_unused_relation_params(crate::cow::make_mut(&mut self.core));
         self
     }
@@ -2396,6 +4420,9 @@ impl<'id> BasicSet<'id> {
 
     #[must_use]
     pub fn remove_unknown_divs(mut self) -> Self {
+        if self.local_space().divs_known() {
+            return self;
+        }
         remove_unknown_relation_divs(crate::cow::make_mut(&mut self.core));
         self
     }
@@ -2421,6 +4448,14 @@ impl<'id> BasicSet<'id> {
         range: impl RangeBounds<usize>,
     ) -> Self {
         let (position, count) = normalize_range(self.local_space().dim(dimension), range);
+        if !self
+            .local_space()
+            .divs_involving(dimension, position, count)
+            .into_iter()
+            .any(core::convert::identity)
+        {
+            return self;
+        }
         remove_relation_divs_involving(
             crate::cow::make_mut(&mut self.core),
             dimension,
@@ -2434,6 +4469,10 @@ impl<'id> BasicSet<'id> {
     #[track_caller]
     pub fn eliminate_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        validate_relation_drop(self.space(), SpaceDim::Param, position, count);
+        if count == 0 {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Param,
@@ -2452,6 +4491,10 @@ impl<'id> BasicSet<'id> {
             .dim(SpaceDim::Set)
             .expect("basic set must have a set tuple");
         let (position, count) = normalize_range(size, range);
+        validate_relation_drop(self.space(), SpaceDim::Set, position, count);
+        if count == 0 {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Set,
@@ -2466,6 +4509,9 @@ impl<'id> BasicSet<'id> {
     #[track_caller]
     pub fn project_out_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Param,
@@ -2484,6 +4530,9 @@ impl<'id> BasicSet<'id> {
             .dim(SpaceDim::Set)
             .expect("basic set must have a set tuple");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Set, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Set,
@@ -2603,13 +4652,11 @@ impl<'id> BasicSet<'id> {
     }
 
     pub fn compute_divs(self) -> Set<'id> {
+        if self.local_space().divs_known() {
+            return Set::from_basic_set(self);
+        }
         let space = self.space().clone();
-        let rational = self.is_rational();
-        let formula = relation_visible_formula(&self.core);
-        union_set_from_cores(
-            space.clone(),
-            relation_cores_from_formula(space, rational, formula),
-        )
+        union_set_from_cores(space, compute_relation_divisions(&self.core))
     }
 
     pub fn union(self, other: Self) -> Result<Set<'id>, CompatibilityError<'id>> {
@@ -2746,26 +4793,16 @@ impl<'id> BasicMap<'id> {
     }
 
     pub fn is_subset(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
-        let (mut left, mut right) = align_basic_map_operands(self.clone(), other.clone())?;
-        Ok(relation_subset(
-            crate::cow::make_mut(&mut left.core),
-            crate::cow::make_mut(&mut right.core),
-        ))
+        let (left, right) = align_basic_map_operands(self.clone(), other.clone())?;
+        Ok(relation_subset(&left.core, &right.core))
     }
 
     pub fn is_equal(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
-        let (mut left, mut right) = align_basic_map_operands(self.clone(), other.clone())?;
-        if !relation_subset(
-            crate::cow::make_mut(&mut left.core),
-            crate::cow::make_mut(&mut right.core),
-        ) {
+        let (left, right) = align_basic_map_operands(self.clone(), other.clone())?;
+        if !relation_subset(&left.core, &right.core) {
             return Ok(false);
         }
-        let (mut right, mut left) = align_basic_map_operands(other.clone(), self.clone())?;
-        Ok(relation_subset(
-            crate::cow::make_mut(&mut right.core),
-            crate::cow::make_mut(&mut left.core),
-        ))
+        Ok(relation_subset(&right.core, &left.core))
     }
 
     pub fn is_strict_subset(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
@@ -2773,11 +4810,8 @@ impl<'id> BasicMap<'id> {
     }
 
     pub fn is_disjoint(&self, other: &Self) -> Result<bool, CompatibilityError<'id>> {
-        let (mut left, mut right) = align_basic_map_operands(self.clone(), other.clone())?;
-        Ok(relation_disjoint(
-            crate::cow::make_mut(&mut left.core),
-            crate::cow::make_mut(&mut right.core),
-        ))
+        let (left, right) = align_basic_map_operands(self.clone(), other.clone())?;
+        Ok(relation_disjoint(&left.core, &right.core))
     }
 
     #[must_use]
@@ -2786,13 +4820,25 @@ impl<'id> BasicMap<'id> {
     }
 
     #[must_use]
+    #[track_caller]
     pub fn add_constraint(mut self, constraint: Constraint<'id>) -> Self {
+        assert!(
+            self.local_space()
+                .plain_is_equal(constraint.local_space()),
+            "constraint has a different local space"
+        );
+        if self.core.is_explicit_empty() {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).add_constraint(constraint);
         self
     }
 
     #[must_use]
     pub fn set_rational(mut self, rational: bool) -> Self {
+        if self.is_rational() == rational {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).set_rational(rational);
         self
     }
@@ -2832,18 +4878,27 @@ impl<'id> BasicMap<'id> {
 
     #[must_use]
     pub fn insert_params(mut self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Param, position, count);
         self
     }
 
     #[must_use]
     pub fn insert_domain_dims(mut self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::In, position, count) {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::In, position, count);
         self
     }
 
     #[must_use]
     pub fn insert_range_dims(mut self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Out, position, count) {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Out, position, count);
         self
     }
@@ -2852,6 +4907,9 @@ impl<'id> BasicMap<'id> {
     #[track_caller]
     pub fn remove_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Param,
@@ -2873,6 +4931,9 @@ impl<'id> BasicMap<'id> {
             .dim(SpaceDim::In)
             .expect("basic map must have a domain tuple");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::In, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::In,
@@ -2894,6 +4955,9 @@ impl<'id> BasicMap<'id> {
             .dim(SpaceDim::Out)
             .expect("basic map must have a range tuple");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Out, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Out,
@@ -2908,6 +4972,10 @@ impl<'id> BasicMap<'id> {
     #[track_caller]
     pub fn remove_local_divs(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.local_space().n_div(), range);
+        validate_local_div_drop(self.local_space(), position, count);
+        if count == 0 {
+            return self;
+        }
         relation_remove_local_divs(crate::cow::make_mut(&mut self.core), position, count);
         self
     }
@@ -2920,10 +4988,22 @@ impl<'id> BasicMap<'id> {
         source: (MapDim, usize),
         count: usize,
     ) -> Self {
-        crate::cow::make_mut(&mut self.core).move_dims(
-            map_dimension(destination.0),
+        let destination_dimension = map_dimension(destination.0);
+        let source_dimension = map_dimension(source.0);
+        if relation_move_is_identity(
+            self.space(),
+            destination_dimension,
             destination.1,
-            map_dimension(source.0),
+            source_dimension,
+            source.1,
+            count,
+        ) {
+            return self;
+        }
+        crate::cow::make_mut(&mut self.core).move_dims(
+            destination_dimension,
+            destination.1,
+            source_dimension,
             source.1,
             count,
         );
@@ -2940,18 +5020,31 @@ impl<'id> BasicMap<'id> {
 
     #[must_use]
     pub fn detect_equalities(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).remove_semantic_redundancies(true);
+        if equality_detection_is_identity(&self.core) {
+            return self;
+        }
+        crate::cow::make_mut(&mut self.core).detect_implicit_equalities();
         self
     }
 
     #[must_use]
     pub fn remove_redundancies(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).remove_semantic_redundancies(false);
+        if redundancy_removal_is_identity(&self.core) {
+            return self;
+        }
+        crate::cow::make_mut(&mut self.core).remove_semantic_redundancies(true);
         self
     }
 
     #[must_use]
     pub fn drop_unused_params(mut self) -> Self {
+        assert!(
+            self.space().has_named_params(),
+            "drop_unused_params requires named parameters"
+        );
+        if !has_unused_relation_params(&self.core) {
+            return self;
+        }
         drop_unused_relation_params(crate::cow::make_mut(&mut self.core));
         self
     }
@@ -2988,6 +5081,14 @@ impl<'id> BasicMap<'id> {
         range: impl RangeBounds<usize>,
     ) -> Self {
         let (position, count) = normalize_range(self.local_space().dim(dimension), range);
+        if !self
+            .local_space()
+            .divs_involving(dimension, position, count)
+            .into_iter()
+            .any(core::convert::identity)
+        {
+            return self;
+        }
         remove_relation_divs_involving(
             crate::cow::make_mut(&mut self.core),
             dimension,
@@ -3001,6 +5102,10 @@ impl<'id> BasicMap<'id> {
     #[track_caller]
     pub fn eliminate_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        validate_relation_drop(self.space(), SpaceDim::Param, position, count);
+        if count == 0 {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Param,
@@ -3016,6 +5121,10 @@ impl<'id> BasicMap<'id> {
     pub fn eliminate_domain(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::In).expect("basic map domain");
         let (position, count) = normalize_range(size, range);
+        validate_relation_drop(self.space(), SpaceDim::In, position, count);
+        if count == 0 {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::In,
@@ -3031,6 +5140,10 @@ impl<'id> BasicMap<'id> {
     pub fn eliminate_range(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Out).expect("basic map range");
         let (position, count) = normalize_range(size, range);
+        validate_relation_drop(self.space(), SpaceDim::Out, position, count);
+        if count == 0 {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Out,
@@ -3045,6 +5158,9 @@ impl<'id> BasicMap<'id> {
     #[track_caller]
     pub fn project_out_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Param,
@@ -3060,6 +5176,9 @@ impl<'id> BasicMap<'id> {
     pub fn project_out_domain(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::In).expect("basic map domain");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::In, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::In,
@@ -3075,6 +5194,9 @@ impl<'id> BasicMap<'id> {
     pub fn project_out_range(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Out).expect("basic map range");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Out, position, count) {
+            return self;
+        }
         relation_project_dims(
             crate::cow::make_mut(&mut self.core),
             SpaceDim::Out,
@@ -3280,13 +5402,11 @@ impl<'id> BasicMap<'id> {
 
     #[must_use]
     pub fn compute_divs(self) -> Map<'id> {
+        if self.local_space().divs_known() {
+            return Map::from_basic_map(self);
+        }
         let space = self.space().clone();
-        let rational = self.is_rational();
-        let formula = relation_visible_formula(&self.core);
-        union_map_from_cores(
-            space.clone(),
-            relation_cores_from_formula(space, rational, formula),
-        )
+        union_map_from_cores(space, compute_relation_divisions(&self.core))
     }
 
     pub fn union(self, other: Self) -> Result<Map<'id>, CompatibilityError<'id>> {
@@ -3295,29 +5415,27 @@ impl<'id> BasicMap<'id> {
     }
 
     #[must_use]
-    pub fn domain(self) -> BasicSet<'id> {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
-        let count = core
-            .local_space
+    pub fn domain(mut self) -> BasicSet<'id> {
+        let count = self
             .space()
             .dim(SpaceDim::Out)
             .expect("map range dimensions");
-        relation_project_dims(&mut core, SpaceDim::Out, 0, count, true);
-        core.local_space = core.local_space.domain();
-        BasicSet::from_core(crate::cow::new(core))
+        let core = crate::cow::make_mut(&mut self.core);
+        relation_project_dims(core, SpaceDim::Out, 0, count, true);
+        core.local_space = core.local_space.clone().domain();
+        BasicSet::from_core(self.core)
     }
 
     #[must_use]
-    pub fn range(self) -> BasicSet<'id> {
-        let mut core = Rc::try_unwrap(self.core).unwrap_or_else(|shared| (*shared).clone());
-        let count = core
-            .local_space
+    pub fn range(mut self) -> BasicSet<'id> {
+        let count = self
             .space()
             .dim(SpaceDim::In)
             .expect("map domain dimensions");
-        relation_project_dims(&mut core, SpaceDim::In, 0, count, true);
-        core.local_space = core.local_space.range();
-        BasicSet::from_core(crate::cow::new(core))
+        let core = crate::cow::make_mut(&mut self.core);
+        relation_project_dims(core, SpaceDim::In, 0, count, true);
+        core.local_space = core.local_space.clone().range();
+        BasicSet::from_core(self.core)
     }
 
     #[must_use]
@@ -3371,6 +5489,55 @@ impl UnionMemo<'_> {
     }
 }
 
+fn compare_relation_cores<'id>(
+    left: &RelationCore<'id>,
+    right: &RelationCore<'id>,
+) -> core::cmp::Ordering {
+    use core::cmp::Ordering;
+
+    match (left.is_rational(), right.is_rational()) {
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        _ => {}
+    }
+    match (left.is_explicit_empty(), right.is_explicit_empty()) {
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        _ => {}
+    }
+    for ordering in [
+        left.equalities.rows().cmp(&right.equalities.rows()),
+        left.inequalities.rows().cmp(&right.inequalities.rows()),
+        left.local_space.n_div().cmp(&right.local_space.n_div()),
+    ] {
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    for row in 0..left.equalities.rows() {
+        let ordering = compare_relation_rows(left.equalities.row(row), right.equalities.row(row));
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    for row in 0..left.inequalities.rows() {
+        let ordering =
+            compare_relation_rows(left.inequalities.row(row), right.inequalities.row(row));
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    for div in 0..left.local_space.n_div() {
+        let ordering = left
+            .local_space
+            .compare_division_row(div, &right.local_space, div);
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    Ordering::Equal
+}
+
 #[derive(Clone, Debug)]
 struct UnionCore<'id> {
     space: Space<'id>,
@@ -3402,6 +5569,11 @@ impl<'id> UnionCore<'id> {
             }),
             memo: UnionMemo::not_computed(),
         }
+    }
+
+    fn sort_disjuncts(&mut self) {
+        self.disjuncts
+            .sort_unstable_by(|left, right| compare_relation_cores(left, right));
     }
 
     fn is_disjoint(&self) -> bool {
@@ -3542,7 +5714,7 @@ fn union_subset<'id>(left: &UnionCore<'id>, right: &UnionCore<'id>) -> bool {
         let left_formula = relation_visible_formula(left_disjunct);
         if left_formula.is_integer() {
             if left_formula
-                .and(ctx, integer_right.clone().negated())
+                .and(ctx, integer_right.clone().negated(ctx))
                 .is_feasible(ctx)
             {
                 return false;
@@ -3551,7 +5723,7 @@ fn union_subset<'id>(left: &UnionCore<'id>, right: &UnionCore<'id>) -> bool {
         }
         if !left_formula
             .clone()
-            .and(ctx, rational_right.clone().negated())
+            .and(ctx, rational_right.clone().negated(ctx))
             .is_feasible(ctx)
         {
             continue;
@@ -3573,9 +5745,7 @@ fn union_subset<'id>(left: &UnionCore<'id>, right: &UnionCore<'id>) -> bool {
 fn union_disjoint<'id>(left: &UnionCore<'id>, right: &UnionCore<'id>) -> bool {
     for left_disjunct in &left.disjuncts {
         for right_disjunct in &right.disjuncts {
-            let mut left = (**left_disjunct).clone();
-            let mut right = (**right_disjunct).clone();
-            if !relation_disjoint(&mut left, &mut right) {
+            if !relation_disjoint(left_disjunct, right_disjunct) {
                 return false;
             }
         }
@@ -3690,9 +5860,57 @@ fn map_cores_are_single_valued_in_domain(cores: &[Rc<RelationCore<'_>>], integer
     !pair.and(space.ctx(), differs).is_feasible(space.ctx())
 }
 
+fn map_cores_have_mixed_domain_conflict(cores: &[Rc<RelationCore<'_>>]) -> bool {
+    let Some(integer) = cores.iter().find(|core| !core.is_rational()) else {
+        return false;
+    };
+    let Some(rational) = cores.iter().find(|core| core.is_rational()) else {
+        return false;
+    };
+    debug_assert_eq!(integer.local_space.space(), rational.local_space.space());
+
+    let space = integer.local_space.space();
+    let n_common = space.n_param() + space.dim(SpaceDim::In).expect("map input dimensions");
+    let n_output = space.dim(SpaceDim::Out).expect("map output dimensions");
+    if n_output == 0 {
+        return false;
+    }
+
+    let source_variables = n_common + n_output;
+    let destination_variables = n_common + 2 * n_output;
+    let integer_formula = map_cores_visible_formula(cores, true);
+    let rational_mapping = (0..n_common)
+        .chain((0..n_output).map(|position| n_common + n_output + position))
+        .collect::<Vec<_>>();
+    let rational_formula =
+        map_cores_visible_formula(cores, false).remap(destination_variables, &rational_mapping);
+    debug_assert_eq!(integer_formula.variables(), source_variables);
+
+    let mut differs = Formula::false_formula(destination_variables, false);
+    for output in 0..n_output {
+        let mut expression = vec![Integer::from(0); destination_variables + 1];
+        expression[1 + n_common + output] = Integer::from(1);
+        expression[1 + n_common + n_output + output] = Integer::from(-1);
+        differs = differs.or(expression_nonzero_formula(
+            destination_variables,
+            false,
+            expression,
+        ));
+    }
+
+    let rational_conflict = rational_formula
+        .and(space.ctx(), differs)
+        .project_range(space.ctx(), n_common + n_output, n_output)
+        .into_integer_domain();
+    integer_formula
+        .and(space.ctx(), rational_conflict)
+        .is_feasible(space.ctx())
+}
+
 fn map_cores_are_single_valued(cores: &[Rc<RelationCore<'_>>]) -> bool {
     map_cores_are_single_valued_in_domain(cores, true)
         && map_cores_are_single_valued_in_domain(cores, false)
+        && !map_cores_have_mixed_domain_conflict(cores)
 }
 
 fn map_core_is_plainly_single_valued(core: &RelationCore<'_>) -> bool {
@@ -3921,7 +6139,7 @@ fn coalesce_union_cores<'id>(union: &UnionCore<'id>) -> Vec<RelationCore<'id>> {
             others = others.or(relation_visible_formula(other));
         }
         if !candidate
-            .and(union.space.ctx(), others.negated())
+            .and(union.space.ctx(), others.negated(union.space.ctx()))
             .is_feasible(union.space.ctx())
         {
             cores.remove(position);
@@ -3980,7 +6198,7 @@ fn complement_relation_core<'id>(core: &RelationCore<'id>) -> Vec<RelationCore<'
 
 fn complement_union_cores<'id>(union: &UnionCore<'id>) -> Vec<RelationCore<'id>> {
     if !union_has_rational(union) {
-        let formula = union_visible_formula(union, true).negated();
+        let formula = union_visible_formula(union, true).negated(union.space.ctx());
         return relation_cores_from_formula(union.space.clone(), false, formula);
     }
 
@@ -4253,6 +6471,9 @@ impl<'id> Set<'id> {
 
     pub fn union(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
         let (mut left, right) = align_set_operands(self, other)?;
+        if left.plain_is_equal(&right) {
+            return Ok(left);
+        }
         left.append_same_space_mut(right);
         Ok(left)
     }
@@ -4264,8 +6485,13 @@ impl<'id> Set<'id> {
             union_disjoint(&left.core, &right.core),
             "union_disjoint requires disjoint inputs"
         );
+        let internally_disjoint =
+            left.disjuncts_are_known_disjoint() && right.disjuncts_are_known_disjoint();
         left.append_same_space_mut(right);
-        Ok(left.mark_disjoint())
+        if internally_disjoint {
+            left = left.mark_disjoint();
+        }
+        Ok(left)
     }
 
     #[must_use]
@@ -4456,12 +6682,18 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn coalesce(self) -> Self {
+        if self.core.disjuncts.len() <= 1 {
+            return self;
+        }
         let space = self.space().clone();
         union_set_from_cores(space, coalesce_union_cores(&self.core))
     }
 
     #[must_use]
     pub fn make_disjoint(self) -> Self {
+        if self.disjuncts_are_known_disjoint() {
+            return self;
+        }
         let space = self.space().clone();
         union_set_from_cores(space, make_disjoint_union_cores(&self.core)).mark_disjoint()
     }
@@ -4489,6 +6721,7 @@ impl<'id> Set<'id> {
         }
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.push(basic.core);
+        core.sort_disjuncts();
         core.invalidate_after_disjunct_change();
         self
     }
@@ -4516,6 +6749,9 @@ impl<'id> Set<'id> {
     #[must_use]
     #[track_caller]
     pub fn insert_params(self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::Param, position, count),
             |core| core.insert_dims(SpaceDim::Param, position, count),
@@ -4525,6 +6761,9 @@ impl<'id> Set<'id> {
     #[must_use]
     #[track_caller]
     pub fn insert_set_dims(self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Set, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::Set, position, count),
             |core| core.insert_dims(SpaceDim::Set, position, count),
@@ -4590,9 +6829,19 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn detect_equalities(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| equality_detection_is_identity(core))
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).remove_semantic_redundancies(true);
+            if !equality_detection_is_identity(disjunct) {
+                crate::cow::make_mut(disjunct).detect_implicit_equalities();
+            }
         }
         core.memo.invalidate();
         self
@@ -4600,9 +6849,19 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn remove_redundancies(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| redundancy_removal_is_identity(core))
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).remove_semantic_redundancies(false);
+            if !redundancy_removal_is_identity(disjunct) {
+                crate::cow::make_mut(disjunct).remove_semantic_redundancies(true);
+            }
         }
         core.memo.invalidate();
         self
@@ -4610,19 +6869,17 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn drop_unused_params(mut self) -> Self {
+        assert!(
+            self.space().has_named_params(),
+            "drop_unused_params requires named parameters"
+        );
         for parameter in (0..self.space().n_param()).rev() {
-            let used = self.core.disjuncts.iter().any(|core| {
-                let column = 1 + parameter;
-                (0..core.equalities.rows()).any(|row| !core.equalities.row(row)[column].is_zero())
-                    || (0..core.inequalities.rows())
-                        .any(|row| !core.inequalities.row(row)[column].is_zero())
-                    || (0..core.local_space.n_div()).any(|local| {
-                        core.local_space
-                            .raw_division(local)
-                            .is_some_and(|(_, coefficients)| !coefficients[column].is_zero())
-                    })
-            });
-            if !used {
+            let unused = self
+                .core
+                .disjuncts
+                .iter()
+                .all(|core| relation_parameter_is_unused(core, parameter));
+            if unused {
                 self = self.project_out_params(parameter..parameter + 1);
             }
         }
@@ -4631,11 +6888,20 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn remove_divs(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| core.local_space.n_div() == 0)
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            let relation = crate::cow::make_mut(disjunct);
-            let count = relation.local_space.n_div();
-            relation_remove_local_divs(relation, 0, count);
+            let count = disjunct.local_space.n_div();
+            if count != 0 {
+                relation_remove_local_divs(crate::cow::make_mut(disjunct), 0, count);
+            }
         }
         core.memo.invalidate();
         self
@@ -4643,9 +6909,19 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn remove_unknown_divs(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| core.local_space.divs_known())
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            remove_unknown_relation_divs(crate::cow::make_mut(disjunct));
+            if !disjunct.local_space.divs_known() {
+                remove_unknown_relation_divs(crate::cow::make_mut(disjunct));
+            }
         }
         core.memo.invalidate();
         self
@@ -4653,18 +6929,20 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub fn compute_divs(self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| core.local_space.divs_known())
+        {
+            return self;
+        }
         let space = self.space().clone();
         let cores = self
             .core
             .disjuncts
             .iter()
-            .flat_map(|core| {
-                relation_cores_from_formula(
-                    space.clone(),
-                    core.is_rational(),
-                    relation_visible_formula(core),
-                )
-            })
+            .flat_map(|core| compute_relation_divisions(core))
             .collect::<Vec<_>>();
         union_set_from_cores(space, cores)
     }
@@ -4672,6 +6950,10 @@ impl<'id> Set<'id> {
     #[must_use]
     pub fn eliminate_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        validate_relation_drop(self.space(), SpaceDim::Param, position, count);
+        if count == 0 {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
             relation_project_dims(
@@ -4690,6 +6972,10 @@ impl<'id> Set<'id> {
     pub fn eliminate_set(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Set).expect("set space");
         let (position, count) = normalize_range(size, range);
+        validate_relation_drop(self.space(), SpaceDim::Set, position, count);
+        if count == 0 {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
             relation_project_dims(
@@ -4707,6 +6993,9 @@ impl<'id> Set<'id> {
     #[must_use]
     pub fn project_out_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.drop_dims_mut(SpaceDim::Param, position, count),
             |core| {
@@ -4719,6 +7008,9 @@ impl<'id> Set<'id> {
     pub fn project_out_set(self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Set).expect("set space");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Set, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.drop_dims_mut(SpaceDim::Set, position, count),
             |core| {
@@ -4746,14 +7038,21 @@ impl<'id> Set<'id> {
     #[must_use]
     pub fn remove_local_divs_involving_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if !self.core.disjuncts.iter().any(|core| {
+            relation_has_divs_involving(core, LocalSpaceDim::Param, position, count)
+        }) {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            remove_relation_divs_involving(
-                crate::cow::make_mut(disjunct),
-                LocalSpaceDim::Param,
-                position,
-                count,
-            );
+            if relation_has_divs_involving(disjunct, LocalSpaceDim::Param, position, count) {
+                remove_relation_divs_involving(
+                    crate::cow::make_mut(disjunct),
+                    LocalSpaceDim::Param,
+                    position,
+                    count,
+                );
+            }
         }
         core.memo.invalidate();
         self
@@ -4763,14 +7062,24 @@ impl<'id> Set<'id> {
     pub fn remove_local_divs_involving_set(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Set).expect("set space");
         let (position, count) = normalize_range(size, range);
+        if !self
+            .core
+            .disjuncts
+            .iter()
+            .any(|core| relation_has_divs_involving(core, LocalSpaceDim::Set, position, count))
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            remove_relation_divs_involving(
-                crate::cow::make_mut(disjunct),
-                LocalSpaceDim::Set,
-                position,
-                count,
-            );
+            if relation_has_divs_involving(disjunct, LocalSpaceDim::Set, position, count) {
+                remove_relation_divs_involving(
+                    crate::cow::make_mut(disjunct),
+                    LocalSpaceDim::Set,
+                    position,
+                    count,
+                );
+            }
         }
         core.memo.invalidate();
         self
@@ -5026,6 +7335,9 @@ impl<'id> Set<'id> {
 
     #[must_use]
     pub(crate) fn mark_disjoint(mut self) -> Self {
+        if self.core.is_disjoint() {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).mark_disjoint();
         self
     }
@@ -5050,12 +7362,17 @@ impl<'id> Set<'id> {
 
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         assert_eq!(self.space(), other.space(), "set spaces do not match");
-        if other.plain_is_empty() {
+        if self.plain_is_empty() || other.plain_is_universe() {
+            *self = other;
+            return;
+        }
+        if other.plain_is_empty() || self.plain_is_universe() {
             return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
+        core.sort_disjuncts();
         core.invalidate_after_disjunct_change();
     }
 
@@ -5253,6 +7570,9 @@ impl<'id> Map<'id> {
 
     pub fn union(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
         let (mut left, right) = align_map_operands(self, other)?;
+        if left.plain_is_equal(&right) {
+            return Ok(left);
+        }
         left.append_same_space_mut(right);
         Ok(left)
     }
@@ -5264,8 +7584,13 @@ impl<'id> Map<'id> {
             union_disjoint(&left.core, &right.core),
             "union_disjoint requires disjoint inputs"
         );
+        let internally_disjoint =
+            left.disjuncts_are_known_disjoint() && right.disjuncts_are_known_disjoint();
         left.append_same_space_mut(right);
-        Ok(left.mark_disjoint())
+        if internally_disjoint {
+            left = left.mark_disjoint();
+        }
+        Ok(left)
     }
 
     pub fn intersect(self, other: Self) -> Result<Self, CompatibilityError<'id>> {
@@ -5684,12 +8009,18 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub fn coalesce(self) -> Self {
+        if self.core.disjuncts.len() <= 1 {
+            return self;
+        }
         let space = self.space().clone();
         union_map_from_cores(space, coalesce_union_cores(&self.core))
     }
 
     #[must_use]
     pub fn make_disjoint(self) -> Self {
+        if self.disjuncts_are_known_disjoint() {
+            return self;
+        }
         let space = self.space().clone();
         union_map_from_cores(space, make_disjoint_union_cores(&self.core)).mark_disjoint()
     }
@@ -5718,6 +8049,7 @@ impl<'id> Map<'id> {
         }
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.push(basic.core);
+        core.sort_disjuncts();
         core.invalidate_after_disjunct_change();
         self
     }
@@ -5758,6 +8090,9 @@ impl<'id> Map<'id> {
     #[must_use]
     #[track_caller]
     pub fn insert_params(self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::Param, position, count),
             |core| core.insert_dims(SpaceDim::Param, position, count),
@@ -5767,6 +8102,9 @@ impl<'id> Map<'id> {
     #[must_use]
     #[track_caller]
     pub fn insert_domain_dims(self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::In, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::In, position, count),
             |core| core.insert_dims(SpaceDim::In, position, count),
@@ -5776,6 +8114,9 @@ impl<'id> Map<'id> {
     #[must_use]
     #[track_caller]
     pub fn insert_range_dims(self, position: usize, count: usize) -> Self {
+        if relation_insert_is_identity(self.space(), SpaceDim::Out, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.insert_dims_mut(SpaceDim::Out, position, count),
             |core| core.insert_dims(SpaceDim::Out, position, count),
@@ -5849,9 +8190,19 @@ impl<'id> Map<'id> {
     }
     #[must_use]
     pub fn detect_equalities(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| equality_detection_is_identity(core))
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).remove_semantic_redundancies(true);
+            if !equality_detection_is_identity(disjunct) {
+                crate::cow::make_mut(disjunct).detect_implicit_equalities();
+            }
         }
         core.memo.invalidate();
         self
@@ -5859,9 +8210,19 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub fn remove_redundancies(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| redundancy_removal_is_identity(core))
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).remove_semantic_redundancies(false);
+            if !redundancy_removal_is_identity(disjunct) {
+                crate::cow::make_mut(disjunct).remove_semantic_redundancies(true);
+            }
         }
         core.memo.invalidate();
         self
@@ -5869,19 +8230,17 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub fn drop_unused_params(mut self) -> Self {
+        assert!(
+            self.space().has_named_params(),
+            "drop_unused_params requires named parameters"
+        );
         for parameter in (0..self.space().n_param()).rev() {
-            let used = self.core.disjuncts.iter().any(|core| {
-                let column = 1 + parameter;
-                (0..core.equalities.rows()).any(|row| !core.equalities.row(row)[column].is_zero())
-                    || (0..core.inequalities.rows())
-                        .any(|row| !core.inequalities.row(row)[column].is_zero())
-                    || (0..core.local_space.n_div()).any(|local| {
-                        core.local_space
-                            .raw_division(local)
-                            .is_some_and(|(_, coefficients)| !coefficients[column].is_zero())
-                    })
-            });
-            if !used {
+            let unused = self
+                .core
+                .disjuncts
+                .iter()
+                .all(|core| relation_parameter_is_unused(core, parameter));
+            if unused {
                 self = self.project_out_params(parameter..parameter + 1);
             }
         }
@@ -5890,11 +8249,20 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub fn remove_divs(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| core.local_space.n_div() == 0)
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            let relation = crate::cow::make_mut(disjunct);
-            let count = relation.local_space.n_div();
-            relation_remove_local_divs(relation, 0, count);
+            let count = disjunct.local_space.n_div();
+            if count != 0 {
+                relation_remove_local_divs(crate::cow::make_mut(disjunct), 0, count);
+            }
         }
         core.memo.invalidate();
         self
@@ -5902,9 +8270,19 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub fn remove_unknown_divs(mut self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| core.local_space.divs_known())
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            remove_unknown_relation_divs(crate::cow::make_mut(disjunct));
+            if !disjunct.local_space.divs_known() {
+                remove_unknown_relation_divs(crate::cow::make_mut(disjunct));
+            }
         }
         core.memo.invalidate();
         self
@@ -5912,18 +8290,20 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub fn compute_divs(self) -> Self {
+        if self
+            .core
+            .disjuncts
+            .iter()
+            .all(|core| core.local_space.divs_known())
+        {
+            return self;
+        }
         let space = self.space().clone();
         let cores = self
             .core
             .disjuncts
             .iter()
-            .flat_map(|core| {
-                relation_cores_from_formula(
-                    space.clone(),
-                    core.is_rational(),
-                    relation_visible_formula(core),
-                )
-            })
+            .flat_map(|core| compute_relation_divisions(core))
             .collect::<Vec<_>>();
         union_map_from_cores(space, cores)
     }
@@ -5931,6 +8311,10 @@ impl<'id> Map<'id> {
     #[must_use]
     pub fn eliminate_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        validate_relation_drop(self.space(), SpaceDim::Param, position, count);
+        if count == 0 {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
             relation_project_dims(
@@ -5949,6 +8333,10 @@ impl<'id> Map<'id> {
     pub fn eliminate_domain(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::In).expect("map domain");
         let (position, count) = normalize_range(size, range);
+        validate_relation_drop(self.space(), SpaceDim::In, position, count);
+        if count == 0 {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
             relation_project_dims(
@@ -5967,6 +8355,10 @@ impl<'id> Map<'id> {
     pub fn eliminate_range(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Out).expect("map range");
         let (position, count) = normalize_range(size, range);
+        validate_relation_drop(self.space(), SpaceDim::Out, position, count);
+        if count == 0 {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
             relation_project_dims(
@@ -5984,6 +8376,9 @@ impl<'id> Map<'id> {
     #[must_use]
     pub fn project_out_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Param, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.drop_dims_mut(SpaceDim::Param, position, count),
             |core| {
@@ -5996,6 +8391,9 @@ impl<'id> Map<'id> {
     pub fn project_out_domain(self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::In).expect("map domain");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::In, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.drop_dims_mut(SpaceDim::In, position, count),
             |core| {
@@ -6008,6 +8406,9 @@ impl<'id> Map<'id> {
     pub fn project_out_range(self, range: impl RangeBounds<usize>) -> Self {
         let size = self.space().dim(SpaceDim::Out).expect("map range");
         let (position, count) = normalize_range(size, range);
+        if relation_drop_is_identity(self.space(), SpaceDim::Out, position, count) {
+            return self;
+        }
         self.surgery(
             |space| space.drop_dims_mut(SpaceDim::Out, position, count),
             |core| {
@@ -6038,14 +8439,24 @@ impl<'id> Map<'id> {
         position: usize,
         count: usize,
     ) -> Self {
+        if !self
+            .core
+            .disjuncts
+            .iter()
+            .any(|core| relation_has_divs_involving(core, dimension, position, count))
+        {
+            return self;
+        }
         let core = crate::cow::make_mut(&mut self.core);
         for disjunct in &mut core.disjuncts {
-            remove_relation_divs_involving(
-                crate::cow::make_mut(disjunct),
-                dimension,
-                position,
-                count,
-            );
+            if relation_has_divs_involving(disjunct, dimension, position, count) {
+                remove_relation_divs_involving(
+                    crate::cow::make_mut(disjunct),
+                    dimension,
+                    position,
+                    count,
+                );
+            }
         }
         core.memo.invalidate();
         self
@@ -6344,6 +8755,9 @@ impl<'id> Map<'id> {
 
     #[must_use]
     pub(crate) fn mark_disjoint(mut self) -> Self {
+        if self.core.is_disjoint() {
+            return self;
+        }
         crate::cow::make_mut(&mut self.core).mark_disjoint();
         self
     }
@@ -6355,12 +8769,17 @@ impl<'id> Map<'id> {
 
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         assert_eq!(self.space(), other.space(), "map spaces do not match");
-        if other.plain_is_empty() {
+        if self.plain_is_empty() || other.plain_is_universe() {
+            *self = other;
+            return;
+        }
+        if other.plain_is_empty() || self.plain_is_universe() {
             return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
         let core = crate::cow::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
+        core.sort_disjuncts();
         core.invalidate_after_disjunct_change();
     }
 
@@ -6739,7 +9158,9 @@ fn gcd(mut left: Integer, mut right: Integer) -> Integer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cow::{iterator_items, reset_iterator_items};
+    use crate::cow::{
+        iterator_items, outer_allocations, reset_iterator_items, reset_outer_allocations,
+    };
     use crate::storage::{int_clones, reset_int_clones};
 
     fn one_dimensional_set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
@@ -6923,6 +9344,27 @@ mod tests {
     }
 
     #[test]
+    fn equality_detection_rechecks_equalities_after_numeric_domain_narrowing() {
+        Context::with(|ctx| {
+            let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+            let local = LocalSpace::from(space.as_space().clone());
+            let fractional = BasicSet::universe(space)
+                .set_rational(true)
+                .add_constraint(Constraint::equality(local, ctx.int_vec([-1, 2])))
+                .set_rational(false);
+
+            assert!(!fractional.plain_is_empty());
+            assert!(fractional.is_empty());
+            let preserved = fractional.clone();
+            reset_outer_allocations();
+            let detected = fractional.detect_equalities();
+            assert_eq!(outer_allocations(), 1);
+            assert!(detected.plain_is_empty());
+            assert!(!preserved.plain_is_empty());
+        });
+    }
+
+    #[test]
     fn parameter_alignment_invalidates_union_caches_and_point_rows_normalize() {
         Context::with(|ctx| {
             let source = ctx
@@ -6967,7 +9409,7 @@ mod tests {
                 (0..coefficients.len())
                     .map(|position| coefficients.element(position).to_i64())
                     .collect::<Vec<_>>(),
-                [Some(10), Some(30), Some(20), Some(0), Some(40)]
+                [Some(1), Some(3), Some(2), Some(0), Some(4)]
             );
 
             let (denominator, numerators) = normalize_point(
@@ -7042,6 +9484,108 @@ mod tests {
     }
 
     #[test]
+    fn basic_map_domain_and_range_reuse_unique_outer_cores() {
+        Context::with(|ctx| {
+            let space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+
+            let map = BasicMap::universe(space.clone());
+            let original = Rc::as_ptr(&map.core);
+            let domain = map.domain();
+            assert_eq!(Rc::as_ptr(&domain.core), original);
+            assert!(domain.plain_is_universe());
+
+            let map = BasicMap::universe(space.clone());
+            let original = Rc::as_ptr(&map.core);
+            let range = map.range();
+            assert_eq!(Rc::as_ptr(&range.core), original);
+            assert!(range.plain_is_universe());
+
+            let map = BasicMap::universe(space);
+            let witness = map.clone();
+            let original = Rc::as_ptr(&map.core);
+            let domain = map.domain();
+            assert_ne!(Rc::as_ptr(&domain.core), original);
+            assert_eq!(Rc::as_ptr(&witness.core), original);
+            assert!(domain.plain_is_universe());
+            assert!(witness.plain_is_universe());
+        });
+    }
+
+    #[test]
+    fn union_fast_paths_preserve_cow_cores_and_never_overstate_disjointness() {
+        Context::with(|ctx| {
+            let set_space = one_dimensional_set_space(&ctx);
+            let basic_set = BasicSet::universe(set_space.clone());
+
+            let singleton_set = Set::from_basic_set(basic_set.clone());
+            let empty_set = Set::empty(set_space);
+            let disjoint_empty_set = empty_set.clone();
+
+            reset_outer_allocations();
+            let from_empty = empty_set.union(singleton_set.clone()).unwrap();
+            assert!(Rc::ptr_eq(&from_empty.core, &singleton_set.core));
+            let duplicate = singleton_set.clone().union(singleton_set.clone()).unwrap();
+            assert!(Rc::ptr_eq(&duplicate.core, &singleton_set.core));
+            assert_eq!(outer_allocations(), 0);
+
+            reset_outer_allocations();
+            let with_empty = singleton_set
+                .clone()
+                .union_disjoint(disjoint_empty_set)
+                .unwrap();
+            assert!(Rc::ptr_eq(&with_empty.core, &singleton_set.core));
+            assert_eq!(outer_allocations(), 0);
+
+            let overlapping_set = Set::from_basic_set(basic_set.clone())
+                .add_basic_set(basic_set);
+            assert!(!overlapping_set.disjuncts_are_known_disjoint());
+            let preserved_set = overlapping_set.clone();
+            let with_empty = overlapping_set
+                .union_disjoint(Set::empty(
+                    SetSpace::try_from_space(preserved_set.space().clone()).unwrap(),
+                ))
+                .unwrap();
+            assert!(Rc::ptr_eq(&with_empty.core, &preserved_set.core));
+            assert!(!with_empty.disjuncts_are_known_disjoint());
+            assert!(with_empty.make_disjoint().disjuncts_are_known_disjoint());
+
+            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+            let basic_map = BasicMap::universe(map_space.clone());
+            let singleton_map = Map::from_basic_map(basic_map.clone());
+            let empty_map = Map::empty(map_space);
+            let disjoint_empty_map = empty_map.clone();
+
+            reset_outer_allocations();
+            let from_empty = empty_map.union(singleton_map.clone()).unwrap();
+            assert!(Rc::ptr_eq(&from_empty.core, &singleton_map.core));
+            let duplicate = singleton_map.clone().union(singleton_map.clone()).unwrap();
+            assert!(Rc::ptr_eq(&duplicate.core, &singleton_map.core));
+            assert_eq!(outer_allocations(), 0);
+
+            reset_outer_allocations();
+            let with_empty = singleton_map
+                .clone()
+                .union_disjoint(disjoint_empty_map)
+                .unwrap();
+            assert!(Rc::ptr_eq(&with_empty.core, &singleton_map.core));
+            assert_eq!(outer_allocations(), 0);
+
+            let overlapping_map =
+                Map::from_basic_map(basic_map.clone()).add_basic_map(basic_map);
+            assert!(!overlapping_map.disjuncts_are_known_disjoint());
+            let preserved_map = overlapping_map.clone();
+            let with_empty = overlapping_map
+                .union_disjoint(Map::empty(
+                    MapSpace::try_from_space(preserved_map.space().clone()).unwrap(),
+                ))
+                .unwrap();
+            assert!(Rc::ptr_eq(&with_empty.core, &preserved_map.core));
+            assert!(!with_empty.disjuncts_are_known_disjoint());
+            assert!(with_empty.make_disjoint().disjuncts_are_known_disjoint());
+        });
+    }
+
+    #[test]
     fn unique_relation_column_surgery_does_not_clone_integer_payloads() {
         Context::with(|ctx| {
             let runtime = ctx
@@ -7088,6 +9632,354 @@ mod tests {
             assert_eq!(map.space().tuple_name(SpaceTuple::In), Some("Domain"));
             assert_eq!(map.space().dim_name(SpaceDim::In, 0), Some("i"));
             assert_eq!(map.space().dim_name(SpaceDim::In, 1), Some("j"));
+        });
+    }
+    #[test]
+    fn constraint_insertion_and_equality_detection_keep_nonparallel_redundancies() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 2));
+            let set = BasicSet::universe(
+                SetSpace::try_from_space(local.space().clone()).expect("set space"),
+            )
+            .add_constraint(Constraint::inequality(
+                local.clone(),
+                ctx.int_vec([0, 1, 0]),
+            ))
+            .add_constraint(Constraint::inequality(
+                local.clone(),
+                ctx.int_vec([0, 0, 1]),
+            ))
+            .add_constraint(Constraint::inequality(local, ctx.int_vec([0, 1, 1])));
+
+            assert_eq!(set.constraints().len(), 3);
+            let detected = set.detect_equalities();
+            assert_eq!(detected.constraints().len(), 3);
+            assert!(
+                detected
+                    .constraints()
+                    .iter()
+                    .all(|constraint| !constraint.is_equality())
+            );
+        });
+    }
+
+    #[test]
+    fn basic_plain_equality_ignores_unknown_division_numerators() {
+        Context::with(|ctx| {
+            let mut left =
+                LocalSpace::from(ctx.set_space(1, 1)).add_division(2_i64, ctx.int_vec([0, 1, 1]));
+            let mut right =
+                LocalSpace::from(ctx.set_space(1, 1)).add_division(2_i64, ctx.int_vec([0, 2, 1]));
+            left.forget_divisions_involving_space_dims(SpaceDim::Set, 0, 1);
+            right.forget_divisions_involving_space_dims(SpaceDim::Set, 0, 1);
+
+            assert!(!left.plain_is_equal(&right));
+            let left = BasicSet::from_local_space(left);
+            let right = BasicSet::from_local_space(right);
+            assert!(left.plain_is_equal(&right));
+        });
+    }
+    #[test]
+    fn basic_union_aligns_nested_tuple_parameters_before_combining() {
+        Context::with(|ctx| {
+            let a = ctx.id("a");
+            let b = ctx.id("b");
+            let left_nested = ctx
+                .map_space(2, 1, 1)
+                .set_dim_id(SpaceDim::Param, 0, a.clone())
+                .set_dim_id(SpaceDim::Param, 1, b.clone());
+            let right_nested = ctx
+                .map_space(2, 1, 1)
+                .set_dim_id(SpaceDim::Param, 0, b.clone())
+                .set_dim_id(SpaceDim::Param, 1, a.clone());
+            let left_space = ctx
+                .set_space(2, 2)
+                .set_dim_id(SpaceDim::Param, 0, a.clone())
+                .set_dim_id(SpaceDim::Param, 1, b.clone())
+                .set_nested(SpaceTuple::Set, left_nested);
+            let right_space = ctx
+                .set_space(2, 2)
+                .set_dim_id(SpaceDim::Param, 0, b.clone())
+                .set_dim_id(SpaceDim::Param, 1, a.clone())
+                .set_nested(SpaceTuple::Set, right_nested);
+
+            let union = BasicSet::universe(
+                SetSpace::try_from_space(left_space).expect("left set space"),
+            )
+            .union(BasicSet::universe(
+                SetSpace::try_from_space(right_space).expect("right set space"),
+            ))
+            .expect("parameter alignment makes the wrapped tuples compatible");
+
+            assert_eq!(union.space().dim_id(SpaceDim::Param, 0), Some(&b));
+            assert_eq!(union.space().dim_id(SpaceDim::Param, 1), Some(&a));
+            let nested = union
+                .space()
+                .nested(SpaceTuple::Set)
+                .expect("wrapped result tuple");
+            assert_eq!(nested.dim_id(SpaceDim::Param, 0), Some(&b));
+            assert_eq!(nested.dim_id(SpaceDim::Param, 1), Some(&a));
+        });
+    }
+
+    #[test]
+    fn incompatible_basic_unions_fail_before_cow_allocation() {
+        Context::with(|ctx| {
+            let a = ctx.id("a");
+            let b = ctx.id("b");
+            let left_set_space = ctx
+                .set_space(2, 1)
+                .set_dim_id(SpaceDim::Param, 0, a.clone())
+                .set_dim_id(SpaceDim::Param, 1, b.clone())
+                .set_tuple_id(SpaceTuple::Set, ctx.id("left-set"));
+            let right_set_space = ctx
+                .set_space(2, 1)
+                .set_dim_id(SpaceDim::Param, 0, b.clone())
+                .set_dim_id(SpaceDim::Param, 1, a.clone())
+                .set_tuple_id(SpaceTuple::Set, ctx.id("right-set"));
+            let left_set = BasicSet::universe(
+                SetSpace::try_from_space(left_set_space).expect("left set space"),
+            );
+            let right_set = BasicSet::universe(
+                SetSpace::try_from_space(right_set_space).expect("right set space"),
+            );
+            let left_set_witness = left_set.clone();
+            let right_set_witness = right_set.clone();
+
+            reset_outer_allocations();
+            assert!(left_set.union(right_set).is_err());
+            assert_eq!(outer_allocations(), 0);
+            assert!(left_set_witness.plain_is_universe());
+            assert!(right_set_witness.plain_is_universe());
+
+            let left_map_space = ctx
+                .map_space(2, 1, 1)
+                .set_dim_id(SpaceDim::Param, 0, a.clone())
+                .set_dim_id(SpaceDim::Param, 1, b.clone())
+                .set_tuple_id(SpaceTuple::In, ctx.id("left-domain"));
+            let right_map_space = ctx
+                .map_space(2, 1, 1)
+                .set_dim_id(SpaceDim::Param, 0, b)
+                .set_dim_id(SpaceDim::Param, 1, a)
+                .set_tuple_id(SpaceTuple::In, ctx.id("right-domain"));
+            let left_map = BasicMap::universe(
+                MapSpace::try_from_space(left_map_space).expect("left map space"),
+            );
+            let right_map = BasicMap::universe(
+                MapSpace::try_from_space(right_map_space).expect("right map space"),
+            );
+            let left_map_witness = left_map.clone();
+            let right_map_witness = right_map.clone();
+
+            reset_outer_allocations();
+            assert!(left_map.union(right_map).is_err());
+            assert_eq!(outer_allocations(), 0);
+            assert!(left_map_witness.plain_is_universe());
+            assert!(right_map_witness.plain_is_universe());
+        });
+    }
+
+    #[test]
+    fn semantic_relation_queries_borrow_without_detaching_cow_cores() {
+        Context::with(|ctx| {
+            let set_space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+            let set_local = LocalSpace::from(set_space.as_space().clone());
+            let basic_set = BasicSet::universe(set_space).add_constraint(
+                Constraint::inequality(set_local, ctx.int_vec([0, 1])),
+            );
+            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+            let map_local = LocalSpace::from(map_space.as_space().clone());
+            let basic_map = BasicMap::universe(map_space).add_constraint(
+                Constraint::inequality(map_local, ctx.int_vec([0, 0, 1])),
+            );
+
+            reset_outer_allocations();
+            assert!(basic_set.is_subset(&basic_set).unwrap());
+            assert!(basic_set.is_equal(&basic_set).unwrap());
+            assert!(!basic_set.is_disjoint(&basic_set).unwrap());
+            assert!(basic_map.is_subset(&basic_map).unwrap());
+            assert!(basic_map.is_equal(&basic_map).unwrap());
+            assert!(!basic_map.is_disjoint(&basic_map).unwrap());
+            assert_eq!(outer_allocations(), 0);
+        });
+    }
+
+    #[test]
+    fn relation_no_ops_and_precondition_failures_do_not_detach_shared_values() {
+        Context::with(|ctx| {
+            let basic_set =
+                BasicSet::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap());
+            let basic_map =
+                BasicMap::universe(MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap());
+
+            reset_outer_allocations();
+            macro_rules! same_basic_set {
+                ($value:expr) => {{
+                    let result = $value;
+                    assert!(Rc::ptr_eq(&basic_set.core, &result.core));
+                }};
+            }
+            same_basic_set!(basic_set.clone().set_rational(false));
+            same_basic_set!(basic_set.clone().insert_params(0, 0));
+            same_basic_set!(basic_set.clone().insert_set_dims(0, 0));
+            same_basic_set!(basic_set.clone().remove_params(0..0));
+            same_basic_set!(basic_set.clone().remove_set_dims(0..0));
+            same_basic_set!(basic_set.clone().remove_local_divs(0..0));
+            same_basic_set!(
+                basic_set
+                    .clone()
+                    .move_dims((SetDim::Set, 0), (SetDim::Set, 0), 1)
+            );
+            same_basic_set!(basic_set.clone().detect_equalities());
+            same_basic_set!(basic_set.clone().remove_redundancies());
+            same_basic_set!(basic_set.clone().drop_unused_params());
+            same_basic_set!(basic_set.clone().remove_divs());
+            same_basic_set!(basic_set.clone().remove_unknown_divs());
+            same_basic_set!(
+                basic_set
+                    .clone()
+                    .remove_local_divs_involving_params(0..0)
+            );
+            same_basic_set!(
+                basic_set
+                    .clone()
+                    .remove_local_divs_involving_set(0..0)
+            );
+            same_basic_set!(basic_set.clone().eliminate_params(0..0));
+            same_basic_set!(basic_set.clone().eliminate_set(0..0));
+            same_basic_set!(basic_set.clone().project_out_params(0..0));
+            same_basic_set!(basic_set.clone().project_out_set(0..0));
+
+            macro_rules! same_basic_map {
+                ($value:expr) => {{
+                    let result = $value;
+                    assert!(Rc::ptr_eq(&basic_map.core, &result.core));
+                }};
+            }
+            same_basic_map!(basic_map.clone().set_rational(false));
+            same_basic_map!(basic_map.clone().insert_params(0, 0));
+            same_basic_map!(basic_map.clone().insert_domain_dims(0, 0));
+            same_basic_map!(basic_map.clone().insert_range_dims(0, 0));
+            same_basic_map!(basic_map.clone().remove_params(0..0));
+            same_basic_map!(basic_map.clone().remove_domain_dims(0..0));
+            same_basic_map!(basic_map.clone().remove_range_dims(0..0));
+            same_basic_map!(basic_map.clone().remove_local_divs(0..0));
+            same_basic_map!(
+                basic_map
+                    .clone()
+                    .move_dims((MapDim::In, 0), (MapDim::In, 0), 1)
+            );
+            same_basic_map!(basic_map.clone().detect_equalities());
+            same_basic_map!(basic_map.clone().remove_redundancies());
+            same_basic_map!(basic_map.clone().drop_unused_params());
+            same_basic_map!(basic_map.clone().remove_divs());
+            same_basic_map!(
+                basic_map
+                    .clone()
+                    .remove_local_divs_involving_params(0..0)
+            );
+            same_basic_map!(
+                basic_map
+                    .clone()
+                    .remove_local_divs_involving_domain(0..0)
+            );
+            same_basic_map!(
+                basic_map
+                    .clone()
+                    .remove_local_divs_involving_range(0..0)
+            );
+            same_basic_map!(basic_map.clone().eliminate_params(0..0));
+            same_basic_map!(basic_map.clone().eliminate_domain(0..0));
+            same_basic_map!(basic_map.clone().eliminate_range(0..0));
+            same_basic_map!(basic_map.clone().project_out_params(0..0));
+            same_basic_map!(basic_map.clone().project_out_domain(0..0));
+            same_basic_map!(basic_map.clone().project_out_range(0..0));
+
+            assert_eq!(outer_allocations(), 0);
+            let set = Set::from_basic_set(basic_set.clone());
+            reset_outer_allocations();
+            macro_rules! same_set {
+                ($value:expr) => {{
+                    let result = $value;
+                    assert!(Rc::ptr_eq(&set.core, &result.core));
+                }};
+            }
+            same_set!(set.clone().insert_params(0, 0));
+            same_set!(set.clone().insert_set_dims(0, 0));
+            same_set!(
+                set.clone()
+                    .move_dims((SetDim::Set, 0), (SetDim::Set, 0), 1)
+            );
+            same_set!(set.clone().detect_equalities());
+            same_set!(set.clone().remove_redundancies());
+            same_set!(set.clone().coalesce());
+            same_set!(set.clone().make_disjoint());
+            same_set!(set.clone().compute_divs());
+            same_set!(set.clone().drop_unused_params());
+            same_set!(set.clone().remove_divs());
+            same_set!(set.clone().remove_unknown_divs());
+            same_set!(set.clone().remove_local_divs_involving_params(0..0));
+            same_set!(set.clone().remove_local_divs_involving_set(0..0));
+            same_set!(set.clone().eliminate_params(0..0));
+            same_set!(set.clone().eliminate_set(0..0));
+            same_set!(set.clone().project_out_params(0..0));
+            same_set!(set.clone().project_out_set(0..0));
+
+            assert_eq!(outer_allocations(), 0);
+            let map = Map::from_basic_map(basic_map.clone());
+            reset_outer_allocations();
+            macro_rules! same_map {
+                ($value:expr) => {{
+                    let result = $value;
+                    assert!(Rc::ptr_eq(&map.core, &result.core));
+                }};
+            }
+            same_map!(map.clone().insert_params(0, 0));
+            same_map!(map.clone().insert_domain_dims(0, 0));
+            same_map!(map.clone().insert_range_dims(0, 0));
+            same_map!(
+                map.clone()
+                    .move_dims((MapDim::In, 0), (MapDim::In, 0), 1)
+            );
+            same_map!(map.clone().detect_equalities());
+            same_map!(map.clone().remove_redundancies());
+            same_map!(map.clone().coalesce());
+            same_map!(map.clone().make_disjoint());
+            same_map!(map.clone().compute_divs());
+            same_map!(map.clone().drop_unused_params());
+            same_map!(map.clone().remove_divs());
+            same_map!(map.clone().remove_unknown_divs());
+            same_map!(map.clone().remove_local_divs_involving_params(0..0));
+            same_map!(map.clone().remove_local_divs_involving_domain(0..0));
+            same_map!(map.clone().remove_local_divs_involving_range(0..0));
+            same_map!(map.clone().eliminate_params(0..0));
+            same_map!(map.clone().eliminate_domain(0..0));
+            same_map!(map.clone().eliminate_range(0..0));
+            same_map!(map.clone().project_out_params(0..0));
+            same_map!(map.clone().project_out_domain(0..0));
+            same_map!(map.clone().project_out_range(0..0));
+            assert_eq!(outer_allocations(), 0);
+
+            reset_outer_allocations();
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = basic_set.clone().insert_set_dims(2, 0);
+            }));
+            assert!(failure.is_err());
+            assert_eq!(outer_allocations(), 0);
+
+            let named = BasicSet::universe(
+                SetSpace::try_from_space(
+                    ctx.set_space(0, 1)
+                        .set_tuple_name(SpaceTuple::Set, "named"),
+                )
+                .unwrap(),
+            );
+            let named_witness = named.clone();
+            reset_outer_allocations();
+            let reset = named.insert_set_dims(0, 0);
+            assert!(!Rc::ptr_eq(&named_witness.core, &reset.core));
+            assert_eq!(reset.space().tuple_name(SpaceTuple::Set), None);
+            assert!(outer_allocations() > 0);
         });
     }
 }

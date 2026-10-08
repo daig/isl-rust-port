@@ -5,6 +5,7 @@ use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, RowLayout};
 use crate::{Context, Id, IntoIdArg, IntoName, IntoVal, Space, SpaceDim, SpaceTuple, Val};
 use core::cmp::Ordering;
 use core::fmt;
+use rug::Integer;
 use std::ops::{Bound, RangeBounds};
 use std::rc::Rc;
 
@@ -112,7 +113,7 @@ impl<'id> LocalSpace<'id> {
 
     #[must_use]
     pub fn divs_known(&self) -> bool {
-        (0..self.n_div()).all(|position| !self.0.divisions.row(position)[0].is_zero())
+        (0..self.n_div()).all(|position| self.div_is_known(position))
     }
 
     #[must_use]
@@ -204,32 +205,83 @@ impl<'id> LocalSpace<'id> {
         ))
     }
 
-    pub(crate) fn raw_division(&self, position: usize) -> Option<(Int, Vec<Int>)> {
+    /// Returns the stored division row, including an unknown zero denominator.
+    #[doc(hidden)]
+    #[must_use]
+    #[track_caller]
+    pub fn raw_division(&self, position: usize) -> (Val<'id>, IntVec<'id>) {
+        let row = self.0.divisions.row(position);
+        let own_coefficient = self.layout().range(CoeffCategory::Local, 1).start + position;
+        let mut coefficients = row[1..].to_vec();
+        coefficients.remove(own_coefficient);
+        (
+            Val::from_integer(self.ctx(), row[0].0.clone()),
+            IntVec::from_ints(self.ctx(), coefficients),
+        )
+    }
+
+    pub(crate) fn raw_division_row(&self, position: usize) -> Option<(Int, Vec<Int>)> {
         let row = self.0.divisions.row(position);
         (!row[0].is_zero()).then(|| (row[0].clone(), row[1..].to_vec()))
     }
 
+    pub(crate) fn known_division_uses_column(&self, position: usize, column: usize) -> bool {
+        assert!(position < self.n_div(), "div position out of bounds");
+        assert!(
+            column < self.layout().constraint_width(),
+            "division coefficient column out of bounds"
+        );
+        let row = self.0.divisions.row(position);
+        !row[0].is_zero() && !row[1 + column].is_zero()
+    }
+    pub(crate) fn compare_division_row(
+        &self,
+        position: usize,
+        other: &Self,
+        other_position: usize,
+    ) -> core::cmp::Ordering {
+        let left = self.0.divisions.row(position);
+        let right = other.0.divisions.row(other_position);
+        match (left[0].is_zero(), right[0].is_zero()) {
+            (true, false) => return core::cmp::Ordering::Greater,
+            (false, true) => return core::cmp::Ordering::Less,
+            _ => {}
+        }
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| left.0.cmp(&right.0))
+            .find(|ordering| !ordering.is_eq())
+            .unwrap_or_else(|| left.len().cmp(&right.len()))
+    }
+
     pub(crate) fn known_division_constraints(&self) -> Vec<Vec<Int>> {
-        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
         let mut constraints = Vec::with_capacity(self.n_div().saturating_mul(2));
         for div in 0..self.n_div() {
-            if self.div_is_marked_unknown(div) {
-                continue;
+            if let Some([lower, upper]) = self.known_division_constraints_at(div) {
+                constraints.push(lower);
+                constraints.push(upper);
             }
-            let row = self.0.divisions.row(div);
-            let mut lower = row[1..].to_vec();
-            lower[local_start + div].0 -= &row[0].0;
-            let mut upper = row[1..]
-                .iter()
-                .map(|value| Int::from_integer(-value.0.clone()))
-                .collect::<Vec<_>>();
-            upper[local_start + div].0 += &row[0].0;
-            upper[0].0 += &row[0].0;
-            upper[0].0 -= 1;
-            constraints.push(lower);
-            constraints.push(upper);
         }
         constraints
+    }
+
+    pub(crate) fn known_division_constraints_at(&self, div: usize) -> Option<[Vec<Int>; 2]> {
+        assert!(div < self.n_div(), "local division position out of bounds");
+        if self.div_is_marked_unknown(div) {
+            return None;
+        }
+        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
+        let row = self.0.divisions.row(div);
+        let mut lower = row[1..].to_vec();
+        lower[local_start + div].0 -= &row[0].0;
+        let mut upper = row[1..]
+            .iter()
+            .map(|value| Int::from_integer(-value.0.clone()))
+            .collect::<Vec<_>>();
+        upper[local_start + div].0 += &row[0].0;
+        upper[0].0 += &row[0].0;
+        upper[0].0 -= 1;
+        Some([lower, upper])
     }
 
     pub(crate) fn active_coefficients(&self, coefficients: &[Int]) -> Vec<bool> {
@@ -336,6 +388,28 @@ impl<'id> LocalSpace<'id> {
     pub(crate) fn plain_is_equal(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
             || (self.space() == other.space() && self.0.divisions == other.0.divisions)
+    }
+
+    #[must_use]
+    pub(crate) fn basic_relation_plain_is_equal(&self, other: &Self) -> bool {
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.space() != other.space()
+            || self.0.divisions.rows() != other.0.divisions.rows()
+            || self.0.divisions.columns() != other.0.divisions.columns()
+        {
+            return false;
+        }
+        (0..self.n_div()).all(|position| {
+            let left = self.0.divisions.row(position);
+            let right = other.0.divisions.row(position);
+            if left[0].is_zero() && right[0].is_zero() {
+                true
+            } else {
+                left == right
+            }
+        })
     }
 
     #[must_use]
@@ -772,6 +846,56 @@ impl<'id> LocalSpace<'id> {
         this
     }
 
+    pub(crate) fn replace_visible_space_mut(&mut self, space: Space<'id>) {
+        assert_eq!(
+            self.space().n_param(),
+            space.n_param(),
+            "local-space parameter width mismatch"
+        );
+        assert_eq!(
+            self.space().total_dim(),
+            space.total_dim(),
+            "local-space visible width mismatch"
+        );
+        crate::cow::make_mut(&mut self.0).space = space;
+    }
+    pub(crate) fn substitute_visible_affine_mut(
+        &mut self,
+        dimension: LocalSpaceDim,
+        position: usize,
+        coefficients: &[Int],
+    ) {
+        let dimension = match dimension {
+            LocalSpaceDim::Param => SpaceDim::Param,
+            LocalSpaceDim::Set => SpaceDim::Set,
+            LocalSpaceDim::In => SpaceDim::In,
+            LocalSpaceDim::Out => SpaceDim::Out,
+            LocalSpaceDim::Div => panic!("visible dimension required"),
+        };
+        assert_eq!(
+            coefficients.len(),
+            self.layout().constraint_width(),
+            "affine coefficient width mismatch"
+        );
+        let column = coefficient_column(self.space(), dimension, position, self.n_div());
+        assert!(
+            coefficients[column].is_zero(),
+            "replacement affine must not involve the substituted dimension"
+        );
+        let division_column = column + 1;
+        let inner = crate::cow::make_mut(&mut self.0);
+        for row in 0..inner.divisions.rows() {
+            let target = inner.divisions.row_mut(row);
+            let multiplier = core::mem::replace(&mut target[division_column], Int::zero());
+            if !multiplier.is_zero() {
+                for (target, source) in target[1..].iter_mut().zip(coefficients) {
+                    target.0 += &multiplier.0 * &source.0;
+                }
+                normalize_division_row(target);
+            }
+        }
+    }
+
     #[must_use]
     #[track_caller]
     pub fn flatten_domain(self) -> Self {
@@ -1011,35 +1135,214 @@ impl<'id> LocalSpace<'id> {
         position: usize,
         count: usize,
     ) {
-        let size = self
-            .space()
-            .dim(dimension)
-            .expect("dimension category is invalid for this local space");
-        let end = position
-            .checked_add(count)
-            .expect("dimension range overflow");
-        assert!(end <= size, "dimension range out of bounds");
-        if count == 0 {
-            return;
-        }
-        let column = coefficient_column(self.space(), dimension, position, self.n_div());
-        if !(0..self.n_div()).any(|row| {
-            self.0.divisions.row(row)[column + 1..column + 1 + count]
-                .iter()
-                .any(|value| !value.is_zero())
-        }) {
+        let dimension = match dimension {
+            SpaceDim::Param => LocalSpaceDim::Param,
+            SpaceDim::Set => LocalSpaceDim::Set,
+            SpaceDim::In => LocalSpaceDim::In,
+            SpaceDim::Out => LocalSpaceDim::Out,
+        };
+        let marked = self.divs_involving(dimension, position, count);
+        if !marked.iter().any(|marked| *marked) {
             return;
         }
         let inner = crate::cow::make_mut(&mut self.0);
-        for row in 0..inner.divisions.rows() {
-            if inner.divisions.row(row)[column + 1..column + 1 + count]
-                .iter()
-                .any(|value| !value.is_zero())
+        for (row, marked) in marked.into_iter().enumerate() {
+            if marked {
+                inner.divisions.row_mut(row)[0] = Int::zero();
+            }
+        }
+    }
+    pub(crate) fn forget_divisions_involving_local_divs(&mut self, position: usize, count: usize) {
+        let marked = self.divs_involving(LocalSpaceDim::Div, position, count);
+        if !marked.iter().any(|marked| *marked) {
+            return;
+        }
+        let inner = crate::cow::make_mut(&mut self.0);
+        for (row, marked) in marked.into_iter().enumerate() {
+            if marked {
+                inner.divisions.row_mut(row)[0] = Int::zero();
+            }
+        }
+    }
+
+    pub(crate) fn substitute_unit_local_equality_mut(&mut self, position: usize, equality: &[Int]) {
+        assert!(
+            position < self.n_div(),
+            "local division position out of bounds"
+        );
+        assert_eq!(
+            equality.len(),
+            self.layout().constraint_width(),
+            "equality coefficient width mismatch"
+        );
+        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
+        let column = local_start + position;
+        let pivot = equality[column].0.clone();
+        assert!(
+            pivot == 1 || pivot == -1,
+            "local equality pivot is not a unit"
+        );
+        let last_local = (0..self.n_div())
+            .rfind(|local| !equality[local_start + local].is_zero())
+            .expect("local equality has no local coefficient");
+        let inner = crate::cow::make_mut(&mut self.0);
+        for div in 0..inner.divisions.rows() {
+            if div == position || inner.divisions.row(div)[0].is_zero() {
+                continue;
+            }
+            let multiplier = inner.divisions.row(div)[1 + column].0.clone();
+            if multiplier == 0 {
+                continue;
+            }
+            let row = inner.divisions.row_mut(div);
+            if last_local >= div {
+                row[0] = Int::zero();
+                continue;
+            }
+            let factor = if pivot == 1 { multiplier } else { -multiplier };
+            for (value, pivot_value) in row[1..].iter_mut().zip(equality) {
+                value.0 -= Integer::from(&factor * &pivot_value.0);
+            }
+            normalize_division_row(row);
+        }
+    }
+
+    pub(crate) fn eliminate_variable_with_equality_mut(
+        &mut self,
+        column: usize,
+        equality: &[Int],
+    ) {
+        assert_eq!(
+            equality.len(),
+            self.layout().constraint_width(),
+            "equality coefficient width mismatch"
+        );
+        assert!(column < equality.len(), "equality column out of bounds");
+        assert!(
+            !equality[column].is_zero(),
+            "equality pivot must be nonzero"
+        );
+        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
+        let last_local = equality[local_start..]
+            .iter()
+            .rposition(|coefficient| !coefficient.is_zero());
+        let any = (0..self.n_div()).any(|div| {
+            !self.0.divisions.row(div)[0].is_zero()
+                && !self.0.divisions.row(div)[1 + column].is_zero()
+        });
+        if !any {
+            return;
+        }
+
+        let pivot = equality[column].0.clone();
+        let inner = crate::cow::make_mut(&mut self.0);
+        for div in 0..inner.divisions.rows() {
+            if inner.divisions.row(div)[0].is_zero()
+                || inner.divisions.row(div)[1 + column].is_zero()
             {
-                for value in inner.divisions.row_mut(row) {
+                continue;
+            }
+            let ordered = last_local.is_none_or(|last_local| last_local < div);
+            let row = inner.divisions.row_mut(div);
+            if !ordered {
+                for value in row {
                     *value = Int::zero();
                 }
+                continue;
             }
+
+            let coefficient = row[1 + column].0.clone();
+            let divisor = integer_gcd(pivot.clone(), coefficient.clone());
+            let mut target_multiplier = Integer::from(&pivot / &divisor);
+            target_multiplier.abs_mut();
+            let mut equality_multiplier = Integer::from(&coefficient / &divisor);
+            if pivot > 0 {
+                equality_multiplier = -equality_multiplier;
+            }
+            row[0].0 *= &target_multiplier;
+            for (target, source) in row[1..].iter_mut().zip(equality) {
+                let mut value = Integer::from(&target_multiplier * &target.0);
+                value += Integer::from(&equality_multiplier * &source.0);
+                target.0 = value;
+            }
+            normalize_division_row(row);
+        }
+    }
+
+    pub(crate) fn set_unknown_division_from_equality_mut(
+        &mut self,
+        position: usize,
+        equality: &[Int],
+    ) {
+        assert!(position < self.n_div(), "div position out of bounds");
+        assert_eq!(
+            equality.len(),
+            self.layout().constraint_width(),
+            "equality coefficient width mismatch"
+        );
+        if !self.div_is_marked_unknown(position) {
+            return;
+        }
+        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
+        if (0..position).any(|earlier| {
+            !equality[local_start + earlier].is_zero() && self.div_is_marked_unknown(earlier)
+        }) {
+            return;
+        }
+        let column = local_start + position;
+        assert!(
+            equality[column].0 > 0,
+            "division equality pivot must be positive"
+        );
+        let inner = crate::cow::make_mut(&mut self.0);
+        let row = inner.divisions.row_mut(position);
+        row[0] = equality[column].clone();
+        for (target, source) in row[1..].iter_mut().zip(equality) {
+            target.0 = -source.0.clone();
+        }
+        row[1 + column] = Int::zero();
+    }
+
+    pub(crate) fn flatten_unit_nested_divisions_mut(&mut self) -> bool {
+        let local_start = self.layout().range(CoeffCategory::Local, 1).start;
+        let mut changed = false;
+        loop {
+            let mut candidate = None;
+            for target in 0..self.n_div() {
+                if !self.div_is_known(target) {
+                    continue;
+                }
+                for dependency in 0..target {
+                    if self.div_is_known(dependency)
+                        && self.0.divisions.row(target)[1 + local_start + dependency].0 == 1
+                    {
+                        candidate = Some((target, dependency));
+                        break;
+                    }
+                }
+                if candidate.is_some() {
+                    break;
+                }
+            }
+            let Some((target, dependency)) = candidate else {
+                return changed;
+            };
+            let dependency_row = self.0.divisions.row(dependency).to_vec();
+            let denominator = dependency_row[0].0.clone();
+            let dependency_column = 1 + local_start + dependency;
+            let inner = crate::cow::make_mut(&mut self.0);
+            let target_row = inner.divisions.row_mut(target);
+            target_row[0].0 *= &denominator;
+            for column in 1..target_row.len() {
+                if column == dependency_column {
+                    target_row[column] = Int::zero();
+                } else {
+                    target_row[column].0 *= &denominator;
+                    target_row[column].0 += &dependency_row[column].0;
+                }
+            }
+            normalize_division_row(target_row);
+            changed = true;
         }
     }
 
@@ -1234,6 +1537,123 @@ impl<'id> LocalSpace<'id> {
             })
             .collect();
         (rows, cols, data)
+    }
+
+    pub(crate) fn reduce_relation_div_coefficients(
+        &mut self,
+        equalities: &mut DenseRows,
+        inequalities: &mut DenseRows,
+    ) {
+        let n_div = self.n_div();
+        if n_div == 0 {
+            return;
+        }
+        let constraint_width = self.layout().constraint_width();
+        assert_eq!(
+            equalities.columns(),
+            constraint_width,
+            "relation equality width mismatch"
+        );
+        assert_eq!(
+            inequalities.columns(),
+            constraint_width,
+            "relation inequality width mismatch"
+        );
+        let local_start = constraint_width - n_div;
+
+        for div in 0..n_div {
+            if self.0.divisions.row(div)[0].is_zero() {
+                continue;
+            }
+            for position in 1..local_start + div {
+                let denominator = self.0.divisions.row(div)[0].0.clone();
+                let coefficient = self.0.divisions.row(div)[1 + position].0.clone();
+                if coefficient == 0 {
+                    continue;
+                }
+                let doubled = Integer::from(&coefficient * 2);
+                let mut absolute_doubled = doubled.clone();
+                absolute_doubled.abs_mut();
+                if absolute_doubled < denominator || doubled == denominator {
+                    continue;
+                }
+
+                let quotient = floor_div(&coefficient, &denominator);
+                let remainder =
+                    Integer::from(coefficient - Integer::from(&quotient * &denominator));
+                let mut shift = quotient;
+                if Integer::from(&remainder * 2) > denominator {
+                    shift += 1;
+                }
+                shift = -shift;
+                if shift == 0 {
+                    continue;
+                }
+
+                let inner = crate::cow::make_mut(&mut self.0);
+                inner.divisions.row_mut(div)[1 + position].0 +=
+                    Integer::from(&shift * &denominator);
+
+                let relation_div_column = local_start + div;
+                for row in 0..equalities.rows() {
+                    let multiplier = equalities.row(row)[relation_div_column].0.clone();
+                    if multiplier != 0 {
+                        equalities.row_mut(row)[position].0 -=
+                            Integer::from(&shift * multiplier);
+                    }
+                }
+                for row in 0..inequalities.rows() {
+                    let multiplier = inequalities.row(row)[relation_div_column].0.clone();
+                    if multiplier != 0 {
+                        inequalities.row_mut(row)[position].0 -=
+                            Integer::from(&shift * multiplier);
+                    }
+                }
+
+                let division_reference_column = 1 + relation_div_column;
+                for target in 0..n_div {
+                    if inner.divisions.row(target)[0].is_zero() {
+                        continue;
+                    }
+                    let multiplier =
+                        inner.divisions.row(target)[division_reference_column].0.clone();
+                    if multiplier != 0 {
+                        inner.divisions.row_mut(target)[1 + position].0 -=
+                            Integer::from(&shift * multiplier);
+                    }
+                }
+            }
+        }
+
+        let inner = crate::cow::make_mut(&mut self.0);
+        for div in 0..n_div {
+            if !inner.divisions.row(div)[0].is_zero() {
+                normalize_division_row(inner.divisions.row_mut(div));
+            }
+        }
+    }
+
+    pub(crate) fn flatten_relation_division_dependencies(&mut self) {
+        let n_div = self.n_div();
+        if n_div == 0 {
+            return;
+        }
+        let row_local = self.0.divisions.columns() - n_div;
+        for target in 1..n_div {
+            for source_position in 0..target {
+                if self.0.divisions.row(target)[row_local + source_position].0 != 1 {
+                    continue;
+                }
+                let source = self.0.divisions.row(source_position).to_vec();
+                let inner = crate::cow::make_mut(&mut self.0);
+                substitute_division_row(
+                    inner.divisions.row_mut(target),
+                    row_local + source_position,
+                    &source,
+                );
+                normalize_division_row(inner.divisions.row_mut(target));
+            }
+        }
     }
 
     pub(crate) fn normalize_affine_divisions(&mut self, coefficients: &mut [Int]) {

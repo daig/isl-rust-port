@@ -95,10 +95,13 @@ packet, c_symbol, rust_type, rust_item, proof, status
 At contract creation all rows are `todo`, including rows for methods that already
 exist. Existing code earns `done` only after direct C review and all row proof.
 
-`proof` is frozen per row. Every packet requires
-`impl+unit+c-differential+cow+strong-failure`; packet 3 additionally requires
-`cancellation+budget`. These are conjunctive gates, not alternative proof
-choices.
+`proof` is frozen per row and records that row's minimum proof profile. Every
+packet requires `impl+unit+c-differential+cow+strong-failure`; packet-3 rows
+additionally encode `cancellation+budget`. Independently, every operation path
+that reaches a work charge or checkpoint must satisfy the cancellation and
+budget cases in §9.2, including such paths first closed in packet 2. These gates
+are conjunctive; the path-level requirement does not alter the frozen packet-2
+proof strings or inventory fingerprint.
 
 The inventory is distributed as follows:
 
@@ -208,8 +211,9 @@ universes.
 
 ### 5.3 Lexical work budgets
 
-Exact integer feasibility is the first unbounded native solver consumer, so this
-milestone also adds and re-exports:
+Packet-2 canonicalization and existential-elimination operations are the first
+unbounded native solver consumers; packet 3 is the first packet centered on
+public semantic predicates. This milestone therefore also adds and re-exports:
 
 ```rust,ignore
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -967,7 +971,8 @@ Success criteria:
 - zero/exact/one-over budget boundaries are tested;
 - compile tests prove scopes cannot escape, foreign contexts cannot be used, and
   context-free budget values have the intended `Send + Sync` behavior;
-- no budget API is a no-op: Packet 3 consumes it before milestone completion.
+- no budget API is a no-op: charged packet-2 transformations consume it and
+  packet-3 predicates extend that proof.
 
 ### Packet 1 — Constraint and scalar affine semantics
 
@@ -985,6 +990,11 @@ Success criteria:
 - comparison sets carry exact domain spaces and integer strictness offsets;
 - every consuming operation has unique/shared COW proof.
 
+Packet numbers specify row-closure order, not permission to fake a dependency
+cut. A selected operation may require private kernels whose public rows close in
+a later packet. Land only those private prerequisites, do not mark the later
+rows done, and reuse the same kernels when those rows close.
+
 ### Packet 2 — Basic relation canonical core
 
 Close all 40 checklist rows in packet 2. Implement finalization, row
@@ -992,18 +1002,31 @@ normalization, parameter realignment, division normalization/removal, equality
 detection, redundancy handling, domain/range/reverse extraction, and the
 structural `plain_*` cutover.
 
+This packet is the first atomic landing of shared solver/normalization
+machinery. In C, equality detection and redundancy removal reach affine-hull
+and tableau code; `compute_divs` reaches quantifier elimination/PIP and may
+split a basic relation; domain/range extraction and division removal reach
+projection/elimination. Implement the required private kernels here rather than
+using structural substitutes. Packets 3 and 4 must extend and reuse them.
+
 Success criteria:
 
 - every row width and division reference is valid after each transformation;
 - explicit empty, universe, rational, known/unknown-division, and metadata-rich
   cases match C structurally;
+- nontrivial equality-detection, redundancy, `compute_divs`, and elimination
+  paths match C; a fast-path or identity-only case is insufficient;
+- `BasicSet::local_div` rejects the whole local space when any division is
+  unknown, even if the selected division itself is known;
+- charged paths prove cancellation-before-work and zero/exact/one-short budget
+  boundaries;
 - current public raw-column removal is no longer reachable as semantic API;
 - invalidation truth tables are covered directly.
 
 ### Packet 3 — Exact feasibility and semantic predicates
 
-Implement the private native rational/integer feasibility core and close all 35
-packet-3 rows.
+Complete and extend the shared private rational/integer feasibility core first
+exercised by packet 2, then close all 35 packet-3 rows.
 
 Success criteria:
 
@@ -1021,6 +1044,9 @@ Success criteria:
 Close all 28 packet-4 rows: intersection, gist, elimination, projection,
 `remove_dims`, domain/range restrictions, sum, lifting, apply, preimage, deltas,
 and list intersection.
+
+Reuse packet 2's projection, elimination, normalization, and division kernels;
+do not add a second algebra implementation for the public packet-4 surface.
 
 Success criteria:
 
@@ -1074,7 +1100,7 @@ After packets 0–6 work end to end:
 
 ### 9.1 Same-source C oracle
 
-Add dedicated fixtures:
+Use and extend the dedicated fixtures:
 
 - `rust-v3/tests/c_relation_affine_oracle.c`
 - `rust-v3/tests/c_relation_affine_differential.rs`
@@ -1082,15 +1108,22 @@ Add dedicated fixtures:
 They build the checked-in C ISL as a test-only oracle using the existing
 structural-oracle build pattern. Production Rust never links to or invokes C.
 
+The protocol uses one versioned checklist-case grammar and coverage registry
+across packets. Do not add a parallel packet-specific oracle or result model.
+When packet 2 generalizes the packet-1-only dispatch, preserve every closed
+packet-1 direct case and exact registry; if the grammar changes incompatibly,
+update its version coherently on both sides and retain malformed-version proof.
+
 The protocol transmits explicit integers, spaces, tuple/dimension metadata,
-local-division rows, equality/inequality matrices, rational flags, and operation
-arguments. It does not use ISL text parsing or compare pretty-printed sets.
+local-division rows, equality/inequality matrices, rational and explicit-empty
+state, canonical observable facts, and operation arguments. It does not use ISL
+text parsing or compare pretty-printed sets.
 Results compare:
 
 - success versus compatibility/contract classification;
 - result kind and runtime space;
 - parameter, tuple, and dimension IDs/names;
-- rational and empty state;
+- rational, explicit-empty, and universe state;
 - every division denominator/numerator row and known/unknown marker;
 - every equality and inequality coefficient;
 - disjunct count and iterator order;

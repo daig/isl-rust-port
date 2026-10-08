@@ -1417,6 +1417,13 @@ pub(crate) fn parameter_alignment_model<'id>(
     if left.has_equal_params(right) {
         return Ok(None);
     }
+    if !left.has_named_params() || !right.has_named_params() {
+        return Err(CompatibilityError::new(
+            CompatibilityKind::ParameterAlignment,
+            left.clone(),
+            right.clone(),
+        ));
+    }
     if !left.has_uniquely_named_params() || !right.has_uniquely_named_params() {
         return Err(CompatibilityError::new(
             CompatibilityKind::ParameterAlignment,
