@@ -1,7 +1,10 @@
-//! Structural operations on basic relations that require no tableau.
+//! Normalize, simplify, and eliminate variables in basic relations.
 
 use super::raw_mat::RawMat;
-use super::seq;
+use super::{
+    seq,
+    tab::{self, Tab, TabLpResult},
+};
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
 use crate::storage::DenseRows;
@@ -17,7 +20,7 @@ fn drop_equality(data: &mut BasicRelationData, pos: usize) {
     data.eq.drop_rows(pos, 1);
 }
 
-fn drop_inequality(data: &mut BasicRelationData, pos: usize) {
+pub(crate) fn drop_inequality(data: &mut BasicRelationData, pos: usize) {
     if pos + 1 != data.ineq.rows() {
         data.clear_flags(F::SORTED);
     }
@@ -32,7 +35,7 @@ fn free_inequality(data: &mut BasicRelationData, n: usize) {
     data.ineq.drop_rows(data.ineq.rows() - n, n);
 }
 
-fn drop_div(data: &mut BasicRelationData, pos: usize) {
+pub(crate) fn drop_div(data: &mut BasicRelationData, pos: usize) {
     let column = div_offset(data) + pos;
     data.div.drop_rows(pos, 1);
     data.drop_columns(column, 1);
@@ -135,7 +138,7 @@ pub(crate) fn sort_divs(
     Ok(())
 }
 
-fn div_constraint(data: &BasicRelationData, div: usize, sign: i32) -> Vec<Int> {
+pub(crate) fn div_constraint(data: &BasicRelationData, div: usize, sign: i32) -> Vec<Int> {
     let definition = data.div.row(div);
     let mut row = definition[1..].to_vec();
     let pos = div_offset(data) + div;
@@ -214,7 +217,7 @@ pub(crate) fn expand_divs(
     Ok(())
 }
 
-fn div_is_known(data: &BasicRelationData, i: usize) -> bool {
+pub(crate) fn div_is_known(data: &BasicRelationData, i: usize) -> bool {
     let mut needed = vec![false; 1 + i];
     needed[i] = true;
     let start = 1 + div_offset(data);
@@ -387,7 +390,7 @@ pub(crate) fn reduce_div_coefficients(
     Ok(())
 }
 
-fn normalize_div_expression(row: &mut [Int]) {
+pub(crate) fn normalize_div_expression(row: &mut [Int]) {
     if row[0].is_zero() {
         return;
     }
@@ -1653,6 +1656,698 @@ pub(crate) fn plain_is_single_valued(data: &BasicRelationData) -> bool {
     })
 }
 
+fn remove_dependent_vars(data: &mut BasicRelationData, pos: usize) {
+    for i in 0..data.div.rows() {
+        let row = data.div.row_mut(i);
+        if !row[1 + pos].is_zero() {
+            row[0] = Int::zero();
+        }
+    }
+}
+
+/// Eliminate columns by substitution or Fourier–Motzkin, retaining their slots.
+pub(crate) fn eliminate_vars(
+    data: &mut BasicRelationData,
+    pos: usize,
+    count: usize,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    if count == 0 || plain_is_empty(data) {
+        return Ok(());
+    }
+    let end = pos
+        .checked_add(count)
+        .filter(|&end| end < data.eq.columns())
+        .ok_or_else(|| IslError::Invalid("variable elimination range out of bounds".into()))?;
+    let start = div_offset(data);
+    for col in (pos + 1..=end).rev() {
+        tick()?;
+        remove_dependent_vars(data, col);
+    }
+    for col in start.max(pos + 1)..=end {
+        seq::clr(data.div.row_mut(col - start));
+    }
+
+    let mut need_gauss = false;
+    for col in (pos + 1..=end).rev() {
+        tick()?;
+        if let Some(i) = (0..data.eq.rows()).find(|&i| !data.eq.row(i)[col].is_zero()) {
+            let row = data.eq.row(i).to_vec();
+            eliminate_var_using_equality(
+                data,
+                col,
+                &EqualityPivot {
+                    row: &row,
+                    index: Some(i),
+                    keep_divs: false,
+                    equivalent: true,
+                },
+                &mut None,
+                tick,
+            )?;
+            drop_equality(data, i);
+            need_gauss = true;
+            continue;
+        }
+        let positive = (0..data.ineq.rows()).any(|i| data.ineq.row(i)[col] > 0);
+        let negative = (0..data.ineq.rows()).any(|i| data.ineq.row(i)[col] < 0);
+        let mut next = data.ineq.rows().checked_sub(1);
+        while let Some(i) = next {
+            tick()?;
+            next = i.checked_sub(1);
+            let row = data.ineq.row(i);
+            if row[col].is_zero() {
+                continue;
+            }
+            let row = row.to_vec();
+            next = None;
+            for j in 0..i {
+                let other = data.ineq.row(j);
+                if other[col].is_zero() {
+                    continue;
+                }
+                next = Some(j);
+                if (row[col] > 0) == (other[col] > 0) {
+                    continue;
+                }
+                tick()?;
+                let mut combined = row.clone();
+                seq::elim(&mut combined, other, col, None);
+                data.ineq.push(combined);
+            }
+            drop_inequality(data, i);
+        }
+        if positive && negative {
+            data.clear_flags(
+                F::NO_IMPLICIT | F::NO_REDUNDANT | F::SORTED | F::REDUCED_COEFFICIENTS,
+            );
+            normalize_constraints(data, &mut *tick)?;
+            remove_duplicate_constraints(data, None, false, &mut *tick)?;
+            gauss(data, &mut *tick)?;
+            tab::remove_redundancies(data, tick)?;
+            need_gauss = false;
+            if plain_is_empty(data) {
+                break;
+            }
+        }
+    }
+    *data.sample.get_mut() = None;
+    if need_gauss {
+        gauss(data, tick)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn eliminate_divs_ineq(
+    data: &mut BasicRelationData,
+    mut progress: Option<&mut bool>,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    let start = div_offset(data);
+    let one = Int::one();
+    for i in (0..data.div.rows()).rev() {
+        tick()?;
+        let col = start + i;
+        if (0..data.eq.rows()).any(|j| !data.eq.row(j)[col].is_zero())
+            || (0..data.ineq.rows()).any(|j| data.ineq.row(j)[col].cmp_abs(&one).is_gt())
+        {
+            continue;
+        }
+        mark_progress(&mut progress);
+        eliminate_vars(data, col - 1, 1, tick)?;
+        if plain_is_empty(data) {
+            break;
+        }
+        drop_div(data, i);
+    }
+    Ok(())
+}
+
+pub(crate) fn simplify(
+    data: &mut BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    let mut progress = true;
+    while progress && !plain_is_empty(data) {
+        progress = false;
+        normalize_constraints(data, &mut *tick)?;
+        reduce_div_coefficients(data, &mut *tick)?;
+        normalize_div_expressions(data, &mut *tick)?;
+        remove_duplicate_divs(data, Some(&mut progress), &mut *tick)?;
+        eliminate_unit_divs(data, Some(&mut progress), &mut *tick)?;
+        eliminate_divs_eq(data, Some(&mut progress), &mut *tick)?;
+        eliminate_divs_ineq(data, Some(&mut progress), tick)?;
+        eliminate_integral_divs(data, Some(&mut progress), &mut *tick)?;
+        gauss5(data, Some(&mut progress), None, None, &mut *tick)?;
+        normalize_divs(data, Some(&mut progress), &mut *tick)?;
+        remove_duplicate_constraints(data, Some(&mut progress), true, &mut *tick)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_local(
+    data: &mut BasicRelationData,
+    pos: usize,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    eliminate_vars(data, div_offset(data) + pos - 1, 1, tick)?;
+    if pos < data.div.rows() {
+        drop_div(data, pos);
+    }
+    simplify(data, tick)?;
+    finalize(data, tick)
+}
+
+pub(crate) fn remove_unknown_divs(
+    data: &mut BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    while let Some(i) = (0..data.div.rows()).rev().find(|&i| !div_is_known(data, i)) {
+        tick()?;
+        remove_local(data, i, tick)?;
+    }
+    Ok(())
+}
+
+fn any_div_involves(data: &BasicRelationData, first_div: usize, col: usize) -> bool {
+    (first_div..data.div.rows()).any(|i| {
+        let row = data.div.row(i);
+        !row[0].is_zero() && !row[1 + col].is_zero()
+    })
+}
+
+fn divs_depending_on(data: &BasicRelationData, range: &Range<usize>) -> Vec<bool> {
+    let start = 1 + div_offset(data);
+    let mut depends = vec![false; data.div.rows()];
+    loop {
+        let mut changed = false;
+        for i in 0..data.div.rows() {
+            let row = data.div.row(i);
+            if depends[i] || row[0].is_zero() {
+                continue;
+            }
+            if seq::any_non_zero(&row[1 + range.start..=range.end])
+                || row[start..]
+                    .iter()
+                    .zip(&depends)
+                    .any(|(c, &depends)| depends && !c.is_zero())
+            {
+                depends[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return depends;
+        }
+    }
+}
+
+fn insert_bounds_on_div(
+    data: &mut BasicRelationData,
+    div: usize,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    let definition = data.div.row(div).to_vec();
+    let (denom, expression) = definition.split_first().expect("division denominator");
+    if denom.is_zero() {
+        return Ok(());
+    }
+    let col = div_offset(data) + div;
+    let lower = (0..data.ineq.rows()).any(|i| data.ineq.row(i)[col] < 0);
+    let upper = (0..data.ineq.rows()).any(|i| data.ineq.row(i)[col] > 0);
+    if !lower && !upper {
+        return Ok(());
+    }
+    for i in 0..data.ineq.rows() {
+        tick()?;
+        let row = data.ineq.row(i);
+        if !row[col].is_zero() {
+            continue;
+        }
+        let mut bounds = Vec::new();
+        if lower
+            && row[1..]
+                .iter()
+                .zip(&expression[1..])
+                .all(|(a, b)| (a - b).is_divisible_by(denom))
+        {
+            let mut bound: Vec<_> = row
+                .iter()
+                .zip(expression)
+                .map(|(a, b)| (a - b).div_ceil(denom))
+                .collect();
+            bound[col] = Int::one();
+            bounds.push(bound);
+        }
+        if upper
+            && row[1..]
+                .iter()
+                .zip(&expression[1..])
+                .all(|(a, b)| (a + b).is_divisible_by(denom))
+        {
+            let mut bound: Vec<_> = row
+                .iter()
+                .zip(expression)
+                .map(|(a, b)| (a + b).div_floor(denom))
+                .collect();
+            bound[col] = Int::from(-1);
+            bounds.push(bound);
+        }
+        for bound in bounds {
+            data.ineq.push(bound);
+            modify_inequality(data, false);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_divs_involving_vars(
+    data: &mut BasicRelationData,
+    range: Range<usize>,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    while let Some(i) = divs_depending_on(data, &range)
+        .iter()
+        .rposition(|&involves| involves)
+    {
+        tick()?;
+        insert_bounds_on_div(data, i, tick)?;
+        remove_local(data, i, tick)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn drop_shifted_inequalities(
+    data: &mut BasicRelationData,
+    context: &BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    let mut index = std::collections::HashMap::new();
+    for i in 0..context.ineq.rows() {
+        tick()?;
+        let row = context.ineq.row(i);
+        index.insert(&row[1..], &row[0]);
+    }
+    let mut i = 0;
+    while i < data.ineq.rows() {
+        tick()?;
+        let row = data.ineq.row(i);
+        if index
+            .get(&row[1..])
+            .is_some_and(|&constant| &row[0] >= constant)
+        {
+            drop_inequality(data, i);
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn drop_constraints_involving_unknown_divs(
+    data: &mut BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    while let Some(i) = (0..data.div.rows()).find(|&i| !div_is_known(data, i)) {
+        tick()?;
+        let col = div_offset(data) + i;
+        remove_dependent_vars(data, col);
+        drop_constraints_involving(data, col..col + 1);
+        add_known_div_constraints(data, &mut *tick)?;
+        // With no local uses left the division is immediately redundant.
+        finalize(data, &mut *tick)?;
+    }
+    Ok(())
+}
+
+fn reduce_unknown_div_equality(
+    data: &mut BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<bool> {
+    if data.eq.rows() == 0 || (0..data.div.rows()).all(|i| div_is_known(data, i)) {
+        return Ok(false);
+    }
+    sort_divs(data, &mut *tick)?;
+    let first = (0..data.div.rows())
+        .find(|&i| !div_is_known(data, i))
+        .expect("unknown division remains after sorting");
+    let start = div_offset(data) + first;
+    for i in 0..data.eq.rows() {
+        tick()?;
+        let row = data.eq.row(i);
+        let Some(j) = seq::first_non_zero(&row[start..]) else {
+            continue;
+        };
+        let first = start + j;
+        if !seq::any_non_zero(&row[first + 1..]) {
+            continue;
+        }
+        let n = row.len() - first;
+        let mut transform = RawMat::zero(n, n);
+        transform.row_mut(0).clone_from_slice(&row[first..]);
+        seq::normalize(transform.row_mut(0));
+        let transform = transform
+            .try_unimodular_complete(1, &mut *tick)?
+            .hermite_right_inverse(&mut *tick)?;
+        let div_start = div_offset(data);
+        for d in first - div_start..data.div.rows() {
+            data.div.row_mut(d)[0] = Int::zero();
+        }
+        let mut scratch = vec![Int::zero(); n];
+        for (rows, offset) in [(&mut data.eq, 0), (&mut data.ineq, 0), (&mut data.div, 1)] {
+            for k in 0..rows.rows() {
+                let row = rows.row_mut(k);
+                if offset == 1 && row[0].is_zero() {
+                    continue;
+                }
+                let coefficients = &mut row[first + offset..];
+                if !seq::any_non_zero(coefficients) {
+                    continue;
+                }
+                tick()?;
+                seq::clr(&mut scratch);
+                for (j, factor) in coefficients.iter().enumerate() {
+                    seq::addmul(&mut scratch, factor, transform.row(j));
+                }
+                coefficients.swap_with_slice(&mut scratch);
+            }
+        }
+        data.clear_flags(F::SORTED | F::REDUCED_COEFFICIENTS | F::NORMALIZED_DIVS);
+        *data.sample.get_mut() = None;
+        simplify(data, tick)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn fixed_lower_bound(data: &BasicRelationData, lower: usize, col: usize) -> Option<Int> {
+    let row = data.ineq.row(lower);
+    let mut parallel = None;
+    let mut opposite = None;
+    for i in 0..data.ineq.rows() {
+        let candidate = data.ineq.row(i);
+        if !candidate[col].is_zero() {
+            continue;
+        }
+        if parallel.is_none()
+            && row[1..col] == candidate[1..col]
+            && row[col + 1..] == candidate[col + 1..]
+        {
+            parallel = Some((&candidate[0] - &row[0]).div_ceil(&row[col]));
+        } else if opposite.is_none()
+            && seq::is_neg(&row[1..col], &candidate[1..col])
+            && seq::is_neg(&row[col + 1..], &candidate[col + 1..])
+        {
+            opposite = Some((-(&candidate[0] + &row[0])).div_ceil(&row[col]));
+        }
+        if let (Some(low), Some(high)) = (&parallel, &opposite) {
+            return (low == high).then(|| low.clone());
+        }
+    }
+    None
+}
+
+fn drop_bounds(data: &mut BasicRelationData, lower: usize, upper: usize) {
+    drop_inequality(data, lower.max(upper));
+    drop_inequality(data, lower.min(upper));
+}
+
+fn redundant_div_bounds(
+    data: &mut BasicRelationData,
+    pairs: &mut [usize],
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<bool> {
+    let start = div_offset(data);
+    for (i, pair) in pairs.iter_mut().enumerate() {
+        tick()?;
+        let col = start + i;
+        if any_div_involves(data, i + 1, col)
+            || (0..data.eq.rows()).any(|j| !data.eq.row(j)[col].is_zero())
+        {
+            continue;
+        }
+        let (mut pos, mut neg, mut lower, mut upper) = (0, 0, 0, 0);
+        for j in 0..data.ineq.rows() {
+            let coefficient = &data.ineq.row(j)[col];
+            if *coefficient > 0 {
+                pos += 1;
+                lower = j;
+            }
+            if *coefficient < 0 {
+                neg += 1;
+                upper = j;
+            }
+        }
+        *pair = pos * neg;
+        if *pair == 0 {
+            for j in (0..data.ineq.rows()).rev() {
+                if !data.ineq.row(j)[col].is_zero() {
+                    drop_inequality(data, j);
+                }
+            }
+            drop_div(data, i);
+            return Ok(true);
+        }
+        let row = data.ineq.row(lower);
+        let opposite = *pair == 1 && seq::is_neg(&row[1..], &data.ineq.row(upper)[1..]);
+        if opposite {
+            let span = &(&row[0] + &data.ineq.row(upper)[0]) + &Int::one();
+            if span >= row[col] {
+                drop_bounds(data, lower, upper);
+                drop_div(data, i);
+                return Ok(true);
+            }
+            if data.div.row(i)[0].is_zero() && ok_to_set_div_from_bound(data, i, row) {
+                let row = row.to_vec();
+                set_div_from_lower_bound_if_better(data, i, &row);
+                simplify(data, tick)?;
+                return Ok(true);
+            }
+            *pair = 0;
+        } else if pos == 1
+            && !div_is_known(data, i)
+            && (0..data.div.rows())
+                .all(|j| j == i || row[start + j].is_zero() || div_is_known(data, j))
+        {
+            if row[col] == 1 {
+                data.inequality_to_equality(lower);
+                simplify(data, tick)?;
+                return Ok(true);
+            }
+            if let Some(value) = fixed_lower_bound(data, lower, col) {
+                let mut eq = vec![Int::zero(); data.eq.columns()];
+                eq[0] = -value;
+                eq[col] = Int::one();
+                data.eq.push(eq);
+                data.clear_flags(F::NO_IMPLICIT | F::NO_REDUNDANT | F::SORTED | F::NORMALIZED_DIVS);
+                *data.sample.get_mut() = None;
+                simplify(data, tick)?;
+                finalize(data, tick)?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn div_find_coalesce(
+    data: &BasicRelationData,
+    pairs: &[usize],
+    div: usize,
+    lower: usize,
+    upper: usize,
+) -> Option<(usize, Int)> {
+    let start = div_offset(data);
+    let col = start + div;
+    let lo = data.ineq.row(lower);
+    let hi = data.ineq.row(upper);
+    if seq::any_non_zero(&lo[start..col])
+        || seq::any_non_zero(&lo[col + 1..])
+        || !seq::is_neg(&lo[1..], &hi[1..])
+        || any_div_involves(data, 0, col)
+    {
+        return None;
+    }
+    let size = &(&lo[0] + &hi[0]) + &Int::one();
+    if size <= 0 {
+        return None;
+    }
+    pairs.iter().enumerate().find_map(|(i, &pair)| {
+        let other = start + i;
+        (i != div
+            && pair > 0
+            && !any_div_involves(data, 0, other)
+            && (0..data.ineq.rows()).all(|j| {
+                if j == lower || j == upper {
+                    return true;
+                }
+                let row = data.ineq.row(j);
+                if row[col].is_zero() {
+                    row[other] >= -1 && row[other] <= 1
+                } else {
+                    !row[other].is_zero() && &row[col] * &size == row[other]
+                }
+            }))
+        .then(|| (i, size.clone()))
+    })
+}
+
+fn coalesce_divs(
+    data: &mut BasicRelationData,
+    div: usize,
+    other: usize,
+    lower: usize,
+    upper: usize,
+    size: &Int,
+) {
+    let start = div_offset(data);
+    let (a, b) = (start + div, start + other);
+    for i in 0..data.ineq.rows() {
+        if i == lower || i == upper || data.ineq.row(i)[b].is_zero() {
+            continue;
+        }
+        if data.ineq.row(i)[a].is_zero() {
+            let j = if data.ineq.row(i)[b] > 0 {
+                lower
+            } else {
+                upper
+            };
+            let (row, bound) = data.ineq.row_pair_mut(i, j);
+            seq::combine(row, size, bound, &Int::one());
+        }
+        let row = data.ineq.row_mut(i);
+        row[b] = core::mem::replace(&mut row[a], Int::zero());
+    }
+    drop_bounds(data, lower, upper);
+    data.div.row_mut(other)[0] = Int::zero();
+    drop_div(data, div);
+}
+
+fn int_between_bounds(
+    data: &BasicRelationData,
+    tab: &mut Option<Tab>,
+    col: usize,
+    lower: usize,
+    upper: usize,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<bool> {
+    let lo = data.ineq.row(lower);
+    let hi = data.ineq.row(upper);
+    let common = lo[col].gcd(&hi[col]);
+    let fl = lo[col].div_exact(&common);
+    let fu = -hi[col].div_exact(&common);
+    let mut test = hi.to_vec();
+    seq::combine(&mut test, &fl, lo, &fu);
+    let mut threshold = &(&common * &fl) * &fu;
+    threshold -= &fl;
+    threshold -= &fu;
+    threshold += &Int::one();
+    let constant = &test[0] - &threshold;
+    let gcd = seq::gcd(&test[1..]);
+    if gcd.is_zero() {
+        return Ok(constant >= 0);
+    }
+    if gcd == 1 {
+        test[0] = constant;
+    } else {
+        let constant = constant.div_floor(&gcd);
+        if constant == test[0].div_floor(&gcd) {
+            return Ok(true);
+        }
+        test[0] = constant;
+        seq::scale_down(&mut test[1..], &gcd);
+    }
+    if tab.is_none() {
+        *tab = Some(Tab::from_basic_map(data, false, tick)?);
+    }
+    Ok(
+        matches!(tab.as_mut().expect("bounds tableau").min(&test, &Int::one(), false, false, tick)?,
+        TabLpResult::Optimal { numerator, .. } if numerator >= 0),
+    )
+}
+
+fn drop_more_redundant_divs(
+    data: &mut BasicRelationData,
+    mut pairs: Vec<usize>,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<bool> {
+    let start = div_offset(data);
+    for (div, &pair) in pairs.iter().enumerate() {
+        if pair == 0 {
+            continue;
+        }
+        let col = start + div;
+        for l in 0..data.ineq.rows() {
+            if data.ineq.row(l)[col] != 1 {
+                continue;
+            }
+            for u in 0..data.ineq.rows() {
+                tick()?;
+                if data.ineq.row(u)[col] != -1 {
+                    continue;
+                }
+                if let Some((other, size)) = div_find_coalesce(data, &pairs, div, l, u) {
+                    coalesce_divs(data, div, other, l, u, &size);
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    let mut tab = None;
+    while let Some((div, _)) = pairs
+        .iter()
+        .enumerate()
+        .filter(|&(_, &pair)| pair > 0)
+        .min_by_key(|&(_, &pair)| pair)
+    {
+        let col = start + div;
+        let mut removable = true;
+        'bounds: for l in 0..data.ineq.rows() {
+            if data.ineq.row(l)[col] <= 1 {
+                continue;
+            }
+            for u in 0..data.ineq.rows() {
+                tick()?;
+                if data.ineq.row(u)[col] >= -1 {
+                    continue;
+                }
+                if !int_between_bounds(data, &mut tab, col, l, u, tick)? {
+                    removable = false;
+                    break 'bounds;
+                }
+            }
+        }
+        if tab.as_ref().is_some_and(|tab| tab.empty) {
+            set_to_empty(data);
+            return Ok(false);
+        }
+        if removable {
+            remove_local(data, div, tick)?;
+            return Ok(true);
+        }
+        pairs[div] = 0;
+    }
+    Ok(false)
+}
+
+pub(crate) fn drop_redundant_divs(
+    data: &mut BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    while data.div.rows() != 0 {
+        tick()?;
+        if reduce_unknown_div_equality(data, tick)? {
+            continue;
+        }
+        let mut pairs = vec![0; data.div.rows()];
+        if !redundant_div_bounds(data, &mut pairs, tick)?
+            && !drop_more_redundant_divs(data, pairs, tick)?
+        {
+            break;
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1741,5 +2436,19 @@ mod tests {
         assert_eq!(constants(&data.eq), [1, 3, 4]);
         assert_eq!(constants(&data.ineq), [1, 4, 3]);
         assert!(!data.flags.get().contains(F::SORTED));
+    }
+
+    #[test]
+    fn integer_tightening_can_make_fourier_motzkin_elimination_empty() {
+        Context::with(|ctx| {
+            let mut relation = data(&ctx, &[], &[&[-1, 2, 0], &[1, -2, 0]]);
+            eliminate_vars(&mut relation, 0, 1, &mut || ctx.check_tick()).unwrap();
+            // Fourier–Motzkin combines the rational bounds. Normalizing
+            // integer bounds before the same elimination detects the gap.
+            assert!(!plain_is_empty(&relation));
+            let mut relation = data(&ctx, &[], &[&[-1, 2, 0], &[1, -2, 0]]);
+            simplify(&mut relation, &mut || ctx.check_tick()).unwrap();
+            assert!(plain_is_empty(&relation));
+        });
     }
 }

@@ -1,7 +1,9 @@
+mod algebra;
+
 use crate::aff::Aff;
 use crate::int::Int;
 use crate::local_space::layout_for_space;
-use crate::math::{equalities, seq, simplify};
+use crate::math::{equalities, lp, seq, simplify, tab};
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout, realign_values};
 use crate::{
@@ -28,8 +30,10 @@ impl BasicMapFlags {
     pub(crate) const ALL_EQUALITIES: u16 = 1 << 7;
     pub(crate) const REDUCED_COEFFICIENTS: u16 = 1 << 8;
 
-    const COORDINATE_FACTS: u16 = Self::SORTED | Self::NORMALIZED_DIVS | Self::REDUCED_COEFFICIENTS;
-    const CONSTRAINT_FACTS: u16 = Self::NO_IMPLICIT | Self::NO_REDUNDANT | Self::ALL_EQUALITIES;
+    pub(crate) const COORDINATE_FACTS: u16 =
+        Self::SORTED | Self::NORMALIZED_DIVS | Self::REDUCED_COEFFICIENTS;
+    pub(crate) const CONSTRAINT_FACTS: u16 =
+        Self::NO_IMPLICIT | Self::NO_REDUNDANT | Self::ALL_EQUALITIES;
 
     pub(crate) fn contains(self, mask: u16) -> bool {
         self.0 & mask == mask
@@ -61,7 +65,7 @@ pub(crate) struct BasicRelationData {
 }
 
 impl BasicRelationData {
-    fn new(layout: RowLayout, div: DenseRows) -> Self {
+    pub(crate) fn new(layout: RowLayout, div: DenseRows) -> Self {
         let columns = layout.constraint_width();
         Self {
             n_param: layout.parameters,
@@ -91,7 +95,7 @@ impl BasicRelationData {
         self.flags.set(BasicMapFlags(self.flags.get().0 & !mask));
     }
 
-    fn update_layout(&mut self, layout: RowLayout) {
+    pub(crate) fn update_layout(&mut self, layout: RowLayout) {
         self.n_param = layout.parameters;
         self.n_in = layout.inputs;
         self.n_out = layout.outputs;
@@ -166,7 +170,7 @@ impl BasicRelationData {
         self.div.drop_columns(column + 1, count);
     }
 
-    fn move_columns(&mut self, destination: usize, source: usize, count: usize) {
+    pub(crate) fn move_columns(&mut self, destination: usize, source: usize, count: usize) {
         self.eq.move_columns(destination, source, count);
         self.ineq.move_columns(destination, source, count);
         self.div.move_columns(destination + 1, source + 1, count);
@@ -1192,16 +1196,6 @@ impl UnionCore {
             self.flags.get().0 & !UnionMapFlags::NORMALIZED,
         ));
     }
-
-    fn plain_is_equal(&self, other: &Self) -> bool {
-        self.space == other.space
-            && self.disjuncts.len() == other.disjuncts.len()
-            && self
-                .disjuncts
-                .iter()
-                .zip(&other.disjuncts)
-                .all(|(left, right)| Rc::ptr_eq(left, right) || left.plain_is_equal(right))
-    }
 }
 
 /// A finite ordered union of basic sets.
@@ -1497,7 +1491,8 @@ impl Set {
     #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
         self.ctx().assert_same(other.ctx());
-        Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
+        self.try_plain_is_equal(other)
+            .expect("relation normalization failed")
     }
 
     pub(crate) fn is_plainly_disjoint(&self, other: &Self) -> bool {
@@ -1512,9 +1507,8 @@ impl Set {
         })
     }
 
-    /// Compare unions of piece domains by their basic disjuncts, ignoring
-    /// order and exact duplicate disjuncts. Full C normalization also
-    /// eliminates redundant constraints, which requires the relation solver.
+    /// Compare piece domains by their constraint rows, ignoring their order
+    /// and exact duplicates.
     pub(crate) fn plain_union_is_equal(left: &[&Self], right: &[&Self]) -> bool {
         let left = left
             .iter()
@@ -1854,7 +1848,8 @@ impl Map {
     #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
         self.ctx().assert_same(other.ctx());
-        Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
+        self.try_plain_is_equal(other)
+            .expect("relation normalization failed")
     }
 
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
@@ -2286,8 +2281,12 @@ impl RelationCore {
     }
 
     fn align_params(core: &mut Rc<Self>, model: &Space) {
+        Self::try_align_params(core, model).expect("cannot align parameters");
+    }
+
+    fn try_align_params(core: &mut Rc<Self>, model: &Space) -> IslResult<()> {
         if core.space.has_equal_params(model) {
-            return;
+            return Ok(());
         }
         let ctx = core.space.ctx().clone();
         let flags = core.data.flags.get();
@@ -2297,8 +2296,8 @@ impl RelationCore {
         data.clear_flags(
             BasicMapFlags::FINAL | BasicMapFlags::SORTED | BasicMapFlags::NORMALIZED_DIVS,
         );
-        simplify::gauss(data, || ctx.check_tick()).expect("cannot align parameters");
-        simplify::finalize(data, || ctx.check_tick()).expect("cannot finalize aligned relation");
+        simplify::gauss(data, || ctx.check_tick())?;
+        simplify::finalize(data, || ctx.check_tick())
     }
 }
 
@@ -2350,6 +2349,17 @@ macro_rules! basic_structural_pass {
 macro_rules! basic_structural_methods {
     ($ty:ident, $union:ident, $dim:ty, $dimension:ident) => {
         impl $ty {
+            basic_structural_pass!(remove_redundancies, try_remove_redundancies, "Remove redundant constraints and expose implicit equalities.", tab::remove_redundancies);
+            basic_structural_pass!(implicit_equalities, try_implicit_equalities, "Expose equalities implied by the tableau.", tab::implicit_equalities);
+            basic_structural_pass!(normalize, try_normalize, "Remove redundant constraints and sort the remaining inequalities.", |data, tick| {
+                tab::remove_redundancies(data, tick)?;
+                simplify::sort_constraints(data);
+                Ok(())
+            });
+            basic_structural_pass!(simplify, try_simplify, "Simplify constraints and local division definitions.", simplify::simplify);
+            basic_structural_pass!(drop_redundant_divs, try_drop_redundant_divs, "Eliminate redundant existential variables.", simplify::drop_redundant_divs);
+            basic_structural_pass!(remove_unknown_divs, try_remove_unknown_divs, "Eliminate local divisions without explicit definitions.", simplify::remove_unknown_divs);
+            basic_structural_pass!(drop_constraints_involving_unknown_divs, try_drop_constraints_involving_unknown_divs, "Drop constraints involving unknown local divisions.", simplify::drop_constraints_involving_unknown_divs);
             basic_structural_pass!(gauss, try_gauss, "Put equalities in reverse-column echelon form.", |data, tick| simplify::gauss(data, tick));
             basic_structural_pass!(normalize_constraints, try_normalize_constraints, "Remove common factors and constant tautologies from constraints.", |data, tick| simplify::normalize_constraints(data, tick));
             basic_structural_pass!(order_divs, try_order_divs, "Order local divisions after their dependencies.", |data, tick| simplify::order_divs(data, tick));
@@ -2599,6 +2609,322 @@ macro_rules! basic_structural_methods {
 }
 basic_structural_methods!(BasicSet, Set, SetDim, set_dimension);
 basic_structural_methods!(BasicMap, Map, MapDim, map_dimension);
+
+/// Result of optimizing an affine expression over a rational relaxation.
+#[derive(Clone, Debug)]
+pub enum LpResult {
+    /// The relaxation is empty.
+    Empty,
+    /// The objective is unbounded in the requested direction.
+    Unbounded,
+    /// An optimal value and a homogeneous rational point, whose first entry is
+    /// the common denominator of the subsequent coordinates.
+    Optimal { value: Val, witness: IntVec },
+}
+
+impl LpResult {
+    fn from_raw(ctx: &Context, result: lp::RawLpResult) -> Self {
+        match result {
+            lp::RawLpResult::Empty => Self::Empty,
+            lp::RawLpResult::Unbounded => Self::Unbounded,
+            lp::RawLpResult::Optimal {
+                numerator,
+                denominator,
+                witness,
+            } => Self::Optimal {
+                value: Val::from_integers(ctx, numerator, denominator),
+                witness: IntVec::from_ints(ctx, witness.expect("LP witness requested")),
+            },
+        }
+    }
+}
+
+macro_rules! solve_lp_methods {
+    ($ty:ident, $solve:expr) => {
+        impl $ty {
+            /// Optimize a row of coefficients over the rational relaxation.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or the optimization fails.
+            #[must_use]
+            #[track_caller]
+            pub fn solve_lp(
+                &self,
+                maximize: bool,
+                objective: &IntVec,
+                denominator: impl IntoVal,
+            ) -> LpResult {
+                self.ctx().assert_same(objective.ctx());
+                self.try_solve_lp(maximize, objective, denominator)
+                    .expect("LP optimization failed")
+            }
+
+            /// Optimize a row containing a constant followed by the dimension coefficients.
+            /// A basic relation also accepts coefficients for its local divisions.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for an invalid denominator or row width, or when interrupted.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts.
+            #[track_caller]
+            pub fn try_solve_lp(
+                &self,
+                maximize: bool,
+                objective: &IntVec,
+                denominator: impl IntoVal,
+            ) -> IslResult<LpResult> {
+                self.ctx().assert_same(objective.ctx());
+                self.solve_lp_impl(maximize, objective, denominator, true)
+            }
+
+            /// Optimize and round a minimum up or a maximum down to an integer.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for an invalid denominator or row width, or when interrupted.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts.
+            #[track_caller]
+            pub fn try_solve_lp_rounded(
+                &self,
+                maximize: bool,
+                objective: &IntVec,
+                denominator: impl IntoVal,
+            ) -> IslResult<LpResult> {
+                self.ctx().assert_same(objective.ctx());
+                self.solve_lp_impl(maximize, objective, denominator, false)
+            }
+
+            fn solve_lp_impl(
+                &self,
+                maximize: bool,
+                objective: &IntVec,
+                denominator: impl IntoVal,
+                exact: bool,
+            ) -> IslResult<LpResult> {
+                let ctx = self.ctx();
+                let denominator = denominator.into_val(ctx);
+                let Some((denominator, unit)) = denominator.finite_parts() else {
+                    return Err(IslError::Invalid(
+                        "LP denominator must be a positive integer".into(),
+                    ));
+                };
+                if *unit != 1 || *denominator <= 0 {
+                    return Err(IslError::Invalid(
+                        "LP denominator must be a positive integer".into(),
+                    ));
+                }
+                ctx.check_tick()?;
+                $solve(self, maximize, objective.values(), denominator, exact)
+                    .map(|result| LpResult::from_raw(ctx, result))
+            }
+        }
+    };
+}
+
+macro_rules! basic_solve_lp {
+    ($ty:ident) => {
+        solve_lp_methods!($ty, |this: &$ty, maximize, objective, denom, exact| {
+            lp::basic_solve(
+                this.core.data(),
+                objective,
+                denom,
+                lp::SolveOptions { maximize, exact, witness: true },
+                &mut || this.ctx().check_tick(),
+            )
+        });
+    };
+}
+
+macro_rules! union_solve_lp {
+    ($ty:ident) => {
+        solve_lp_methods!($ty, |this: &$ty, maximize, objective, denom, exact| {
+            let space = this.space();
+            let width = 1 + space.total_dim();
+            lp::union_solve(
+                this.core.disjuncts.iter().map(|core| core.data()),
+                width,
+                objective,
+                denom,
+                lp::SolveOptions { maximize, exact, witness: true },
+                &mut || this.ctx().check_tick(),
+            )
+        });
+    };
+}
+
+basic_solve_lp!(BasicSet);
+basic_solve_lp!(BasicMap);
+union_solve_lp!(Set);
+union_solve_lp!(Map);
+
+macro_rules! lp_val_methods {
+    ($ty:ident) => {
+        impl $ty {
+            /// Minimize an affine expression over the rational relaxation.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or the optimization fails.
+            #[must_use]
+            #[track_caller]
+            pub fn min_lp_val(&self, objective: &Aff) -> Val {
+                self.ctx().assert_same(objective.ctx());
+                self.try_min_lp_val(objective)
+                    .expect("LP minimization failed")
+            }
+
+            /// Minimize an affine expression over the rational relaxation.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for incompatible spaces or when interrupted.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts.
+            #[track_caller]
+            pub fn try_min_lp_val(&self, objective: &Aff) -> IslResult<Val> {
+                self.ctx().assert_same(objective.ctx());
+                self.opt_lp_val(objective, false)
+            }
+
+            /// Maximize an affine expression over the rational relaxation.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or the optimization fails.
+            #[must_use]
+            #[track_caller]
+            pub fn max_lp_val(&self, objective: &Aff) -> Val {
+                self.ctx().assert_same(objective.ctx());
+                self.try_max_lp_val(objective)
+                    .expect("LP maximization failed")
+            }
+
+            /// Maximize an affine expression over the rational relaxation.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for incompatible spaces or when interrupted.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts.
+            #[track_caller]
+            pub fn try_max_lp_val(&self, objective: &Aff) -> IslResult<Val> {
+                self.ctx().assert_same(objective.ctx());
+                self.opt_lp_val(objective, true)
+            }
+
+            fn opt_lp_val(&self, objective: &Aff, maximize: bool) -> IslResult<Val> {
+                let ctx = self.ctx();
+                ctx.check_tick()?;
+                Ok(match self.opt_lp_aff(objective, maximize)? {
+                    lp::RawLpResult::Empty => ctx.val_nan(),
+                    lp::RawLpResult::Unbounded if maximize => ctx.val_infty(),
+                    lp::RawLpResult::Unbounded => ctx.val_neg_infty(),
+                    lp::RawLpResult::Optimal {
+                        numerator,
+                        denominator,
+                        ..
+                    } => Val::from_integers(ctx, numerator, denominator),
+                })
+            }
+        }
+    };
+}
+
+lp_val_methods!(BasicSet);
+lp_val_methods!(Set);
+
+fn check_named_alignment(space: &Space, model: &Space) -> IslResult<()> {
+    if !(space.has_equal_params(model) || space.has_named_params() && model.has_named_params()) {
+        return Err(IslError::Invalid(
+            "parameter alignment requires named parameters".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl BasicSet {
+    basic_structural_pass!(
+        recession_cone,
+        try_recession_cone,
+        "Compute the recession cone of a basic set without local divisions.",
+        tab::recession_cone
+    );
+
+    fn opt_lp_aff(&self, objective: &Aff, maximize: bool) -> IslResult<lp::RawLpResult> {
+        let mut set = self.clone();
+        let mut objective = objective.clone();
+        let domain = objective.local_space().space();
+        check_named_alignment(set.space(), domain)?;
+        RelationCore::try_align_params(&mut set.core, domain)?;
+        objective.align_params_to_mut(set.space());
+        if set.space() != objective.local_space().space() {
+            return Err(IslError::Invalid(
+                "LP objective and basic set spaces differ".into(),
+            ));
+        }
+        let mut data = set.core.data().clone();
+        let tick = &mut || self.ctx().check_tick();
+        let objective_divs = objective.local_space().divisions();
+        if data.div.rows() != 0 || objective_divs.rows() != 0 {
+            let (divisions, left, right) =
+                crate::local_space::merge_divisions(&data.div, objective_divs);
+            simplify::expand_divs(&mut data, &divisions, &left, &mut *tick)?;
+            objective.expand_divs(divisions, &right);
+        }
+        let Some((denominator, coefficients)) = objective.finite_parts() else {
+            return Err(IslError::Invalid(
+                "LP objective must be a finite affine expression".into(),
+            ));
+        };
+        lp::basic_solve(
+            &data,
+            coefficients,
+            denominator,
+            lp::SolveOptions { maximize, exact: true, witness: false },
+            tick,
+        )
+    }
+}
+
+impl Set {
+    fn opt_lp_aff(&self, objective: &Aff, maximize: bool) -> IslResult<lp::RawLpResult> {
+        let mut space = self.space().clone();
+        let mut aligned = objective.clone();
+        let domain = aligned.local_space().space();
+        check_named_alignment(&space, domain)?;
+        if !space.has_equal_params(domain) {
+            space.align_params_to_mut(domain);
+        }
+        aligned.align_params_to_mut(&space);
+        if &space != aligned.local_space().space() {
+            return Err(IslError::Invalid(
+                "LP objective and set spaces differ".into(),
+            ));
+        }
+        let mut best = lp::RawLpResult::Empty;
+        for part in self.basic_sets() {
+            let candidate = part.opt_lp_aff(objective, maximize)?;
+            if matches!(candidate, lp::RawLpResult::Unbounded) {
+                return Ok(candidate);
+            }
+            if candidate.improves(&best, maximize) {
+                best = candidate;
+            }
+        }
+        Ok(best)
+    }
+}
 
 impl BasicSet {
     /// Compute a residue class of a set dimension from the explicit equalities.
@@ -3345,6 +3671,39 @@ mod tests {
     use super::*;
     use crate::cow::{iterator_items, reset_iterator_items};
     use crate::storage::{int_clones, reset_int_clones};
+
+    #[test]
+    fn stage2b_binary_operations_reject_cross_context_operands_at_entry() {
+        let first = Context::new();
+        let second = Context::new();
+        let first_set = BasicSet::universe(one_dimensional_set_space(&first));
+        let second_set = BasicSet::universe(one_dimensional_set_space(&second));
+        let first_map =
+            BasicMap::universe(MapSpace::try_from_space(first.map_space(0, 1, 1)).unwrap());
+        let second_map_space = MapSpace::try_from_space(second.map_space(0, 1, 1)).unwrap();
+        let second_map = BasicMap::universe(second_map_space.clone());
+        let objective = Aff::zero_on_domain(second_set.local_space().clone());
+        let transform = crate::MultiAff::new(second_map_space, vec![objective.clone()]);
+        let cancelled = first.cancel_token();
+        cancelled.cancel();
+        crate::test_support::assert_panics(|| {
+            let _ = first_set.try_min_lp_val(&objective);
+        });
+        crate::test_support::assert_panics(|| {
+            let _ = first_set.clone().try_intersect(second_set.clone());
+        });
+        crate::test_support::assert_panics(|| {
+            let _ = first_map.clone().try_apply_range(second_map.clone());
+        });
+        crate::test_support::assert_panics(|| {
+            let _ = first_set.clone().try_preimage_multi_aff(transform.clone());
+        });
+        let set = Set::from_basic_set(first_set);
+        let other = Set::from_basic_set(second_set);
+        crate::test_support::assert_panics(|| {
+            let _ = set.clone().try_union(other.clone());
+        });
+    }
 
     #[test]
     fn plain_gist_checks_quota_cancellation_and_context() {

@@ -1,9 +1,10 @@
 //! Integer lattice compression and residue classes from affine equalities.
 
-use super::simplify::{gauss, plain_fixed, plain_is_empty};
+use super::simplify::{self, gauss, plain_fixed, plain_is_empty};
 use super::{raw_mat::RawMat, seq};
 use crate::int::Int;
-use crate::relation::BasicRelationData;
+use crate::relation::{BasicMapFlags as F, BasicRelationData};
+use crate::storage::{DenseRows, RowLayout};
 use crate::{IslError, IslResult};
 
 fn particular_solution(
@@ -337,6 +338,83 @@ pub(crate) fn set_dim_residue_class<'a>(
         }
     }
     Ok((modulo, residue))
+}
+
+pub(crate) fn basic_set_preimage_mat(
+    data: &mut BasicRelationData,
+    transform: &RawMat,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<()> {
+    let old = data.layout();
+    let input = transform.rows();
+    let output = transform.columns();
+    if old.parameters != 0 || old.inputs != 0 || input != 1 + old.outputs || output == 0 {
+        return Err(IslError::Invalid(
+            "matrix preimage requires matching set dimensions and no parameters".into(),
+        ));
+    }
+    for (rows, offset) in [(&mut data.eq, 0), (&mut data.ineq, 0), (&mut data.div, 1)] {
+        let mut updated = DenseRows::empty(output + offset + old.locals);
+        for i in 0..rows.rows() {
+            tick()?;
+            let src = rows.row(i);
+            let mut dst = vec![Int::zero(); updated.columns()];
+            if offset != 0 {
+                dst[0] = &src[0] * &transform.row(0)[0];
+            }
+            for (j, coefficient) in src[offset..offset + input].iter().enumerate() {
+                seq::addmul(
+                    &mut dst[offset..offset + output],
+                    coefficient,
+                    transform.row(j),
+                );
+            }
+            dst[offset + output..].clone_from_slice(&src[offset + input..]);
+            updated.push(dst);
+        }
+        *rows = updated;
+    }
+    data.clear_flags(F::CONSTRAINT_FACTS | F::COORDINATE_FACTS);
+    *data.sample.get_mut() = None;
+    data.update_layout(RowLayout::for_set(0, output - 1, old.locals));
+    simplify::simplify(data, tick)?;
+    simplify::finalize(data, tick)
+}
+
+pub(crate) fn basic_set_remove_equalities(
+    data: &mut BasicRelationData,
+    tick: &mut dyn FnMut() -> IslResult<()>,
+) -> IslResult<(RawMat, RawMat)> {
+    let layout = data.layout();
+    if layout.parameters != 0 || layout.inputs != 0 {
+        return Err(IslError::Invalid(
+            "equality compression requires no parameters".into(),
+        ));
+    }
+    gauss(data, &mut *tick)?;
+    let width = 1 + layout.outputs;
+    let identity = || (RawMat::identity(width), RawMat::identity(width));
+    if plain_is_empty(data) {
+        return Ok(identity());
+    }
+    if data.div.rows() != 0 {
+        return Err(IslError::Invalid(
+            "equality compression requires no local divisions".into(),
+        ));
+    }
+    if data.eq.rows() == 0 {
+        return Ok(identity());
+    }
+    let equalities = simplify::matrix_from_rows(&data.eq, 0..data.eq.rows(), width);
+    let (forward, backward) = variable_compression(&equalities, true, &mut *tick)?;
+    if forward.columns() == 0 {
+        simplify::set_to_empty(data);
+        return Ok(identity());
+    }
+    basic_set_preimage_mat(data, &forward, tick)?;
+    let backward = backward
+        .ok_or_else(|| IslError::Internal("missing inverse for equality compression".into()))?;
+    Ok((forward, backward))
 }
 
 #[cfg(test)]

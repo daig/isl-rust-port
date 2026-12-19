@@ -338,6 +338,31 @@ impl Aff {
         self.core.plain_is_equal(&other.core)
     }
 
+    pub(crate) fn finite_parts(&self) -> Option<(&Int, &[Int])> {
+        match &self.core.repr {
+            AffRepr::Finite {
+                denominator,
+                coefficients,
+            } => Some((denominator, coefficients)),
+            AffRepr::NaN => None,
+        }
+    }
+
+    pub(crate) fn expand_divs(
+        &mut self,
+        divisions: crate::storage::DenseRows,
+        expansion: &[usize],
+    ) {
+        let core = crate::cow::make_mut(&mut self.core);
+        let old_count = core.local_space.divisions().rows();
+        let new_count = divisions.rows();
+        if let AffRepr::Finite { coefficients, .. } = &mut core.repr {
+            let offset = coefficients.len() - old_count;
+            crate::storage::realign_values(coefficients, offset, old_count, new_count, expansion);
+        }
+        core.local_space = LocalSpace::from_parts(core.local_space.space().clone(), divisions);
+    }
+
     pub(crate) fn align_params_to_mut(&mut self, model: &crate::Space) {
         self.ctx().assert_same(model.ctx());
         if parameters_match(self.local_space().space(), model) {
@@ -707,6 +732,40 @@ impl MultiAff {
         self.core.iter_ref()
     }
 
+    fn align_aff_divisions(target: &mut Aff, source: &Aff) {
+        let source_divs = source.local_space().divisions();
+        let target_divs = target.local_space().divisions();
+        if source_divs.rows() == 0 || source_divs == target_divs {
+            return;
+        }
+        let (divisions, _, expansion) =
+            crate::local_space::merge_divisions(source_divs, target_divs);
+        target.expand_divs(divisions, &expansion);
+    }
+
+    /// Expand each component to use the same local division definitions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the component local spaces have incompatible dimensions.
+    #[must_use]
+    pub fn align_divs(mut self) -> Self {
+        if self.len() <= 1 {
+            return self;
+        }
+        let elements = &mut self.core.inner_mut().elements;
+        let (first, rest) = elements
+            .split_first_mut()
+            .expect("nonempty multidimensional affine");
+        for source in rest.iter() {
+            Self::align_aff_divisions(first, source);
+        }
+        for target in rest.iter_mut() {
+            Self::align_aff_divisions(target, first);
+        }
+        self
+    }
+
     pub(crate) fn align_params_to_mut(&mut self, model: &crate::Space) {
         self.core.align_params_to_mut(model);
     }
@@ -858,6 +917,11 @@ impl MultiVal {
     }
 
     #[must_use]
+    pub(crate) fn into_values(self) -> (crate::Space, Vec<Val>) {
+        let (space, values, ()) = self.core.into_parts();
+        (space, values)
+    }
+
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Val> + '_ {
         self.core.iter_cloned()
     }

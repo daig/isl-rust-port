@@ -790,6 +790,14 @@ impl Space {
         self
     }
 
+    // The rectangular matrix preimage changes C's set arity in place.
+    pub(crate) fn truncate_set_dims_preserving_tuple(&mut self, count: usize) {
+        let SpaceKind::Set(tuple) = &mut crate::cow::make_mut(&mut self.0).kind else {
+            unreachable!("matrix preimage requires a set tuple");
+        };
+        tuple.dims.drop_range(count, tuple.dims.len - count);
+    }
+
     pub(crate) fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         let size = self
             .dim(dimension)

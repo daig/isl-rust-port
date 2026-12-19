@@ -104,7 +104,7 @@ pub use polynomial::{
     FoldKind, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, Term,
     UnionPwQPolynomial, UnionPwQPolynomialFold,
 };
-pub use relation::{BasicMap, BasicSet, Map, Point, Set};
+pub use relation::{BasicMap, BasicSet, LpResult, Map, Point, Set};
 pub use schedule::{
     AstLoopType, Schedule, ScheduleConstraints, ScheduleConstraintsData, ScheduleNode,
     ScheduleNodeKind, ScheduleNodeView,

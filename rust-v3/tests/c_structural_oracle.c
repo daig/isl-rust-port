@@ -8,11 +8,13 @@
 
 /* Preserve the public set type before private headers alias it to isl_map. */
 typedef isl_set public_isl_set;
+typedef isl_basic_set public_isl_basic_set;
 
 #include <isl_map_private.h>
 #include <isl_local_space_private.h>
 #include <isl_local.h>
 #include <isl_equalities.h>
+#include <isl_lp_private.h>
 #include <isl_space_private.h>
 #include <isl_aff_private.h>
 #include <isl_vec_private.h>
@@ -6469,6 +6471,282 @@ static int run_stage2_basic(int argc, char **argv)
 	return 0;
 }
 
+extern isl_map *isl_map_normalize(isl_map *);
+extern isl_bool isl_map_plain_is_disjoint(isl_map *, isl_map *);
+extern isl_basic_map *isl_basic_map_floordiv(isl_basic_map *, isl_int);
+
+static void print_stage2_union(isl_map *map)
+{
+	int i;
+	require_ptr(map, "stage 2 union result");
+	printf("PARTS|%d\n", map->n);
+	for (i = 0; i < map->n; ++i)
+		print_stage2_basic(map->p[i]);
+}
+
+static int run_stage2_algebra(int argc, char **argv)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	const char *op = argv[2];
+	int is_set = (int)parse_long(argv[3]);
+	int index = 4;
+	isl_basic_map *basic = read_stage2_basic(ctx, argv, &index, is_set);
+	isl_basic_map *other;
+	isl_mat *forward = NULL, *backward = NULL;
+	isl_map *map;
+	int render = 1;
+
+	if (!strcmp(op, "redundant"))
+		basic = isl_basic_map_remove_redundancies(basic);
+	else if (!strcmp(op, "implicit"))
+		basic = isl_basic_map_implicit_equalities(basic);
+	else if (!strcmp(op, "cone"))
+		basic = isl_basic_set_recession_cone(basic);
+	else if (!strcmp(op, "simplify"))
+		basic = isl_basic_map_simplify(basic);
+	else if (!strcmp(op, "drop-divs"))
+		basic = isl_basic_map_drop_redundant_divs(basic);
+	else if (!strcmp(op, "remove-unknown"))
+		basic = isl_basic_map_remove_unknown_divs(basic);
+	else if (!strcmp(op, "drop-unknown"))
+		basic = isl_basic_map_drop_constraints_involving_unknown_divs(basic);
+	else if (!strcmp(op, "remove-equalities"))
+		basic = isl_basic_set_remove_equalities(basic, &forward, &backward);
+	else if (!strcmp(op, "domain"))
+		basic = (isl_basic_map *)isl_basic_map_domain(basic);
+	else if (!strcmp(op, "range"))
+		basic = (isl_basic_map *)isl_basic_map_range(basic);
+	else if (!strcmp(op, "params"))
+		basic = isl_basic_set_params(basic);
+	else if (!strcmp(op, "domain-map"))
+		basic = isl_basic_map_domain_map(basic);
+	else if (!strcmp(op, "range-map"))
+		basic = isl_basic_map_range_map(basic);
+	else if (!strcmp(op, "apply"))
+		basic = isl_basic_set_apply(basic, read_stage2_basic(ctx, argv, &index, 0));
+	else if (!strcmp(op, "intersect-domain"))
+		basic = isl_basic_map_intersect_domain(basic, (public_isl_basic_set *)read_stage2_basic(ctx, argv, &index, 1));
+	else if (!strcmp(op, "intersect-range"))
+		basic = isl_basic_map_intersect_range(basic, (public_isl_basic_set *)read_stage2_basic(ctx, argv, &index, 1));
+	else if (!strcmp(op, "intersect-params"))
+		basic = isl_basic_map_intersect_params(basic, (public_isl_basic_set *)read_stage2_basic(ctx, argv, &index, 1));
+	else if (!strcmp(op, "intersect"))
+		basic = isl_basic_map_intersect(basic, read_stage2_basic(ctx, argv, &index, is_set));
+	else if (!strcmp(op, "apply-range"))
+		basic = isl_basic_map_apply_range(basic, read_stage2_basic(ctx, argv, &index, 0));
+	else if (!strcmp(op, "apply-domain"))
+		basic = isl_basic_map_apply_domain(basic, read_stage2_basic(ctx, argv, &index, 0));
+	else if (!strcmp(op, "sum"))
+		basic = isl_basic_map_sum(basic, read_stage2_basic(ctx, argv, &index, is_set));
+	else if (!strcmp(op, "project") || !strcmp(op, "eliminate") || !strcmp(op, "remove-dims")
+		|| !strcmp(op, "drop-constraints") || !strcmp(op, "remove-involving")) {
+		enum isl_dim_type dim = dim_type(parse_long(argv[index++]));
+		unsigned first = (unsigned)parse_long(argv[index++]);
+		unsigned count = (unsigned)parse_long(argv[index++]);
+		if (!strcmp(op, "project"))
+			basic = isl_basic_map_project_out(basic, dim, first, count);
+		else if (!strcmp(op, "eliminate"))
+			basic = isl_basic_map_eliminate(basic, dim, first, count);
+		else if (!strcmp(op, "remove-dims"))
+			basic = isl_basic_map_remove_dims(basic, dim, first, count);
+		else if (!strcmp(op, "drop-constraints"))
+			basic = isl_basic_map_drop_constraints_involving_dims(basic, dim, first, count);
+		else
+			basic = isl_basic_map_remove_divs_involving_dims(basic, dim, first, count);
+	} else if (!strcmp(op, "fix-si") || !strcmp(op, "fix-val") || !strcmp(op, "lower") || !strcmp(op, "upper")) {
+		int value = (int)parse_long(argv[index++]);
+		if (!strcmp(op, "fix-si"))
+			basic = isl_basic_map_fix_si(basic, isl_dim_out, 0, value);
+		else if (!strcmp(op, "fix-val"))
+			basic = isl_basic_map_fix_val(basic, isl_dim_out, 0, isl_val_int_from_si(ctx, value));
+		else if (!strcmp(op, "lower"))
+			basic = isl_basic_set_lower_bound_val(basic, isl_dim_set, 0, isl_val_int_from_si(ctx, value));
+		else
+			basic = isl_basic_set_upper_bound_val(basic, isl_dim_set, 0, isl_val_int_from_si(ctx, value));
+	} else if (!strcmp(op, "equate"))
+		basic = isl_basic_map_equate(basic, isl_dim_in, 0, isl_dim_out, 0);
+	else if (!strcmp(op, "order-ge"))
+		basic = isl_basic_map_order_ge(basic, isl_dim_in, 0, isl_dim_out, 0);
+	else if (!strcmp(op, "order-gt"))
+		basic = isl_basic_map_order_gt(basic, isl_dim_in, 0, isl_dim_out, 0);
+	else if (!strcmp(op, "floordiv")) {
+		isl_int denominator;
+		isl_int_init(denominator);
+		isl_int_set_si(denominator, parse_long(argv[index++]));
+		basic = isl_basic_map_floordiv(basic, denominator);
+		isl_int_clear(denominator);
+	} else if (!strcmp(op, "preimage") || !strcmp(op, "preimage-domain") || !strcmp(op, "preimage-range")) {
+		isl_multi_aff *aff = isl_multi_aff_read_from_str(ctx, argv[index++]);
+		if (!strcmp(op, "preimage"))
+			basic = isl_basic_set_preimage_multi_aff(basic, aff);
+		else if (!strcmp(op, "preimage-domain"))
+			basic = isl_basic_map_preimage_domain_multi_aff(basic, aff);
+		else
+			basic = isl_basic_map_preimage_range_multi_aff(basic, aff);
+	} else {
+		other = read_stage2_basic(ctx, argv, &index, is_set);
+		map = isl_map_from_basic_map(basic);
+		basic = NULL;
+		render = 0;
+		if (!strcmp(op, "union-normalize")) {
+			map = isl_map_add_basic_map(isl_map_grow(map, 1), other);
+			map = isl_map_normalize(map);
+			print_stage2_union(map);
+		} else {
+			isl_map *right = isl_map_from_basic_map(other);
+			if (!strcmp(op, "union")) {
+				map = isl_map_union(map, right);
+				print_stage2_union(map);
+			} else {
+				printf("%d\n", !strcmp(op, "plain-equal")
+					? isl_map_plain_is_equal(map, right)
+					: isl_map_plain_is_disjoint(map, right));
+				isl_map_free(right);
+			}
+		}
+		isl_map_free(map);
+	}
+	if (render)
+		print_stage2_basic(basic);
+	if (forward) {
+		print_matrix_payload(forward);
+		putchar('\n');
+		print_matrix_payload(backward);
+		putchar('\n');
+		isl_mat_free(forward);
+		isl_mat_free(backward);
+	}
+	if (argc != index)
+		exit(2);
+	isl_basic_map_free(basic);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_stage2_union_algebra(int argc, char **argv)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	const char *op = argv[2];
+	int is_set = (int)parse_long(argv[3]);
+	int index = 4;
+	isl_basic_map *a = read_stage2_basic(ctx, argv, &index, is_set);
+	isl_basic_map *b = read_stage2_basic(ctx, argv, &index, is_set);
+	isl_map *map = isl_map_from_basic_map(a);
+	map = isl_map_add_basic_map(isl_map_grow(map, 1), b);
+
+	if (!strcmp(op, "project"))
+		map = isl_map_project_out(map, isl_dim_out, 0, 1);
+	else if (!strcmp(op, "eliminate"))
+		map = isl_map_eliminate(map, isl_dim_out, 0, 1);
+	else if (!strcmp(op, "remove-dims"))
+		map = isl_map_remove_dims(map, isl_dim_out, 0, 1);
+	else if (!strcmp(op, "domain"))
+		map = (isl_map *)isl_map_domain(map);
+	else if (!strcmp(op, "range"))
+		map = (isl_map *)isl_map_range(map);
+	else if (!strcmp(op, "params"))
+		map = (isl_map *)isl_map_params(map);
+	else if (!strcmp(op, "domain-map"))
+		map = isl_map_domain_map(map);
+	else if (!strcmp(op, "range-map"))
+		map = isl_map_range_map(map);
+	else if (!strcmp(op, "fix-val"))
+		map = isl_map_fix_val(map, isl_dim_out, 0, isl_val_int_from_si(ctx, 3));
+	else if (!strcmp(op, "fix-si"))
+		map = isl_map_fix_si(map, isl_dim_out, 0, 3);
+	else if (!strcmp(op, "upper"))
+		map = isl_map_upper_bound_val(map, isl_dim_out, 0, isl_val_int_from_si(ctx, 3));
+	else if (!strcmp(op, "order-ge"))
+		map = isl_map_order_ge(map, isl_dim_in, 0, isl_dim_out, 0);
+	else if (!strcmp(op, "preimage"))
+		map = (isl_map *)isl_set_preimage_multi_aff(map, isl_multi_aff_read_from_str(ctx, argv[index++]));
+	else if (!strcmp(op, "preimage-domain"))
+		map = isl_map_preimage_domain_multi_aff(map, isl_multi_aff_read_from_str(ctx, argv[index++]));
+	else if (!strcmp(op, "preimage-range"))
+		map = isl_map_preimage_range_multi_aff(map, isl_multi_aff_read_from_str(ctx, argv[index++]));
+	else
+		exit(2);
+	if (argc != index)
+		exit(2);
+	print_stage2_union(map);
+	isl_map_free(map);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_stage2_lp(int argc, char **argv)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	int max = (int)parse_long(argv[4]);
+	int index = 5;
+	if (!strcmp(argv[2], "val")) {
+		isl_basic_set *set = isl_basic_set_read_from_str(ctx, argv[index++]);
+		isl_aff *aff = isl_aff_read_from_str(ctx, argv[index++]);
+		isl_val *value = max ? isl_basic_set_max_lp_val(set, aff) : isl_basic_set_min_lp_val(set, aff);
+		require_ptr(value, "affine LP value");
+		print_val_token(value);
+		isl_val_free(value);
+		isl_aff_free(aff);
+		isl_basic_set_free(set);
+	} else {
+		int exact = (int)parse_long(argv[3]);
+		isl_basic_map *basic = read_stage2_basic(ctx, argv, &index, !strcmp(argv[2], "basic"));
+		isl_map *map = NULL;
+		isl_size i, width = isl_basic_map_dim(basic, isl_dim_all) + 1;
+		isl_int d, n, result_d;
+		enum isl_lp_result result;
+		isl_vec *objective, *witness = NULL;
+		if (!strcmp(argv[2], "union")) {
+			isl_basic_map *other = read_stage2_basic(ctx, argv, &index, 0);
+			width = isl_space_dim(basic->dim, isl_dim_all) + 1;
+			map = isl_map_from_basic_map(basic);
+			map = isl_map_add_basic_map(isl_map_grow(map, 1), other);
+			basic = NULL;
+		}
+		objective = isl_vec_alloc(ctx, (unsigned)width);
+		require_ptr(objective, "LP objective");
+		for (i = 0; i < width; ++i)
+			isl_int_set_si(objective->el[i], parse_long(argv[index++]));
+		isl_int_init(d);
+		isl_int_init(n);
+		isl_int_init(result_d);
+		isl_int_set_si(d, parse_long(argv[index++]));
+		isl_int_set_si(result_d, 1);
+		if (map)
+			result = isl_map_solve_lp(map, max, objective->el, d, &n,
+				exact ? &result_d : NULL, NULL);
+		else
+			result = isl_basic_set_solve_lp(basic, max, objective->el, d, &n,
+				exact ? &result_d : NULL, &witness);
+		if (result == isl_lp_empty)
+			fputs("empty", stdout);
+		else if (result == isl_lp_unbounded)
+			fputs("unbounded", stdout);
+		else if (result == isl_lp_ok) {
+			isl_val *value = isl_val_div(isl_val_int_from_si(ctx, isl_int_get_si(n)),
+				isl_val_int_from_si(ctx, isl_int_get_si(result_d)));
+			print_val_token(value);
+			isl_val_free(value);
+			if (witness)
+				for (i = 0; i < (isl_size)witness->size; ++i)
+					printf(",%ld", (long)isl_int_get_si(witness->el[i]));
+		} else
+			exit(3);
+		isl_int_clear(result_d);
+		isl_int_clear(n);
+		isl_int_clear(d);
+		isl_vec_free(witness);
+		isl_vec_free(objective);
+		isl_basic_map_free(basic);
+		isl_map_free(map);
+	}
+	if (argc != index)
+		exit(2);
+	putchar('\n');
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 extern isl_stat isl_basic_set_dim_residue_class(isl_basic_set *, int,
 	isl_int *, isl_int *);
 
@@ -6626,6 +6904,12 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "missing oracle mode\n");
 		return 2;
 	}
+	if (!strcmp(argv[1], "ALGEBRA"))
+		return run_stage2_algebra(argc, argv);
+	if (!strcmp(argv[1], "UNIONALGEBRA"))
+		return run_stage2_union_algebra(argc, argv);
+	if (!strcmp(argv[1], "LP"))
+		return run_stage2_lp(argc, argv);
 	if (!strcmp(argv[1], "RELATIONTRANSFORMS"))
 		return run_stage2_transforms(argc, argv);
 	if (!strcmp(argv[1], "COMPRESSION"))

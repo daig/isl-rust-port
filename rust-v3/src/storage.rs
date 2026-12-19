@@ -339,6 +339,10 @@ impl IntVec {
         self
     }
 
+    pub(crate) fn values(&self) -> &[Int] {
+        &self.0.values
+    }
+
     pub(crate) fn into_values(self) -> Vec<Int> {
         Rc::try_unwrap(self.0).map_or_else(|shared| shared.values.clone(), |inner| inner.values)
     }
@@ -1412,14 +1416,14 @@ impl IntMat {
         Self::from_raw(&ctx, kernel)
     }
 
-    fn into_raw(self) -> RawMat {
+    pub(crate) fn into_raw(self) -> RawMat {
         let (rows, columns) = (self.rows(), self.columns());
         let values = Rc::try_unwrap(self.0)
             .map_or_else(|shared| shared.values.clone(), |inner| inner.values);
         RawMat::from_packed(rows, columns, values)
     }
 
-    fn from_raw(ctx: &Context, raw: RawMat) -> Self {
+    pub(crate) fn from_raw(ctx: &Context, raw: RawMat) -> Self {
         let (rows, columns, values) = raw.into_packed();
         Self(crate::cow::new(IntMatInner {
             ctx: ctx.clone(),

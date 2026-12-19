@@ -76,6 +76,27 @@ impl RawMat {
         self.columns
     }
 
+    pub(crate) fn resize(&mut self, rows: usize, columns: usize) {
+        if columns == self.columns && columns == self.max_col {
+            self.values.resize_with(
+                rows.checked_mul(columns).expect("matrix size overflow"),
+                Int::zero,
+            );
+            self.rows = rows;
+            return;
+        }
+        let mut resized = Self::zero(rows, columns);
+        let common = self.columns.min(columns);
+        for i in 0..self.rows.min(rows) {
+            resized.row_mut(i)[..common].swap_with_slice(&mut self.row_mut(i)[..common]);
+        }
+        *self = resized;
+    }
+
+    pub(crate) fn swap_cols(&mut self, first: usize, second: usize) {
+        self.swap_columns(0, first, second);
+    }
+
     pub(crate) fn transpose(&self, mut tick: impl FnMut() -> IslResult<()>) -> IslResult<Self> {
         let mut result = Self::zero(self.columns, self.rows);
         for i in 0..self.rows {
