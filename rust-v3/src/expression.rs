@@ -1,13 +1,59 @@
-use crate::aff::{domains_match, parameters_match};
+use crate::aff::{
+    domains_match, ensure_expression_domain_tuple, expression_domain_space, multi_result_dim,
+    multi_result_tuple, parameters_match, scalar_expression_space,
+};
 use crate::space::{TupleKey, normalize_range};
 use crate::{Aff, Context, MapSpace, MultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple};
-use core::cell::OnceCell;
 use core::fmt;
 use std::collections::HashMap;
 
 use std::rc::Rc;
 
 use core::ops::RangeBounds;
+/// Group pieces with plainly equal base expressions and compare the unions of
+/// their domains. This implements the structural portion of C's sort/merge
+/// normalization, without requiring an ordering on base expression objects.
+pub(crate) fn pieces_plain_is_equal<'id: 'a, 'a, T: 'a>(
+    left: impl Iterator<Item = (&'a Set<'id>, &'a T)>,
+    right: impl Iterator<Item = (&'a Set<'id>, &'a T)>,
+    value_equal: impl Fn(&T, &T) -> bool,
+) -> bool {
+    fn group<'id: 'a, 'a, T: 'a>(
+        pieces: impl Iterator<Item = (&'a Set<'id>, &'a T)>,
+        equal: &impl Fn(&T, &T) -> bool,
+    ) -> Vec<(&'a T, Vec<&'a Set<'id>>)> {
+        let mut groups: Vec<(&T, Vec<&Set<'id>>)> = Vec::new();
+        for (domain, value) in pieces {
+            if let Some((_, domains)) = groups.iter_mut().find(|(other, _)| equal(value, other)) {
+                domains.push(domain);
+            } else {
+                groups.push((value, vec![domain]));
+            }
+        }
+        groups
+    }
+    let left = group(left, &value_equal);
+    let right = group(right, &value_equal);
+    left.len() == right.len()
+        && left.iter().all(|(value, domains)| {
+            right.iter().any(|(other, other_domains)| {
+                value_equal(value, other) && Set::plain_union_is_equal(domains, other_domains)
+            })
+        })
+}
+
+pub(crate) fn domains_are_disjoint<'id: 'a, 'a>(
+    domains: impl Iterator<Item = &'a Set<'id>> + Clone,
+) -> bool {
+    let others = domains.clone();
+    domains.enumerate().all(|(position, left)| {
+        others
+            .clone()
+            .skip(position + 1)
+            .all(|right| left.is_plainly_disjoint(right))
+    })
+}
+
 struct PwAffPieceCore<'id> {
     domain: Set<'id>,
     value: Aff<'id>,
@@ -22,16 +68,17 @@ impl<'id> Clone for PwAffPieceCore<'id> {
 }
 
 struct PwAffInner<'id> {
+    space: Space<'id>,
+    // Retain the domain witness for the borrowed domain_space API.
     domain_space: Space<'id>,
     pieces: Vec<PwAffPieceCore<'id>>,
-    disjoint: bool,
 }
 impl<'id> Clone for PwAffInner<'id> {
     fn clone(&self) -> Self {
         Self {
+            space: self.space.clone(),
             domain_space: self.domain_space.clone(),
             pieces: self.pieces.clone(),
-            disjoint: self.disjoint,
         }
     }
 }
@@ -43,21 +90,15 @@ pub struct PwAff<'id> {
 }
 
 impl<'id> PwAff<'id> {
-    fn transform(
-        mut self,
-        update_space: impl FnOnce(&mut Space<'id>),
-        mut update_piece: impl FnMut(&mut PwAffPieceCore<'id>),
-    ) -> Self {
-        let core = crate::cow::make_mut(&mut self.core);
-        update_space(&mut core.domain_space);
-        for piece in &mut core.pieces {
-            update_piece(piece);
-        }
-        self
-    }
-
     fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         let core = crate::cow::make_mut(&mut self.core);
+        let full_dimension = if dimension == SpaceDim::Set {
+            ensure_expression_domain_tuple(&mut core.space);
+            SpaceDim::In
+        } else {
+            dimension
+        };
+        core.space.insert_dims_mut(full_dimension, position, count);
         core.domain_space
             .insert_dims_mut(dimension, position, count);
         for piece in &mut core.pieces {
@@ -68,6 +109,13 @@ impl<'id> PwAff<'id> {
 
     fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         let core = crate::cow::make_mut(&mut self.core);
+        let full_dimension = if dimension == SpaceDim::Set {
+            ensure_expression_domain_tuple(&mut core.space);
+            SpaceDim::In
+        } else {
+            dimension
+        };
+        core.space.drop_dims_mut(full_dimension, position, count);
         core.domain_space.drop_dims_mut(dimension, position, count);
         for piece in &mut core.pieces {
             piece.domain.drop_dims_mut(dimension, position, count);
@@ -84,6 +132,21 @@ impl<'id> PwAff<'id> {
         count: usize,
     ) {
         let core = crate::cow::make_mut(&mut self.core);
+        ensure_expression_domain_tuple(&mut core.space);
+        let full_dimension = |dim| {
+            if dim == SpaceDim::Set {
+                SpaceDim::In
+            } else {
+                dim
+            }
+        };
+        core.space.move_dims_mut(
+            full_dimension(destination),
+            destination_position,
+            full_dimension(source),
+            source_position,
+            count,
+        );
         core.domain_space.move_dims_mut(
             destination,
             destination_position,
@@ -114,6 +177,7 @@ impl<'id> PwAff<'id> {
             return;
         }
         let core = crate::cow::make_mut(&mut self.core);
+        core.space.align_params_to_mut(model);
         core.domain_space.align_params_to_mut(model);
         for piece in &mut core.pieces {
             piece.domain.align_params_to_mut(model);
@@ -123,11 +187,34 @@ impl<'id> PwAff<'id> {
 
     #[must_use]
     pub fn empty(space: SetSpace<'id>) -> Self {
+        let domain_space = space.into_space();
+        let space = scalar_expression_space(domain_space.clone());
+        Self::empty_with_domain(space, domain_space)
+    }
+
+    /// Create an empty scalar expression on its full one-output space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the space does not have exactly one output dimension.
+    #[must_use]
+    #[track_caller]
+    pub fn empty_in_space(space: Space<'id>) -> Self {
+        assert_eq!(
+            space.tuple_dim(multi_result_tuple(&space)),
+            Some(1),
+            "scalar expression requires one output"
+        );
+        let domain_space = expression_domain_space(&space);
+        Self::empty_with_domain(space, domain_space)
+    }
+
+    fn empty_with_domain(space: Space<'id>, domain_space: Space<'id>) -> Self {
         Self {
             core: crate::cow::new(PwAffInner {
-                domain_space: space.into_space(),
+                space,
+                domain_space,
                 pieces: Vec::new(),
-                disjoint: true,
             }),
         }
     }
@@ -139,12 +226,27 @@ impl<'id> PwAff<'id> {
         let domain = Set::universe(checked);
         let space = SetSpace::try_from_space(value.local_space().space().clone())
             .expect("affine domain must be set-shaped");
-        Self::empty(space).add_piece(domain, value).mark_disjoint()
+        Self::empty(space).add_piece(domain, value)
     }
 
     #[must_use]
     pub fn ctx(&self) -> &Context<'id> {
         self.core.domain_space.ctx()
+    }
+
+    #[must_use]
+    pub fn space(&self) -> &Space<'id> {
+        &self.core.space
+    }
+
+    #[must_use]
+    pub fn set_range_tuple_id<'name>(mut self, id: impl crate::IntoIdArg<'id, 'name>) -> Self {
+        let core = crate::cow::make_mut(&mut self.core);
+        core.space = core
+            .space
+            .clone()
+            .set_tuple_id(multi_result_tuple(&core.space), id);
+        self
     }
 
     #[must_use]
@@ -163,8 +265,10 @@ impl<'id> PwAff<'id> {
     }
 
     #[must_use]
+    /// Whether all pairs of piece domains are provably disjoint by the
+    /// currently available structural relation checks.
     pub fn is_disjoint(&self) -> bool {
-        self.core.disjoint
+        domains_are_disjoint(self.core.pieces.iter().map(|piece| &piece.domain))
     }
 
     #[must_use]
@@ -178,6 +282,9 @@ impl<'id> PwAff<'id> {
     #[must_use]
     #[track_caller]
     pub(crate) fn add_piece(mut self, domain: Set<'id>, value: Aff<'id>) -> Self {
+        if domain.is_empty() {
+            return self;
+        }
         assert_eq!(
             self.domain_space(),
             domain.space(),
@@ -188,15 +295,9 @@ impl<'id> PwAff<'id> {
             value.local_space().space(),
             "piece value has a different domain"
         );
-        let core = crate::cow::make_mut(&mut self.core);
-        core.pieces.push(PwAffPieceCore { domain, value });
-        core.disjoint = false;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn mark_disjoint(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).disjoint = true;
+        crate::cow::make_mut(&mut self.core)
+            .pieces
+            .push(PwAffPieceCore { domain, value });
         self
     }
 
@@ -222,43 +323,24 @@ impl<'id> PwAff<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn insert_params(self, position: usize, count: usize) -> Self {
-        self.transform(
-            |space| space.insert_dims_mut(SpaceDim::Param, position, count),
-            |piece| {
-                piece
-                    .domain
-                    .insert_dims_mut(SpaceDim::Param, position, count);
-                piece
-                    .value
-                    .insert_dims_mut(SpaceDim::Param, position, count);
-            },
-        )
+    pub fn insert_params(mut self, position: usize, count: usize) -> Self {
+        self.insert_dims_mut(SpaceDim::Param, position, count);
+        self
     }
 
     #[must_use]
     #[track_caller]
-    pub fn insert_domain_dims(self, position: usize, count: usize) -> Self {
-        self.transform(
-            |space| space.insert_dims_mut(SpaceDim::Set, position, count),
-            |piece| {
-                piece.domain.insert_dims_mut(SpaceDim::Set, position, count);
-                piece.value.insert_dims_mut(SpaceDim::Set, position, count);
-            },
-        )
+    pub fn insert_domain_dims(mut self, position: usize, count: usize) -> Self {
+        self.insert_dims_mut(SpaceDim::Set, position, count);
+        self
     }
 
     #[must_use]
     #[track_caller]
-    pub fn drop_params(self, range: impl RangeBounds<usize>) -> Self {
+    pub fn drop_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.domain_space().n_param(), range);
-        self.transform(
-            |space| space.drop_dims_mut(SpaceDim::Param, position, count),
-            |piece| {
-                piece.domain.drop_dims_mut(SpaceDim::Param, position, count);
-                piece.value.drop_dims_mut(SpaceDim::Param, position, count);
-            },
-        )
+        self.drop_dims_mut(SpaceDim::Param, position, count);
+        self
     }
 
     #[must_use]
@@ -266,50 +348,26 @@ impl<'id> PwAff<'id> {
     /// # Panics
     ///
     /// Panics if the domain is not set-shaped or `range` is out of bounds.
-    pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
+    pub fn drop_domain_dims(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .domain_space()
             .dim(SpaceDim::Set)
-            .expect("piecewise-affine domain must be set-shaped");
+            .expect("piecewise-affine domain");
         let (position, count) = normalize_range(size, range);
-        self.transform(
-            |space| space.drop_dims_mut(SpaceDim::Set, position, count),
-            |piece| {
-                piece.domain.drop_dims_mut(SpaceDim::Set, position, count);
-                piece.value.drop_dims_mut(SpaceDim::Set, position, count);
-            },
-        )
+        self.drop_dims_mut(SpaceDim::Set, position, count);
+        self
     }
 
     #[must_use]
     #[track_caller]
     pub fn move_params_to_domain(
-        self,
+        mut self,
         destination: usize,
         source: impl RangeBounds<usize>,
     ) -> Self {
         let (position, count) = normalize_range(self.domain_space().n_param(), source);
-        self.transform(
-            |space| {
-                space.move_dims_mut(SpaceDim::Set, destination, SpaceDim::Param, position, count);
-            },
-            |piece| {
-                piece.domain.move_dims_mut(
-                    SpaceDim::Set,
-                    destination,
-                    SpaceDim::Param,
-                    position,
-                    count,
-                );
-                piece.value.move_dims_mut(
-                    SpaceDim::Set,
-                    destination,
-                    SpaceDim::Param,
-                    position,
-                    count,
-                );
-            },
-        )
+        self.move_dims_mut(SpaceDim::Set, destination, SpaceDim::Param, position, count);
+        self
     }
 
     #[must_use]
@@ -318,36 +376,17 @@ impl<'id> PwAff<'id> {
     ///
     /// Panics if the domain is not set-shaped or either source or destination is out of bounds.
     pub fn move_domain_to_params(
-        self,
+        mut self,
         destination: usize,
         source: impl RangeBounds<usize>,
     ) -> Self {
         let size = self
             .domain_space()
             .dim(SpaceDim::Set)
-            .expect("piecewise-affine domain must be set-shaped");
+            .expect("piecewise-affine domain");
         let (position, count) = normalize_range(size, source);
-        self.transform(
-            |space| {
-                space.move_dims_mut(SpaceDim::Param, destination, SpaceDim::Set, position, count);
-            },
-            |piece| {
-                piece.domain.move_dims_mut(
-                    SpaceDim::Param,
-                    destination,
-                    SpaceDim::Set,
-                    position,
-                    count,
-                );
-                piece.value.move_dims_mut(
-                    SpaceDim::Param,
-                    destination,
-                    SpaceDim::Set,
-                    position,
-                    count,
-                );
-            },
-        )
+        self.move_dims_mut(SpaceDim::Param, destination, SpaceDim::Set, position, count);
+        self
     }
 
     pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
@@ -367,27 +406,27 @@ impl<'id> PwAff<'id> {
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
         }
-        self.core.domain_space == other.core.domain_space
-            && self.core.disjoint == other.core.disjoint
-            && self.core.pieces.len() == other.core.pieces.len()
-            && self
-                .core
-                .pieces
-                .iter()
-                .zip(&other.core.pieces)
-                .all(|(left, right)| {
-                    left.domain.plain_is_equal(&right.domain)
-                        && left.value.plain_is_equal(&right.value)
-                })
+        self.space() == other.space()
+            && pieces_plain_is_equal(
+                self.core
+                    .pieces
+                    .iter()
+                    .map(|piece| (&piece.domain, &piece.value)),
+                other
+                    .core
+                    .pieces
+                    .iter()
+                    .map(|piece| (&piece.domain, &piece.value)),
+                Aff::plain_is_equal,
+            )
     }
 }
 
 impl fmt::Debug for PwAff<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwAff")
-            .field("domain_space", &self.core.domain_space)
+            .field("space", &self.core.space)
             .field("piece_count", &self.core.pieces.len())
-            .field("disjoint", &self.core.disjoint)
             .finish_non_exhaustive()
     }
 }
@@ -408,33 +447,20 @@ impl<'id> Clone for PwMultiAffPieceCore<'id> {
 struct PwMultiAffInner<'id> {
     space: Space<'id>,
     pieces: Vec<PwMultiAffPieceCore<'id>>,
-    explicit_domain: Option<Set<'id>>,
-    disjoint: bool,
 }
 impl<'id> Clone for PwMultiAffInner<'id> {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
             pieces: self.pieces.clone(),
-            explicit_domain: self.explicit_domain.clone(),
-            disjoint: self.disjoint,
         }
     }
 }
 
 /// A tuple-valued affine expression defined piecewise over one domain space.
+#[derive(Clone)]
 pub struct PwMultiAff<'id> {
     core: Rc<PwMultiAffInner<'id>>,
-    explicit_domain_view: OnceCell<Option<Set<'id>>>,
-}
-
-impl<'id> Clone for PwMultiAff<'id> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            explicit_domain_view: OnceCell::new(),
-        }
-    }
 }
 
 impl<'id> PwMultiAff<'id> {
@@ -442,45 +468,60 @@ impl<'id> PwMultiAff<'id> {
         mut self,
         update_space: impl FnOnce(&mut Space<'id>),
         mut update_piece: impl FnMut(&mut PwMultiAffPieceCore<'id>),
-        update_explicit_domain: impl FnOnce(&mut Option<Set<'id>>),
     ) -> Self {
-        drop(self.explicit_domain_view.take());
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.space);
         for piece in &mut core.pieces {
             update_piece(piece);
         }
-        update_explicit_domain(&mut core.explicit_domain);
-        self.explicit_domain_view = OnceCell::new();
         self
     }
 
     #[must_use]
     #[track_caller]
     pub fn empty(space: MapSpace<'id>, explicit_domain: Option<Set<'id>>) -> Self {
-        let runtime = space.into_space();
-        validate_explicit_domain(&runtime, explicit_domain.as_ref());
-        Self {
+        Self::empty_in_space(space.into_space(), explicit_domain)
+    }
+
+    /// Construct an empty piecewise expression on its full space.
+    /// For compatibility, a supplied zero-output domain is represented by an
+    /// ordinary piece whose multi-affine value has zero coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a supplied domain does not match the domain space or the
+    /// expression has nonzero output arity.
+    #[must_use]
+    #[track_caller]
+    pub fn empty_in_space(space: Space<'id>, explicit_domain: Option<Set<'id>>) -> Self {
+        let result = Self {
             core: crate::cow::new(PwMultiAffInner {
-                space: runtime,
+                space,
                 pieces: Vec::new(),
-                explicit_domain,
-                disjoint: true,
             }),
-            explicit_domain_view: OnceCell::new(),
+        };
+        if let Some(domain) = explicit_domain {
+            assert_eq!(
+                result.space().tuple_dim(multi_result_tuple(result.space())),
+                Some(0),
+                "nonzero result cannot carry a zero-output domain"
+            );
+            assert!(
+                domains_match(result.space(), domain.space()),
+                "zero-output domain does not match the expression domain"
+            );
+            let value = MultiAff::new_in_space(result.space().clone(), Vec::new());
+            result.add_piece(domain, value)
+        } else {
+            result
         }
     }
 
     #[must_use]
     pub fn from_multi_aff(value: MultiAff<'id>) -> Self {
         let space = value.space().clone();
-        let domain = set_universe_for_map_domain(&space);
-        let checked =
-            MapSpace::try_from_space(space.clone()).expect("multi-affine must be map-shaped");
-        let explicit_domain = (space.tuple_dim(SpaceTuple::Out) == Some(0)).then(|| domain.clone());
-        Self::empty(checked, explicit_domain)
-            .add_piece(domain, value)
-            .mark_disjoint()
+        let domain = set_universe_for_expression_domain(&space);
+        Self::empty_in_space(space, None).add_piece(domain, value)
     }
 
     #[must_use]
@@ -493,11 +534,17 @@ impl<'id> PwMultiAff<'id> {
         &self.core.space
     }
 
+    /// The union of the domains of all pieces, including zero-output pieces.
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&Set<'id>> {
-        self.explicit_domain_view
-            .get_or_init(|| self.core.explicit_domain.clone())
-            .as_ref()
+    pub fn domain(&self) -> Set<'id> {
+        union_piece_domains(self.space(), &self.core.pieces)
+    }
+
+    /// Compatibility accessor for zero-output expressions. The set is computed
+    /// from the pieces and is returned as an owned handle.
+    #[must_use]
+    pub fn explicit_domain(&self) -> Option<Set<'id>> {
+        (self.space().tuple_dim(multi_result_tuple(self.space())) == Some(0)).then(|| self.domain())
     }
 
     #[must_use]
@@ -507,12 +554,13 @@ impl<'id> PwMultiAff<'id> {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.core.pieces.is_empty() && self.core.explicit_domain.as_ref().is_none_or(Set::is_empty)
+        self.core.pieces.is_empty()
     }
 
     #[must_use]
+    /// Whether all pairs of piece domains are provably disjoint.
     pub fn is_disjoint(&self) -> bool {
-        self.core.disjoint
+        domains_are_disjoint(self.core.pieces.iter().map(|piece| &piece.domain))
     }
 
     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, MultiAff<'id>)> + '_ {
@@ -525,6 +573,9 @@ impl<'id> PwMultiAff<'id> {
     #[must_use]
     #[track_caller]
     pub(crate) fn add_piece(mut self, domain: Set<'id>, value: MultiAff<'id>) -> Self {
+        if domain.is_empty() {
+            return self;
+        }
         assert!(
             domains_match(self.space(), domain.space()),
             "piece domain does not match the expression domain"
@@ -534,15 +585,9 @@ impl<'id> PwMultiAff<'id> {
             value.space(),
             "piece has a different result space"
         );
-        let core = crate::cow::make_mut(&mut self.core);
-        core.pieces.push(PwMultiAffPieceCore { domain, value });
-        core.disjoint = false;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn mark_disjoint(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).disjoint = true;
+        crate::cow::make_mut(&mut self.core)
+            .pieces
+            .push(PwMultiAffPieceCore { domain, value });
         self
     }
 
@@ -556,11 +601,6 @@ impl<'id> PwMultiAff<'id> {
                 piece.domain.drop_dims_mut(SpaceDim::Param, position, count);
                 piece.value.drop_params_mut(position, count);
             },
-            |domain| {
-                if let Some(domain) = domain {
-                    domain.drop_dims_mut(SpaceDim::Param, position, count);
-                }
-            },
         )
     }
 
@@ -568,24 +608,19 @@ impl<'id> PwMultiAff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
+    /// Panics if `range` is outside its domain tuple.
     pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
-        let size = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("piecewise-multi-affine value must have a domain tuple");
+        let size = self.space().dim(SpaceDim::In).unwrap_or(0);
         let (position, count) = normalize_range(size, range);
         self.transform(
-            |space| space.drop_dims_mut(SpaceDim::In, position, count),
+            |space| {
+                ensure_expression_domain_tuple(space);
+                space.drop_dims_mut(SpaceDim::In, position, count);
+            },
             |piece| {
                 piece.domain.drop_dims_mut(SpaceDim::Set, position, count);
                 piece.value.drop_domain_dims_mut(position, count);
             },
-            |domain| {
-                if let Some(domain) = domain {
-                    domain.drop_dims_mut(SpaceDim::Set, position, count);
-                }
-            },
         )
     }
 
@@ -593,23 +628,19 @@ impl<'id> PwMultiAff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or `range` is outside its range tuple.
+    /// Panics if `range` is outside its range tuple.
     pub fn drop_range_dims(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
-            .dim(SpaceDim::Out)
+            .dim(multi_result_dim(self.space()))
             .expect("piecewise-multi-affine value must have a range tuple");
         let (position, count) = normalize_range(size, range);
-        drop(self.explicit_domain_view.take());
         let core = crate::cow::make_mut(&mut self.core);
-        core.space.drop_dims_mut(SpaceDim::Out, position, count);
+        let dimension = multi_result_dim(&core.space);
+        core.space.drop_dims_mut(dimension, position, count);
         for piece in &mut core.pieces {
             piece.value.drop_range_dims_mut(position, count);
         }
-        if size == count && core.explicit_domain.is_none() {
-            core.explicit_domain = Some(union_piece_domains(&core.space, &core.pieces));
-        }
-        self.explicit_domain_view = OnceCell::new();
         self
     }
 
@@ -626,40 +657,19 @@ impl<'id> PwMultiAff<'id> {
                 piece.domain.align_params_to_mut(model);
                 piece.value.align_params_to_mut(model);
             },
-            |domain| {
-                if let Some(domain) = domain {
-                    domain.align_params_to_mut(model);
-                }
-            },
         )
     }
 
     // The substrate currently proves disjointness using contradictory equalities.
     // More general domain separation requires set algebra.
     fn domains_are_plainly_disjoint(&self, other: &Self) -> bool {
-        match (
-            self.core.explicit_domain.as_ref(),
-            other.core.explicit_domain.as_ref(),
-        ) {
-            (Some(left), Some(right)) => left.is_plainly_disjoint(right),
-            (Some(left), None) => other
+        self.core.pieces.iter().all(|left| {
+            other
                 .core
                 .pieces
                 .iter()
-                .all(|right| left.is_plainly_disjoint(&right.domain)),
-            (None, Some(right)) => self
-                .core
-                .pieces
-                .iter()
-                .all(|left| left.domain.is_plainly_disjoint(right)),
-            (None, None) => self.core.pieces.iter().all(|left| {
-                other
-                    .core
-                    .pieces
-                    .iter()
-                    .all(|right| left.domain.is_plainly_disjoint(&right.domain))
-            }),
-        }
+                .all(|right| left.domain.is_plainly_disjoint(&right.domain))
+        })
     }
 
     fn union_add_same_space_mut(&mut self, other: Self) {
@@ -672,17 +682,9 @@ impl<'id> PwMultiAff<'id> {
             self.domains_are_plainly_disjoint(&other),
             "piecewise multi-affine domains are not provably disjoint"
         );
-        let mut other = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
+        let other = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
         let core = crate::cow::make_mut(&mut self.core);
-        if let Some(other_domain) = other.explicit_domain.take() {
-            match core.explicit_domain.as_mut() {
-                Some(domain) => domain.append_same_space_mut(other_domain),
-                None => core.explicit_domain = Some(other_domain),
-            }
-        }
         core.pieces.extend(other.pieces);
-        core.disjoint &= other.disjoint;
-        self.explicit_domain_view = OnceCell::new();
     }
 
     fn involves_nan(&self) -> bool {
@@ -699,22 +701,19 @@ impl<'id> PwMultiAff<'id> {
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
         }
-        self.core.space == other.core.space
-            && option_set_equal(
-                self.core.explicit_domain.as_ref(),
-                other.core.explicit_domain.as_ref(),
+        self.space() == other.space()
+            && pieces_plain_is_equal(
+                self.core
+                    .pieces
+                    .iter()
+                    .map(|piece| (&piece.domain, &piece.value)),
+                other
+                    .core
+                    .pieces
+                    .iter()
+                    .map(|piece| (&piece.domain, &piece.value)),
+                MultiAff::plain_is_equal,
             )
-            && self.core.disjoint == other.core.disjoint
-            && self.core.pieces.len() == other.core.pieces.len()
-            && self
-                .core
-                .pieces
-                .iter()
-                .zip(&other.core.pieces)
-                .all(|(left, right)| {
-                    left.domain.plain_is_equal(&right.domain)
-                        && left.value.plain_is_equal(&right.value)
-                })
     }
 }
 
@@ -723,8 +722,6 @@ impl fmt::Debug for PwMultiAff<'_> {
         f.debug_struct("PwMultiAff")
             .field("space", &self.core.space)
             .field("piece_count", &self.core.pieces.len())
-            .field("has_explicit_domain", &self.core.explicit_domain.is_some())
-            .field("disjoint", &self.core.disjoint)
             .finish_non_exhaustive()
     }
 }
@@ -745,18 +742,9 @@ impl<'id> Clone for MultiPwAffInner<'id> {
 }
 
 /// A tuple whose elements are scalar piecewise-affine expressions.
+#[derive(Clone)]
 pub struct MultiPwAff<'id> {
     core: Rc<MultiPwAffInner<'id>>,
-    explicit_domain_view: OnceCell<Option<Set<'id>>>,
-}
-
-impl<'id> Clone for MultiPwAff<'id> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-            explicit_domain_view: OnceCell::new(),
-        }
-    }
 }
 
 impl<'id> MultiPwAff<'id> {
@@ -766,14 +754,12 @@ impl<'id> MultiPwAff<'id> {
         mut update_element: impl FnMut(&mut PwAff<'id>),
         update_explicit_domain: impl FnOnce(&mut Option<Set<'id>>),
     ) -> Self {
-        drop(self.explicit_domain_view.take());
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.space);
         for element in &mut core.elements {
             update_element(element);
         }
         update_explicit_domain(&mut core.explicit_domain);
-        self.explicit_domain_view = OnceCell::new();
         self
     }
 
@@ -787,10 +773,25 @@ impl<'id> MultiPwAff<'id> {
         elements: Vec<PwAff<'id>>,
         explicit_domain: Option<Set<'id>>,
     ) -> Self {
-        let runtime = space.into_space();
+        Self::new_in_space(space.into_space(), elements, explicit_domain)
+    }
+
+    /// Construct a tuple of piecewise expressions on a map or set-shaped result space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the element count differs from the result arity, any element
+    /// has an incompatible domain, or the explicit domain does not match the space.
+    #[must_use]
+    #[track_caller]
+    pub fn new_in_space(
+        runtime: Space<'id>,
+        elements: Vec<PwAff<'id>>,
+        explicit_domain: Option<Set<'id>>,
+    ) -> Self {
         let arity = runtime
-            .tuple_dim(SpaceTuple::Out)
-            .expect("checked map space");
+            .tuple_dim(multi_result_tuple(&runtime))
+            .expect("expression result space");
         assert_eq!(
             arity,
             elements.len(),
@@ -809,7 +810,6 @@ impl<'id> MultiPwAff<'id> {
                 elements,
                 explicit_domain,
             }),
-            explicit_domain_view: OnceCell::new(),
         }
     }
 
@@ -825,9 +825,7 @@ impl<'id> MultiPwAff<'id> {
 
     #[must_use]
     pub fn explicit_domain(&self) -> Option<&Set<'id>> {
-        self.explicit_domain_view
-            .get_or_init(|| self.core.explicit_domain.clone())
-            .as_ref()
+        self.core.explicit_domain.as_ref()
     }
 
     #[must_use]
@@ -871,12 +869,9 @@ impl<'id> MultiPwAff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or the resulting dimension count overflows.
+    /// Panics if the resulting dimension count overflows.
     pub fn add_domain_dims(self, count: usize) -> Self {
-        let position = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("multi-piecewise-affine value must have a domain tuple");
+        let position = self.space().dim(SpaceDim::In).unwrap_or(0);
         self.insert_domain_dims(position, count)
     }
 
@@ -898,7 +893,10 @@ impl<'id> MultiPwAff<'id> {
     #[track_caller]
     pub fn insert_domain_dims(self, position: usize, count: usize) -> Self {
         self.transform(
-            |space| space.insert_dims_mut(SpaceDim::In, position, count),
+            |space| {
+                ensure_expression_domain_tuple(space);
+                space.insert_dims_mut(SpaceDim::In, position, count);
+            },
             |element| element.insert_dims_mut(SpaceDim::Set, position, count),
             |domain| {
                 if let Some(domain) = domain {
@@ -927,15 +925,15 @@ impl<'id> MultiPwAff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
+    /// Panics if `range` is outside its domain tuple.
     pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
-        let size = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("multi-piecewise-affine value must have a domain tuple");
+        let size = self.space().dim(SpaceDim::In).unwrap_or(0);
         let (position, count) = normalize_range(size, range);
         self.transform(
-            |space| space.drop_dims_mut(SpaceDim::In, position, count),
+            |space| {
+                ensure_expression_domain_tuple(space);
+                space.drop_dims_mut(SpaceDim::In, position, count);
+            },
             |element| element.drop_dims_mut(SpaceDim::Set, position, count),
             |domain| {
                 if let Some(domain) = domain {
@@ -949,23 +947,22 @@ impl<'id> MultiPwAff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or `range` is outside its range tuple.
+    /// Panics if `range` is outside its range tuple.
     pub fn drop_range_dims(mut self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
-            .dim(SpaceDim::Out)
+            .dim(multi_result_dim(self.space()))
             .expect("multi-piecewise-affine value must have a range tuple");
         let (position, count) = normalize_range(size, range);
-        drop(self.explicit_domain_view.take());
         let core = crate::cow::make_mut(&mut self.core);
-        core.space.drop_dims_mut(SpaceDim::Out, position, count);
+        let dimension = multi_result_dim(&core.space);
+        core.space.drop_dims_mut(dimension, position, count);
         core.elements
             .drain(position..position + count)
             .for_each(drop);
         if count != 0 && size == count {
-            core.explicit_domain = Some(set_universe_for_map_domain(&core.space));
+            core.explicit_domain = Some(set_universe_for_expression_domain(&core.space));
         }
-        self.explicit_domain_view = OnceCell::new();
         self
     }
 
@@ -979,6 +976,7 @@ impl<'id> MultiPwAff<'id> {
         let (position, count) = normalize_range(self.space().n_param(), source);
         self.transform(
             |space| {
+                ensure_expression_domain_tuple(space);
                 space.move_dims_mut(SpaceDim::In, destination, SpaceDim::Param, position, count);
             },
             |element| {
@@ -1002,19 +1000,17 @@ impl<'id> MultiPwAff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or either source or destination is out of bounds.
+    /// Panics if either source or destination is out of bounds.
     pub fn move_domain_to_params(
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
     ) -> Self {
-        let size = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("multi-piecewise-affine value must have a domain tuple");
+        let size = self.space().dim(SpaceDim::In).unwrap_or(0);
         let (position, count) = normalize_range(size, source);
         self.transform(
             |space| {
+                ensure_expression_domain_tuple(space);
                 space.move_dims_mut(SpaceDim::Param, destination, SpaceDim::In, position, count);
             },
             |element| {
@@ -1769,13 +1765,17 @@ impl<'id> UnionPwMultiAff<'id> {
         }
         self = self.align_params_to(value.space());
         let value = value.align_params_to(self.parameter_space());
-        let domain_key = value.space().domain_tuple_key();
+        let domain_key = if value.space().is_map() {
+            value.space().domain_tuple_key()
+        } else {
+            expression_domain_space(value.space()).tuple_key()
+        };
         let full_key = value.space().tuple_key();
         let inner = crate::cow::make_mut(&mut self.0);
         let group_position = match inner.index.entry(domain_key) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let domain_space = map_domain_space(value.space());
+                let domain_space = expression_domain_space(value.space());
                 let position = inner.groups.len();
                 entry.insert(position);
                 inner.groups.push(UnionPwMultiAffGroup {
@@ -2049,7 +2049,7 @@ impl fmt::Debug for MultiUnionPwAff<'_> {
 }
 
 fn validate_explicit_domain<'id>(space: &Space<'id>, explicit_domain: Option<&Set<'id>>) {
-    let zero_result = space.tuple_dim(SpaceTuple::Out) == Some(0);
+    let zero_result = space.tuple_dim(multi_result_tuple(space)) == Some(0);
     match (zero_result, explicit_domain) {
         (true, Some(domain)) => assert!(
             domains_match(space, domain.space()),
@@ -2069,9 +2069,9 @@ fn option_set_equal<'id>(left: Option<&Set<'id>>, right: Option<&Set<'id>>) -> b
     }
 }
 
-fn set_universe_for_map_domain<'id>(space: &Space<'id>) -> Set<'id> {
+fn set_universe_for_expression_domain<'id>(space: &Space<'id>) -> Set<'id> {
     let domain_space =
-        SetSpace::try_from_space(map_domain_space(space)).expect("map domain set space");
+        SetSpace::try_from_space(expression_domain_space(space)).expect("map domain set space");
     Set::universe(domain_space)
 }
 
@@ -2099,38 +2099,12 @@ fn map_tuple_key_matches<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
 
 fn union_piece_domains<'id>(space: &Space<'id>, pieces: &[PwMultiAffPieceCore<'id>]) -> Set<'id> {
     let domain_space =
-        SetSpace::try_from_space(map_domain_space(space)).expect("map domain set space");
+        SetSpace::try_from_space(expression_domain_space(space)).expect("map domain set space");
     pieces
         .iter()
         .fold(Set::empty(domain_space), |domain, piece| {
             domain.append_same_space(piece.domain.clone())
         })
-}
-
-fn map_domain_space<'id>(space: &Space<'id>) -> Space<'id> {
-    assert!(space.is_map(), "expected a map space");
-    let mut domain = space.ctx().set_space(
-        space.n_param(),
-        space.tuple_dim(SpaceTuple::In).expect("map input tuple"),
-    );
-    for position in 0..space.n_param() {
-        if let Some(id) = space.dim_id(crate::SpaceDim::Param, position) {
-            domain = domain.set_dim_id(crate::SpaceDim::Param, position, id);
-        }
-    }
-    if let Some(id) = space.tuple_id(SpaceTuple::In) {
-        domain = domain.set_tuple_id(SpaceTuple::Set, id);
-    }
-    let arity = space.tuple_dim(SpaceTuple::In).expect("map input tuple");
-    for position in 0..arity {
-        if let Some(id) = space.dim_id(crate::SpaceDim::In, position) {
-            domain = domain.set_dim_id(crate::SpaceDim::Set, position, id);
-        }
-    }
-    if let Some(nested) = space.nested(SpaceTuple::In) {
-        domain = domain.set_nested(SpaceTuple::Set, nested.clone());
-    }
-    domain
 }
 
 #[cfg(test)]
@@ -2150,6 +2124,136 @@ mod tests {
         let local = LocalSpace::from(space);
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-value, 1]));
         Set::from_basic_set(BasicSet::from_local_space(local).add_constraint(equality))
+    }
+
+    #[test]
+    fn piecewise_affine_normalization_matches_c_fixture() {
+        let fixture = include_str!("../tests/fixtures/piecewise_semantics.txt");
+        Context::with(|ctx| {
+            let runtime = ctx.set_space(0, 1);
+            let domain_space = set_space(runtime.clone());
+            let p0 = singleton_set(&ctx, runtime.clone(), 0);
+            let p2 = singleton_set(&ctx, runtime.clone(), 2);
+            let merged = p0.clone().append_same_space(p2.clone());
+            let local = LocalSpace::from(runtime);
+            let value = Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([3, 0]));
+            let split = PwAff::empty(domain_space.clone())
+                .add_piece(p0.clone(), value.clone())
+                .add_piece(p2.clone(), value.clone());
+            let reverse = PwAff::empty(domain_space.clone())
+                .add_piece(p2.clone(), value.clone())
+                .add_piece(p0.clone(), value.clone());
+            let combined =
+                PwAff::empty(domain_space.clone()).add_piece(merged.clone(), value.clone());
+            let named = combined.clone().set_range_tuple_id(ctx.id("R"));
+            let distinct = PwAff::empty(domain_space.clone())
+                .add_piece(p0.clone(), value.clone())
+                .add_piece(p2.clone(), Aff::zero_on_domain(local.clone()));
+            let distinct_reversed = PwAff::empty(domain_space.clone())
+                .add_piece(p2.clone(), Aff::zero_on_domain(local.clone()))
+                .add_piece(p0.clone(), value.clone());
+            assert!(distinct.plain_is_equal(&distinct_reversed));
+            assert!(!distinct.plain_is_equal(&split));
+            let skipped = PwAff::empty(domain_space.clone())
+                .add_piece(Set::empty(domain_space.clone()), value.clone());
+            let zero = PwAff::from_aff(Aff::zero_on_domain(local));
+            assert!(split.is_disjoint());
+            assert_eq!(split.len(), 2);
+            assert_eq!(combined.len(), 1);
+            assert_eq!(
+                format!(
+                    "AFF|{},{},{},{},{}",
+                    u8::from(split.plain_is_equal(&reverse)),
+                    u8::from(split.plain_is_equal(&combined)),
+                    u8::from(combined.plain_is_equal(&named)),
+                    skipped.len(),
+                    zero.len()
+                ),
+                fixture.lines().next().unwrap(),
+            );
+
+            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+            let multi = MultiAff::new(map_space.clone(), vec![value]);
+            let split = PwMultiAff::empty(map_space.clone(), None)
+                .add_piece(p0.clone(), multi.clone())
+                .add_piece(p2.clone(), multi.clone());
+            let reverse = PwMultiAff::empty(map_space.clone(), None)
+                .add_piece(p2, multi.clone())
+                .add_piece(p0, multi.clone());
+            let combined =
+                PwMultiAff::empty(map_space.clone(), None).add_piece(merged.clone(), multi.clone());
+            let skipped =
+                PwMultiAff::empty(map_space, None).add_piece(Set::empty(domain_space), multi);
+            let zero = split.clone().drop_range_dims(..);
+            let explicit = PwMultiAff::empty_in_space(zero.space().clone(), Some(merged.clone()));
+            assert_eq!(explicit.pieces().len(), 1);
+            assert!(explicit.plain_is_equal(&zero));
+            assert!(split.is_disjoint());
+            assert_eq!(
+                zero.pieces()
+                    .map(|(_, value)| value.len())
+                    .collect::<Vec<_>>(),
+                [0, 0]
+            );
+            assert_eq!(
+                format!(
+                    "MULTI|{},{},{},{},{}",
+                    u8::from(split.plain_is_equal(&reverse)),
+                    u8::from(split.plain_is_equal(&combined)),
+                    skipped.len(),
+                    zero.len(),
+                    u8::from(Set::plain_union_is_equal(&[&zero.domain()], &[&merged]))
+                ),
+                fixture.lines().nth(1).unwrap(),
+            );
+        });
+    }
+
+    #[test]
+    fn parameter_domain_expression_surgery_keeps_full_space_and_values_consistent() {
+        Context::with(|ctx| {
+            let params = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+            let result_space = SetSpace::set_from_params(params.clone())
+                .into_space()
+                .insert_dims(SpaceDim::Set, 0, 1)
+                .set_tuple_name(SpaceTuple::Set, "R");
+            let affine =
+                Aff::from_coefficients(LocalSpace::from(params), 1_i64, ctx.int_vec([0, 1]));
+            let piece = PwAff::from_aff(affine.clone()).set_range_tuple_id(ctx.id("R"));
+            let moved = piece.clone().move_params_to_domain(0, ..);
+            assert!(moved.space().is_map());
+            assert_eq!(moved.space().n_param(), 0);
+            assert_eq!(moved.space().tuple_dim(SpaceTuple::In), Some(1));
+            assert_eq!(moved.space().tuple_name(SpaceTuple::Out), Some("R"));
+            let (domain, value) = moved.pieces().next().unwrap();
+            assert_eq!(domain.space(), moved.domain_space());
+            assert_eq!(value.local_space().space(), moved.domain_space());
+
+            let multi = MultiAff::new_in_space(result_space.clone(), vec![affine]);
+            let enlarged = multi.clone().add_domain_dims(1);
+            assert_eq!(enlarged.space().tuple_dim(SpaceTuple::In), Some(1));
+            assert!(domains_match(
+                enlarged.space(),
+                enlarged.at(0).local_space().space()
+            ));
+
+            let piecewise = PwMultiAff::from_multi_aff(multi);
+            let changed = piecewise.drop_domain_dims(..);
+            let (domain, value) = changed.pieces().next().unwrap();
+            assert!(changed.space().is_map());
+            assert_eq!(changed.space(), value.space());
+            assert!(domains_match(changed.space(), domain.space()));
+
+            let elements = MultiPwAff::new_in_space(result_space, vec![piece], None)
+                .move_params_to_domain(0, ..);
+            assert!(elements.space().is_map());
+            assert_eq!(elements.space().n_param(), 0);
+            assert_eq!(elements.space().tuple_dim(SpaceTuple::In), Some(1));
+            assert!(domains_match(
+                elements.space(),
+                elements.at(0).domain_space()
+            ));
+        });
     }
 
     #[test]
@@ -2411,12 +2515,11 @@ mod tests {
                         .set_tuple_name(SpaceTuple::Out, range_name),
                 )
                 .expect("map space");
-                let domain_space = map_domain_space(space.as_space());
+                let domain_space = expression_domain_space(space.as_space());
                 let affine = Aff::zero_on_domain(LocalSpace::from(domain_space.clone()));
                 let domain = singleton_set(&ctx, domain_space, point);
                 PwMultiAff::empty(space.clone(), None)
                     .add_piece(domain, MultiAff::new(space, vec![affine]))
-                    .mark_disjoint()
             };
             let union_pw_multi_aff = [("A", "X", 0), ("A", "Y", 1), ("B", "Z", 0)]
                 .into_iter()
@@ -2753,7 +2856,7 @@ mod tests {
                     .map_space(0, 1, 0)
                     .set_tuple_name(SpaceTuple::In, domain)
                     .set_tuple_name(SpaceTuple::Out, range);
-                let set = singleton_set(&ctx, map_domain_space(&space), point);
+                let set = singleton_set(&ctx, expression_domain_space(&space), point);
                 PwMultiAff::empty(MapSpace::try_from_space(space).unwrap(), Some(set))
             };
             let union = UnionPwMultiAff::empty(ctx.params_space(0))
@@ -2857,9 +2960,7 @@ mod tests {
             let make_pw_aff = |point| {
                 let domain = singleton_set(&ctx, set_runtime.clone(), point);
                 let value = Aff::zero_on_domain(LocalSpace::from(set_runtime.clone()));
-                PwAff::empty(set_space(set_runtime.clone()))
-                    .add_piece(domain, value)
-                    .mark_disjoint()
+                PwAff::empty(set_space(set_runtime.clone())).add_piece(domain, value)
             };
             let union_aff = UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(make_pw_aff(0));
             assert!(
@@ -2875,7 +2976,7 @@ mod tests {
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, "R");
             let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
-            let domain_runtime = map_domain_space(&map_runtime);
+            let domain_runtime = expression_domain_space(&map_runtime);
             let make_pw_multi_aff = |point| {
                 let domain = singleton_set(&ctx, domain_runtime.clone(), point);
                 let value = MultiAff::new(
@@ -2884,9 +2985,7 @@ mod tests {
                         domain_runtime.clone(),
                     ))],
                 );
-                PwMultiAff::empty(map_space.clone(), None)
-                    .add_piece(domain, value)
-                    .mark_disjoint()
+                PwMultiAff::empty(map_space.clone(), None).add_piece(domain, value)
             };
             let union_multi = UnionPwMultiAff::empty(ctx.params_space(0))
                 .add_pw_multi_aff(make_pw_multi_aff(0))
@@ -2981,7 +3080,7 @@ mod tests {
         Context::with(|ctx| {
             let map_runtime = ctx.map_space(0, 1, 1);
             let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
-            let domain_runtime = map_domain_space(&map_runtime);
+            let domain_runtime = expression_domain_space(&map_runtime);
             let nan = Aff::nan_on_domain(LocalSpace::from(domain_runtime));
             let piecewise = PwAff::from_aff(nan.clone());
             let multi = MultiAff::new(map_space.clone(), vec![nan]);

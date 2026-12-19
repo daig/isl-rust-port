@@ -3043,6 +3043,111 @@ fn same_source_union_equality_matches_c() {
 }
 
 #[test]
+fn same_source_parameter_domain_and_full_expression_spaces_match_c() {
+    let c = run_oracle(&["PWSPACE".into()]);
+    let lines: Vec<_> = c.lines().collect();
+    Context::with(|ctx| {
+        let params = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+        let domain = SetSpace::try_from_space(params.clone()).unwrap();
+        let range = SetSpace::set_from_params(params.clone())
+            .into_space()
+            .insert_dims(SpaceDim::Set, 0, 1);
+        let local = LocalSpace::from(params.clone());
+        let p = Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 1]));
+        let p1 = Aff::from_coefficients(local, 1_i64, ctx.int_vec([1, 1]));
+        let affine = PwAff::from_aff(p.clone());
+        let named = affine.clone().set_range_tuple_id(ctx.id("V"));
+        assert_eq!(
+            format!(
+                "AFFSPACE|{},{},{},{}",
+                u8::from(affine.space() == &range),
+                u8::from(affine.domain_space() == &params),
+                u8::from(affine.plain_is_equal(&named)),
+                affine.len()
+            ),
+            lines[0]
+        );
+        assert!(named.space().tuple_id(SpaceTuple::Set).is_some());
+        let moved = affine.clone().move_params_to_domain(0, ..);
+        assert_eq!(
+            format!(
+                "AFFMOVE|{},{},{},{}",
+                u8::from(moved.space().is_map()),
+                moved.space().n_param(),
+                moved.space().tuple_dim(SpaceTuple::In).unwrap(),
+                u8::from(moved.space().tuple_id(SpaceTuple::Out).is_none())
+            ),
+            lines[1],
+        );
+
+        let full = SetSpace::set_from_params(params.clone())
+            .into_space()
+            .insert_dims(SpaceDim::Set, 0, 2)
+            .set_tuple_name(SpaceTuple::Set, "R");
+        let multi = MultiAff::new_in_space(full.clone(), vec![p, p1.clone()]);
+        let piecewise = PwMultiAff::from_multi_aff(multi.clone());
+        let elements =
+            isl::MultiPwAff::new_in_space(full.clone(), vec![affine, PwAff::from_aff(p1)], None);
+        let zero = piecewise.clone().drop_range_dims(..);
+        let zero_elements = elements.clone().drop_range_dims(..);
+        let universe = Set::universe(domain.clone());
+        assert_eq!(
+            format!(
+                "MULTISPACE|{},{},{},{},{},{},{},{}",
+                u8::from(multi.space().is_set()),
+                u8::from(multi.space() == piecewise.space()),
+                u8::from(multi.space() == elements.space()),
+                piecewise.len(),
+                zero.len(),
+                zero_elements.len(),
+                u8::from(zero.domain().plain_is_equal(&universe)),
+                u8::from(
+                    zero_elements
+                        .explicit_domain()
+                        .unwrap()
+                        .plain_is_equal(&universe)
+                )
+            ),
+            lines[2]
+        );
+        assert_eq!(zero.pieces().next().unwrap().1.len(), 0);
+        assert!(PwMultiAff::empty_in_space(zero.space().clone(), None).is_empty());
+        let union = UnionPwMultiAff::empty(params.clone()).add_pw_multi_aff(piecewise);
+        assert_eq!(union.len(), 1);
+
+        #[cfg(feature = "polynomial")]
+        {
+            let q = isl::PwQPolynomial::empty(domain.clone());
+            let q_named = q.clone().set_range_tuple_id(ctx.id("V"));
+            let f = isl::PwQPolynomialFold::empty(isl::FoldKind::Max, domain);
+            let f_named = f.clone().set_range_tuple_id(ctx.id("V"));
+            assert_eq!(
+                format!(
+                    "POLYSPACE|{},{},{},{},{},{}",
+                    u8::from(q.space() == &range),
+                    u8::from(q.domain_space() == &params),
+                    u8::from(q.plain_is_equal(&q_named)),
+                    u8::from(f.space() == &range),
+                    u8::from(f.domain_space() == &params),
+                    u8::from(f.plain_is_equal(&f_named))
+                ),
+                lines[3]
+            );
+        }
+    });
+}
+
+#[test]
+fn same_source_piecewise_normalization_matches_rust_fixtures() {
+    // The private piece append operations are tested against these same
+    // results in the expression and polynomial unit tests.
+    assert_eq!(
+        run_oracle(&["PWSEM".into()]),
+        include_str!("fixtures/piecewise_semantics.txt").trim_end(),
+    );
+}
+
+#[test]
 fn same_source_union_alignment_and_insertion_policy_matches_c() {
     let c = run_oracle(&["UNIONSEM".into(), "policy".into()]);
     let values = c

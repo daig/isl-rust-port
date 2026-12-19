@@ -763,6 +763,190 @@ static int run_union_nan(isl_ctx *ctx) {
 	return 0;
 }
 
+static int run_piecewise_semantics(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+
+	isl_pw_aff *a0 = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 }");
+	isl_pw_aff *a2 = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 2 }");
+	isl_pw_aff *a_split = isl_pw_aff_add_disjoint(isl_pw_aff_copy(a0), isl_pw_aff_copy(a2));
+	isl_pw_aff *a_reverse = isl_pw_aff_add_disjoint(isl_pw_aff_copy(a2), isl_pw_aff_copy(a0));
+	isl_pw_aff *a_merged = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 or x = 2 }");
+	isl_pw_aff *a_empty = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : false }");
+	isl_pw_aff *a_zero = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(0)] }");
+	isl_pw_aff *a_named = isl_pw_aff_set_tuple_id(isl_pw_aff_copy(a_merged),
+		isl_dim_out, isl_id_alloc(ctx, "R", NULL));
+	printf("AFF|%d,%d,%d,%ld,%ld\n", isl_pw_aff_plain_is_equal(a_split, a_reverse),
+		isl_pw_aff_plain_is_equal(a_split, a_merged),
+		isl_pw_aff_plain_is_equal(a_merged, a_named),
+		(long)isl_pw_aff_n_piece(a_empty), (long)isl_pw_aff_n_piece(a_zero));
+
+	isl_pw_multi_aff *m0 = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 }");
+	isl_pw_multi_aff *m2 = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 2 }");
+	isl_pw_multi_aff *m_split = isl_pw_multi_aff_add_disjoint(isl_pw_multi_aff_copy(m0), isl_pw_multi_aff_copy(m2));
+	isl_pw_multi_aff *m_reverse = isl_pw_multi_aff_add_disjoint(isl_pw_multi_aff_copy(m2), isl_pw_multi_aff_copy(m0));
+	isl_pw_multi_aff *m_merged = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 or x = 2 }");
+	isl_pw_multi_aff *m_empty = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : false }");
+	isl_pw_multi_aff *m_zero = isl_pw_multi_aff_drop_dims(isl_pw_multi_aff_copy(m_split), isl_dim_out, 0, 1);
+	isl_set *m_domain = (isl_set *)isl_pw_multi_aff_domain(isl_pw_multi_aff_copy(m_zero));
+	isl_set *expected_domain = isl_set_read_from_str(ctx, "{ [x] : x = 0 or x = 2 }");
+	printf("MULTI|%d,%d,%ld,%ld,%d\n",
+		isl_pw_multi_aff_plain_is_equal(m_split, m_reverse),
+		isl_pw_multi_aff_plain_is_equal(m_split, m_merged),
+		(long)isl_pw_multi_aff_n_piece(m_empty),
+		(long)isl_pw_multi_aff_n_piece(m_zero),
+		isl_set_is_equal(m_domain, expected_domain));
+
+	isl_pw_qpolynomial *q0 = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : x = 0 }");
+	isl_pw_qpolynomial *q2 = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : x = 2 }");
+	isl_pw_qpolynomial *q_split = isl_pw_qpolynomial_add_disjoint(isl_pw_qpolynomial_copy(q0), isl_pw_qpolynomial_copy(q2));
+	isl_pw_qpolynomial *q_reverse = isl_pw_qpolynomial_add_disjoint(isl_pw_qpolynomial_copy(q2), isl_pw_qpolynomial_copy(q0));
+	isl_pw_qpolynomial *q_merged = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : x = 0 or x = 2 }");
+	isl_pw_qpolynomial *q_empty = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : false }");
+	isl_pw_qpolynomial *q_zero = isl_pw_qpolynomial_from_qpolynomial(
+		isl_qpolynomial_zero_on_domain(isl_space_set_alloc(ctx, 0, 1)));
+	printf("POLY|%d,%d,%ld,%ld\n",
+		isl_pw_qpolynomial_plain_is_equal(q_split, q_reverse),
+		isl_pw_qpolynomial_plain_is_equal(q_split, q_merged),
+		(long)isl_pw_qpolynomial_n_piece(q_empty), (long)isl_pw_qpolynomial_n_piece(q_zero));
+
+	isl_pw_qpolynomial_fold *f0 = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, isl_pw_qpolynomial_copy(q0));
+	isl_pw_qpolynomial_fold *f2 = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, isl_pw_qpolynomial_copy(q2));
+	isl_pw_qpolynomial_fold *f_split = isl_pw_qpolynomial_fold_add_disjoint(isl_pw_qpolynomial_fold_copy(f0), isl_pw_qpolynomial_fold_copy(f2));
+	isl_pw_qpolynomial_fold *f_reverse = isl_pw_qpolynomial_fold_add_disjoint(isl_pw_qpolynomial_fold_copy(f2), isl_pw_qpolynomial_fold_copy(f0));
+	isl_pw_qpolynomial_fold *f_merged = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, isl_pw_qpolynomial_copy(q_merged));
+	isl_pw_qpolynomial_fold *f_empty_domain = isl_pw_qpolynomial_fold_alloc(isl_fold_max,
+		isl_set_empty(isl_space_set_alloc(ctx, 0, 1)),
+		isl_qpolynomial_fold_alloc(isl_fold_max,
+			isl_qpolynomial_val_on_domain(isl_space_set_alloc(ctx, 0, 1), isl_val_int_from_si(ctx, 3))));
+	isl_pw_qpolynomial_fold *f_empty_value = isl_pw_qpolynomial_fold_alloc(isl_fold_max,
+		isl_set_universe(isl_space_set_alloc(ctx, 0, 1)),
+		isl_qpolynomial_fold_empty(isl_fold_max, isl_space_set_alloc(ctx, 0, 1)));
+	printf("FOLD|%d,%d,%ld,%ld\n",
+		isl_pw_qpolynomial_fold_plain_is_equal(f_split, f_reverse),
+		isl_pw_qpolynomial_fold_plain_is_equal(f_split, f_merged),
+		(long)isl_pw_qpolynomial_fold_n_piece(f_empty_domain),
+		(long)isl_pw_qpolynomial_fold_n_piece(f_empty_value));
+
+	isl_pw_aff_free(a0);
+	isl_pw_aff_free(a2);
+	isl_pw_aff_free(a_split);
+	isl_pw_aff_free(a_reverse);
+	isl_pw_aff_free(a_merged);
+	isl_pw_aff_free(a_empty);
+	isl_pw_aff_free(a_zero);
+	isl_pw_aff_free(a_named);
+	isl_pw_multi_aff_free(m0);
+	isl_pw_multi_aff_free(m2);
+	isl_pw_multi_aff_free(m_split);
+	isl_pw_multi_aff_free(m_reverse);
+	isl_pw_multi_aff_free(m_merged);
+	isl_pw_multi_aff_free(m_empty);
+	isl_pw_multi_aff_free(m_zero);
+	isl_set_free(m_domain);
+	isl_set_free(expected_domain);
+	isl_pw_qpolynomial_free(q0);
+	isl_pw_qpolynomial_free(q2);
+	isl_pw_qpolynomial_free(q_split);
+	isl_pw_qpolynomial_free(q_reverse);
+	isl_pw_qpolynomial_free(q_merged);
+	isl_pw_qpolynomial_free(q_empty);
+	isl_pw_qpolynomial_free(q_zero);
+	isl_pw_qpolynomial_fold_free(f0);
+	isl_pw_qpolynomial_fold_free(f2);
+	isl_pw_qpolynomial_fold_free(f_split);
+	isl_pw_qpolynomial_fold_free(f_reverse);
+	isl_pw_qpolynomial_fold_free(f_merged);
+	isl_pw_qpolynomial_fold_free(f_empty_domain);
+	isl_pw_qpolynomial_fold_free(f_empty_value);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_piecewise_spaces(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_params_alloc(ctx, 1);
+	params = isl_space_set_dim_name(params, isl_dim_param, 0, "p");
+	isl_space *range = isl_space_set_from_params(isl_space_copy(params));
+	range = isl_space_add_dims(range, isl_dim_set, 1);
+	isl_pw_aff *aff = isl_pw_aff_from_aff(isl_aff_var_on_domain(
+		isl_local_space_from_space(isl_space_copy(params)), isl_dim_param, 0));
+	isl_space *space = isl_pw_aff_get_space(aff);
+	isl_space *domain = isl_pw_aff_get_domain_space(aff);
+	isl_pw_aff *named = isl_pw_aff_set_tuple_id(isl_pw_aff_copy(aff),
+		isl_dim_out, isl_id_alloc(ctx, "V", NULL));
+	printf("AFFSPACE|%d,%d,%d,%ld\n",
+		isl_space_is_equal(space, range), isl_space_is_equal(domain, params),
+		isl_pw_aff_plain_is_equal(aff, named), (long)isl_pw_aff_n_piece(aff));
+	isl_space_free(space);
+	isl_space_free(domain);
+	isl_pw_aff *moved_aff = isl_pw_aff_move_dims(isl_pw_aff_copy(aff),
+		isl_dim_in, 0, isl_dim_param, 0, 1);
+	space = isl_pw_aff_get_space(moved_aff);
+	printf("AFFMOVE|%d,%ld,%ld,%d\n", isl_space_is_map(space),
+		(long)isl_space_dim(space, isl_dim_param),
+		(long)isl_space_dim(space, isl_dim_in),
+		!isl_space_has_tuple_id(space, isl_dim_out));
+	isl_space_free(space);
+	isl_pw_aff_free(moved_aff);
+	isl_pw_aff_free(aff);
+	isl_pw_aff_free(named);
+
+	isl_multi_aff *multi = isl_multi_aff_read_from_str(ctx, "[p] -> { R[(p), (p+1)] }");
+	isl_space *multi_space = isl_multi_aff_get_space(multi);
+	isl_pw_multi_aff *piecewise = isl_pw_multi_aff_from_multi_aff(isl_multi_aff_copy(multi));
+	isl_space *piece_space = isl_pw_multi_aff_get_space(piecewise);
+	isl_multi_pw_aff *elements = isl_multi_pw_aff_from_multi_aff(multi);
+	isl_space *element_space = isl_multi_pw_aff_get_space(elements);
+	isl_pw_multi_aff *zero = isl_pw_multi_aff_drop_dims(isl_pw_multi_aff_copy(piecewise), isl_dim_out, 0, 2);
+	isl_set *zero_domain = (isl_set *)isl_pw_multi_aff_domain(isl_pw_multi_aff_copy(zero));
+	isl_multi_pw_aff *zero_elements = isl_multi_pw_aff_drop_dims(isl_multi_pw_aff_copy(elements), isl_dim_out, 0, 2);
+	isl_set *element_domain = (isl_set *)isl_multi_pw_aff_domain(isl_multi_pw_aff_copy(zero_elements));
+	isl_set *universe = isl_set_universe(isl_space_copy(params));
+	printf("MULTISPACE|%d,%d,%d,%ld,%ld,%ld,%d,%d\n",
+		isl_space_is_set(multi_space), isl_space_is_equal(multi_space, piece_space),
+		isl_space_is_equal(multi_space, element_space), (long)isl_pw_multi_aff_n_piece(piecewise),
+		(long)isl_pw_multi_aff_n_piece(zero), (long)isl_multi_pw_aff_size(zero_elements),
+		isl_set_is_equal(zero_domain, universe), isl_set_is_equal(element_domain, universe));
+	isl_space_free(multi_space);
+	isl_space_free(piece_space);
+	isl_space_free(element_space);
+	isl_pw_multi_aff_free(piecewise);
+	isl_pw_multi_aff_free(zero);
+	isl_multi_pw_aff_free(elements);
+	isl_multi_pw_aff_free(zero_elements);
+	isl_set_free(zero_domain);
+	isl_set_free(element_domain);
+	isl_set_free(universe);
+
+	isl_pw_qpolynomial *q = isl_pw_qpolynomial_zero(isl_space_copy(range));
+	isl_pw_qpolynomial *q_named = isl_pw_qpolynomial_zero(
+		isl_space_set_tuple_name(isl_space_copy(range), isl_dim_set, "V"));
+	space = isl_pw_qpolynomial_get_space(q);
+	domain = isl_pw_qpolynomial_get_domain_space(q);
+	isl_pw_qpolynomial_fold *f = isl_pw_qpolynomial_fold_zero(isl_space_copy(range), isl_fold_max);
+	isl_pw_qpolynomial_fold *f_named = isl_pw_qpolynomial_fold_zero(
+		isl_space_set_tuple_name(isl_space_copy(range), isl_dim_set, "V"), isl_fold_max);
+	isl_space *fold_space = isl_pw_qpolynomial_fold_get_space(f);
+	isl_space *fold_domain = isl_pw_qpolynomial_fold_get_domain_space(f);
+	printf("POLYSPACE|%d,%d,%d,%d,%d,%d\n",
+		isl_space_is_equal(space, range), isl_space_is_equal(domain, params),
+		isl_pw_qpolynomial_plain_is_equal(q, q_named),
+		isl_space_is_equal(fold_space, range), isl_space_is_equal(fold_domain, params),
+		isl_pw_qpolynomial_fold_plain_is_equal(f, f_named));
+	isl_space_free(space);
+	isl_space_free(domain);
+	isl_space_free(fold_space);
+	isl_space_free(fold_domain);
+	isl_pw_qpolynomial_free(q);
+	isl_pw_qpolynomial_free(q_named);
+	isl_pw_qpolynomial_fold_free(f);
+	isl_pw_qpolynomial_fold_free(f_named);
+	isl_space_free(range);
+	isl_space_free(params);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_union_semantics(int argc, char **argv) {
 	isl_ctx *ctx;
 	int result;
@@ -5536,6 +5720,10 @@ int main(int argc, char **argv) {
 		return run_iterate(argc, argv);
 	if (!strcmp(argv[1], "UNIONS"))
 		return run_unions(argc, argv);
+	if (!strcmp(argv[1], "PWSPACE"))
+		return run_piecewise_spaces();
+	if (!strcmp(argv[1], "PWSEM"))
+		return run_piecewise_semantics();
 	if (!strcmp(argv[1], "UNIONSEM"))
 		return run_union_semantics(argc, argv);
 	if (!strcmp(argv[1], "EQUALITY"))

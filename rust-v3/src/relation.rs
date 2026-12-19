@@ -260,6 +260,24 @@ impl<'id> RelationCore<'id> {
             && self.data.ineq == other.data.ineq
     }
 
+    // Piecewise normalization treats the order of constraint rows and exact
+    // duplicates as immaterial. More general redundancy elimination is a
+    // separate relation algorithm.
+    fn plain_piece_domain_is_equal(&self, other: &Self) -> bool {
+        fn rows_equal(left: &DenseRows, right: &DenseRows) -> bool {
+            let contains = |rows: &DenseRows, row: &[Int]| {
+                (0..rows.rows()).any(|position| rows.row(position) == row)
+            };
+            (0..left.rows()).all(|position| contains(right, left.row(position)))
+                && (0..right.rows()).all(|position| contains(left, right.row(position)))
+        }
+        self.space == other.space
+            && self.is_rational() == other.is_rational()
+            && self.data.div == other.data.div
+            && rows_equal(&self.data.eq, &other.data.eq)
+            && rows_equal(&self.data.ineq, &other.data.ineq)
+    }
+
     fn is_plainly_disjoint(&self, other: &Self) -> bool {
         if self.is_explicit_empty() || other.is_explicit_empty() {
             return true;
@@ -1467,6 +1485,28 @@ impl<'id> Set<'id> {
                 .disjuncts
                 .iter()
                 .all(|right| left.is_plainly_disjoint(right))
+        })
+    }
+
+    /// Compare unions of piece domains by their basic disjuncts, ignoring
+    /// order and exact duplicate disjuncts. Full C normalization also
+    /// eliminates redundant constraints, which requires the relation solver.
+    pub(crate) fn plain_union_is_equal(left: &[&Self], right: &[&Self]) -> bool {
+        let left = left
+            .iter()
+            .flat_map(|set| &set.core.disjuncts)
+            .filter(|basic| !basic.is_explicit_empty());
+        let right = right
+            .iter()
+            .flat_map(|set| &set.core.disjuncts)
+            .filter(|basic| !basic.is_explicit_empty());
+        left.clone().all(|basic| {
+            right
+                .clone()
+                .any(|other| Rc::ptr_eq(basic, other) || basic.plain_piece_domain_is_equal(other))
+        }) && right.clone().all(|basic| {
+            left.clone()
+                .any(|other| Rc::ptr_eq(basic, other) || basic.plain_piece_domain_is_equal(other))
         })
     }
 
