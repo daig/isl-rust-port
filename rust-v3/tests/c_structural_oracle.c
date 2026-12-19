@@ -2299,6 +2299,59 @@ static isl_local_space *read_set_local_space(isl_ctx *ctx,
 	return ls;
 }
 
+static int run_local_space_equal(int argc)
+{
+	isl_ctx *ctx;
+	char *known[] = { "2", "0", "1" };
+	char *different[] = { "3", "1", "1" };
+	char *unknown[] = { "0", "0", "0" };
+	char *unknown_chain[] = { "0", "0", "0", "3", "0", "0", "1" };
+	char *known_chain[] = { "2", "0", "1", "3", "0", "0", "1" };
+	struct {
+		unsigned nset, ndiv;
+		char **rows;
+	} fixtures[] = {
+		{ 1, 0, NULL },
+		{ 1, 1, known },
+		{ 1, 1, known },
+		{ 1, 1, different },
+		{ 1, 1, unknown },
+		{ 1, 1, unknown },
+		{ 1, 2, unknown_chain },
+		{ 1, 2, unknown_chain },
+		{ 1, 2, known_chain },
+		{ 2, 0, NULL }
+	};
+	isl_local_space *spaces[sizeof(fixtures) / sizeof(fixtures[0])];
+	size_t i, j;
+	size_t count = sizeof(spaces) / sizeof(spaces[0]);
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	for (i = 0; i < count; ++i) {
+		int index = 0;
+		spaces[i] = read_set_local_space(ctx, 0, fixtures[i].nset,
+			fixtures[i].ndiv, fixtures[i].rows, &index);
+	}
+	fputs("LSEQUAL", stdout);
+	for (i = 0; i < count; ++i) {
+		putchar('|');
+		for (j = 0; j < count; ++j) {
+			isl_bool equal = isl_local_space_is_equal(spaces[i], spaces[j]);
+			if (equal < 0)
+				exit(3);
+			printf("%d", equal);
+		}
+	}
+	putchar('\n');
+	for (i = 0; i < count; ++i)
+		isl_local_space_free(spaces[i]);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_local_space_intersect(int argc, char **argv)
 {
 	isl_ctx *ctx;
@@ -4951,6 +5004,8 @@ int main(int argc, char **argv) {
 		return run_kernel(argc, argv);
 	if (!strcmp(argv[1], "LSEXTRACT"))
 		return run_local_space_extract(argc, argv);
+	if (!strcmp(argv[1], "LSEQUAL"))
+		return run_local_space_equal(argc);
 	if (!strcmp(argv[1], "LSINTERSECT"))
 		return run_local_space_intersect(argc, argv);
 	if (!strcmp(argv[1], "LSFLAT"))

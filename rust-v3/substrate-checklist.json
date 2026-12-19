@@ -2723,7 +2723,7 @@
     "rust_item": "is_equal",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/src/local_space.rs::tests::frozen_local_space_surface_uses_canonical_selectors; rust-v3/src/local_space.rs::tests::coefficient_surgery_normalization_and_alignment_are_exact; rust-v3/tests/c_structural_differential.rs::same_source_local_space_tuple_extraction_matches_c; rust-v3/tests/c_structural_differential.rs::same_source_div_insert_rows_match_c; rust-v3/tests/c_structural_differential.rs::same_source_lifting_constraints_match_c; rust-v3/tests/c_structural_differential.rs::same_source_local_space_intersection_matches_c_division_merge; rust-v3/tests/c_structural_differential.rs::same_source_local_space_flatten_operations_match_c; rust-v3/tests/c_structural_differential.rs::same_source_local_space_moves_match_c",
+    "proof": "rust-v3/src/local_space.rs::tests::semantic_equality_requires_all_divisions_known; rust-v3/tests/c_structural_differential.rs::same_source_local_space_equality_matches_c; rust-v3/src/local_space.rs::tests::frozen_local_space_surface_uses_canonical_selectors; rust-v3/src/local_space.rs::tests::coefficient_surgery_normalization_and_alignment_are_exact; rust-v3/tests/c_structural_differential.rs::same_source_local_space_tuple_extraction_matches_c; rust-v3/tests/c_structural_differential.rs::same_source_div_insert_rows_match_c; rust-v3/tests/c_structural_differential.rs::same_source_lifting_constraints_match_c; rust-v3/tests/c_structural_differential.rs::same_source_local_space_intersection_matches_c_division_merge; rust-v3/tests/c_structural_differential.rs::same_source_local_space_flatten_operations_match_c; rust-v3/tests/c_structural_differential.rs::same_source_local_space_moves_match_c",
     "status": "done"
   },
   {

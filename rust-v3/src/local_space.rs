@@ -220,9 +220,11 @@ impl<'id> LocalSpace<'id> {
             || (self.space() == other.space() && self.0.divisions == other.0.divisions)
     }
 
+    /// Whether both local spaces have known, identical division expressions.
+    /// Returns false if either has any unknown divisions, even for the same handle.
     #[must_use]
     pub fn is_equal(&self, other: &Self) -> bool {
-        self.plain_is_equal(other)
+        self.divs_known() && other.divs_known() && self.plain_is_equal(other)
     }
 
     #[must_use]
@@ -1447,6 +1449,30 @@ mod tests {
     }
 
     #[test]
+    fn semantic_equality_requires_all_divisions_known() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1));
+            let unknown = local.clone().add_unknown();
+            let same_unknown = local.clone().add_unknown();
+            let unknown_chain = unknown.clone().add_division(3_i64, ctx.int_vec([0, 0, 1]));
+            let known = local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+            let same_known = local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+            let different_known = local.add_division(3_i64, ctx.int_vec([1, 1]));
+
+            assert!(unknown.plain_is_equal(&same_unknown));
+            assert!(!unknown.is_equal(&unknown));
+            assert!(!unknown.is_equal(&unknown.clone()));
+            assert!(!unknown.is_equal(&same_unknown));
+            assert!(!unknown_chain.is_equal(&unknown_chain));
+            assert!(!unknown.is_equal(&known));
+            assert!(!known.is_equal(&unknown));
+            assert!(known.is_equal(&known));
+            assert!(known.is_equal(&same_known));
+            assert!(!known.is_equal(&different_known));
+        });
+    }
+
+    #[test]
     fn zero_count_surgery_matches_c_validation_and_metadata_rules() {
         Context::with(|ctx| {
             let anonymous = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
@@ -1454,25 +1480,25 @@ mod tests {
                 anonymous
                     .clone()
                     .insert_dims(LocalSpaceDim::Set, usize::MAX, 0)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .insert_dims(LocalSpaceDim::Div, usize::MAX, 0)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .drop_dims(LocalSpaceDim::Div, usize::MAX..usize::MAX)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
@@ -1484,7 +1510,7 @@ mod tests {
                         usize::MAX,
                         0,
                     )
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
 
             let named =
