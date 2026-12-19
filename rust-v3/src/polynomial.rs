@@ -1,4 +1,5 @@
 use crate::aff::parameters_match;
+use crate::expression::{indexed_entries_equal, remove_indexed_entry};
 use crate::space::TupleKey;
 use crate::storage::Int;
 use crate::val::ValOwned;
@@ -831,28 +832,6 @@ impl<'id> PwQPolynomial<'id> {
         self
     }
 
-    fn union_add_same_space_mut(&mut self, other: Self) {
-        assert_eq!(
-            self.domain_space(),
-            other.domain_space(),
-            "piecewise quasi-polynomial domain spaces do not match"
-        );
-        assert!(
-            self.core.pieces.iter().all(|left| {
-                other
-                    .core
-                    .pieces
-                    .iter()
-                    .all(|right| left.domain.is_plainly_disjoint(&right.domain))
-            }),
-            "piecewise quasi-polynomial domains are not provably disjoint"
-        );
-        let other = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
-        let core = crate::cow::make_mut(&mut self.core);
-        core.pieces.extend(other.pieces);
-        core.disjoint &= other.disjoint;
-    }
-
     fn involves_nan(&self) -> bool {
         self.core.pieces.iter().any(|piece| piece.value.is_nan())
     }
@@ -1044,10 +1023,12 @@ impl<'id> PwQPolynomialFold<'id> {
             {
                 core.pieces[position].value.fold_same_space_mut(piece.value);
             } else {
-                core.disjoint &= core
-                    .pieces
-                    .iter()
-                    .all(|existing| existing.domain.is_plainly_disjoint(&piece.domain));
+                assert!(
+                    core.pieces
+                        .iter()
+                        .all(|existing| existing.domain.is_plainly_disjoint(&piece.domain)),
+                    "piecewise fold domains require intersection and subtraction"
+                );
                 core.pieces.push(piece);
             }
         }
@@ -1155,33 +1136,45 @@ impl<'id> UnionPwQPolynomial<'id> {
         })
     }
 
+    fn align_params_to(mut self, model: &Space<'id>) -> Self {
+        if parameters_match(self.parameter_space(), model) {
+            return self;
+        }
+        let parameter_space = self.parameter_space().align_params_to(model).0;
+        let mut inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.entries = inner
+            .entries
+            .into_iter()
+            .map(|entry| entry.align_params_to(model))
+            .collect();
+        inner.index = inner
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.domain_space().tuple_key(), position))
+            .collect();
+        inner.parameter_space = parameter_space;
+        self.0 = crate::cow::new(inner);
+        self
+    }
+
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if parameter alignment is impossible or a same-key member has a domain that is not
-    /// provably disjoint from the value's domain.
+    /// Panics if parameter alignment is impossible or the union already contains an
+    /// entry on the same domain space.
     pub fn add_piece(mut self, value: PwQPolynomial<'id>) -> Self {
         if value.is_empty() {
             return self;
         }
+        self = self.align_params_to(value.domain_space());
         let value = value.align_params_to(self.parameter_space());
-        if !parameters_match(self.parameter_space(), value.domain_space()) {
-            let parameter_space = value.domain_space().clone().params();
-            let mut inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
-            inner.entries = inner
-                .entries
-                .into_iter()
-                .map(|entry| entry.align_params_to(&parameter_space))
-                .collect();
-            inner.parameter_space = parameter_space;
-            self.0 = crate::cow::new(inner);
-        }
         let key = value.domain_space().tuple_key();
         let inner = crate::cow::make_mut(&mut self.0);
         match inner.index.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                inner.entries[*entry.get()].union_add_same_space_mut(value);
+            std::collections::hash_map::Entry::Occupied(_) => {
+                panic!("additional part must live on a separate domain space");
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(inner.entries.len());
@@ -1191,26 +1184,28 @@ impl<'id> UnionPwQPolynomial<'id> {
         self
     }
 
-    fn involves_nan(&self) -> bool {
-        self.0.entries.iter().any(PwQPolynomial::involves_nan)
-    }
-
+    /// Compare corresponding entries after aligning the parameter spaces.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the parameter spaces differ and cannot be aligned by identifier.
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        if self.involves_nan() || other.involves_nan() {
-            return false;
-        }
         if Rc::ptr_eq(&self.0, &other.0) {
             return true;
         }
-        self.0.parameter_space == other.0.parameter_space
-            && self.0.entries.len() == other.0.entries.len()
-            && self
-                .0
-                .entries
-                .iter()
-                .zip(&other.0.entries)
-                .all(|(left, right)| left.plain_is_equal(right))
+        if self.len() != other.len() {
+            return false;
+        }
+        let left = self.clone().align_params_to(other.parameter_space());
+        let right = other.clone().align_params_to(left.parameter_space());
+        indexed_entries_equal(
+            &left.0.entries,
+            &left.0.index,
+            &right.0.entries,
+            &right.0.index,
+            PwQPolynomial::plain_is_equal,
+        )
     }
 }
 
@@ -1291,63 +1286,79 @@ impl<'id> UnionPwQPolynomialFold<'id> {
         })
     }
 
+    fn align_params_to(mut self, model: &Space<'id>) -> Self {
+        if parameters_match(self.parameter_space(), model) {
+            return self;
+        }
+        let parameter_space = self.parameter_space().align_params_to(model).0;
+        let mut inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.entries = inner
+            .entries
+            .into_iter()
+            .map(|entry| entry.align_params_to(model))
+            .collect();
+        inner.index = inner
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.domain_space().tuple_key(), position))
+            .collect();
+        inner.parameter_space = parameter_space;
+        self.0 = crate::cow::new(inner);
+        self
+    }
+
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if fold kinds differ or parameter alignment is impossible.
+    /// Panics if fold kinds differ, parameter alignment is impossible, or distinct
+    /// piece domains cannot be proven disjoint. Partial overlap requires set algebra.
     pub fn add_piece(mut self, value: PwQPolynomialFold<'id>) -> Self {
         if value.is_empty() {
             return self;
         }
         assert_eq!(self.kind(), value.kind(), "fold-kind mismatch");
+        self = self.align_params_to(value.domain_space());
         let value = value.align_params_to(self.parameter_space());
-        if !parameters_match(self.parameter_space(), value.domain_space()) {
-            let parameter_space = value.domain_space().clone().params();
-            let mut inner = Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
-            inner.entries = inner
-                .entries
-                .into_iter()
-                .map(|entry| entry.align_params_to(&parameter_space))
-                .collect();
-            inner.parameter_space = parameter_space;
-            self.0 = crate::cow::new(inner);
-        }
         let key = value.domain_space().tuple_key();
         let inner = crate::cow::make_mut(&mut self.0);
-        match inner.index.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                inner.entries[*entry.get()].fold_same_space_mut(value);
+        if let Some(&position) = inner.index.get(&key) {
+            inner.entries[position].fold_same_space_mut(value);
+            if inner.entries[position].is_empty() {
+                remove_indexed_entry(&mut inner.entries, &mut inner.index, position, |entry| {
+                    entry.domain_space().tuple_key()
+                });
             }
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(inner.entries.len());
-                inner.entries.push(value);
-            }
+        } else {
+            inner.index.insert(key, inner.entries.len());
+            inner.entries.push(value);
         }
         self
     }
 
-    fn involves_nan(&self) -> bool {
-        self.0.entries.iter().any(PwQPolynomialFold::involves_nan)
-    }
-
+    /// Compare corresponding entries after aligning the parameter spaces.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the parameter spaces differ and cannot be aligned by identifier.
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
-        if self.involves_nan() || other.involves_nan() {
-            return false;
-        }
         if Rc::ptr_eq(&self.0, &other.0) {
             return true;
         }
-        self.0.kind == other.0.kind
-            && self.0.parameter_space == other.0.parameter_space
-            && self.0.entries.len() == other.0.entries.len()
-            && self
-                .0
-                .entries
-                .iter()
-                .zip(&other.0.entries)
-                .all(|(left, right)| left.plain_is_equal(right))
+        if self.len() != other.len() {
+            return false;
+        }
+        let left = self.clone().align_params_to(other.parameter_space());
+        let right = other.clone().align_params_to(left.parameter_space());
+        indexed_entries_equal(
+            &left.0.entries,
+            &left.0.index,
+            &right.0.entries,
+            &right.0.index,
+            PwQPolynomialFold::plain_is_equal,
+        )
     }
 }
 
@@ -1667,19 +1678,48 @@ mod tests {
     }
 
     #[test]
+    fn polynomial_union_equality_ignores_entry_order_and_aligns_parameters() {
+        Context::with(|ctx| {
+            let space = |names: [&str; 2], name: &str| {
+                ctx.set_space(2, 1)
+                    .set_dim_name(crate::SpaceDim::Param, 0, names[0])
+                    .set_dim_name(crate::SpaceDim::Param, 1, names[1])
+                    .set_tuple_name(SpaceTuple::Set, name)
+            };
+            let left = UnionPwQPolynomial::empty(ctx.params_space(0))
+                .add_piece(piecewise_polynomial(space(["p", "q"], "A"), 3))
+                .add_piece(piecewise_polynomial(space(["p", "q"], "B"), 5));
+            let right = UnionPwQPolynomial::empty(ctx.params_space(0))
+                .add_piece(piecewise_polynomial(space(["q", "p"], "B"), 5))
+                .add_piece(piecewise_polynomial(space(["q", "p"], "A"), 3));
+            assert!(left.plain_is_equal(&right));
+            assert!(right.plain_is_equal(&left));
+            let left = UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
+                .add_piece(piecewise_fold(space(["p", "q"], "A"), 3))
+                .add_piece(piecewise_fold(space(["p", "q"], "B"), 5));
+            let right = UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
+                .add_piece(piecewise_fold(space(["q", "p"], "B"), 5))
+                .add_piece(piecewise_fold(space(["q", "p"], "A"), 3));
+            assert!(left.plain_is_equal(&right));
+            assert!(right.plain_is_equal(&left));
+        });
+    }
+
+    #[test]
     fn polynomial_union_same_key_insertion_uses_family_merge_policy() {
         Context::with(|ctx| {
             let runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
             let polynomial_union = UnionPwQPolynomial::empty(ctx.params_space(0))
-                .add_piece(piecewise_polynomial_on_point(&ctx, runtime.clone(), 0, 3))
-                .add_piece(piecewise_polynomial_on_point(&ctx, runtime.clone(), 1, 5));
+                .add_piece(piecewise_polynomial_on_point(&ctx, runtime.clone(), 0, 3));
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    polynomial_union
+                        .clone()
+                        .add_piece(piecewise_polynomial_on_point(&ctx, runtime.clone(), 1, 5))
+                }))
+                .is_err()
+            );
             assert_eq!(polynomial_union.len(), 1);
-            let merged_polynomial = polynomial_union
-                .entries()
-                .next()
-                .expect("merged polynomial entry");
-            assert_eq!(merged_polynomial.len(), 2);
-            assert!(merged_polynomial.is_disjoint());
 
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
@@ -1883,11 +1923,11 @@ mod tests {
             assert_eq!(aligned.coefficient(0).constant_value(), Some(ctx.val(0)));
             assert_eq!(
                 union.parameter_space().dim_id(crate::SpaceDim::Param, 0),
-                Some(&p)
+                Some(&q)
             );
             assert_eq!(
                 union.parameter_space().dim_id(crate::SpaceDim::Param, 1),
-                Some(&q)
+                Some(&p)
             );
 
             let fold = QPolynomialFold::empty(FoldKind::Max, checked.clone()).add_piece(product);
@@ -1914,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn nan_bearing_clone_identity_never_makes_polynomial_families_reflexive() {
+    fn nan_bearing_polynomial_union_alias_equality_matches_c() {
         Context::with(|ctx| {
             let checked = set_space(&ctx, 1);
             let runtime = checked.as_space().clone();
@@ -1936,8 +1976,17 @@ mod tests {
             assert!(!fold.plain_is_equal(&fold.clone()));
             assert!(!piecewise.plain_is_equal(&piecewise.clone()));
             assert!(!piecewise_fold.plain_is_equal(&piecewise_fold.clone()));
-            assert!(!union.plain_is_equal(&union.clone()));
-            assert!(!fold_union.plain_is_equal(&fold_union.clone()));
+            assert!(union.plain_is_equal(&union.clone()));
+            assert!(fold_union.plain_is_equal(&fold_union.clone()));
+            assert!(!union.plain_is_equal(
+                &UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise)
+            ));
+            assert!(
+                !fold_union.plain_is_equal(
+                    &UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
+                        .add_piece(piecewise_fold)
+                )
+            );
 
             let equal_left = QPolynomial::constant(LocalSpace::from(runtime.clone()), ctx.val(7));
             let equal_right = QPolynomial::constant(LocalSpace::from(runtime), ctx.val(7));
