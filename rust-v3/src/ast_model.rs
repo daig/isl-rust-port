@@ -699,10 +699,9 @@ fn validate_ast_build_schedule(context: &Set, node: &ScheduleNode) {
 #[track_caller]
 fn default_iterators(context: &Set) -> Vec<Id> {
     assert!(
-        context.basic_sets().all(|basic| {
-            let local = basic.local_space();
-            (0..local.n_div()).all(|position| local.div_is_known(position))
-        }),
+        context
+            .basic_sets()
+            .all(|basic| basic.local_space().divs_known()),
         "AST build context contains unknown local divisions"
     );
     let space = context.space();

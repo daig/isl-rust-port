@@ -4,7 +4,7 @@ use isl::{
     Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, IntMat, IntVec, LocalSpace,
     LocalSpaceDim, Map, MapDim, MapSpace, MultiAff, MultiId, MultiVal, Point, PwAff, PwMultiAff,
     Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap,
-    UnionPwAff, UnionPwMultiAff, UnionSet, sccs_by,
+    UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by, sccs_by,
 };
 use std::env;
 use std::ffi::OsString;
@@ -276,36 +276,248 @@ fn same_source_scc_groups_and_callback_order_match_c() {
     }
 
     for (len, encoded) in cases {
-        let c = run_oracle(&["SCC".to_owned(), len.to_string(), encoded.clone()]);
-        let edges = encoded.bytes().map(|edge| edge == b'1').collect::<Vec<_>>();
-        let mut calls = Vec::new();
-        let groups = sccs_by(0..len, |i, j| {
-            calls.push((*i, *j));
-            edges[*i * len + *j]
-        });
-        let groups = groups
-            .iter()
-            .map(|group| {
-                group
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .collect::<Vec<_>>()
-            .join(";");
-        let calls = calls
-            .iter()
-            .map(|(i, j)| format!("{i},{j}"))
-            .collect::<Vec<_>>()
-            .join(";");
-        let rust = if calls.is_empty() {
-            format!("SCC|{groups}|LOG")
-        } else {
-            format!("SCC|{groups}|LOG|{calls}")
-        };
-        assert_eq!(rust, c, "len={len} edges={encoded}");
+        assert_scc_matches_c(len, &encoded, None);
     }
+}
+
+#[test]
+fn same_source_root_component_groups_and_callback_order_match_c() {
+    let cases: [(usize, &[(usize, usize)]); 5] = [
+        (1, &[]),
+        (3, &[(0, 1), (1, 0)]),
+        (7, &[(1, 2), (2, 1), (2, 3), (3, 4), (5, 1)]),
+        (4, &[(1, 0), (2, 0), (3, 1), (3, 2)]),
+        (5, &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)]),
+    ];
+    for (len, edges) in cases {
+        let encoded = (0..len)
+            .flat_map(|i| (0..len).map(move |j| if edges.contains(&(i, j)) { '1' } else { '0' }))
+            .collect::<String>();
+        for root in 0..len {
+            assert_scc_matches_c(len, &encoded, Some(root));
+        }
+    }
+}
+
+fn assert_scc_matches_c(len: usize, encoded: &str, root: Option<usize>) {
+    let mut args = vec!["SCC".to_owned(), len.to_string(), encoded.to_owned()];
+    if let Some(root) = root {
+        args.push(root.to_string());
+    }
+    let c = run_oracle(&args);
+    let edges = encoded.bytes().map(|edge| edge == b'1').collect::<Vec<_>>();
+    let mut calls = Vec::new();
+    let follows = |i: &usize, j: &usize| {
+        calls.push((*i, *j));
+        edges[*i * len + *j]
+    };
+    let groups = match root {
+        Some(root) => component_sccs_by(0..len, root, follows),
+        None => sccs_by(0..len, follows),
+    };
+    let groups = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    let calls = calls
+        .iter()
+        .map(|(i, j)| format!("{i},{j}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let rust = if calls.is_empty() {
+        format!("SCC|{groups}|LOG")
+    } else {
+        format!("SCC|{groups}|LOG|{calls}")
+    };
+    assert_eq!(rust, c, "len={len} root={root:?} edges={encoded}");
+}
+
+#[test]
+fn same_source_space_helpers_match_rust_fixture() {
+    // The crate-private Rust helpers are checked against this same fixture in
+    // space::tests::space_helpers_match_c_fixture.
+    assert_eq!(
+        run_oracle(&["SPACEHELPERS".into()]),
+        include_str!("fixtures/space_helpers.txt").trim_end()
+    );
+}
+
+#[test]
+fn same_source_parameter_space_set_shape_matches_c() {
+    let c = run_oracle(&["PARAMSPACE".into()]);
+    Context::with(|ctx| {
+        use std::fmt::Write;
+
+        let params = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_dim_name(SpaceDim::Param, 1, "q");
+        let other = ctx.params_space(1);
+        let proper = SetSpace::set_from_params(params.clone()).into_space();
+        // The parameter-independent tuple key hash law is also checked by the
+        // private Space unit regression test.
+        let equal_tuples = [
+            params.has_equal_tuples(&other),
+            params.has_equal_tuples(&proper),
+            params.tuple_is_equal(SpaceTuple::Set, &other, SpaceTuple::Set),
+            params.tuple_is_equal(SpaceTuple::Set, &proper, SpaceTuple::Set),
+        ];
+        let mut rust = String::from("TUPLES|");
+        for equal in equal_tuples {
+            write!(rust, "{}", u8::from(equal)).unwrap();
+        }
+        rust.push_str("1\n");
+        let spaces = [
+            Space::unit(&ctx),
+            params.clone(),
+            proper,
+            params.clone().insert_dims(SpaceDim::Param, 1, 1),
+            params.clone().insert_dims(SpaceDim::Set, 0, 2),
+            params.clone().insert_dims(SpaceDim::Set, 0, 0),
+            params.clone().drop_dims(SpaceDim::Set, 0, 0),
+            params
+                .clone()
+                .move_dims(SpaceDim::Set, 0, SpaceDim::Param, 0, 1),
+            params.clone().set_tuple_name(SpaceTuple::Set, "Z"),
+            params.clone().set_tuple_id(SpaceTuple::Set, ctx.id("ID")),
+            params.clone().reset_tuple_id(SpaceTuple::Set),
+            LocalSpace::from(params).from_domain().space().clone(),
+        ];
+        for space in spaces {
+            let checked = SetSpace::try_from_space(space.clone()).unwrap();
+            assert_eq!(checked.is_params(), space.is_params());
+            assert_eq!(checked.is_proper_set(), !space.is_params());
+            assert!(MapSpace::try_from_space(space.clone()).is_err());
+            write!(
+                rust,
+                "{}{}{}|{}|{}|",
+                u8::from(space.is_set()),
+                u8::from(space.is_params()),
+                u8::from(space.is_map()),
+                space.n_param(),
+                space.dim(SpaceDim::Set).unwrap(),
+            )
+            .unwrap();
+            if space.is_params() {
+                rust.push_str("-\n");
+            } else {
+                writeln!(rust, "{}", render_space_tree(&space)).unwrap();
+            }
+        }
+        assert_eq!(rust.trim_end(), c);
+    });
+}
+
+#[test]
+fn same_source_parameter_domain_objects_match_c() {
+    let c = run_oracle(&["PARAMDOMAINS".into()]);
+    Context::with(|ctx| {
+        use isl::{AstBuild, MultiUnionPwAff, ScheduleConstraints};
+
+        let params = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_dim_name(SpaceDim::Param, 1, "q");
+        let checked = SetSpace::try_from_space(params.clone()).unwrap();
+        let basic = BasicSet::universe(checked.clone());
+        let set = Set::from_basic_set(basic.clone());
+        let union = UnionSet::empty(params.clone()).add_set(set.clone());
+        let proper = Set::universe(SetSpace::set_from_params(params.clone()));
+        let mixed = union.clone().add_set(proper);
+        let point = Point::new(checked, 1, ctx.int_vec([2, -3]));
+        let aff =
+            Aff::from_coefficients(LocalSpace::from(params.clone()), 1, ctx.int_vec([5, 0, 1]));
+
+        let domain = params
+            .clone()
+            .insert_dims(SpaceDim::Set, 0, 1)
+            .set_tuple_name(SpaceTuple::Set, "S");
+        let value = Aff::from_coefficients(LocalSpace::from(domain), 1, ctx.int_vec([0, 1, 0, 1]));
+        let union_aff = UnionPwAff::empty(params.clone()).add_pw_aff(PwAff::from_aff(value));
+        let result_space = params.clone().insert_dims(SpaceDim::Set, 0, 1);
+        let multi = MultiUnionPwAff::new(
+            SetSpace::try_from_space(result_space).unwrap(),
+            vec![union_aff],
+            None,
+        )
+        .drop_range_dims(..);
+        let explicit = multi.explicit_domain().unwrap();
+        let constraints = ScheduleConstraints::on_domain(mixed.clone());
+        let build = AstBuild::from_context(set.clone());
+
+        let aff_coeffs = aff.coefficients().unwrap();
+        let rust = format!(
+            "SET|{}|{}|{}|{}|{}|{}|{}\nPOINT|{}|{}/1|{}/1\nAFF|{}|{}/1|{}/1|{}/1\nMULTI|{}|{}|{}\nSCHEDULE|{}|{}\nAST|{}|{}",
+            u8::from(basic.space() == &params),
+            u8::from(basic.is_universe()),
+            u8::from(set.space().is_params()),
+            set.n_basic_set(),
+            u8::from(union.len() == 1 && union.entries().all(|entry| entry.space().is_params())),
+            union.len(),
+            mixed.len(),
+            u8::from(point.space() == &params),
+            point.coordinate(SetDim::Param, 0).to_i64().unwrap(),
+            point.coordinate(SetDim::Param, 1).to_i64().unwrap(),
+            u8::from(aff.local_space().space() == &params),
+            aff_coeffs.element(0).to_i64().unwrap(),
+            aff_coeffs.element(1).to_i64().unwrap(),
+            aff_coeffs.element(2).to_i64().unwrap(),
+            multi.len(),
+            u8::from(
+                explicit.len() == 1 && explicit.entries().all(|entry| entry.space().is_params())
+            ),
+            u8::from(explicit.plain_is_equal(&union)),
+            u8::from(constraints.context().space().is_params()),
+            u8::from(constraints.context().plain_is_equal(&set)),
+            build.iterators().len(),
+            u8::from(build.context().plain_is_equal(&set)),
+        );
+        assert_eq!(rust, c);
+    });
+}
+
+#[cfg(feature = "polynomial")]
+#[test]
+fn same_source_parameter_polynomial_and_term_match_c() {
+    let c = run_oracle(&["PARAMPOLY".into()]);
+    Context::with(|ctx| {
+        use isl::Term;
+
+        let params = ctx.params_space(2);
+        let local = LocalSpace::from(params.clone());
+        let constant = QPolynomial::constant(local.clone(), ctx.val(3));
+        let variable = QPolynomial::variable(local.clone(), 1);
+        assert_eq!(variable.variable_position(), Some(1));
+        assert!(variable.coefficient(0).is_zero());
+        let coefficient = variable.coefficient(1).constant_value().unwrap();
+        let term = Term::new(local, coefficient, vec![0, 1]);
+        let rust = format!(
+            "POLY|{}|{}|{}/1\nTERM|{}|{}|{}|{}|{}/1",
+            u8::from(constant.local_space().space() == &params),
+            u8::from(variable.local_space().space() == &params),
+            constant.constant_value().unwrap().to_i64().unwrap(),
+            term.local_space().space().n_param(),
+            term.local_space().space().dim(SpaceDim::Set).unwrap(),
+            term.exponents()[0],
+            term.exponents()[1],
+            term.coefficient().to_i64().unwrap(),
+        );
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
+fn same_source_parameter_vertex_activity_domain_matches_fixture() {
+    // The corresponding Rust fixture is checked by
+    // derived::tests::vertex_and_cell_activity_domains_require_parameter_space.
+    assert_eq!(run_oracle(&["PARAMVERTEX".into()]), "VERTEX|1\nCELL|1");
 }
 
 #[test]
@@ -2506,6 +2718,35 @@ fn same_source_plain_id_interning_matches_c() {
 }
 
 #[test]
+fn same_source_id_order_matches_c() {
+    let c = run_oracle(&["IDCMP".to_owned()]);
+    Context::with(|ctx| {
+        let first_token = isl::IdToken::fresh();
+        let second_token = isl::IdToken::fresh();
+        let ids = [
+            ctx.id("Z"),
+            ctx.id("same"),
+            ctx.id_with_token("same", second_token),
+            ctx.id_with_token("same", first_token),
+            ctx.id_with_token("A", second_token),
+            ctx.anonymous_id(),
+            ctx.anonymous_id_with_token(second_token),
+            ctx.anonymous_id_with_token(first_token),
+            ctx.id("same"),
+        ];
+        let signs = ids
+            .iter()
+            .flat_map(|left| {
+                ids.iter()
+                    .map(move |right| (left.cmp_c(right) as i8).to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(format!("IDCMP|{signs}"), c);
+    });
+}
+
+#[test]
 fn same_source_pointer_fast_path_semantics_match_c() {
     let c_result = run_oracle(&["EQUALITY".to_owned()]);
     Context::with(|ctx| {
@@ -2776,6 +3017,40 @@ fn same_source_val_edge_semantics_match_c() {
 }
 
 #[test]
+fn same_source_large_integer_arithmetic_matches_c() {
+    let large = 1_i128 << 95;
+    for (a, b) in [
+        (-large, 1_i128 << 31),
+        (large, -17),
+        (large, 0),
+        (0, -large),
+        (7, -7),
+        (7, 7),
+    ] {
+        for operation in ["add", "sub", "mul"] {
+            let c = run_oracle(&["VAL".into(), operation.into(), a.to_string(), b.to_string()]);
+            let expected = c.strip_prefix("VAL|").unwrap().parse::<i128>().unwrap();
+            Context::with(|ctx| {
+                let left = ctx.val(a);
+                let right = ctx.val(b);
+                let results = match operation {
+                    "add" => [ctx.val(a) + &right, &left + ctx.val(b), &left + &right],
+                    "sub" => [ctx.val(a) - &right, &left - ctx.val(b), &left - &right],
+                    "mul" => [ctx.val(a) * &right, &left * ctx.val(b), &left * &right],
+                    _ => unreachable!(),
+                };
+                let expected = ctx.val(expected);
+                for result in results {
+                    assert_eq!(result, expected, "{operation} {a} {b}");
+                }
+                assert_eq!(left, ctx.val(a));
+                assert_eq!(right, ctx.val(b));
+            });
+        }
+    }
+}
+
+#[test]
 fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
     fn named(ctx: &Context, name: &str) -> isl::Val {
         match name {
@@ -2915,7 +3190,7 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
                     left > right,
                     left >= right,
                     left == right,
-                    left != right,
+                    left.is_ne(&right),
                     left.abs_eq(&right),
                 ]
                 .map(u8::from)
@@ -3372,6 +3647,21 @@ fn same_source_local_space_tuple_extraction_matches_c() {
             3,
             1,
             vec![vec![2, 1, 2, 3, 4, 5], vec![3, 6, 7, 8, 9, 10, 11]],
+        ),
+        // Two explicitly unknown divisions surround a dependent chain and
+        // an independent, completely known chain.
+        (
+            0,
+            1,
+            1,
+            vec![
+                vec![0; 4],
+                vec![2, 1, 3, 4, 5],
+                vec![3, 2, 4, 6, 0, 7],
+                vec![5, 3, 2, 3, 0, 0, 0],
+                vec![7, 4, 6, 8, 0, 0, 0, 11],
+                vec![0; 9],
+            ],
         ),
         (0, 2, 0, vec![]),
     ];
@@ -5101,6 +5391,77 @@ fn matrix_solve_rejects_rectangular_left_operands() {
 }
 
 #[test]
+fn same_source_nan_affine_domain_validation_matches_c() {
+    let c = run_oracle(&["AFFNAN".to_owned()]);
+    Context::with(|ctx| {
+        let local = LocalSpace::from(ctx.set_space(0, 1));
+        let known = local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+        let unknown = local.clone().add_unknown();
+        // Same order as run_aff_nan_on_domain in c_structural_oracle.c.
+        let spaces = [
+            local,
+            known.clone(),
+            unknown.clone(),
+            known.add_division(3_i64, ctx.int_vec([0, 0, 1])),
+            unknown.add_division(3_i64, ctx.int_vec([0, 0, 1])),
+            LocalSpace::from(ctx.params_space(1)),
+            LocalSpace::from(ctx.map_space(0, 1, 1)),
+        ];
+        let mut rust = String::from("AFFNAN");
+        for domain in spaces {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Aff::nan_on_domain(domain.clone())
+            }));
+            match result {
+                Ok(aff) => {
+                    assert!(aff.is_nan());
+                    assert!(aff.local_space().is_equal(&domain));
+                    rust.push_str("|1");
+                }
+                Err(_) => rust.push_str("|0"),
+            }
+        }
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
+fn same_source_local_space_equality_matches_c() {
+    let c = run_oracle(&["LSEQUAL".to_owned()]);
+    Context::with(|ctx| {
+        let local = LocalSpace::from(ctx.set_space(0, 1));
+        let known = || local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+        let unknown_chain = || {
+            local
+                .clone()
+                .add_unknown()
+                .add_division(3_i64, ctx.int_vec([0, 0, 1]))
+        };
+        // Same order as run_local_space_equal in c_structural_oracle.c.
+        let spaces = [
+            local.clone(),
+            known(),
+            known(),
+            local.clone().add_division(3_i64, ctx.int_vec([1, 1])),
+            local.clone().add_unknown(),
+            local.clone().add_unknown(),
+            unknown_chain(),
+            unknown_chain(),
+            known().add_division(3_i64, ctx.int_vec([0, 0, 1])),
+            LocalSpace::from(ctx.set_space(0, 2)),
+        ];
+        let mut rust = String::from("LSEQUAL");
+        for left in &spaces {
+            rust.push('|');
+            for right in &spaces {
+                rust.push(if left.is_equal(right) { '1' } else { '0' });
+            }
+        }
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
 fn same_source_local_space_intersection_matches_c_division_merge() {
     fn compare(
         parameters: usize,
@@ -5170,6 +5531,20 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
     compare(0, 1, &[vec![2, 0, 1]], &[]);
     compare(0, 1, &[vec![2, 0, 1]], &[vec![2, 0, 1]]);
     compare(0, 1, &[vec![2, 0, 1]], &[vec![3, 1, 1]]);
+    compare(0, 1, &[vec![0, 0, 0]], &[vec![2, 0, 1]]);
+    compare(0, 1, &[vec![0, 0, 0]], &[vec![0, 0, 0]]);
+    compare(
+        0,
+        1,
+        &[vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+        &[vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+    );
+    compare(
+        0,
+        1,
+        &[vec![0, 0, 0], vec![3, 0, 0, 1]],
+        &[vec![2, 0, 1], vec![3, 0, 0, 1]],
+    );
     compare(
         0,
         1,
@@ -5218,6 +5593,34 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
         let left = rows(left_count);
         let right = rows(right_count);
         compare(parameters, set_dimensions, &left, &right);
+    }
+}
+
+#[test]
+fn same_source_local_space_merge_expansion_maps_match_c() {
+    // Same fixtures as local_space::tests::merge_divisions_returns_expansion_maps.
+    // The Rust merge is crate-private; assert the expansion maps independently.
+    for (left, right, expected) in [
+        (
+            vec![vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+            vec![vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+            "LSMERGE|0,1,2|0,3,4",
+        ),
+        (
+            vec![vec![0, 0, 0], vec![3, 0, 0, 1]],
+            vec![vec![2, 0, 1], vec![3, 0, 0, 1]],
+            "LSMERGE|0,2|1,3",
+        ),
+    ] {
+        let mut args = vec![
+            "LSMERGE".to_owned(),
+            "0".to_owned(),
+            "1".to_owned(),
+            left.len().to_string(),
+            right.len().to_string(),
+        ];
+        args.extend(left.iter().chain(&right).flatten().map(ToString::to_string));
+        assert_eq!(run_oracle(&args), expected);
     }
 }
 

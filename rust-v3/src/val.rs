@@ -9,6 +9,11 @@ use std::rc::Rc;
 use crate::int::{int_clones, int_heap_allocations, reset_int_clones, reset_int_heap_allocations};
 
 #[cfg(test)]
+thread_local! {
+    static NORMALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 fn reset_integer_costs() {
     reset_int_clones();
     reset_int_heap_allocations();
@@ -20,6 +25,8 @@ fn integer_costs() -> (usize, usize) {
 }
 
 fn normalize_finite(value: &mut Finite) {
+    #[cfg(test)]
+    NORMALIZATIONS.set(NORMALIZATIONS.get() + 1);
     if value.denominator < 0 {
         value.numerator.neg_assign();
         value.denominator.neg_assign();
@@ -158,7 +165,14 @@ impl Val {
     }
 
     pub(crate) fn from_integer(ctx: &Context, value: Int) -> Self {
-        Self::from_integers(ctx, value, Int::one())
+        ctx.record_op();
+        Self(crate::cow::new(ValInner {
+            ctx: ctx.clone(),
+            kind: ValKind::Finite(Finite {
+                numerator: value,
+                denominator: Int::one(),
+            }),
+        }))
     }
 
     pub(crate) fn from_integers(ctx: &Context, numerator: Int, denominator: Int) -> Self {
@@ -339,6 +353,12 @@ impl Val {
             }
             _ => panic!("to_f64 requires a rational value"),
         }
+    }
+
+    /// C-compatible inequality (`isl_val_ne`), false if either operand is NaN.
+    #[must_use]
+    pub fn is_ne(&self, other: &Val) -> bool {
+        !self.is_nan() && !other.is_nan() && self != other
     }
 
     #[must_use]
@@ -770,7 +790,9 @@ fn apply_to_left(left: &mut ValKind, right: &ValKind, operation: BinaryOperation
                     }
                     left.denominator *= &right.denominator;
                 }
-                normalize_finite(left);
+                if left.denominator != 1 {
+                    normalize_finite(left);
+                }
             } else {
                 *left = add_special(left, right, subtract);
             }
@@ -778,8 +800,10 @@ fn apply_to_left(left: &mut ValKind, right: &ValKind, operation: BinaryOperation
         BinaryOperation::Mul => {
             if let (ValKind::Finite(left), ValKind::Finite(right)) = (&mut *left, right) {
                 left.numerator *= &right.numerator;
-                left.denominator *= &right.denominator;
-                normalize_finite(left);
+                if left.denominator != 1 || right.denominator != 1 {
+                    left.denominator *= &right.denominator;
+                    normalize_finite(left);
+                }
             } else {
                 *left = multiply_special(left, right);
             }
@@ -912,10 +936,6 @@ impl PartialEq for Val {
             _ => false,
         }
     }
-
-    fn ne(&self, other: &Val) -> bool {
-        !self.is_nan() && !other.is_nan() && !self.eq(other)
-    }
 }
 
 impl PartialOrd for Val {
@@ -1006,9 +1026,45 @@ impl_integer_into_val!(
 
 #[cfg(test)]
 mod tests {
-    use super::{integer_costs, reset_integer_costs};
+    use super::{Int, NORMALIZATIONS, integer_costs, reset_integer_costs};
     use crate::Context;
     use crate::cow::{outer_allocations, reset_outer_allocations};
+
+    #[test]
+    fn integer_construction_skips_normalization() {
+        Context::with(|ctx| {
+            NORMALIZATIONS.set(0);
+            for input in [0, 1, -1, i128::MAX, i128::MIN] {
+                let value = ctx.val(input);
+                assert!(value.is_integer());
+                assert_eq!(value.into_integer(), Int::from(input));
+            }
+            assert_eq!(NORMALIZATIONS.get(), 0);
+        });
+    }
+
+    #[test]
+    fn integer_arithmetic_skips_normalization() {
+        Context::with(|ctx| {
+            for (a, b) in [(7, -3), (7, 7), (7, -7), (0, 7), (1_i128 << 95, -17)] {
+                let left = ctx.val(a);
+                let right = ctx.val(b);
+                let unique_left = ctx.val(a);
+                let unique_right = ctx.val(b);
+                let sum = ctx.val(a + b);
+                let difference = ctx.val(a - b);
+                let product = ctx.val(a * b);
+
+                NORMALIZATIONS.set(0);
+                assert_eq!(unique_left + &right, sum);
+                assert_eq!(&left - unique_right, difference);
+                assert_eq!(&left * &right, product);
+                assert_eq!(NORMALIZATIONS.get(), 0);
+                assert_eq!(left.into_integer(), Int::from(a));
+                assert_eq!(right.into_integer(), Int::from(b));
+            }
+        });
+    }
 
     #[test]
     fn owned_arithmetic_reuses_unique_outer_and_integer_payloads() {

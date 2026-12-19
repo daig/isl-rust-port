@@ -379,10 +379,55 @@ proptest! {
         prop_assert_eq!(hash(&a), hash(&b));
         let first_token = IdToken::fresh();
         let second_token = IdToken::fresh();
-        prop_assert_ne!(
+        let tagged = ctx.id_with_token(&name, first_token);
+        let anonymous_tagged = ctx.anonymous_id_with_token(first_token);
+        // Hash by stable content, including for equal content in independent contexts.
+        for id in [&a, &tagged, &anonymous_tagged] {
+            prop_assert_eq!(hash(id), hash(&(id.name(), id.token())));
+        }
+        Context::with(|other| {
+            for (left, right) in [
+                (&a, other.id(&name)),
+                (&tagged, other.id_with_token(&name, first_token)),
+                (&anonymous_tagged, other.anonymous_id_with_token(first_token)),
+            ] {
+                prop_assert_ne!(left, &right);
+                prop_assert_eq!(hash(left), hash(&right));
+                prop_assert!(left.cmp_c(&right).is_lt());
+                prop_assert!(right.cmp_c(left).is_gt());
+            }
+            Ok(())
+        })?;
+
+        let anonymous = ctx.anonymous_id();
+        let other_anonymous = ctx.anonymous_id();
+        let other_tagged = ctx.id_with_token(&name, second_token);
+        prop_assert_ne!(&tagged, &other_tagged);
+        prop_assert_ne!(&anonymous, &other_anonymous);
+        prop_assert!(anonymous.cmp_c(&other_anonymous).is_lt());
+        let ids = [
+            a.clone(),
+            b.clone(),
+            c.clone(),
+            tagged,
+            other_tagged,
             ctx.id_with_token(&name, first_token),
-            ctx.id_with_token(&name, second_token)
-        );
+            anonymous_tagged,
+            ctx.anonymous_id_with_token(first_token),
+            ctx.anonymous_id_with_token(second_token),
+            anonymous.clone(),
+            anonymous,
+            other_anonymous,
+        ];
+        for left in &ids {
+            for right in &ids {
+                prop_assert_eq!(left.cmp_c(right).is_eq(), left == right);
+                prop_assert_eq!(left.cmp_c(right), right.cmp_c(left).reverse());
+                if left == right {
+                    prop_assert_eq!(hash(left), hash(right));
+                }
+            }
+        }
 
         let mut first = ctx.set_space(parameters, dimensions);
         for position in 0..parameters {

@@ -1980,7 +1980,11 @@ impl MultiUnionPwAff {
         let mut elements = core.elements;
         elements.drain(position..position + count).for_each(drop);
         let explicit_domain = if count != 0 && size == count {
-            Some(UnionSet::empty(space.clone().params()))
+            let parameters = space.clone().params();
+            let domain = Set::universe(
+                SetSpace::try_from_space(parameters.clone()).expect("parameter set space"),
+            );
+            Some(UnionSet::empty(parameters).add_set(domain))
         } else {
             core.explicit_domain
         };

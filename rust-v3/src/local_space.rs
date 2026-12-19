@@ -71,19 +71,56 @@ impl LocalSpace {
         self.0.divisions.rows()
     }
 
-    #[must_use]
-    #[track_caller]
+    /// Whether the local division lacks an explicit definition of its own.
+    /// A division with an explicit definition may still depend on unknown divisions.
+    ///
     /// # Panics
     ///
     /// Panics if `position` is outside the local-division list.
+    #[must_use]
+    #[track_caller]
+    pub fn div_is_marked_unknown(&self, position: usize) -> bool {
+        assert!(position < self.n_div(), "div position out of bounds");
+        self.0.divisions.row(position)[0].is_zero()
+    }
+
+    /// Whether this division and all of its transitive dependencies are known.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `position` is outside the local-division list.
+    #[must_use]
+    #[track_caller]
     pub fn div_is_known(&self, position: usize) -> bool {
         assert!(position < self.n_div(), "div position out of bounds");
-        !self.0.divisions.row(position)[0].is_zero()
+        let local_start = self.0.divisions.columns() - self.n_div();
+
+        // Division rows only depend on earlier divisions. Traverse the dependency
+        // closure in reverse order so each needed row is visited at most once.
+        let mut required = vec![false; position + 1];
+        required[position] = true;
+        for i in (0..=position).rev() {
+            if !required[i] {
+                continue;
+            }
+            if self.div_is_marked_unknown(i) {
+                return false;
+            }
+            let row = self.0.divisions.row(i);
+            debug_assert!(row[local_start + i..].iter().all(Int::is_zero));
+            for (needed, coefficient) in required[..i]
+                .iter_mut()
+                .zip(&row[local_start..local_start + i])
+            {
+                *needed |= !coefficient.is_zero();
+            }
+        }
+        true
     }
 
     #[must_use]
     pub fn divs_known(&self) -> bool {
-        (0..self.n_div()).all(|position| !self.0.divisions.row(position)[0].is_zero())
+        (0..self.n_div()).all(|position| !self.div_is_marked_unknown(position))
     }
 
     #[must_use]
@@ -152,11 +189,14 @@ impl LocalSpace {
         self
     }
 
-    #[must_use]
-    #[track_caller]
+    /// Return the stored definition when the division is not marked unknown.
+    /// This definition may reference other divisions whose definitions are unknown.
+    ///
     /// # Panics
     ///
     /// Panics if `position` is outside the local-division list.
+    #[must_use]
+    #[track_caller]
     pub fn division(&self, position: usize) -> Option<(Val, IntVec)> {
         let row = self.0.divisions.row(position);
         if row[0].is_zero() {
@@ -177,9 +217,11 @@ impl LocalSpace {
             || (self.space() == other.space() && self.0.divisions == other.0.divisions)
     }
 
+    /// Whether both local spaces have known, identical division expressions.
+    /// Returns false if either has any unknown divisions, even for the same handle.
     #[must_use]
     pub fn is_equal(&self, other: &Self) -> bool {
-        self.plain_is_equal(other)
+        self.divs_known() && other.divs_known() && self.plain_is_equal(other)
     }
 
     #[must_use]
@@ -389,6 +431,11 @@ impl LocalSpace {
     }
 
     /// Extract the affine expression of a known local division (C `isl_local_space_get_div`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the local space is not set-shaped, the position is out of bounds,
+    /// or the division has no complete explicit representation.
     #[must_use]
     #[track_caller]
     pub fn div(&self, position: usize) -> Aff {
@@ -396,10 +443,11 @@ impl LocalSpace {
         assert!(self.div_is_known(position), "expression of div unknown");
         assert!(self.is_set(), "cannot represent divs of map spaces");
         let mut ls = self.clone();
-        // Drop unknown divs in reverse order, adjusting position.
+        // C drops only explicitly unknown divisions, in reverse order.
+        // The target is independent of all such divisions by the check above.
         let mut pos = position;
         for i in (0..ls.n_div()).rev() {
-            if !ls.div_is_known(i) {
+            if ls.div_is_marked_unknown(i) {
                 ls = ls.drop_div(i);
                 if pos > i {
                     pos -= 1;
@@ -421,12 +469,19 @@ impl LocalSpace {
     /// C pipeline: `reverse(domain_map(unwrap(lift(from_local_space(ls)))))`.
     /// The resulting map is `D -> [D -> local]` with:
     /// - equalities `in_i = out_i` for each original set dimension
-    /// - floor inequalities for each known division, with original set vars on the
+    /// - floor inequalities for each explicitly defined division, with original set vars on the
     ///   domain and local vars on the trailing range block (zeros on the range copy of `D`)
+    ///
+    /// # Panics
+    ///
+    /// Requires a proper set with a tuple to construct the lifted map.
     #[must_use]
     #[track_caller]
     pub fn lifting(self) -> BasicMap {
-        assert!(self.is_set(), "lifting only defined on set spaces");
+        assert!(
+            self.space().is_proper_set(),
+            "lifting requires a proper set space"
+        );
         let n_div = self.n_div();
         let set_space = self.space().clone();
         let n_param = set_space.n_param();
@@ -478,9 +533,10 @@ impl LocalSpace {
             ));
         }
 
-        // Floor inequalities from known divs, remapped set→in and local→out_local.
+        // Floor inequalities from explicit div rows, including definitions that
+        // depend on unknown divisions, remapped set→in and local→out_local.
         for div in 0..n_div {
-            if !self.div_is_known(div) {
+            if self.div_is_marked_unknown(div) {
                 continue;
             }
             let (upper, lower) = floor_div_coeffs_on_set(&self, div);
@@ -613,11 +669,11 @@ impl LocalSpace {
         if self.n_div() == 0 {
             return other;
         }
-        if self.plain_is_equal(&other) {
+        if self.is_equal(&other) {
             return self;
         }
         self.ctx().record_op();
-        let divisions = merge_divisions(&self.0.divisions, &other.0.divisions);
+        let (divisions, _, _) = merge_divisions(&self.0.divisions, &other.0.divisions);
         let mut this = self;
         crate::cow::make_mut(&mut this.0).divisions = divisions;
         this
@@ -946,7 +1002,12 @@ fn compare_division_rows(
     })
 }
 
-fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
+/// Merge two division tables, returning both mappings from old to merged division positions.
+/// Each mapping is strictly increasing, even when a division is shared between the inputs.
+pub(crate) fn merge_divisions(
+    left: &DenseRows,
+    right: &DenseRows,
+) -> (DenseRows, Vec<usize>, Vec<usize>) {
     let left_count = left.rows();
     let right_count = right.rows();
     let non_local = left
@@ -964,6 +1025,9 @@ fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
     let result_columns = non_local
         .checked_add(capacity)
         .expect("local division matrix width overflow");
+    // isl_merge_divs allocates one extra scratch row for the second candidate.
+    // Its cmp_row therefore sees n_col - n_row = non_local - 1, while the
+    // actual coefficient expansion starts at non_local.
     let comparison_offset = non_local
         .checked_sub(1)
         .expect("local division matrix is missing a denominator");
@@ -1047,7 +1111,7 @@ fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
         row.truncate(final_columns);
         result.push(row);
     }
-    result
+    (result, left_expansion, right_expansion)
 }
 
 pub(crate) fn move_coefficients(
@@ -1363,6 +1427,30 @@ mod tests {
     }
 
     #[test]
+    fn semantic_equality_requires_all_divisions_known() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1));
+            let unknown = local.clone().add_unknown();
+            let same_unknown = local.clone().add_unknown();
+            let unknown_chain = unknown.clone().add_division(3_i64, ctx.int_vec([0, 0, 1]));
+            let known = local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+            let same_known = local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+            let different_known = local.add_division(3_i64, ctx.int_vec([1, 1]));
+
+            assert!(unknown.plain_is_equal(&same_unknown));
+            assert!(!unknown.is_equal(&unknown));
+            assert!(!unknown.is_equal(&unknown.clone()));
+            assert!(!unknown.is_equal(&same_unknown));
+            assert!(!unknown_chain.is_equal(&unknown_chain));
+            assert!(!unknown.is_equal(&known));
+            assert!(!known.is_equal(&unknown));
+            assert!(known.is_equal(&known));
+            assert!(known.is_equal(&same_known));
+            assert!(!known.is_equal(&different_known));
+        });
+    }
+
+    #[test]
     fn zero_count_surgery_matches_c_validation_and_metadata_rules() {
         Context::with(|ctx| {
             let anonymous = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
@@ -1370,25 +1458,25 @@ mod tests {
                 anonymous
                     .clone()
                     .insert_dims(LocalSpaceDim::Set, usize::MAX, 0)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .insert_dims(LocalSpaceDim::Div, usize::MAX, 0)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
                     .clone()
                     .drop_dims(LocalSpaceDim::Div, usize::MAX..usize::MAX)
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
             assert!(
                 anonymous
@@ -1400,7 +1488,7 @@ mod tests {
                         usize::MAX,
                         0,
                     )
-                    .is_equal(&anonymous)
+                    .plain_is_equal(&anonymous)
             );
 
             let named =
@@ -1612,6 +1700,59 @@ mod tests {
     }
 
     #[test]
+    fn div_knownness_follows_transitive_dependencies() {
+        Context::with(|ctx| {
+            let ls = LocalSpace::from(ctx.set_space(0, 1))
+                .add_unknown()
+                .add_division(2_i64, ctx.int_vec([1, 3, 5]))
+                .add_division(3_i64, ctx.int_vec([2, 4, 0, 7]))
+                .add_division(5_i64, ctx.int_vec([3, 2, 0, 0, 0]))
+                .add_division(7_i64, ctx.int_vec([4, 6, 0, 0, 0, 11]))
+                .add_unknown();
+
+            let known = (0..ls.n_div())
+                .map(|i| ls.div_is_known(i))
+                .collect::<Vec<_>>();
+            assert_eq!(known, [false, false, false, true, true, false]);
+            let marked_unknown = (0..ls.n_div())
+                .map(|i| ls.div_is_marked_unknown(i))
+                .collect::<Vec<_>>();
+            assert_eq!(marked_unknown, [true, false, false, false, false, true]);
+            assert!(!ls.divs_known());
+
+            let (denominator, coefficients) = ls.division(1).expect("explicit row");
+            assert_eq!(denominator.to_i64(), Some(2));
+            assert_eq!(
+                vector_values(&coefficients),
+                [
+                    Some(1),
+                    Some(3),
+                    Some(5),
+                    Some(0),
+                    Some(0),
+                    Some(0),
+                    Some(0)
+                ]
+            );
+            for position in [0, 1, 2, 5] {
+                assert!(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ls.div(position)))
+                        .is_err()
+                );
+            }
+
+            // Extracting a complete expression removes only explicitly unknown rows.
+            let aff = ls.div(4);
+            assert_eq!(aff.local_space().n_div(), 4);
+            assert_eq!(aff.denominator().and_then(|v| v.to_i64()), Some(7));
+            assert_eq!(
+                vector_values(&aff.coefficients().expect("finite affine")),
+                [Some(4), Some(6), Some(0), Some(0), Some(11), Some(0)]
+            );
+        });
+    }
+
+    #[test]
     fn insert_divs_before_middle_end_preserve_row_dependencies() {
         Context::with(|ctx| {
             // Two known divs with cross-local dependency:
@@ -1682,6 +1823,77 @@ mod tests {
             let i = a.clone().intersect(b.clone());
             assert!(i.n_div() >= 2);
             assert!(a.space() == i.space());
+        });
+    }
+
+    #[test]
+    fn intersect_preserves_independent_unknown_divisions() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2, ctx.int_vec([0, 1]))
+                .add_unknown()
+                .add_division(3, ctx.int_vec([0, 0, 0, 1]));
+            let merged = local.clone().intersect(local);
+            let (rows, columns, values) = merged.div_matrix_i64();
+            assert_eq!((rows, columns), (5, 8));
+            assert_eq!(
+                values,
+                [
+                    vec![2, 0, 1, 0, 0, 0, 0, 0],
+                    vec![0, 0, 0, 0, 0, 0, 0, 0],
+                    vec![3, 0, 0, 0, 1, 0, 0, 0],
+                    vec![0, 0, 0, 0, 0, 0, 0, 0],
+                    vec![3, 0, 0, 0, 0, 0, 1, 0],
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn merge_divisions_returns_expansion_maps() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2, ctx.int_vec([0, 1]))
+                .add_unknown()
+                .add_division(3, ctx.int_vec([0, 0, 0, 1]));
+            let (merged, left, right) = merge_divisions(&local.0.divisions, &local.0.divisions);
+            assert_eq!(left, [0, 1, 2]);
+            assert_eq!(right, [0, 3, 4]);
+            assert_eq!(merged, local.clone().intersect(local).0.divisions);
+
+            // The C comparison uses the scratch-row offset, so the unknown
+            // precedes the known division involving the last regular variable.
+            let left = LocalSpace::from(ctx.set_space(0, 1))
+                .add_unknown()
+                .add_division(3, ctx.int_vec([0, 0, 1]));
+            let right = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2, ctx.int_vec([0, 1]))
+                .add_division(3, ctx.int_vec([0, 0, 1]));
+            let (merged, left_expansion, right_expansion) =
+                merge_divisions(&left.0.divisions, &right.0.divisions);
+            assert_eq!(left_expansion, [0, 2]);
+            assert_eq!(right_expansion, [1, 3]);
+            let intersection = left.intersect(right);
+            assert_eq!(merged, intersection.0.divisions);
+            assert_eq!(
+                intersection.div_matrix_i64().2,
+                [
+                    vec![0, 0, 0, 0, 0, 0, 0],
+                    vec![2, 0, 1, 0, 0, 0, 0],
+                    vec![3, 0, 0, 1, 0, 0, 0],
+                    vec![3, 0, 0, 0, 1, 0, 0],
+                ]
+            );
+
+            let empty = DenseRows::empty(3);
+            let (copy, left, right) = merge_divisions(&empty, &merged);
+            assert_eq!(copy, merged);
+            assert_eq!(left, Vec::<usize>::new());
+            assert_eq!(right, [0, 1, 2, 3]);
+            let (copy, left, right) = merge_divisions(&merged, &empty);
+            assert_eq!(copy, merged);
+            assert_eq!(left, [0, 1, 2, 3]);
+            assert_eq!(right, Vec::<usize>::new());
         });
     }
 

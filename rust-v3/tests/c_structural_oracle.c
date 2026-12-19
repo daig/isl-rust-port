@@ -2,6 +2,7 @@
 #include <isl/ctx.h>
 #include <isl/aff.h>
 #include <isl/id.h>
+#include <isl_id_private.h>
 #include <isl/local_space.h>
 #include <isl/map.h>
 #include <isl_map_private.h>
@@ -27,6 +28,8 @@
 #include <isl/vec.h>
 #include <isl/ast.h>
 #include <isl/ast_build.h>
+#include <isl_ast_build_private.h>
+#include <isl/vertices.h>
 #include <isl_tarjan.h>
 
 #include <limits.h>
@@ -481,6 +484,43 @@ static int run_id(int argc, char **argv) {
 	putchar('\n');
 	isl_id_free(first);
 	isl_id_free(second);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_id_cmp(int argc) {
+	isl_ctx *ctx;
+	char users[2];
+	const char *names[] = {
+		"Z", "same", "same", "same", "A", NULL, NULL, NULL, "same"
+	};
+	void *tokens[] = {
+		NULL, NULL, &users[1], &users[0], &users[1],
+		NULL, &users[1], &users[0], NULL
+	};
+	isl_id *ids[sizeof(names) / sizeof(names[0])];
+	size_t count = sizeof(ids) / sizeof(ids[0]);
+	size_t i, j;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	for (i = 0; i < count; ++i) {
+		ids[i] = isl_id_alloc(ctx, names[i], tokens[i]);
+		require_ptr(ids[i], "isl_id_alloc");
+	}
+	fputs("IDCMP|", stdout);
+	for (i = 0; i < count; ++i) {
+		for (j = 0; j < count; ++j) {
+			int cmp = isl_id_cmp(ids[i], ids[j]);
+			if (i || j)
+				putchar(',');
+			printf("%d", (cmp > 0) - (cmp < 0));
+		}
+	}
+	putchar('\n');
+	for (i = 0; i < count; ++i)
+		isl_id_free(ids[i]);
 	isl_ctx_free(ctx);
 	return 0;
 }
@@ -1012,6 +1052,25 @@ static int run_val(int argc, char **argv) {
 		memcpy(&bits, &value, sizeof(value));
 		printf("VALF64|%016llx\n", bits);
 		isl_val_free(a);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (!strcmp(op, "add") || !strcmp(op, "sub") || !strcmp(op, "mul")) {
+		if (argc != 5) {
+			isl_ctx_free(ctx);
+			return 2;
+		}
+		a = isl_val_read_from_str(ctx, argv[3]);
+		b = isl_val_read_from_str(ctx, argv[4]);
+		require_ptr(a, "first val");
+		require_ptr(b, "second val");
+		if (!strcmp(op, "add")) r = isl_val_add(a, b);
+		else if (!strcmp(op, "sub")) r = isl_val_sub(a, b);
+		else r = isl_val_mul(a, b);
+		printf("VAL|");
+		print_val_token(r);
+		putchar('\n');
+		isl_val_free(r);
 		isl_ctx_free(ctx);
 		return 0;
 	}
@@ -2254,6 +2313,119 @@ static isl_local_space *read_set_local_space(isl_ctx *ctx,
 	return ls;
 }
 
+static int run_aff_nan_on_domain(int argc)
+{
+	isl_ctx *ctx;
+	char *known[] = { "2", "0", "1" };
+	char *unknown[] = { "0", "0", "0" };
+	char *known_chain[] = { "2", "0", "1", "3", "0", "0", "1" };
+	char *unknown_chain[] = { "0", "0", "0", "3", "0", "0", "1" };
+	struct {
+		unsigned ndiv;
+		char **rows;
+	} fixtures[] = {
+		{ 0, NULL },
+		{ 1, known },
+		{ 1, unknown },
+		{ 2, known_chain },
+		{ 2, unknown_chain }
+	};
+	size_t fixture_count = sizeof(fixtures) / sizeof(fixtures[0]);
+	isl_local_space *spaces[sizeof(fixtures) / sizeof(fixtures[0]) + 2];
+	size_t i;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	for (i = 0; i < fixture_count; ++i) {
+		int index = 0;
+		spaces[i] = read_set_local_space(ctx, 0, 1,
+			fixtures[i].ndiv, fixtures[i].rows, &index);
+	}
+	spaces[i++] = isl_local_space_from_space(isl_space_params_alloc(ctx, 1));
+	spaces[i] = isl_local_space_from_space(isl_space_alloc(ctx, 0, 1, 1));
+	fputs("AFFNAN", stdout);
+	for (i = 0; i < fixture_count + 2; ++i) {
+		isl_aff *aff;
+
+		require_ptr(spaces[i], "isl_local_space_from_space");
+		aff = isl_aff_nan_on_domain(isl_local_space_copy(spaces[i]));
+		if (!aff) {
+			if (isl_ctx_last_error(ctx) != isl_error_invalid)
+				exit(3);
+			isl_ctx_reset_error(ctx);
+			fputs("|0", stdout);
+		} else {
+			isl_local_space *domain = isl_aff_get_domain_local_space(aff);
+			if (isl_aff_is_nan(aff) != isl_bool_true ||
+			    isl_local_space_is_equal(domain, spaces[i]) != isl_bool_true)
+				exit(3);
+			isl_local_space_free(domain);
+			isl_aff_free(aff);
+			fputs("|1", stdout);
+		}
+		isl_local_space_free(spaces[i]);
+	}
+	putchar('\n');
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_local_space_equal(int argc)
+{
+	isl_ctx *ctx;
+	char *known[] = { "2", "0", "1" };
+	char *different[] = { "3", "1", "1" };
+	char *unknown[] = { "0", "0", "0" };
+	char *unknown_chain[] = { "0", "0", "0", "3", "0", "0", "1" };
+	char *known_chain[] = { "2", "0", "1", "3", "0", "0", "1" };
+	struct {
+		unsigned nset, ndiv;
+		char **rows;
+	} fixtures[] = {
+		{ 1, 0, NULL },
+		{ 1, 1, known },
+		{ 1, 1, known },
+		{ 1, 1, different },
+		{ 1, 1, unknown },
+		{ 1, 1, unknown },
+		{ 1, 2, unknown_chain },
+		{ 1, 2, unknown_chain },
+		{ 1, 2, known_chain },
+		{ 2, 0, NULL }
+	};
+	isl_local_space *spaces[sizeof(fixtures) / sizeof(fixtures[0])];
+	size_t i, j;
+	size_t count = sizeof(spaces) / sizeof(spaces[0]);
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	for (i = 0; i < count; ++i) {
+		int index = 0;
+		spaces[i] = read_set_local_space(ctx, 0, fixtures[i].nset,
+			fixtures[i].ndiv, fixtures[i].rows, &index);
+	}
+	fputs("LSEQUAL", stdout);
+	for (i = 0; i < count; ++i) {
+		putchar('|');
+		for (j = 0; j < count; ++j) {
+			isl_bool equal = isl_local_space_is_equal(spaces[i], spaces[j]);
+			if (equal < 0)
+				exit(3);
+			printf("%d", equal);
+		}
+	}
+	putchar('\n');
+	for (i = 0; i < count; ++i)
+		isl_local_space_free(spaces[i]);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_local_space_intersect(int argc, char **argv)
 {
 	isl_ctx *ctx;
@@ -2290,6 +2462,29 @@ static int run_local_space_intersect(int argc, char **argv)
 	index = 6;
 	left = read_set_local_space(ctx, nparam, nset, nleft, argv, &index);
 	right = read_set_local_space(ctx, nparam, nset, nright, argv, &index);
+	if (!strcmp(argv[1], "LSMERGE")) {
+		int *exp1 = calloc(nleft ? nleft : 1, sizeof(*exp1));
+		int *exp2 = calloc(nright ? nright : 1, sizeof(*exp2));
+		isl_mat *divs;
+		require_ptr(exp1, "left expansion allocation");
+		require_ptr(exp2, "right expansion allocation");
+		divs = isl_merge_divs(left->div, right->div, exp1, exp2);
+		require_ptr(divs, "isl_merge_divs");
+		fputs("LSMERGE|", stdout);
+		for (div = 0; div < nleft; ++div)
+			printf("%s%d", div ? "," : "", exp1[div]);
+		putchar('|');
+		for (div = 0; div < nright; ++div)
+			printf("%s%d", div ? "," : "", exp2[div]);
+		putchar('\n');
+		free(exp1);
+		free(exp2);
+		isl_mat_free(divs);
+		isl_local_space_free(left);
+		isl_local_space_free(right);
+		isl_ctx_free(ctx);
+		return 0;
+	}
 	result = isl_local_space_intersect(left, right);
 	require_ptr(result, "isl_local_space_intersect");
 	print_ls_divs(result);
@@ -2971,6 +3166,221 @@ static int run_local_space_move(int argc, char **argv) {
 	isl_local_space_free(local_space);
 	isl_ctx_free(ctx);
 	return 0;
+}
+
+static int run_params_space(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_set_dim_name(
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 0, "p"), isl_dim_param, 1, "q");
+	isl_space *other = isl_space_params_alloc(ctx, 1);
+	isl_space *proper = isl_space_set_from_params(isl_space_copy(params));
+	isl_space *spaces[] = {
+		isl_space_unit(ctx),
+		isl_space_copy(params),
+		isl_space_copy(proper),
+		isl_space_insert_dims(isl_space_copy(params), isl_dim_param, 1, 1),
+		isl_space_insert_dims(isl_space_copy(params), isl_dim_set, 0, 2),
+		isl_space_insert_dims(isl_space_copy(params), isl_dim_set, 0, 0),
+		isl_space_drop_dims(isl_space_copy(params), isl_dim_set, 0, 0),
+		isl_space_move_dims(isl_space_copy(params), isl_dim_set, 0,
+			isl_dim_param, 0, 1),
+		isl_space_set_tuple_name(isl_space_copy(params), isl_dim_set, "Z"),
+		isl_space_set_tuple_id(isl_space_copy(params), isl_dim_set,
+			isl_id_alloc(ctx, "ID", NULL)),
+		isl_space_reset_tuple_id(isl_space_copy(params), isl_dim_set),
+		isl_space_from_domain(isl_space_copy(params)),
+	};
+	size_t i;
+	printf("TUPLES|%d%d%d%d%d\n", isl_space_has_equal_tuples(params, other),
+		isl_space_has_equal_tuples(params, proper),
+		isl_space_tuple_is_equal(params, isl_dim_set, other, isl_dim_set),
+		isl_space_tuple_is_equal(params, isl_dim_set, proper, isl_dim_set),
+		isl_space_get_tuple_hash(params) == isl_space_get_tuple_hash(other));
+	for (i = 0; i < sizeof(spaces) / sizeof(spaces[0]); ++i) {
+		isl_space *space = spaces[i];
+		require_ptr(space, "parameter space operation");
+		printf("%d%d%d|%ld|%ld|", isl_space_is_set(space),
+			isl_space_is_params(space), isl_space_is_map(space),
+			(long)isl_space_dim(space, isl_dim_param),
+			(long)isl_space_dim(space, isl_dim_set));
+		if (isl_space_is_params(space))
+			puts("-");
+		else {
+			print_space_tree(space);
+			putchar('\n');
+		}
+		isl_space_free(space);
+	}
+	isl_space_free(params);
+	isl_space_free(other);
+	isl_space_free(proper);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_parameter_domains(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_set_dim_name(
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 0, "p"), isl_dim_param, 1, "q");
+	isl_basic_set *basic = isl_basic_set_universe(isl_space_copy(params));
+	isl_set *set = isl_set_from_basic_set(isl_basic_set_copy(basic));
+	isl_union_set *uset = isl_union_set_from_set(isl_set_copy(set));
+	isl_set *proper = isl_set_universe(isl_space_set_from_params(isl_space_copy(params)));
+	isl_union_set *mixed = isl_union_set_add_set(isl_union_set_copy(uset), proper);
+	isl_space *basic_space = isl_basic_set_get_space(basic);
+	isl_point *point = isl_point_zero(isl_space_copy(params));
+	isl_aff *aff = isl_aff_var_on_domain(isl_local_space_from_space(isl_space_copy(params)),
+		isl_dim_param, 1);
+	isl_space *point_space;
+	isl_space *aff_space;
+	isl_union_pw_aff *upa;
+	isl_multi_union_pw_aff *mupa;
+	isl_union_set *explicit_domain;
+	isl_schedule_constraints *sc;
+	isl_set *context;
+	isl_ast_build *build;
+	isl_set *ast_domain;
+
+	require_ptr(params, "parameter space");
+	require_ptr(basic, "parameter basic set");
+	require_ptr(set, "parameter set");
+	require_ptr(uset, "parameter union set");
+	require_ptr(mixed, "mixed parameter and proper set union");
+	printf("SET|%d|%d|%d|%ld|%d|%ld|%ld\n",
+		isl_space_is_equal(params, basic_space), isl_basic_set_is_universe(basic),
+		isl_set_is_params(set), (long)isl_set_n_basic_set(set),
+		isl_union_set_is_params(uset), (long)isl_union_set_n_set(uset),
+		(long)isl_union_set_n_set(mixed));
+	point = isl_point_set_coordinate_val(point, isl_dim_param, 0, isl_val_int_from_si(ctx, 2));
+	point = isl_point_set_coordinate_val(point, isl_dim_param, 1, isl_val_int_from_si(ctx, -3));
+	require_ptr(point, "point in parameter space");
+	point_space = isl_point_get_space(point);
+	printf("POINT|%d|", isl_space_is_equal(params, point_space));
+	print_val(isl_point_get_coordinate_val(point, isl_dim_param, 0));
+	putchar('|');
+	print_val(isl_point_get_coordinate_val(point, isl_dim_param, 1));
+	putchar('\n');
+	aff = isl_aff_set_constant_si(aff, 5);
+	require_ptr(aff, "affine on parameter space");
+	aff_space = isl_aff_get_domain_space(aff);
+	printf("AFF|%d|", isl_space_is_equal(params, aff_space));
+	print_val(isl_aff_get_constant_val(aff));
+	putchar('|');
+	print_val(isl_aff_get_coefficient_val(aff, isl_dim_param, 0));
+	putchar('|');
+	print_val(isl_aff_get_coefficient_val(aff, isl_dim_param, 1));
+	putchar('\n');
+
+	upa = isl_union_pw_aff_read_from_str(ctx, "[p, q] -> { S[i] -> [(i + p)] }");
+	mupa = isl_multi_union_pw_aff_from_union_pw_aff(upa);
+	mupa = isl_multi_union_pw_aff_drop_dims(mupa, isl_dim_set, 0, 1);
+	require_ptr(mupa, "multi union affine drop output dimensions");
+	printf("MULTI|%ld|", (long)isl_multi_union_pw_aff_size(mupa));
+	explicit_domain = isl_multi_union_pw_aff_domain(mupa);
+	require_ptr(explicit_domain, "explicit domain");
+	printf("%d|%d\n", isl_union_set_is_params(explicit_domain),
+		isl_union_set_is_equal(explicit_domain, uset));
+
+	sc = isl_schedule_constraints_on_domain(isl_union_set_copy(mixed));
+	require_ptr(sc, "schedule constraints");
+	context = isl_schedule_constraints_get_context(sc);
+	require_ptr(context, "schedule parameter context");
+	printf("SCHEDULE|%d|%d\n", isl_set_is_params(context), isl_set_is_equal(context, set));
+	build = isl_ast_build_from_context(isl_set_copy(set));
+	require_ptr(build, "AST build from parameter context");
+	ast_domain = isl_ast_build_get_domain(build);
+	require_ptr(ast_domain, "AST build domain");
+	printf("AST|%ld|%d\n", (long)isl_ast_build_get_depth(build), isl_set_is_equal(ast_domain, set));
+
+	isl_set_free(ast_domain);
+	isl_ast_build_free(build);
+	isl_set_free(context);
+	isl_schedule_constraints_free(sc);
+	isl_union_set_free(explicit_domain);
+	isl_space_free(aff_space);
+	isl_aff_free(aff);
+	isl_space_free(point_space);
+	isl_point_free(point);
+	isl_space_free(basic_space);
+	isl_union_set_free(mixed);
+	isl_union_set_free(uset);
+	isl_set_free(set);
+	isl_basic_set_free(basic);
+	isl_space_free(params);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static isl_stat print_parameter_term(isl_term *term, void *user) {
+	(void)user;
+	printf("TERM|%ld|%ld|%ld|%ld|", (long)isl_term_dim(term, isl_dim_param),
+		(long)isl_term_dim(term, isl_dim_set), (long)isl_term_get_exp(term, isl_dim_param, 0),
+		(long)isl_term_get_exp(term, isl_dim_param, 1));
+	print_val(isl_term_get_coefficient_val(term));
+	putchar('\n');
+	isl_term_free(term);
+	return isl_stat_ok;
+}
+
+static int run_parameter_polynomial(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_params_alloc(ctx, 2);
+	isl_qpolynomial *constant = isl_qpolynomial_val_on_domain(isl_space_copy(params), isl_val_int_from_si(ctx, 3));
+	isl_qpolynomial *variable = isl_qpolynomial_var_on_domain(isl_space_copy(params), isl_dim_param, 1);
+	isl_space *constant_space = isl_qpolynomial_get_domain_space(constant);
+	isl_space *variable_space = isl_qpolynomial_get_domain_space(variable);
+	isl_stat result;
+	printf("POLY|%d|%d|", isl_space_is_equal(constant_space, params),
+		isl_space_is_equal(variable_space, params));
+	print_val(isl_qpolynomial_get_constant_val(constant));
+	putchar('\n');
+	result = isl_qpolynomial_foreach_term(variable, &print_parameter_term, NULL);
+	isl_space_free(constant_space);
+	isl_space_free(variable_space);
+	isl_qpolynomial_free(constant);
+	isl_qpolynomial_free(variable);
+	isl_space_free(params);
+	isl_ctx_free(ctx);
+	return result < 0 ? 3 : 0;
+}
+
+static isl_stat print_vertex_activity_domain(isl_vertex *vertex, void *user) {
+	isl_basic_set *domain = isl_vertex_get_domain(vertex);
+	isl_space *space = isl_basic_set_get_space(domain);
+	printf("VERTEX|%d\n", isl_space_is_equal(space, user));
+	isl_space_free(space);
+	isl_basic_set_free(domain);
+	isl_vertex_free(vertex);
+	return isl_stat_ok;
+}
+
+static isl_stat print_cell_activity_domain(isl_cell *cell, void *user) {
+	isl_basic_set *domain = isl_cell_get_domain(cell);
+	isl_space *space = isl_basic_set_get_space(domain);
+	printf("CELL|%d\n", isl_space_is_equal(space, user));
+	isl_space_free(space);
+	isl_basic_set_free(domain);
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static int run_parameter_vertex_domains(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_basic_set *source = isl_basic_set_read_from_str(ctx, "[p] -> { [x] : x = p }");
+	isl_space *params = isl_space_params(isl_basic_set_get_space(source));
+	isl_vertices *vertices = isl_basic_set_compute_vertices(source);
+	isl_stat result;
+	require_ptr(vertices, "vertices on parametric singleton");
+	result = isl_vertices_foreach_vertex(vertices, &print_vertex_activity_domain, params);
+	if (result >= 0)
+		result = isl_vertices_foreach_cell(vertices, &print_cell_activity_domain, params);
+	isl_vertices_free(vertices);
+	isl_space_free(params);
+	isl_basic_set_free(source);
+	isl_ctx_free(ctx);
+	return result < 0 ? 3 : 0;
 }
 
 static int run_space_tuple_builder(int argc, char **argv) {
@@ -4373,15 +4783,21 @@ static int run_scc(int argc, char **argv) {
 	struct isl_tarjan_graph *graph;
 	struct scc_oracle_data data;
 	long parsed;
-	int len, i;
+	int len, i, root = -1;
 	size_t expected, component, member;
 
-	if (argc != 4)
+	if (argc != 4 && argc != 5)
 		return 2;
 	parsed = parse_long(argv[2]);
 	if (parsed < 0 || parsed > INT_MAX)
 		return 2;
 	len = (int)parsed;
+	if (argc == 5) {
+		parsed = parse_long(argv[4]);
+		if (parsed < 0 || parsed >= len)
+			return 2;
+		root = (int)parsed;
+	}
 	expected = (size_t)len * (size_t)len;
 	if (strlen(argv[3]) != expected)
 		return 2;
@@ -4398,8 +4814,12 @@ static int run_scc(int argc, char **argv) {
 	data.calls = 0;
 	ctx = isl_ctx_alloc();
 	require_ptr(ctx, "ctx");
-	graph = isl_tarjan_graph_init(ctx, len, &scc_follows, &data);
-	require_ptr(graph, "isl_tarjan_graph_init");
+	if (root < 0)
+		graph = isl_tarjan_graph_init(ctx, len, &scc_follows, &data);
+	else
+		graph = isl_tarjan_graph_component(ctx, len, root, &scc_follows,
+			&data);
+	require_ptr(graph, "isl_tarjan_graph");
 	fputs("SCC|", stdout);
 	component = 0;
 	member = 0;
@@ -4491,6 +4911,100 @@ static int run_option_defaults(int argc, char **argv) {
 	isl_ctx_free(ctx);
 	return 0;
 }
+static int run_space_helpers(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *base = isl_space_alloc(ctx, 1, 1, 1);
+	isl_space *wrapped, *drifted, *flat, *changed;
+	size_t i, j;
+	unsigned n_div;
+
+	base = isl_space_set_dim_name(base, isl_dim_param, 0, "p");
+	base = isl_space_set_tuple_name(base, isl_dim_in, "D");
+	base = isl_space_set_tuple_name(base, isl_dim_out, "R");
+	base = isl_space_set_dim_name(base, isl_dim_in, 0, "x");
+	base = isl_space_set_dim_name(base, isl_dim_out, 0, "y");
+	require_ptr(base, "named map for space helpers");
+	wrapped = isl_space_wrap(isl_space_copy(base));
+	drifted = isl_space_wrap(isl_space_copy(base));
+	require_ptr(wrapped, "wrap map for space helpers");
+	require_ptr(drifted, "wrap map for nested parameter drift");
+	/* Simulate a nested space before parameter synchronization. */
+	drifted->nested[1] = isl_space_set_dim_name(drifted->nested[1],
+		isl_dim_param, 0, "q");
+	require_ptr(drifted->nested[1], "drifted nested space");
+	flat = isl_space_set_alloc(ctx, 1, 2);
+	flat = isl_space_set_dim_name(flat, isl_dim_param, 0, "p");
+	flat = isl_space_set_dim_name(flat, isl_dim_set, 0, "x");
+	flat = isl_space_set_dim_name(flat, isl_dim_set, 1, "y");
+	changed = isl_space_wrap(isl_space_set_tuple_name(
+		isl_space_copy(base), isl_dim_out, "S"));
+
+	/* Same order as space_helpers_match_c_fixture in space.rs. */
+	isl_space *spaces[] = {
+		isl_space_params_alloc(ctx, 0),
+		isl_space_set_alloc(ctx, 0, 0),
+		isl_space_alloc(ctx, 0, 0, 0),
+		isl_space_set_tuple_name(isl_space_alloc(ctx, 0, 0, 0),
+			isl_dim_in, "Z"),
+		base,
+		isl_space_insert_dims(isl_space_copy(base), isl_dim_param, 1, 1),
+		isl_space_set_dim_name(isl_space_copy(base), isl_dim_in, 0, "z"),
+		wrapped,
+		flat,
+		drifted,
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 0, "p"),
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 1, "p"),
+		changed,
+		isl_space_set_tuple_name(isl_space_set_alloc(ctx, 0, 0),
+			isl_dim_set, "Z"),
+	};
+	size_t count = sizeof(spaces) / sizeof(spaces[0]);
+
+	for (i = 0; i < count; ++i)
+		require_ptr(spaces[i], "space helper fixture");
+
+	puts("CMP");
+	for (i = 0; i < count; ++i) {
+		for (j = 0; j < count; ++j) {
+			int cmp = isl_space_cmp(spaces[i], spaces[j]);
+			putchar(cmp < 0 ? '-' : cmp > 0 ? '+' : '=');
+		}
+		putchar('\n');
+	}
+	puts("IDS");
+	for (i = 0; i < count; ++i) {
+		for (j = 0; j < count; ++j)
+			printf("%d", isl_space_has_equal_ids(spaces[i], spaces[j]));
+		putchar('\n');
+	}
+	puts("UNDERLYING");
+	for (n_div = 0; n_div <= 2; n_div += 2) {
+		for (i = 0; i < count; ++i) {
+			isl_space *underlying = isl_space_underlying(
+				isl_space_copy(spaces[i]), n_div);
+			require_ptr(underlying, "space underlying");
+			isl_size dims = isl_space_dim(underlying, isl_dim_set);
+			isl_space *anonymous = isl_space_set_alloc(ctx, 0,
+				(unsigned)dims);
+			printf("%s%ld:%d", i ? " " : "", (long)dims,
+				isl_space_is_equal(underlying, anonymous) &&
+				isl_space_has_equal_ids(underlying, anonymous));
+			isl_space_free(anonymous);
+			isl_space_free(underlying);
+		}
+		putchar('\n');
+	}
+	printf("HASH|%d%d\n", isl_space_is_equal(wrapped, drifted),
+		isl_space_get_full_hash(wrapped) ==
+		isl_space_get_full_hash(drifted));
+	for (i = 0; i < count; ++i)
+		isl_space_free(spaces[i]);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -4498,6 +5012,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "SCC"))
 		return run_scc(argc, argv);
+	if (!strcmp(argv[1], "SPACEHELPERS"))
+		return run_space_helpers();
 	if (!strcmp(argv[1], "OPTIONS"))
 		return run_option_defaults(argc, argv);
 	if (!strcmp(argv[1], "MIDGEN"))
@@ -4514,6 +5030,14 @@ int main(int argc, char **argv) {
 		return run_multi_val_operation(argc, argv);
 	if (!strcmp(argv[1], "SPACETUPLE"))
 		return run_space_tuple_builder(argc, argv);
+	if (!strcmp(argv[1], "PARAMSPACE"))
+		return run_params_space();
+	if (!strcmp(argv[1], "PARAMDOMAINS"))
+		return run_parameter_domains();
+	if (!strcmp(argv[1], "PARAMPOLY"))
+		return run_parameter_polynomial();
+	if (!strcmp(argv[1], "PARAMVERTEX"))
+		return run_parameter_vertex_domains();
 	if (!strcmp(argv[1], "SPACEXFORM"))
 		return run_space_transform(argc, argv);
 	if (!strcmp(argv[1], "SPACEFLAT"))
@@ -4532,6 +5056,8 @@ int main(int argc, char **argv) {
 		return run_point(argc, argv);
 	if (!strcmp(argv[1], "ID"))
 		return run_id(argc, argv);
+	if (!strcmp(argv[1], "IDCMP"))
+		return run_id_cmp(argc);
 	if (!strcmp(argv[1], "SCHEDULE"))
 		return run_schedule(argc, argv);
 	if (!strcmp(argv[1], "ITERATE"))
@@ -4586,7 +5112,11 @@ int main(int argc, char **argv) {
 		return run_kernel(argc, argv);
 	if (!strcmp(argv[1], "LSEXTRACT"))
 		return run_local_space_extract(argc, argv);
-	if (!strcmp(argv[1], "LSINTERSECT"))
+	if (!strcmp(argv[1], "AFFNAN"))
+		return run_aff_nan_on_domain(argc);
+	if (!strcmp(argv[1], "LSEQUAL"))
+		return run_local_space_equal(argc);
+	if (!strcmp(argv[1], "LSINTERSECT") || !strcmp(argv[1], "LSMERGE"))
 		return run_local_space_intersect(argc, argv);
 	if (!strcmp(argv[1], "LSFLAT"))
 		return run_local_space_flatten_range(argc, argv);

@@ -420,11 +420,9 @@ impl fmt::Debug for ExternalVertex {
 #[cfg(test)]
 fn validate_activity_domain(source: &Space, domain: &Space) {
     source.ctx().assert_same(domain.ctx());
-    assert!(domain.is_set(), "activity domain must be set-shaped");
-    assert_eq!(
-        domain.tuple_dim(SpaceTuple::Set),
-        Some(0),
-        "activity domain must have zero set dimensions"
+    assert!(
+        domain.is_params(),
+        "activity domain must be a parameter set"
     );
     assert!(
         parameters_match(source, domain),
@@ -467,7 +465,9 @@ mod tests {
                 )],
             )
             .set_rational(true);
-            let activity = BasicSet::universe(set_space(&ctx, 0));
+            let activity = BasicSet::universe(
+                SetSpace::try_from_space(ctx.params_space(0)).expect("parameter set space"),
+            );
             let vertices = Vertices::from_parts(
                 source,
                 vec![(vertex, activity.clone())],
@@ -501,6 +501,45 @@ mod tests {
 
             assert_panics(|| {
                 let _ = StrideInfo::new(ctx.val(0), Aff::zero_on_domain(local));
+            });
+        });
+    }
+
+    #[test]
+    fn vertex_and_cell_activity_domains_require_parameter_space() {
+        Context::with(|ctx| {
+            let source_space = ctx
+                .set_space(1, 1)
+                .set_dim_name(crate::SpaceDim::Param, 0, "p");
+            let source_local = crate::LocalSpace::from(source_space.clone());
+            let vertex = BasicSet::from_constraints(
+                source_local.clone(),
+                vec![Constraint::equality(source_local, ctx.int_vec([0, 1, -1]))],
+            )
+            .set_rational(true);
+            let activity = BasicSet::universe(
+                SetSpace::try_from_space(source_space.clone().params()).unwrap(),
+            );
+            let source = vertex.clone();
+            let vertices = Vertices::from_parts(
+                source.clone(),
+                vec![(vertex.clone(), activity.clone())],
+                vec![(activity.clone(), vec![0])],
+            );
+            assert!(vertices.vertex(0).activity_domain().space().is_params());
+            assert!(vertices.cell(0).domain().space().is_params());
+
+            let proper = BasicSet::universe(SetSpace::set_from_params(source_space.params()));
+            assert_panics(|| {
+                let _ = Vertices::from_parts(
+                    source.clone(),
+                    vec![(vertex.clone(), proper.clone())],
+                    vec![],
+                );
+            });
+            assert_panics(|| {
+                let _ =
+                    Vertices::from_parts(source, vec![(vertex, activity)], vec![(proper, vec![0])]);
             });
         });
     }
