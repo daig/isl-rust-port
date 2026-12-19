@@ -583,6 +583,16 @@ fn same_source_parameter_vertex_activity_domain_matches_fixture() {
 }
 
 #[test]
+fn same_source_derived_geometry_matches_rust_fixture() {
+    // The crate-private constructors are exercised by
+    // derived::tests::derived_geometry_matches_c_fixture.
+    assert_eq!(
+        run_oracle(&["DERIVED".into()]),
+        include_str!("fixtures/derived_geometry.txt").trim_end(),
+    );
+}
+
+#[test]
 fn same_source_space_unit_and_tuple_builders_match_c() {
     fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
         let parameters = ctx

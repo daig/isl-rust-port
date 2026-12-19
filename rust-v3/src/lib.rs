@@ -129,7 +129,7 @@ pub use decl::{
     IntVecDecl, LabelDecl, MapSpaceDecl, ParamsSpaceDecl, PointCoordDecl, PointDecl,
     ScheduleConstraintsDecl, SetSpaceDecl, SpaceLabelsDecl, UnionAccessInfoDecl,
 };
-pub use derived::{Cell, ExternalVertex, FixedBox, StrideInfo, Vertex, Vertices};
+pub use derived::{Cell, FixedBox, StrideInfo, Vertex, Vertices};
 pub use error::{KindDowncastError, MatrixError};
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,

@@ -30,6 +30,9 @@
 #include <isl/ast_build.h>
 #include <isl_ast_build_private.h>
 #include <isl/vertices.h>
+#include <isl_vertices_private.h>
+#include <isl/fixed_box.h>
+#include <isl/stride_info.h>
 #include <isl_tarjan.h>
 
 #include <limits.h>
@@ -4156,6 +4159,128 @@ static int run_parameter_vertex_domains(void) {
 	return result < 0 ? 3 : 0;
 }
 
+static void print_fixed_box_fixture(isl_fixed_box *box) {
+	isl_multi_aff *offset;
+	isl_multi_val *size;
+	isl_space *offset_space, *size_space, *expected;
+	isl_val *extent;
+	require_ptr(box, "fixed box fixture");
+	offset = isl_fixed_box_get_offset(box);
+	size = isl_fixed_box_get_size(box);
+	offset_space = isl_multi_aff_get_space(offset);
+	size_space = isl_multi_val_get_space(size);
+	expected = isl_space_drop_all_params(isl_space_range(
+		isl_space_copy(offset_space)));
+	extent = isl_multi_val_get_at(size, 0);
+	printf("BOX|%d,%d,%ld,%ld,%d,", isl_fixed_box_is_valid(box),
+		isl_space_is_map(offset_space),
+		(long)isl_space_dim(offset_space, isl_dim_param),
+		(long)isl_space_dim(size_space, isl_dim_param),
+		isl_space_is_equal(expected, size_space));
+	print_val_token(extent);
+	putchar('\n');
+	isl_val_free(extent);
+	isl_space_free(expected);
+	isl_space_free(offset_space);
+	isl_space_free(size_space);
+	isl_multi_aff_free(offset);
+	isl_multi_val_free(size);
+	isl_fixed_box_free(box);
+}
+
+static void print_derived_cell(isl_cell *cell, const char *label) {
+	isl_basic_set *domain = isl_cell_get_domain(cell);
+	isl_space *space = isl_basic_set_get_space(domain);
+	int i, valid_ids = 1;
+	for (i = 0; i < cell->n_vertices; ++i) {
+		int j;
+		if (cell->ids[i] < 0 || cell->ids[i] >= cell->vertices->n_vertices)
+			valid_ids = 0;
+		for (j = 0; j < i; ++j)
+			if (cell->ids[i] == cell->ids[j])
+				valid_ids = 0;
+	}
+	printf("%s|%d,%d,%d,%d\n", label,
+		isl_space_is_params(space), isl_basic_set_is_rational(domain),
+		cell->n_vertices, valid_ids);
+	isl_space_free(space);
+	isl_basic_set_free(domain);
+}
+
+static isl_stat print_derived_chamber(isl_cell *cell, void *user) {
+	(void)user;
+	print_derived_cell(cell, "CELL");
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static isl_stat print_derived_simplex(isl_cell *cell, void *user) {
+	(void)user;
+	print_derived_cell(cell, "SIMPLEX");
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static isl_stat print_derived_disjoint_cell(isl_cell *cell, void *user) {
+	(void)user;
+	print_derived_cell(cell, "DISJOINT");
+	return isl_cell_foreach_simplex(cell, &print_derived_simplex, NULL);
+}
+
+static int run_derived_geometry(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_map *bounded = isl_map_read_from_str(ctx,
+		"[p] -> { D[x] -> R[y] : p + x <= y <= p + x + 3 }");
+	isl_map *unbounded = isl_map_read_from_str(ctx,
+		"[p] -> { D[x] -> R[y] : p + x <= y }");
+	isl_set *set = isl_set_read_from_str(ctx,
+		"[p] -> { R[y] : p <= y <= p + 3 }");
+	isl_set *strided = isl_set_read_from_str(ctx, "{ [x] : x mod 3 = 0 }");
+	isl_basic_set *square = isl_basic_set_read_from_str(ctx,
+		"[p] -> { [x, y] : 0 <= x <= p and 0 <= y <= p }");
+	isl_stride_info *stride;
+	isl_val *step;
+	isl_aff *shift;
+	isl_vertices *vertices;
+	int i, absent = 0;
+	isl_stat result;
+	print_fixed_box_fixture(isl_map_get_range_simple_fixed_box_hull(bounded));
+	print_fixed_box_fixture(isl_fixed_box_read_from_str(ctx,
+		"{ offset: \"[p] -> { D[x] -> R[(0)] }\", size: \"{ R[0] }\" }"));
+	print_fixed_box_fixture(isl_map_get_range_simple_fixed_box_hull(unbounded));
+	print_fixed_box_fixture(isl_set_get_simple_fixed_box_hull(set));
+
+	stride = isl_set_get_stride_info(strided, 0);
+	require_ptr(stride, "stride fixture");
+	step = isl_stride_info_get_stride(stride);
+	shift = isl_stride_info_get_offset(stride);
+	printf("STRIDE|%d,%d,", isl_val_is_int(step), isl_aff_is_nan(shift));
+	print_val_token(step);
+	putchar('\n');
+	isl_val_free(step);
+	isl_aff_free(shift);
+	isl_stride_info_free(stride);
+
+	vertices = isl_basic_set_compute_vertices(square);
+	require_ptr(vertices, "square vertex fixture");
+	for (i = 0; i < vertices->n_vertices; ++i)
+		absent += vertices->v[i].dom == NULL;
+	printf("VERTICES|%d,%d,%d\n", vertices->n_vertices,
+		vertices->n_chambers, absent);
+	result = isl_vertices_foreach_cell(vertices, &print_derived_chamber, NULL);
+	if (result >= 0)
+		result = isl_vertices_foreach_disjoint_cell(vertices,
+			&print_derived_disjoint_cell, NULL);
+	isl_vertices_free(vertices);
+	isl_basic_set_free(square);
+	isl_set_free(strided);
+	isl_set_free(set);
+	isl_map_free(unbounded);
+	isl_map_free(bounded);
+	isl_ctx_free(ctx);
+	return result < 0 ? 3 : 0;
+}
+
 static int run_space_tuple_builder(int argc, char **argv) {
 	isl_ctx *ctx;
 	isl_space *space;
@@ -5802,6 +5927,8 @@ int main(int argc, char **argv) {
 		return run_qpolynomial_folds();
 	if (!strcmp(argv[1], "PARAMVERTEX"))
 		return run_parameter_vertex_domains();
+	if (!strcmp(argv[1], "DERIVED"))
+		return run_derived_geometry();
 	if (!strcmp(argv[1], "SPACEXFORM"))
 		return run_space_transform(argc, argv);
 	if (!strcmp(argv[1], "SPACEFLAT"))
