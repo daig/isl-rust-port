@@ -2,15 +2,7 @@ error[E0599]: no method named `at` found for reference `&QPolynomialFold<'id>` i
   --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:11:18
    |
 11 |     let _ = fold.at(0);
-   |                  ^^
-   |
-help: there is a method `az` with a similar name, but with different arguments
-  --> $CARGO/az-$VERSION/src/lib.rs
-   |
-   | /     fn az<Dst>(self) -> Dst
-   | |     where
-   | |         Self: Cast<Dst>;
-   | |________________________^
+   |                  ^^ method not found in `&QPolynomialFold<'id>`
 
 error[E0599]: no method named `piece` found for reference `&PwQPolynomial<'id>` in the current scope
   --> tests/ui/context_brand/polynomial/fail/removed_positional_polynomial_accessors.rs:12:23

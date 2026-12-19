@@ -1,6 +1,6 @@
 use crate::aff::parameters_match;
+use crate::int::Int;
 use crate::space::TupleKey;
-use crate::storage::Int;
 use crate::val::ValOwned;
 use crate::{Context, LocalSpace, Set, SetSpace, Space, Val};
 use core::fmt;
@@ -20,8 +20,8 @@ impl RationalCoeff {
             panic!("polynomial coefficients must be finite rationals");
         };
         Self {
-            numerator: Int(numerator),
-            denominator: Int(denominator),
+            numerator,
+            denominator,
         }
     }
 }
@@ -38,8 +38,8 @@ impl PolynomialCoeff {
     fn from_val(value: Val<'_>) -> Self {
         match value.into_owned() {
             ValOwned::Finite(numerator, denominator) => Self::Finite(RationalCoeff {
-                numerator: Int(numerator),
-                denominator: Int(denominator),
+                numerator,
+                denominator,
             }),
             ValOwned::PosInfinity => Self::PosInfinity,
             ValOwned::NegInfinity => Self::NegInfinity,
@@ -50,7 +50,7 @@ impl PolynomialCoeff {
     fn to_val<'id>(&self, ctx: &Context<'id>) -> Val<'id> {
         match self {
             Self::Finite(value) => {
-                Val::from_integers(ctx, value.numerator.0.clone(), value.denominator.0.clone())
+                Val::from_integers(ctx, value.numerator.clone(), value.denominator.clone())
             }
             Self::PosInfinity => ctx.val_infty(),
             Self::NegInfinity => ctx.val_neg_infty(),
@@ -528,8 +528,8 @@ impl<'id> Term<'id> {
     pub fn coefficient(&self) -> Val<'id> {
         Val::from_integers(
             self.ctx(),
-            self.core.coefficient.numerator.0.clone(),
-            self.core.coefficient.denominator.0.clone(),
+            self.core.coefficient.numerator.clone(),
+            self.core.coefficient.denominator.clone(),
         )
     }
 

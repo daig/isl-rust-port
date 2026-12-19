@@ -2992,6 +2992,40 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
 }
 
 #[test]
+fn same_source_val_to_f64_matches_c_at_precision_and_exponent_boundaries() {
+    fn compare(value: &isl::Val<'_>, rational: String) {
+        let arguments = ["VAL".into(), "to_f64".into(), rational];
+        let c = run_oracle(&arguments);
+        assert_eq!(
+            format!("VALF64|{:016x}", value.to_f64().to_bits()),
+            c,
+            "{}",
+            arguments[2]
+        );
+    }
+
+    Context::with(|ctx| {
+        let inline = (1_i128 << 54) + 3;
+        let heap = (1_i128 << 96) + (3_i128 << 42);
+        for numerator in [inline, -inline, heap, -heap] {
+            compare(&ctx.val(numerator), numerator.to_string());
+            compare(&(ctx.val(numerator) / ctx.val(7)), format!("{numerator}/7"));
+            compare(
+                &(ctx.val(7) / ctx.val(numerator)),
+                format!("{}/{}", 7 * numerator.signum(), numerator.abs()),
+            );
+        }
+
+        let limit = ctx.val(1024).pow2();
+        let decimal_limit = num_bigint::BigInt::from(1) << 1024_u32;
+        compare(&(&limit - 1), (&decimal_limit - 1_u32).to_string());
+        compare(&limit, decimal_limit.to_string());
+        compare(&(-&limit), format!("-{decimal_limit}"));
+        compare(&(ctx.val(-1) / limit), format!("-1/{decimal_limit}"));
+    });
+}
+
+#[test]
 fn same_source_value_chunk_import_and_export_match_c() {
     Context::with(|ctx| {
         for chunk_bytes in [1_usize, 2, 3, 4, 5, 8, 16] {

@@ -1,6 +1,7 @@
 use crate::aff::Aff;
+use crate::int::Int;
 use crate::space::normalize_range;
-use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
+use crate::storage::{CoeffCategory, DenseRows, IntVec, realign_values};
 use crate::{
     Constraint, ConstraintKind, Context, IntoVal, LocalSpace, MapDim, MapSpace, MultiVal, SetDim,
     SetSpace, Space, SpaceDim, SpaceTuple, Val,
@@ -8,7 +9,6 @@ use crate::{
 use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ops::RangeBounds;
-use rug::Integer;
 use std::rc::Rc;
 
 const FLAG_RATIONAL: u8 = 1 << 0;
@@ -1647,7 +1647,7 @@ impl<'id> Point<'id> {
             "point parameter and coordinate arity mismatch"
         );
         let (denominator, numerators) =
-            normalize_point(Int(denominator.clone()), numerators.into_values());
+            normalize_point(denominator.clone(), numerators.into_values());
         Self {
             core: crate::cow::new(PointCore {
                 space: runtime,
@@ -1679,7 +1679,7 @@ impl<'id> Point<'id> {
         match &self.core.repr {
             PointRepr::Void => None,
             PointRepr::Coordinates { denominator, .. } => {
-                Some(Val::from_integer(self.ctx(), denominator.0.clone()))
+                Some(Val::from_integer(self.ctx(), denominator.clone()))
             }
         }
     }
@@ -1712,11 +1712,7 @@ impl<'id> Point<'id> {
             PointRepr::Coordinates {
                 denominator,
                 numerators,
-            } => Val::from_integers(
-                self.ctx(),
-                numerators[offset].0.clone(),
-                denominator.0.clone(),
-            ),
+            } => Val::from_integers(self.ctx(), numerators[offset].clone(), denominator.clone()),
         }
     }
 
@@ -1778,13 +1774,12 @@ impl<'id> Point<'id> {
         else {
             panic!("void point has no coordinates");
         };
-        let old_denominator = denominator.0.clone();
         for numerator in numerators.iter_mut() {
-            numerator.0 *= value_denominator;
+            *numerator *= value_denominator;
         }
-        numerators[offset] = Int(value_numerator * old_denominator);
+        numerators[offset] = value_numerator * &*denominator;
         let (normalized_denominator, normalized_numerators) = normalize_point(
-            Int(denominator.0.clone() * value_denominator),
+            &*denominator * value_denominator,
             core::mem::take(numerators),
         );
         *denominator = normalized_denominator;
@@ -1901,35 +1896,23 @@ impl<'id> Point<'id> {
 }
 
 fn normalize_point(mut denominator: Int, mut numerators: Vec<Int>) -> (Int, Vec<Int>) {
-    if denominator.0 < 0 {
-        denominator.0 = -denominator.0;
+    if denominator < 0 {
+        denominator.neg_assign();
         for numerator in &mut numerators {
-            numerator.0 = -numerator.0.clone();
+            numerator.neg_assign();
         }
     }
-    let mut divisor = denominator.0.clone();
-    divisor.abs_mut();
+    let mut divisor = denominator.clone();
     for numerator in &numerators {
-        divisor = gcd(divisor, numerator.0.clone());
+        divisor = divisor.gcd(numerator);
     }
     if divisor > 1 {
-        denominator.0 /= &divisor;
+        denominator.div_exact_assign(&divisor);
         for numerator in &mut numerators {
-            numerator.0 /= &divisor;
+            numerator.div_exact_assign(&divisor);
         }
     }
     (denominator, numerators)
-}
-
-fn gcd(mut left: Integer, mut right: Integer) -> Integer {
-    left.abs_mut();
-    right.abs_mut();
-    while right != 0 {
-        let remainder = left % &right;
-        left = right;
-        right = remainder;
-    }
-    left
 }
 
 #[cfg(test)]
@@ -2165,16 +2148,16 @@ mod tests {
                 Int::from_i64(-6),
                 [3, 9].into_iter().map(Int::from_i64).collect(),
             );
-            assert_eq!(denominator.0, 2);
-            assert_eq!(numerators[0].0, -1);
-            assert_eq!(numerators[1].0, -3);
+            assert_eq!(denominator, 2);
+            assert_eq!(numerators[0], -1);
+            assert_eq!(numerators[1], -3);
             let (denominator, numerators) = normalize_point(
                 Int::from_i64(12),
                 [18, 5].into_iter().map(Int::from_i64).collect(),
             );
-            assert_eq!(denominator.0, 12);
-            assert_eq!(numerators[0].0, 18);
-            assert_eq!(numerators[1].0, 5);
+            assert_eq!(denominator, 12);
+            assert_eq!(numerators[0], 18);
+            assert_eq!(numerators[1], 5);
 
             let point = Point::new(
                 SetSpace::try_from_space(ctx.set_space(2, 3)).expect("point space"),

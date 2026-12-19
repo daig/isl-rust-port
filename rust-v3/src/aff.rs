@@ -1,10 +1,10 @@
+use crate::int::Int;
 use crate::local_space::move_coefficients;
 use crate::space::normalize_range;
-use crate::storage::{CoeffCategory, Int, IntVec, realign_values};
+use crate::storage::{CoeffCategory, IntVec, realign_values};
 use crate::{Context, Id, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim, SpaceTuple, Val};
 use core::fmt;
 use core::ops::{Add, Mul, Neg, RangeBounds, Sub};
-use rug::Integer;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -290,7 +290,7 @@ impl<'id> Aff<'id> {
             "affine coefficient width mismatch"
         );
         let (denominator, coefficients) =
-            normalize_aff(Int(numerator.clone()), coefficients.into_values());
+            normalize_aff(numerator.clone(), coefficients.into_values());
         Self {
             core: crate::cow::new(AffInner {
                 local_space,
@@ -322,7 +322,7 @@ impl<'id> Aff<'id> {
         match &self.core.repr {
             AffRepr::NaN => None,
             AffRepr::Finite { denominator, .. } => {
-                Some(Val::from_integer(self.ctx(), denominator.0.clone()))
+                Some(Val::from_integer(self.ctx(), denominator.clone()))
             }
         }
     }
@@ -621,38 +621,26 @@ fn validate_aff_domain(local_space: &LocalSpace<'_>) {
 }
 
 fn normalize_aff(mut denominator: Int, mut coefficients: Vec<Int>) -> (Int, Vec<Int>) {
-    if denominator.0 < 0 {
-        denominator.0 = -denominator.0;
+    if denominator < 0 {
+        denominator.neg_assign();
         for coefficient in &mut coefficients {
-            coefficient.0 = -coefficient.0.clone();
+            coefficient.neg_assign();
         }
     }
-    let mut divisor = denominator.0.clone();
-    divisor.abs_mut();
+    let mut divisor = denominator.clone();
     for coefficient in &coefficients {
-        divisor = integer_gcd(divisor, coefficient.0.clone());
+        divisor = divisor.gcd(coefficient);
         if divisor == 1 {
             break;
         }
     }
     if divisor > 1 {
-        denominator.0 /= &divisor;
+        denominator.div_exact_assign(&divisor);
         for coefficient in &mut coefficients {
-            coefficient.0 /= &divisor;
+            coefficient.div_exact_assign(&divisor);
         }
     }
     (denominator, coefficients)
-}
-
-fn integer_gcd(mut left: Integer, mut right: Integer) -> Integer {
-    left.abs_mut();
-    right.abs_mut();
-    while right != 0 {
-        let remainder = left % &right;
-        left = right;
-        right = remainder;
-    }
-    left
 }
 
 impl fmt::Debug for Aff<'_> {
@@ -2131,7 +2119,7 @@ mod tests {
     fn values(items: &[Int]) -> Vec<i64> {
         items
             .iter()
-            .map(|value| value.0.to_i64().expect("small test integer"))
+            .map(|value| value.to_i64().expect("small test integer"))
             .collect()
     }
 
@@ -2141,14 +2129,14 @@ mod tests {
             Int::from_i64(12),
             [18, 5].into_iter().map(Int::from_i64).collect(),
         );
-        assert_eq!(denominator.0, 12);
+        assert_eq!(denominator, 12);
         assert_eq!(values(&coefficients), [18, 5]);
 
         let (denominator, coefficients) = normalize_aff(
             Int::from_i64(-6),
             [3, 9].into_iter().map(Int::from_i64).collect(),
         );
-        assert_eq!(denominator.0, 2);
+        assert_eq!(denominator, 2);
         assert_eq!(values(&coefficients), [-1, -3]);
 
         Context::with(|ctx| {

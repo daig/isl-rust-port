@@ -1,64 +1,12 @@
+use crate::int::Int;
 use crate::{Context, IntoVal, MatrixError, Val};
 use core::cmp::Ordering;
 use core::fmt;
-use rug::Integer;
-use rug::ops::{DivRoundingAssign, NegAssign};
 use std::ops::{Add, Neg, Range};
 use std::rc::Rc;
 
-#[derive(Eq, PartialEq)]
-pub(crate) struct Int(pub(crate) Integer);
-
 #[cfg(test)]
-std::thread_local! {
-    static INT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-impl Clone for Int {
-    fn clone(&self) -> Self {
-        #[cfg(test)]
-        INT_CLONES.with(|count| count.set(count.get() + 1));
-        Self(self.0.clone())
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn reset_int_clones() {
-    INT_CLONES.with(|count| count.set(0));
-}
-
-#[cfg(test)]
-pub(crate) fn int_clones() -> usize {
-    INT_CLONES.with(std::cell::Cell::get)
-}
-
-impl Int {
-    pub(crate) fn zero() -> Self {
-        Self(Integer::new())
-    }
-
-    pub(crate) fn one() -> Self {
-        Self(Integer::from(1))
-    }
-
-    pub(crate) fn from_i64(value: i64) -> Self {
-        Self(Integer::from(value))
-    }
-
-    pub(crate) fn from_integer(value: Integer) -> Self {
-        Self(value)
-    }
-
-    pub(crate) fn is_zero(&self) -> bool {
-        self.0 == 0
-    }
-}
-
-impl fmt::Debug for Int {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
+pub(crate) use crate::int::{int_clones, reset_int_clones};
 
 #[derive(Clone)]
 struct IntVecInner<'id> {
@@ -125,7 +73,7 @@ impl<'id> IntVec<'id> {
             .values
             .get(position)
             .expect("vector position out of bounds");
-        Val::from_integer(self.ctx(), value.0.clone())
+        Val::from_integer(self.ctx(), value.clone())
     }
 
     #[must_use]
@@ -136,7 +84,7 @@ impl<'id> IntVec<'id> {
     fn set(mut self, position: usize, value: impl IntoVal<'id>) -> Self {
         assert!(position < self.len(), "vector position out of bounds");
         let integer = value.into_val(self.ctx()).into_storage_integer();
-        crate::cow::make_mut(&mut self.0).values[position] = Int::from_integer(integer);
+        crate::cow::make_mut(&mut self.0).values[position] = integer;
         self
     }
 
@@ -168,7 +116,7 @@ impl<'id> IntVec<'id> {
             pos < self.len() && pos < other.len(),
             "vector position out of bounds"
         );
-        self.0.values[pos].0.cmp(&other.0.values[pos].0)
+        self.0.values[pos].cmp(&other.0.values[pos])
     }
 
     #[must_use]
@@ -188,7 +136,7 @@ impl<'id> IntVec<'id> {
         assert!(value.is_integer(), "vector fill requires an integer");
         let integer = value.into_integer();
         for slot in &mut crate::cow::make_mut(&mut self.0).values {
-            *slot = Int::from_integer(integer.clone());
+            *slot = integer.clone();
         }
         self
     }
@@ -202,7 +150,7 @@ impl<'id> IntVec<'id> {
         }
         self.ctx().checkpoint();
         for element in &mut crate::cow::make_mut(&mut self.0).values {
-            element.0 *= &factor;
+            *element *= &factor;
         }
         self
     }
@@ -216,7 +164,7 @@ impl<'id> IntVec<'id> {
             self.0
                 .values
                 .iter()
-                .all(|element| element.0.is_divisible(&divisor)),
+                .all(|element| element.is_divisible_by(&divisor)),
             "vector scale-down must divide every element exactly"
         );
         if divisor == 1 {
@@ -224,7 +172,7 @@ impl<'id> IntVec<'id> {
         }
         self.ctx().checkpoint();
         for element in &mut crate::cow::make_mut(&mut self.0).values {
-            element.0 /= &divisor;
+            element.div_exact_assign(&divisor);
         }
         self
     }
@@ -311,9 +259,7 @@ impl<'id> IntVec<'id> {
     #[must_use]
     pub fn sort(mut self) -> Self {
         self.ctx().checkpoint();
-        crate::cow::make_mut(&mut self.0)
-            .values
-            .sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        crate::cow::make_mut(&mut self.0).values.sort_unstable();
         self
     }
 
@@ -321,16 +267,16 @@ impl<'id> IntVec<'id> {
     pub fn normalize(mut self) -> Self {
         self.ctx().checkpoint();
         let values = &mut crate::cow::make_mut(&mut self.0).values;
-        let mut g = Integer::from(0);
+        let mut g = Int::zero();
         for value in values.iter() {
-            g.gcd_mut(&value.0);
+            g = g.gcd(value);
             if g == 1 {
                 break;
             }
         }
         if g > 1 {
             for value in values.iter_mut() {
-                value.0 /= &g;
+                value.div_exact_assign(&g);
             }
         }
         self
@@ -348,9 +294,9 @@ impl<'id> IntVec<'id> {
         );
         self.ctx().checkpoint();
         let values = &mut crate::cow::make_mut(&mut self.0).values;
-        let denominator = core::mem::replace(&mut values[0].0, Integer::from(1));
+        let denominator = core::mem::replace(&mut values[0], Int::one());
         for value in &mut values[1..] {
-            value.0.div_ceil_assign(&denominator);
+            *value = value.div_ceil(&denominator);
         }
         self
     }
@@ -378,7 +324,7 @@ impl<'id> IntVec<'id> {
                 if coefficient.is_zero() {
                     continue;
                 }
-                product[column].0 += Integer::from(&vector[row].0 * &coefficient.0);
+                product[column].addmul(&vector[row], coefficient);
             }
         }
         Self::from_ints(&ctx, product)
@@ -444,7 +390,7 @@ impl<'id> Add for IntVec<'id> {
         let right = other.into_values();
         let left = &mut crate::cow::make_mut(&mut self.0).values;
         for (dst, src) in left.iter_mut().zip(right) {
-            dst.0 += src.0;
+            *dst += &src;
         }
         self
     }
@@ -456,7 +402,7 @@ impl<'id> Neg for IntVec<'id> {
     fn neg(mut self) -> Self::Output {
         self.ctx().checkpoint();
         for value in &mut crate::cow::make_mut(&mut self.0).values {
-            value.0.neg_assign();
+            value.neg_assign();
         }
         self
     }
@@ -550,8 +496,12 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     fn get(&self, row: usize, column: usize) -> Val<'id> {
-        let index = self.index(row, column);
-        Val::from_integer(self.ctx(), self.0.values[index].0.clone())
+        Val::from_integer(self.ctx(), self.integer(row, column).clone())
+    }
+
+    #[track_caller]
+    fn integer(&self, row: usize, column: usize) -> &Int {
+        &self.0.values[self.index(row, column)]
     }
 
     #[must_use]
@@ -559,7 +509,7 @@ impl<'id> IntMat<'id> {
     fn set(mut self, row: usize, column: usize, value: impl IntoVal<'id>) -> Self {
         let index = self.index(row, column);
         let integer = value.into_val(self.ctx()).into_storage_integer();
-        crate::cow::make_mut(&mut self.0).values[index] = Int::from_integer(integer);
+        crate::cow::make_mut(&mut self.0).values[index] = integer;
         self
     }
 
@@ -838,7 +788,7 @@ impl<'id> IntMat<'id> {
         for value in
             &mut crate::cow::make_mut(&mut self.0).values[row * columns..(row + 1) * columns]
         {
-            value.0.neg_assign();
+            value.neg_assign();
         }
         self
     }
@@ -922,16 +872,16 @@ impl<'id> IntMat<'id> {
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
         let start = row * cols;
-        let mut g = Integer::from(0);
+        let mut g = Int::zero();
         for c in 0..cols {
-            g.gcd_mut(&inner.values[start + c].0);
+            g = g.gcd(&inner.values[start + c]);
             if g == 1 {
                 break;
             }
         }
         if g > 1 {
             for c in 0..cols {
-                inner.values[start + c].0 /= &g;
+                inner.values[start + c].div_exact_assign(&g);
             }
         }
         self
@@ -940,9 +890,9 @@ impl<'id> IntMat<'id> {
     #[must_use]
     pub fn normalize(mut self) -> Self {
         self.ctx().checkpoint();
-        let mut gcd = Integer::from(0);
+        let mut gcd = Int::zero();
         for value in &self.0.values {
-            gcd.gcd_mut(&value.0);
+            gcd = gcd.gcd(value);
             if gcd == 1 {
                 return self;
             }
@@ -954,7 +904,7 @@ impl<'id> IntMat<'id> {
         let values = &mut crate::cow::make_mut(&mut self.0).values;
         if gcd > 1 {
             for value in values {
-                value.0 /= &gcd;
+                value.div_exact_assign(&gcd);
             }
         }
         self
@@ -988,9 +938,7 @@ impl<'id> IntMat<'id> {
                     continue;
                 }
                 for j in 0..p {
-                    let mut term = left[i * n + k].0.clone();
-                    term *= &right[k * p + j].0;
-                    values[i * p + j].0 += term;
+                    values[i * p + j].addmul(&left[i * n + k], &right[k * p + j]);
                 }
             }
         }
@@ -1017,13 +965,13 @@ impl<'id> IntMat<'id> {
         let vec = vector.into_values();
         let mut out = Vec::with_capacity(rows);
         for r in 0..rows {
-            let mut acc = Integer::from(0);
+            let mut acc = Int::zero();
             for c in 0..cols {
                 if !mat[r * cols + c].is_zero() && !vec[c].is_zero() {
-                    acc += Integer::from(&mat[r * cols + c].0 * &vec[c].0);
+                    acc.addmul(&mat[r * cols + c], &vec[c]);
                 }
             }
-            out.push(Int::from_integer(acc));
+            out.push(acc);
         }
         IntVec::from_ints(&ctx, out)
     }
@@ -1088,9 +1036,9 @@ impl<'id> IntMat<'id> {
             .expect("affine direct sum column count overflow");
         self.ctx().checkpoint();
         let ctx = self.ctx().clone();
-        let denominator = lcm_int(self.0.values[0].0.clone(), other.0.values[0].0.clone());
-        let left_scale = Integer::from(&denominator / &self.0.values[0].0);
-        let right_scale = Integer::from(&denominator / &other.0.values[0].0);
+        let denominator = lcm_int(&self.0.values[0], &other.0.values[0]);
+        let left_scale = denominator.div_exact(&self.0.values[0]);
+        let right_scale = denominator.div_exact(&other.0.values[0]);
         let left = match Rc::try_unwrap(self.0) {
             Ok(inner) => inner.values,
             Err(shared) => shared.values.clone(),
@@ -1104,18 +1052,20 @@ impl<'id> IntMat<'id> {
             rows.checked_mul(columns)
                 .expect("affine matrix size overflow")
         ];
-        values[0] = Int::from_integer(denominator);
+        values[0] = denominator;
         for row in 1..rows {
-            let mut constant = Integer::from(&left_scale * &left[row * left_columns].0);
-            constant += Integer::from(&right_scale * &right[row * right_columns].0);
-            values[row * columns] = Int::from_integer(constant);
+            values[row * columns] = Int::sum_products(
+                &left_scale,
+                &left[row * left_columns],
+                &right_scale,
+                &right[row * right_columns],
+            );
             for column in 1..left_columns {
-                values[row * columns + column].0 =
-                    Integer::from(&left_scale * &left[row * left_columns + column].0);
+                values[row * columns + column] = &left_scale * &left[row * left_columns + column];
             }
             for column in 1..right_columns {
-                values[row * columns + left_columns + column - 1].0 =
-                    Integer::from(&right_scale * &right[row * right_columns + column].0);
+                values[row * columns + left_columns + column - 1] =
+                    &right_scale * &right[row * right_columns + column];
             }
         }
         Self(crate::cow::new(IntMatInner {
@@ -1168,7 +1118,7 @@ impl<'id> IntMat<'id> {
             "affine_to_linear requires a homogeneous row and column"
         );
         assert!(
-            self.0.values[0].0 == 1
+            self.0.values[0] == 1
                 && (1..self.columns()).all(|column| self.0.values[column].is_zero()),
             "affine_to_linear requires a normalized homogeneous row"
         );
@@ -1374,12 +1324,12 @@ fn eliminate_integer_row(
     position: usize,
 ) {
     let columns = inner.columns;
-    let source_coefficient = inner.values[source * columns + position].0.clone();
-    let destination_coefficient = inner.values[destination * columns + position].0.clone();
-    let gcd = Integer::from(source_coefficient.gcd_ref(&destination_coefficient));
-    let destination_scale = (source_coefficient.clone() / &gcd).abs();
-    let mut source_scale = destination_coefficient / &gcd;
-    if source_coefficient > 0 {
+    let source_coefficient = &inner.values[source * columns + position];
+    let destination_coefficient = &inner.values[destination * columns + position];
+    let gcd = source_coefficient.gcd(destination_coefficient);
+    let destination_scale = source_coefficient.div_exact(&gcd).abs();
+    let mut source_scale = destination_coefficient.div_exact(&gcd);
+    if *source_coefficient > 0 {
         source_scale.neg_assign();
     }
 
@@ -1396,21 +1346,19 @@ fn eliminate_integer_row(
             &before[source * columns..(source + 1) * columns],
         )
     };
-    for column in 0..columns {
-        let mut value = Integer::from(&destination_scale * &destination_row[column].0);
-        value += Integer::from(&source_scale * &source_row[column].0);
-        destination_row[column] = Int::from_integer(value);
+    for (destination, source) in destination_row.iter_mut().zip(source_row) {
+        *destination = Int::sum_products(&destination_scale, destination, &source_scale, source);
     }
-    let mut row_gcd = Integer::from(0);
+    let mut row_gcd = Int::zero();
     for value in destination_row.iter() {
-        row_gcd.gcd_mut(&value.0);
+        row_gcd = row_gcd.gcd(value);
         if row_gcd == 1 {
             break;
         }
     }
     if row_gcd > 1 {
         for value in destination_row {
-            value.0 /= &row_gcd;
+            value.div_exact_assign(&row_gcd);
         }
     }
 }
@@ -1452,10 +1400,10 @@ fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
                     .swap(pivot_row * columns + column, row * columns + column);
             }
         }
-        if matrix.0.values[row * columns + pivot_column].0 < 0 {
+        if matrix.0.values[row * columns + pivot_column] < 0 {
             let inner = crate::cow::make_mut(&mut matrix.0);
             for column in 0..columns {
-                inner.values[row * columns + column].0.neg_assign();
+                inner.values[row * columns + column].neg_assign();
             }
         }
         for destination in 0..rows {
@@ -1479,7 +1427,7 @@ fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
 fn hermite_first_zero_col(h: &IntMat<'_>, first_col: usize, n_row: usize) -> usize {
     let mut row = 0usize;
     for col in first_col..h.columns() {
-        while row < n_row && h.get(row, col).is_zero() {
+        while row < n_row && h.integer(row, col).is_zero() {
             row += 1;
         }
         if row == n_row {
@@ -1489,38 +1437,26 @@ fn hermite_first_zero_col(h: &IntMat<'_>, first_col: usize, n_row: usize) -> usi
     h.columns()
 }
 
-fn floor_div_int(n: Integer, d: Integer) -> Integer {
-    let (q, _) = n.div_rem_floor(d);
-    q
-}
-
-fn ceil_div_int(n: Integer, d: Integer) -> Integer {
-    let (q, _) = n.div_rem_ceil(d);
-    q
-}
-
-fn lcm_int(a: Integer, b: Integer) -> Integer {
-    if a == 0 {
+fn lcm_int(a: &Int, b: &Int) -> Int {
+    if a.is_zero() {
         return b.abs();
     }
-    if b == 0 {
+    if b.is_zero() {
         return a.abs();
     }
-    let aa = a.abs();
-    let bb = b.abs();
-    let g = Integer::from(aa.gcd_ref(&bb));
-    (aa / g) * bb
+    let gcd = a.gcd(b);
+    (&a.div_exact(&gcd) * b).abs()
 }
 
 fn mat_swap_cols_from<'id>(mut mat: IntMat<'id>, row0: usize, i: usize, j: usize) -> IntMat<'id> {
     if i == j {
         return mat;
     }
-    for r in row0..mat.rows() {
-        let a = mat.get(r, i);
-        let b = mat.get(r, j);
-        mat = mat.set(r, i, b);
-        mat = mat.set(r, j, a);
+    mat.ctx().checkpoint();
+    let inner = crate::cow::make_mut(&mut mat.0);
+    for row in row0..inner.rows {
+        let start = row * inner.columns;
+        inner.values.swap(start + i, start + j);
     }
     mat
 }
@@ -1530,17 +1466,10 @@ fn mat_swap_cols_all<'id>(mat: IntMat<'id>, i: usize, j: usize) -> IntMat<'id> {
 }
 
 fn mat_neg_col_from<'id>(mut mat: IntMat<'id>, row0: usize, col: usize) -> IntMat<'id> {
-    for r in row0..mat.rows() {
-        let v = mat.get(r, col);
-        mat = mat.set(r, col, -v);
-    }
-    mat
-}
-
-fn mat_neg_row<'id>(mut mat: IntMat<'id>, row: usize) -> IntMat<'id> {
-    for c in 0..mat.columns() {
-        let v = mat.get(row, c);
-        mat = mat.set(row, c, -v);
+    mat.ctx().checkpoint();
+    let inner = crate::cow::make_mut(&mut mat.0);
+    for row in row0..inner.rows {
+        inner.values[row * inner.columns + col].neg_assign();
     }
     mat
 }
@@ -1550,23 +1479,34 @@ fn mat_col_submul<'id>(
     row0: usize,
     j: usize,
     i: usize,
-    m: &Integer,
+    m: &Int,
 ) -> IntMat<'id> {
-    let mv = Val::from_integer(mat.ctx(), m.clone());
-    for r in row0..mat.rows() {
-        let vi = mat.get(r, i);
-        let vj = mat.get(r, j);
-        mat = mat.set(r, j, vj - &mv * vi);
+    mat.ctx().checkpoint();
+    let inner = crate::cow::make_mut(&mut mat.0);
+    for row in row0..inner.rows {
+        let start = row * inner.columns;
+        let [destination, source] = inner
+            .values
+            .get_disjoint_mut([start + j, start + i])
+            .expect("distinct columns in bounds");
+        destination.submul(source, m);
     }
     mat
 }
 
-fn mat_row_addmul<'id>(mut mat: IntMat<'id>, i: usize, j: usize, m: &Integer) -> IntMat<'id> {
-    let mv = Val::from_integer(mat.ctx(), m.clone());
-    for c in 0..mat.columns() {
-        let vi = mat.get(i, c);
-        let vj = mat.get(j, c);
-        mat = mat.set(i, c, vi + &mv * vj);
+fn mat_row_addmul<'id>(mut mat: IntMat<'id>, i: usize, j: usize, m: &Int) -> IntMat<'id> {
+    mat.ctx().checkpoint();
+    let inner = crate::cow::make_mut(&mut mat.0);
+    let columns = inner.columns;
+    let [destination, source] = inner
+        .values
+        .get_disjoint_mut([
+            i * columns..(i + 1) * columns,
+            j * columns..(j + 1) * columns,
+        ])
+        .expect("distinct rows in bounds");
+    for (destination, source) in destination.iter_mut().zip(source) {
+        destination.addmul(source, m);
     }
     mat
 }
@@ -1574,39 +1514,49 @@ fn mat_row_addmul<'id>(mut mat: IntMat<'id>, i: usize, j: usize, m: &Integer) ->
 fn mat_col_combine<'id>(
     mut mat: IntMat<'id>,
     dst: usize,
-    a: &Integer,
+    a: &Int,
     src_i: usize,
-    b: &Integer,
+    b: &Int,
     src_j: usize,
 ) -> IntMat<'id> {
-    let av = Val::from_integer(mat.ctx(), a.clone());
-    let bv = Val::from_integer(mat.ctx(), b.clone());
-    for r in 0..mat.rows() {
-        let vi = mat.get(r, src_i);
-        let vj = mat.get(r, src_j);
-        mat = mat.set(r, dst, &av * vi + &bv * vj);
+    mat.ctx().checkpoint();
+    let inner = crate::cow::make_mut(&mut mat.0);
+    for row in 0..inner.rows {
+        let start = row * inner.columns;
+        inner.values[start + dst] = Int::sum_products(
+            a,
+            &inner.values[start + src_i],
+            b,
+            &inner.values[start + src_j],
+        );
     }
     mat
 }
 
-fn mat_col_scale<'id>(mut mat: IntMat<'id>, col: usize, s: &Integer) -> IntMat<'id> {
-    let sv = Val::from_integer(mat.ctx(), s.clone());
-    for r in 0..mat.rows() {
-        let v = mat.get(r, col);
-        mat = mat.set(r, col, &sv * v);
+fn mat_col_scale<'id>(mut mat: IntMat<'id>, col: usize, s: &Int) -> IntMat<'id> {
+    mat.ctx().checkpoint();
+    let inner = crate::cow::make_mut(&mut mat.0);
+    for row in 0..inner.rows {
+        inner.values[row * inner.columns + col] *= s;
     }
     mat
+}
+
+fn smallest_nonzero_column(mat: &IntMat<'_>, row: usize, start: usize) -> Option<usize> {
+    (start..mat.columns())
+        .filter(|&column| !mat.integer(row, column).is_zero())
+        .min_by(|&left, &right| mat.integer(row, left).cmp_abs(mat.integer(row, right)))
 }
 
 fn hermite_left<'id>(
-    mut m: IntMat<'id>,
+    mut matrix: IntMat<'id>,
     neg: bool,
     want_u: bool,
     want_q: bool,
 ) -> (IntMat<'id>, IntMat<'id>, IntMat<'id>) {
-    let n_row = m.rows();
-    let n_col = m.columns();
-    let ctx = m.ctx().clone();
+    let n_row = matrix.rows();
+    let n_col = matrix.columns();
+    let ctx = matrix.ctx().clone();
     let mut u = if want_u {
         IntMat::identity(&ctx, n_col)
     } else {
@@ -1618,31 +1568,18 @@ fn hermite_left<'id>(
         IntMat::zero(&ctx, 0, 0)
     };
     if n_col == 0 {
-        return (m, u, q);
+        return (matrix, u, q);
     }
     let mut col = 0usize;
     for row in 0..n_row {
         if col >= n_col {
             break;
         }
-        let mut first = None;
-        let mut best: Option<Integer> = None;
-        for j in col..n_col {
-            let v = m.get(row, j);
-            if v.is_zero() {
-                continue;
-            }
-            let a = v.clone().abs().into_integer();
-            if best.as_ref().map(|b| a < *b).unwrap_or(true) {
-                best = Some(a);
-                first = Some(j);
-            }
-        }
-        let Some(first) = first else {
+        let Some(first) = smallest_nonzero_column(&matrix, row, col) else {
             continue;
         };
         if first != col {
-            m = mat_swap_cols_from(m, row, first, col);
+            matrix = mat_swap_cols_from(matrix, row, first, col);
             if want_u {
                 u = mat_swap_cols_all(u, first, col);
             }
@@ -1650,33 +1587,35 @@ fn hermite_left<'id>(
                 q = q.swap_rows(first, col);
             }
         }
-        if m.get(row, col).is_negative() {
-            m = mat_neg_col_from(m, row, col);
+        if *matrix.integer(row, col) < 0 {
+            matrix = mat_neg_col_from(matrix, row, col);
             if want_u {
                 u = mat_neg_col_from(u, 0, col);
             }
             if want_q {
-                q = mat_neg_row(q, col);
+                q = q.negate_row(col);
             }
         }
         let mut scan = col + 1;
         while scan < n_col {
-            let off = (scan..n_col).find(|&j| !m.get(row, j).is_zero());
+            let off = (scan..n_col).find(|&j| !matrix.integer(row, j).is_zero());
             let Some(j) = off else { break };
-            let piv = m.get(row, col).into_integer();
-            let val = m.get(row, j).into_integer();
-            let c = floor_div_int(val, piv);
-            if c != 0 {
-                m = mat_col_submul(m, row, j, col, &c);
+            let piv = matrix.integer(row, col);
+            let val = matrix.integer(row, j);
+            let quotient = val.div_floor(piv);
+            if quotient != 0 {
+                matrix = mat_col_submul(matrix, row, j, col, &quotient);
                 if want_u {
-                    u = mat_col_submul(u, 0, j, col, &c);
+                    u = mat_col_submul(u, 0, j, col, &quotient);
                 }
                 if want_q {
-                    q = mat_row_addmul(q, col, j, &c);
+                    q = mat_row_addmul(q, col, j, &quotient);
                 }
             }
-            if !m.get(row, j).is_zero() {
-                m = mat_swap_cols_from(m, row, j, col);
+            if matrix.integer(row, j).is_zero() {
+                scan = j + 1;
+            } else {
+                matrix = mat_swap_cols_from(matrix, row, j, col);
                 if want_u {
                     u = mat_swap_cols_all(u, j, col);
                 }
@@ -1684,124 +1623,109 @@ fn hermite_left<'id>(
                     q = q.swap_rows(j, col);
                 }
                 scan = col + 1;
-            } else {
-                scan = j + 1;
             }
         }
         for i in 0..col {
-            if m.get(row, i).is_zero() {
+            if matrix.integer(row, i).is_zero() {
                 continue;
             }
-            let piv = m.get(row, col).into_integer();
-            let val = m.get(row, i).into_integer();
-            let c = if neg {
-                ceil_div_int(val, piv)
+            let piv = matrix.integer(row, col);
+            let val = matrix.integer(row, i);
+            let quotient = if neg {
+                val.div_ceil(piv)
             } else {
-                floor_div_int(val, piv)
+                val.div_floor(piv)
             };
-            if c == 0 {
+            if quotient == 0 {
                 continue;
             }
-            m = mat_col_submul(m, row, i, col, &c);
+            matrix = mat_col_submul(matrix, row, i, col, &quotient);
             if want_u {
-                u = mat_col_submul(u, 0, i, col, &c);
+                u = mat_col_submul(u, 0, i, col, &quotient);
             }
             if want_q {
-                q = mat_row_addmul(q, col, i, &c);
+                q = mat_row_addmul(q, col, i, &quotient);
             }
         }
         col += 1;
     }
-    (m, u, q)
+    (matrix, u, q)
 }
 
 fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixError> {
-    let m = mat.rows();
-    let n = mat.columns();
+    let rows = mat.rows();
+    let columns = mat.columns();
     let ctx = mat.ctx().clone();
-    if m == 0 {
-        return Ok(IntMat::identity(&ctx, n));
+    if rows == 0 {
+        return Ok(IntMat::identity(&ctx, columns));
     }
-    if m > n {
+    if rows > columns {
         return Err(MatrixError::RankDeficient);
     }
     let mut mat = mat;
-    let mut inv = IntMat::identity(&ctx, n);
-    for row in 0..m {
-        let mut pivot = None;
-        let mut best: Option<Integer> = None;
-        for j in row..n {
-            let v = mat.get(row, j);
-            if v.is_zero() {
-                continue;
-            }
-            let a = v.clone().abs().into_integer();
-            if best.as_ref().map(|b| a < *b).unwrap_or(true) {
-                best = Some(a);
-                pivot = Some(j);
-            }
-        }
-        let Some(pivot) = pivot else {
+    let mut inv = IntMat::identity(&ctx, columns);
+    for row in 0..rows {
+        let Some(pivot) = smallest_nonzero_column(&mat, row, row) else {
             return Err(MatrixError::RankDeficient);
         };
         if pivot != row {
             mat = mat_swap_cols_from(mat, row, pivot, row);
             inv = mat_swap_cols_all(inv, pivot, row);
         }
-        if mat.get(row, row).is_negative() {
+        if *mat.integer(row, row) < 0 {
             mat = mat_neg_col_from(mat, row, row);
             inv = mat_neg_col_from(inv, 0, row);
         }
         let mut first = row + 1;
-        while first < n {
-            let off = (first..n).find(|&j| !mat.get(row, j).is_zero());
+        while first < columns {
+            let off = (first..columns).find(|&j| !mat.integer(row, j).is_zero());
             let Some(j) = off else { break };
-            let piv = mat.get(row, row).into_integer();
-            let val = mat.get(row, j).into_integer();
-            let a = floor_div_int(val, piv);
+            let piv = mat.integer(row, row);
+            let val = mat.integer(row, j);
+            let a = val.div_floor(piv);
             if a != 0 {
                 mat = mat_col_submul(mat, row, j, row, &a);
                 inv = mat_col_submul(inv, 0, j, row, &a);
             }
-            if !mat.get(row, j).is_zero() {
+            if mat.integer(row, j).is_zero() {
+                first = j + 1;
+            } else {
                 mat = mat_swap_cols_from(mat, row, row, j);
                 inv = mat_swap_cols_all(inv, row, j);
                 first = row + 1;
-            } else {
-                first = j + 1;
             }
         }
         for i in 0..row {
-            if mat.get(row, i).is_zero() {
+            if mat.integer(row, i).is_zero() {
                 continue;
             }
-            let piv = mat.get(row, row).into_integer();
-            let val = mat.get(row, i).into_integer();
-            let g = Integer::from(piv.gcd_ref(&val));
+            let piv = mat.integer(row, row);
+            let val = mat.integer(row, i);
+            let g = piv.gcd(val);
             if g == 0 {
                 continue;
             }
-            let a = Integer::from(&piv / &g);
-            let b = Integer::from(&val / &g);
-            let a_neg = Integer::from(-&a);
+            let a = piv.div_exact(&g);
+            let b = val.div_exact(&g);
+            let a_neg = -a;
             mat = mat_col_combine(mat, i, &a_neg, i, &b, row);
             inv = mat_col_combine(inv, i, &a_neg, i, &b, row);
         }
     }
-    let mut lcmv = mat.get(0, 0).into_integer().abs();
+    let mut lcmv = mat.integer(0, 0).abs();
     if lcmv == 0 {
         return Err(MatrixError::Singular);
     }
-    for row in 1..m {
-        let d = mat.get(row, row).into_integer().abs();
+    for row in 1..rows {
+        let d = mat.integer(row, row).abs();
         if d == 0 {
             return Err(MatrixError::Singular);
         }
-        lcmv = lcm_int(lcmv, d);
+        lcmv = lcm_int(&lcmv, &d);
     }
-    for row in 0..m {
-        let d = mat.get(row, row).into_integer();
-        let scale = Integer::from(&lcmv / &d);
+    for row in 0..rows {
+        let d = mat.integer(row, row);
+        let scale = lcmv.div_exact(d);
         if scale != 1 {
             inv = mat_col_scale(inv, row, &scale);
         }
@@ -1814,7 +1738,7 @@ impl<'id> Neg for IntMat<'id> {
     fn neg(mut self) -> Self::Output {
         self.ctx().checkpoint();
         for value in &mut crate::cow::make_mut(&mut self.0).values {
-            value.0.neg_assign();
+            value.neg_assign();
         }
         self
     }
@@ -2124,7 +2048,7 @@ mod tests {
 
     fn values(row: &[Int]) -> Vec<i64> {
         row.iter()
-            .map(|value| value.0.to_i64().expect("small test integer"))
+            .map(|value| value.to_i64().expect("small test integer"))
             .collect()
     }
 

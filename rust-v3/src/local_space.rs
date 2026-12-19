@@ -1,7 +1,8 @@
 use crate::aff::{Aff, Constraint};
+use crate::int::Int;
 use crate::relation::BasicMap;
 use crate::space::{MapSpace, Reordering, SetSpace};
-use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, RowLayout};
+use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout};
 use crate::{Context, Id, IntoIdArg, IntoName, IntoVal, Space, SpaceDim, SpaceTuple, Val};
 use core::cmp::Ordering;
 use core::fmt;
@@ -124,23 +125,22 @@ impl<'id> LocalSpace<'id> {
         self.ctx().checkpoint();
 
         let mut values = coefficients.into_values();
-        let mut denominator = Int(numerator.clone());
-        if denominator.0 < 0 {
+        let mut denominator = numerator.clone();
+        if denominator < 0 {
             for value in &mut values {
-                value.0 = -value.0.clone();
+                value.neg_assign();
             }
-            denominator.0 = -denominator.0;
+            denominator.neg_assign();
         }
-        let mut divisor = denominator.0.clone();
-        divisor.abs_mut();
+        let mut divisor = denominator.clone();
         for coefficient in values.iter().skip(1) {
-            divisor = integer_gcd(divisor, coefficient.0.clone());
+            divisor = divisor.gcd(coefficient);
         }
         if divisor != 1 {
-            denominator.0 /= &divisor;
-            values[0].0 = floor_div(&values[0].0, &divisor);
+            denominator.div_exact_assign(&divisor);
+            values[0] = values[0].div_floor(&divisor);
             for coefficient in values.iter_mut().skip(1) {
-                coefficient.0 /= &divisor;
+                coefficient.div_exact_assign(&divisor);
             }
         }
 
@@ -169,7 +169,7 @@ impl<'id> LocalSpace<'id> {
         let mut coefficients = row[1..].to_vec();
         coefficients.remove(own_coefficient);
         Some((
-            Val::from_integer(self.ctx(), row[0].0.clone()),
+            Val::from_integer(self.ctx(), row[0].clone()),
             IntVec::from_ints(self.ctx(), coefficients),
         ))
     }
@@ -413,7 +413,7 @@ impl<'id> LocalSpace<'id> {
         // Aff coefficients are constraint_width = 1 + total_dim + n_div (without denominator slot in coeffs?);
         // C copies entire div row into aff->v including denominator at el[0].
         // Our Aff::from_coefficients takes denominator separately and coefficients of constraint_width.
-        let den = Val::from_integer(ls.ctx(), row[0].0.clone());
+        let den = Val::from_integer(ls.ctx(), row[0].clone());
         let coeffs = IntVec::from_ints(ls.ctx(), row[1..].to_vec());
         Aff::from_coefficients(ls, den, coeffs)
     }
@@ -877,7 +877,7 @@ impl<'id> LocalSpace<'id> {
                     .divisions
                     .row(r)
                     .iter()
-                    .map(|v| v.0.to_i64().expect("div entry fits i64"))
+                    .map(|v| v.to_i64().expect("div entry fits i64"))
                     .collect()
             })
             .collect();
@@ -939,7 +939,7 @@ fn compare_division_rows(
         left.iter()
             .zip(right)
             .find_map(|(left, right)| {
-                let ordering = left.0.cmp(&right.0);
+                let ordering = left.cmp(right);
                 (ordering != Ordering::Equal).then_some(ordering)
             })
             .unwrap_or(Ordering::Equal)
@@ -1074,26 +1074,6 @@ pub(crate) fn move_coefficients(
     }
 }
 
-fn integer_gcd(mut left: rug::Integer, mut right: rug::Integer) -> rug::Integer {
-    left.abs_mut();
-    right.abs_mut();
-    while right != 0 {
-        let remainder = rug::Integer::from(&left % &right);
-        left = right;
-        right = remainder;
-    }
-    left
-}
-
-fn floor_div(value: &rug::Integer, positive_divisor: &rug::Integer) -> rug::Integer {
-    let mut quotient = rug::Integer::from(value / positive_divisor);
-    let remainder = rug::Integer::from(value % positive_divisor);
-    if value < &0 && remainder != 0 {
-        quotient -= 1;
-    }
-    quotient
-}
-
 fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
     if space.is_set() {
         RowLayout::for_set(
@@ -1145,7 +1125,7 @@ impl fmt::Debug for LocalSpace<'_> {
 /// lower: -(f - (m-1)) + m d >= 0
 fn floor_div_coeffs_on_set(ls: &LocalSpace<'_>, div: usize) -> (Vec<Int>, Vec<Int>) {
     let row = ls.0.divisions.row(div);
-    let m = row[0].0.clone();
+    let m = row[0].clone();
     assert!(m != 0, "known division denominator must be nonzero");
     let width = ls.layout().constraint_width();
     let local_pos = ls.layout().range(CoeffCategory::Local, 1).start + div;
@@ -1156,23 +1136,21 @@ fn floor_div_coeffs_on_set(ls: &LocalSpace<'_>, div: usize) -> (Vec<Int>, Vec<In
         upper[i] = row[1 + i].clone();
     }
     if local_pos < upper.len() {
-        upper[local_pos] = Int(-m.clone());
+        upper[local_pos] = -&m;
     }
 
     // lower: negate f, local = +m, const += m - 1
     let mut lower = vec![Int::zero(); width];
     for i in 0..width.min(row.len().saturating_sub(1)) {
         let mut v = row[1 + i].clone();
-        v.0 = -v.0;
+        v.neg_assign();
         lower[i] = v;
     }
     if local_pos < lower.len() {
-        lower[local_pos] = Int(m.clone());
+        lower[local_pos] = m.clone();
     }
-    let mut c = lower[0].0.clone();
-    c += &m;
-    c -= 1;
-    lower[0] = Int(c);
+    lower[0] += &m;
+    lower[0] -= &Int::one();
     (upper, lower)
 }
 
@@ -1218,7 +1196,7 @@ mod tests {
     fn values(items: &[Int]) -> Vec<i64> {
         items
             .iter()
-            .map(|value| value.0.to_i64().expect("small test integer"))
+            .map(|value| value.to_i64().expect("small test integer"))
             .collect()
     }
 
@@ -1310,10 +1288,10 @@ mod tests {
             .is_err()
         );
 
-        assert_eq!(integer_gcd(6.into(), 4.into()), 2);
-        assert_eq!(floor_div(&5.into(), &2.into()), 2);
-        assert_eq!(floor_div(&(-5).into(), &2.into()), -3);
-        assert_eq!(floor_div(&(-6).into(), &2.into()), -3);
+        assert_eq!(Int::from(6).gcd(&Int::from(4)), 2);
+        assert_eq!(Int::from(5).div_floor(&Int::from(2)), 2);
+        assert_eq!(Int::from(-5).div_floor(&Int::from(2)), -3);
+        assert_eq!(Int::from(-6).div_floor(&Int::from(2)), -3);
 
         Context::with(|ctx| {
             let map = ctx.map_space(1, 2, 3);
@@ -1695,7 +1673,7 @@ mod tests {
         ls.0.divisions
             .row(pos)
             .iter()
-            .map(|v| v.0.to_i64().expect("small"))
+            .map(|v| v.to_i64().expect("small"))
             .collect()
     }
 
@@ -1751,7 +1729,7 @@ mod tests {
                         .coefficients()
                         .into_values()
                         .into_iter()
-                        .map(|v| v.0.to_i64().unwrap())
+                        .map(|v| v.to_i64().unwrap())
                         .collect();
                     (kind, coeffs)
                 })

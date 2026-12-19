@@ -1002,6 +1002,19 @@ static int run_val(int argc, char **argv) {
 		isl_ctx_free(ctx);
 		return result;
 	}
+	if (argc == 4 && !strcmp(op, "to_f64")) {
+		double value;
+		unsigned long long bits = 0;
+
+		a = isl_val_read_from_str(ctx, argv[3]);
+		require_ptr(a, "rational value");
+		value = isl_val_get_d(a);
+		memcpy(&bits, &value, sizeof(value));
+		printf("VALF64|%016llx\n", bits);
+		isl_val_free(a);
+		isl_ctx_free(ctx);
+		return 0;
+	}
 	if (!strcmp(op, "floor") || !strcmp(op, "ceil") || !strcmp(op, "trunc")
 		|| !strcmp(op, "abs") || !strcmp(op, "inv") || !strcmp(op, "pow2")
 		|| !strcmp(op, "neg")) {

@@ -98,6 +98,7 @@ mod expression;
 mod flow_model;
 mod graph;
 mod id;
+mod int;
 mod local_space;
 #[cfg(feature = "polynomial")]
 mod polynomial;

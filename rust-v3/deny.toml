@@ -4,14 +4,6 @@ ignore = []
 [licenses]
 allow = ["Apache-2.0", "MIT"]
 confidence-threshold = 0.8
-clarify = [
-    { name = "gmp-mpfr-sys", expression = "LGPL-3.0-or-later", license-files = [{ path = "LICENSE-LGPL.md", hash = 986959994 }] },
-    { name = "rug", expression = "LGPL-3.0-or-later", license-files = [{ path = "LICENSE-LGPL.md", hash = 986959994 }] },
-]
-exceptions = [
-    { allow = ["LGPL-3.0-or-later"], crate = "gmp-mpfr-sys" },
-    { allow = ["LGPL-3.0-or-later"], crate = "rug" },
-]
 
 [licenses.private]
 ignore = false

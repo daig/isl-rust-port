@@ -45,7 +45,7 @@ isl = { path = "rust-v3" }
 ```
 
 - Rust 1.88+, edition 2024, `publish = false`
-- Runtime dep: `rug` (integer feature only)
+- Runtime dependencies are `num-bigint`, `num-integer`, and `num-traits`
 - Features: `default = []`, `polynomial`, `stream` (declared; currently exposes no API)
 
 ---
