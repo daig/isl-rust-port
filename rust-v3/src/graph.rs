@@ -5,6 +5,10 @@
 /// `follows(a, b) == true` means `a` follows `b`, so the dependency edge is `b -> a`.
 /// When components are distinct, the component containing `a` appears after the component
 /// containing `b`. Component member order and component order match C Tarjan extraction.
+///
+/// # Panics
+///
+/// Panics if the number of items exceeds `i32::MAX`.
 pub fn sccs_by<T>(
     items: impl IntoIterator<Item = T>,
     mut follows: impl FnMut(&T, &T) -> bool,
@@ -17,17 +21,77 @@ pub fn sccs_by<T>(
     }
 }
 
-/// Fallible SCC grouping. Returns the first predicate error immediately without further calls.
+/// Fallible SCC grouping.
+///
+/// # Errors
+///
+/// Returns the first predicate error immediately without further calls.
+///
+/// # Panics
+///
+/// Panics if the number of items exceeds `i32::MAX`.
 pub fn try_sccs_by<T, E>(
     items: impl IntoIterator<Item = T>,
+    follows: impl FnMut(&T, &T) -> Result<bool, E>,
+) -> Result<Vec<Vec<T>>, E> {
+    try_sccs_by_impl(items, None, follows)
+}
+
+/// Group the component containing `root` and all of its dependency components.
+///
+/// `root` is the index of an item in iteration order. The predicate and component
+/// ordering follow [`sccs_by`], with the component containing `root` returned last.
+///
+/// # Panics
+///
+/// Panics if `root` is out of bounds or the number of items exceeds `i32::MAX`.
+pub fn component_sccs_by<T>(
+    items: impl IntoIterator<Item = T>,
+    root: usize,
+    mut follows: impl FnMut(&T, &T) -> bool,
+) -> Vec<Vec<T>> {
+    match try_component_sccs_by(items, root, |a, b| {
+        Ok::<bool, core::convert::Infallible>(follows(a, b))
+    }) {
+        Ok(groups) => groups,
+        Err(never) => match never {},
+    }
+}
+
+/// Fallible single-root SCC grouping.
+///
+/// # Errors
+///
+/// Returns the first predicate error immediately without further calls.
+///
+/// # Panics
+///
+/// Panics if `root` is out of bounds or the number of items exceeds `i32::MAX`.
+pub fn try_component_sccs_by<T, E>(
+    items: impl IntoIterator<Item = T>,
+    root: usize,
+    follows: impl FnMut(&T, &T) -> Result<bool, E>,
+) -> Result<Vec<Vec<T>>, E> {
+    try_sccs_by_impl(items, Some(root), follows)
+}
+
+fn try_sccs_by_impl<T, E>(
+    items: impl IntoIterator<Item = T>,
+    root: Option<usize>,
     mut follows: impl FnMut(&T, &T) -> Result<bool, E>,
 ) -> Result<Vec<Vec<T>>, E> {
     let items: Vec<T> = items.into_iter().collect();
     let len = items.len();
-    if len == 0 {
-        return Ok(Vec::new());
-    }
-
+    assert!(
+        i32::try_from(len).is_ok(),
+        "too many nodes for SCC grouping"
+    );
+    let roots = if let Some(root) = root {
+        assert!(root < len, "SCC root index out of bounds");
+        root..root + 1
+    } else {
+        0..len
+    };
     let mut index = vec![-1_i32; len];
     let mut min_index = vec![0_i32; len];
     let mut on_stack = vec![false; len];
@@ -93,8 +157,8 @@ pub fn try_sccs_by<T, E>(
         Ok(())
     }
 
-    // C seeds from len-1 down to 0.
-    for i in (0..len).rev() {
+    // C seeds from len-1 down to 0 or from a single root.
+    for i in roots.rev() {
         if index[i] >= 0 {
             continue;
         }
@@ -129,7 +193,7 @@ pub fn try_sccs_by<T, E>(
 
 #[cfg(test)]
 mod tests {
-    use super::{sccs_by, try_sccs_by};
+    use super::{component_sccs_by, sccs_by, try_component_sccs_by, try_sccs_by};
     use std::cell::Cell;
 
     #[test]
@@ -181,6 +245,67 @@ mod tests {
         // Disconnected pair: seeds from high index.
         let groups = sccs_by(vec!['x', 'y'], |_, _| false);
         assert_eq!(groups, vec![vec!['y'], vec!['x']]);
+    }
+
+    #[test]
+    fn component_groups_dependencies_before_the_root_scc() {
+        let mut calls = Vec::new();
+        let edges = [(1, 2), (2, 1), (2, 3), (3, 4), (5, 1)];
+        let groups = component_sccs_by(0..7, 1, |a, b| {
+            calls.push((*a, *b));
+            edges.contains(&(*a, *b))
+        });
+        assert_eq!(groups, vec![vec![4], vec![3], vec![2, 1]]);
+        assert!(calls.iter().all(|(a, _)| (1..=4).contains(a)));
+
+        // Both the root and member order are determined by the specified start index.
+        let groups = component_sccs_by(0..7, 2, |a, b| edges.contains(&(*a, *b)));
+        assert_eq!(groups, vec![vec![4], vec![3], vec![1, 2]]);
+    }
+
+    #[test]
+    fn component_grouping_moves_non_clone_items() {
+        struct Node(u8);
+        let groups = component_sccs_by([Node(0), Node(1), Node(2)], 1, |a, b| a.0 == b.0 + 1);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0][0].0, 0);
+        assert_eq!(groups[1][0].0, 1);
+    }
+
+    #[test]
+    fn try_component_sccs_by_stops_on_recursive_predicate_error() {
+        let mut calls = Vec::new();
+        let err = try_component_sccs_by(0..3, 0, |a, b| {
+            calls.push((*a, *b));
+            match (*a, *b) {
+                (0, 2) => Ok(true),
+                (2, 1) => Err("boom"),
+                _ => Ok(false),
+            }
+        })
+        .expect_err("error");
+        assert_eq!(err, "boom");
+        assert_eq!(calls, vec![(0, 2), (2, 1)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SCC root index out of bounds")]
+    fn component_grouping_rejects_an_invalid_root() {
+        component_sccs_by([0], 1, |_, _| unreachable!());
+    }
+
+    #[test]
+    #[should_panic(expected = "SCC root index out of bounds")]
+    fn component_grouping_rejects_an_empty_graph() {
+        component_sccs_by(Vec::<i32>::new(), 0, |_, _| unreachable!());
+    }
+
+    #[test]
+    #[should_panic(expected = "too many nodes for SCC grouping")]
+    fn scc_grouping_checks_node_count_before_allocating_graph_storage() {
+        // The input vector is zero-sized even though it exceeds the index range.
+        let nodes = vec![(); usize::try_from(i32::MAX).unwrap() + 1];
+        sccs_by(nodes, |(), ()| unreachable!());
     }
 
     #[test]

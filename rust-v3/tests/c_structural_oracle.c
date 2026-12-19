@@ -4416,15 +4416,21 @@ static int run_scc(int argc, char **argv) {
 	struct isl_tarjan_graph *graph;
 	struct scc_oracle_data data;
 	long parsed;
-	int len, i;
+	int len, i, root = -1;
 	size_t expected, component, member;
 
-	if (argc != 4)
+	if (argc != 4 && argc != 5)
 		return 2;
 	parsed = parse_long(argv[2]);
 	if (parsed < 0 || parsed > INT_MAX)
 		return 2;
 	len = (int)parsed;
+	if (argc == 5) {
+		parsed = parse_long(argv[4]);
+		if (parsed < 0 || parsed >= len)
+			return 2;
+		root = (int)parsed;
+	}
 	expected = (size_t)len * (size_t)len;
 	if (strlen(argv[3]) != expected)
 		return 2;
@@ -4441,8 +4447,12 @@ static int run_scc(int argc, char **argv) {
 	data.calls = 0;
 	ctx = isl_ctx_alloc();
 	require_ptr(ctx, "ctx");
-	graph = isl_tarjan_graph_init(ctx, len, &scc_follows, &data);
-	require_ptr(graph, "isl_tarjan_graph_init");
+	if (root < 0)
+		graph = isl_tarjan_graph_init(ctx, len, &scc_follows, &data);
+	else
+		graph = isl_tarjan_graph_component(ctx, len, root, &scc_follows,
+			&data);
+	require_ptr(graph, "isl_tarjan_graph");
 	fputs("SCC|", stdout);
 	component = 0;
 	member = 0;

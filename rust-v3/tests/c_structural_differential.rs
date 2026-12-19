@@ -4,7 +4,7 @@ use isl::{
     Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, IntMat, IntVec, LocalSpace,
     LocalSpaceDim, Map, MapDim, MapSpace, MultiAff, MultiId, MultiVal, Point, PwAff, PwMultiAff,
     Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap,
-    UnionPwAff, UnionPwMultiAff, UnionSet, sccs_by,
+    UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by, sccs_by,
 };
 use std::env;
 use std::ffi::OsString;
@@ -260,36 +260,67 @@ fn same_source_scc_groups_and_callback_order_match_c() {
     }
 
     for (len, encoded) in cases {
-        let c = run_oracle(&["SCC".to_owned(), len.to_string(), encoded.clone()]);
-        let edges = encoded.bytes().map(|edge| edge == b'1').collect::<Vec<_>>();
-        let mut calls = Vec::new();
-        let groups = sccs_by(0..len, |i, j| {
-            calls.push((*i, *j));
-            edges[*i * len + *j]
-        });
-        let groups = groups
-            .iter()
-            .map(|group| {
-                group
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .collect::<Vec<_>>()
-            .join(";");
-        let calls = calls
-            .iter()
-            .map(|(i, j)| format!("{i},{j}"))
-            .collect::<Vec<_>>()
-            .join(";");
-        let rust = if calls.is_empty() {
-            format!("SCC|{groups}|LOG")
-        } else {
-            format!("SCC|{groups}|LOG|{calls}")
-        };
-        assert_eq!(rust, c, "len={len} edges={encoded}");
+        assert_scc_matches_c(len, &encoded, None);
     }
+}
+
+#[test]
+fn same_source_root_component_groups_and_callback_order_match_c() {
+    let cases: [(usize, &[(usize, usize)]); 5] = [
+        (1, &[]),
+        (3, &[(0, 1), (1, 0)]),
+        (7, &[(1, 2), (2, 1), (2, 3), (3, 4), (5, 1)]),
+        (4, &[(1, 0), (2, 0), (3, 1), (3, 2)]),
+        (5, &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)]),
+    ];
+    for (len, edges) in cases {
+        let encoded = (0..len)
+            .flat_map(|i| (0..len).map(move |j| if edges.contains(&(i, j)) { '1' } else { '0' }))
+            .collect::<String>();
+        for root in 0..len {
+            assert_scc_matches_c(len, &encoded, Some(root));
+        }
+    }
+}
+
+fn assert_scc_matches_c(len: usize, encoded: &str, root: Option<usize>) {
+    let mut args = vec!["SCC".to_owned(), len.to_string(), encoded.to_owned()];
+    if let Some(root) = root {
+        args.push(root.to_string());
+    }
+    let c = run_oracle(&args);
+    let edges = encoded.bytes().map(|edge| edge == b'1').collect::<Vec<_>>();
+    let mut calls = Vec::new();
+    let follows = |i: &usize, j: &usize| {
+        calls.push((*i, *j));
+        edges[*i * len + *j]
+    };
+    let groups = match root {
+        Some(root) => component_sccs_by(0..len, root, follows),
+        None => sccs_by(0..len, follows),
+    };
+    let groups = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    let calls = calls
+        .iter()
+        .map(|(i, j)| format!("{i},{j}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let rust = if calls.is_empty() {
+        format!("SCC|{groups}|LOG")
+    } else {
+        format!("SCC|{groups}|LOG|{calls}")
+    };
+    assert_eq!(rust, c, "len={len} root={root:?} edges={encoded}");
 }
 
 #[test]

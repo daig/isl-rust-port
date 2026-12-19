@@ -134,7 +134,7 @@ pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
 pub use flow_model::{ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
-pub use graph::{sccs_by, try_sccs_by};
+pub use graph::{component_sccs_by, sccs_by, try_component_sccs_by, try_sccs_by};
 pub use id::{Id, IdArg, IdToken, IntoIdArg, IntoName};
 pub use local_space::{LocalSpace, LocalSpaceDim};
 #[cfg(feature = "polynomial")]
