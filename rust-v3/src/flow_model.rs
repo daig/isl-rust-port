@@ -1,4 +1,4 @@
-use crate::{Context, Schedule, Space, UnionMap};
+use crate::{Context, Schedule, Space, SpaceTuple, UnionMap};
 use core::fmt;
 use std::rc::Rc;
 
@@ -52,7 +52,7 @@ impl Clone for UnionAccessInfoData {
 }
 
 impl UnionAccessInfoData {
-    /// Default bag for a required sink: empty sources/kill and an empty schedule map.
+    /// Default bag for a required sink: empty sources/kill and an empty schedule.
     #[must_use]
     pub fn from_sink(sink: UnionMap) -> Self {
         let parameters = sink.parameter_space().clone();
@@ -61,7 +61,7 @@ impl UnionAccessInfoData {
             must_source: UnionMap::empty(parameters.clone()),
             may_source: UnionMap::empty(parameters.clone()),
             kill: UnionMap::empty(parameters.clone()),
-            order: ExecutionOrder::ScheduleMap(UnionMap::empty(parameters)),
+            order: ExecutionOrder::Schedule(Schedule::empty(parameters)),
         }
     }
 }
@@ -92,19 +92,22 @@ impl UnionAccessInfo {
             order,
         } = data;
         let parameters = sink.parameter_space();
-        validate_parameters(parameters, must_source.parameter_space());
-        validate_parameters(parameters, may_source.parameter_space());
-        validate_parameters(parameters, kill.parameter_space());
-        let order = match order {
-            ExecutionOrder::Schedule(schedule) => {
-                validate_parameters(parameters, schedule.domain().parameter_space());
-                ExecutionOrder::Schedule(schedule)
-            }
-            ExecutionOrder::ScheduleMap(schedule) => {
-                validate_parameters(parameters, schedule.parameter_space());
-                ExecutionOrder::ScheduleMap(schedule)
-            }
+        let order_parameters = match &order {
+            ExecutionOrder::Schedule(schedule) => schedule.parameter_space(),
+            ExecutionOrder::ScheduleMap(schedule) => schedule.parameter_space(),
         };
+        let operands = [
+            must_source.parameter_space(),
+            may_source.parameter_space(),
+            kill.parameter_space(),
+            order_parameters,
+        ];
+        for operand in operands {
+            parameters.ctx().assert_same(operand.ctx());
+        }
+        for operand in operands {
+            validate_parameters(parameters, operand);
+        }
         Self(crate::cow::new(UnionAccessInfoData {
             sink,
             must_source,
@@ -114,7 +117,7 @@ impl UnionAccessInfo {
         }))
     }
 
-    /// Minimal constructor: required sink, empty sources/kill, empty schedule map.
+    /// Minimal constructor: required sink, empty sources/kill, empty schedule.
     #[must_use]
     pub fn from_sink(sink: UnionMap) -> Self {
         Self::new(UnionAccessInfoData::from_sink(sink))
@@ -182,7 +185,7 @@ impl UnionAccessInfo {
     #[must_use]
     #[track_caller]
     pub fn set_schedule(mut self, schedule: Schedule) -> Self {
-        validate_parameters(self.parameter_space(), schedule.domain().parameter_space());
+        validate_parameters(self.parameter_space(), schedule.parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::Schedule(schedule);
         self
     }
@@ -211,6 +214,8 @@ impl fmt::Debug for UnionAccessInfo {
 struct UnionFlowInner {
     must_dependence: UnionMap,
     may_dependence: UnionMap,
+    full_must_dependence: UnionMap,
+    full_may_dependence: UnionMap,
     must_no_source: UnionMap,
     may_no_source: UnionMap,
 }
@@ -220,6 +225,8 @@ impl Clone for UnionFlowInner {
         Self {
             must_dependence: self.must_dependence.clone(),
             may_dependence: self.may_dependence.clone(),
+            full_must_dependence: self.full_must_dependence.clone(),
+            full_may_dependence: self.full_may_dependence.clone(),
             must_no_source: self.must_no_source.clone(),
             may_no_source: self.may_no_source.clone(),
         }
@@ -236,22 +243,52 @@ impl Clone for UnionFlow {
 }
 
 impl UnionFlow {
-    #[cfg(test)]
+    /// Materialize results from the dependence producer. Each non-must input
+    /// contains the possible, non-definite results only.
+    ///
+    /// Full dependences have the form `Source -> [Sink -> Data]`. The producer
+    /// supplies the corresponding existential projections `Source -> Sink`
+    /// until relation projection is available on this substrate.
+    #[allow(dead_code)] // Internal seam for the flow computation.
     #[must_use]
     #[track_caller]
     pub(crate) fn from_parts(
         must_dependence: UnionMap,
-        may_dependence: UnionMap,
+        non_must_dependence: &UnionMap,
+        full_must_dependence: UnionMap,
+        full_non_must_dependence: &UnionMap,
         must_no_source: UnionMap,
-        may_no_source: UnionMap,
+        non_must_no_source: &UnionMap,
     ) -> Self {
         let parameters = must_dependence.parameter_space();
-        validate_parameters(parameters, may_dependence.parameter_space());
-        validate_parameters(parameters, must_no_source.parameter_space());
-        validate_parameters(parameters, may_no_source.parameter_space());
+        let operands = [
+            non_must_dependence,
+            &full_must_dependence,
+            full_non_must_dependence,
+            &must_no_source,
+            non_must_no_source,
+        ];
+        for relation in operands {
+            parameters.ctx().assert_same(relation.ctx());
+        }
+        for relation in operands {
+            validate_parameters(parameters, relation.parameter_space());
+        }
+        for full in [&full_must_dependence, full_non_must_dependence] {
+            assert!(
+                full.entries()
+                    .all(|map| map.space().nested(SpaceTuple::Out).is_some()),
+                "full dependence requires a wrapped sink and data range"
+            );
+        }
+        let may_dependence = include_must(&must_dependence, non_must_dependence);
+        let full_may_dependence = include_must(&full_must_dependence, full_non_must_dependence);
+        let may_no_source = include_must(&must_no_source, non_must_no_source);
         Self(crate::cow::new(UnionFlowInner {
             must_dependence,
             may_dependence,
+            full_must_dependence,
+            full_may_dependence,
             must_no_source,
             may_no_source,
         }))
@@ -262,14 +299,28 @@ impl UnionFlow {
         self.0.must_dependence.ctx()
     }
 
+    /// Definite dependences, without the accessed data.
     #[must_use]
     pub fn must_dependence(&self) -> &UnionMap {
         &self.0.must_dependence
     }
 
+    /// Possible dependences, including the definite ones, without the accessed data.
     #[must_use]
     pub fn may_dependence(&self) -> &UnionMap {
         &self.0.may_dependence
+    }
+
+    /// Definite dependences from source to the wrapped sink and accessed data.
+    #[must_use]
+    pub fn full_must_dependence(&self) -> &UnionMap {
+        &self.0.full_must_dependence
+    }
+
+    /// Possible dependences, including the definite ones, with accessed data.
+    #[must_use]
+    pub fn full_may_dependence(&self) -> &UnionMap {
+        &self.0.full_may_dependence
     }
 
     #[must_use]
@@ -277,6 +328,7 @@ impl UnionFlow {
         &self.0.must_no_source
     }
 
+    /// Sink accesses possibly without a source, including those definitely without one.
     #[must_use]
     pub fn may_no_source(&self) -> &UnionMap {
         &self.0.may_no_source
@@ -288,10 +340,16 @@ impl fmt::Debug for UnionFlow {
         f.debug_struct("UnionFlow")
             .field("must_dependence", &self.0.must_dependence)
             .field("may_dependence", &self.0.may_dependence)
+            .field("full_must_dependence", &self.0.full_must_dependence)
+            .field("full_may_dependence", &self.0.full_may_dependence)
             .field("must_no_source", &self.0.must_no_source)
             .field("may_no_source", &self.0.may_no_source)
             .finish()
     }
+}
+
+fn include_must(must: &UnionMap, non_must: &UnionMap) -> UnionMap {
+    non_must.entries().fold(must.clone(), UnionMap::add_map)
 }
 
 fn validate_parameters(expected: &Space, actual: &Space) {
@@ -303,13 +361,11 @@ fn validate_parameters(expected: &Space, actual: &Space) {
 mod tests {
     use super::*;
     use crate::test_support::assert_panics;
-    use crate::{Map, MapSpace, UnionSet};
-
-    fn relation(ctx: &Context) -> UnionMap {
-        let parameters = ctx.params_space(0);
-        let space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map-shaped space");
-        UnionMap::empty(parameters).add_map(Map::universe(space))
-    }
+    use crate::{
+        BasicMap, Constraint, LocalSpace, Map, MapSpace, ScheduleNodeKind, SetSpace, SpaceDim,
+        UnionSet,
+    };
+    use std::fmt::Write as _;
 
     fn dynamic_relation(ctx: &Context, name: &str) -> UnionMap {
         let parameters = ctx.params_space(0);
@@ -360,7 +416,9 @@ mod tests {
             assert!(matches!(
                 UnionAccessInfo::from_sink(UnionMap::empty(parameters))
                     .execution_order(),
-                ExecutionOrder::ScheduleMap(map) if map.is_empty()
+                ExecutionOrder::Schedule(schedule)
+                    if schedule.domain().is_empty()
+                        && schedule.root().kind() == ScheduleNodeKind::Domain
             ));
         });
     }
@@ -381,6 +439,13 @@ mod tests {
             assert!(matches!(
                 access.execution_order(),
                 ExecutionOrder::ScheduleMap(_)
+            ));
+            let extension = Schedule::from_extension(UnionMap::empty(parameters.clone()));
+            let access = access.set_schedule(extension);
+            assert!(matches!(
+                access.execution_order(),
+                ExecutionOrder::Schedule(schedule)
+                    if schedule.root().kind() == ScheduleNodeKind::Extension
             ));
 
             let must = dynamic_relation(&ctx, "must");
@@ -412,36 +477,196 @@ mod tests {
         });
     }
 
-    #[test]
-    fn flow_result_fixture_retains_every_typed_nonempty_field() {
-        Context::with(|ctx| {
-            let must_dependence = relation(&ctx);
-            let may_dependence = relation(&ctx);
-            let must_no_source = relation(&ctx);
-            let may_no_source = relation(&ctx);
-            let flow = UnionFlow::from_parts(
-                must_dependence.clone(),
-                may_dependence.clone(),
-                must_no_source.clone(),
-                may_no_source.clone(),
-            );
-            assert!(flow.must_dependence().plain_is_equal(&must_dependence));
-            assert!(flow.may_dependence().plain_is_equal(&may_dependence));
-            assert!(flow.must_no_source().plain_is_equal(&must_no_source));
-            assert!(flow.may_no_source().plain_is_equal(&may_no_source));
-            assert!(flow.ctx().same_context(&ctx));
+    fn statement_space(ctx: &Context, name: &str, n: usize) -> SetSpace {
+        SetSpace::try_from_space(
+            ctx.set_space(1, n)
+                .set_dim_name(SpaceDim::Param, 0, "p")
+                .set_tuple_name(SpaceTuple::Set, name),
+        )
+        .expect("set-shaped space")
+    }
 
-            let preserved = flow.clone();
-            let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert_panics(|| {
-                let _ = UnionFlow::from_parts(
-                    mismatched,
-                    may_dependence,
-                    must_no_source,
-                    may_no_source,
+    fn access_space(ctx: &Context, sink: &str, data: &str) -> MapSpace {
+        MapSpace::from_domain_and_range(
+            statement_space(ctx, sink, 0),
+            statement_space(ctx, data, 1),
+        )
+    }
+
+    fn projected(ctx: &Context, source: &str, sink: &str) -> Map {
+        Map::universe(MapSpace::from_domain_and_range(
+            statement_space(ctx, source, 0),
+            statement_space(ctx, sink, 0),
+        ))
+    }
+
+    fn fixed_data(ctx: &Context, space: MapSpace, index: i64) -> Map {
+        let local = LocalSpace::from(space.into_space());
+        let constraint = Constraint::equality(local.clone(), ctx.int_vec([-index, 0, 1]));
+        Map::from_basic_map(BasicMap::from_constraints(local, vec![constraint]))
+    }
+
+    fn full(ctx: &Context, source: &str, sink: &str, data: &str, i: i64) -> Map {
+        let space = MapSpace::from_domain_and_range(
+            statement_space(ctx, source, 0),
+            access_space(ctx, sink, data).wrap(),
+        );
+        fixed_data(ctx, space, i)
+    }
+
+    #[test]
+    fn flow_results_match_c_fixture() {
+        Context::with(|ctx| {
+            // The same source/sink/data tuples and accesses as the FLOW C oracle.
+            let parameters = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+            let empty = UnionMap::empty(parameters.clone());
+            let definite = projected(&ctx, "W", "Rmust");
+            let possible = projected(&ctx, "P", "Rmay");
+            let full_definite = full(&ctx, "W", "Rmust", "A", 2);
+            let full_possible = full(&ctx, "P", "Rmay", "B", 3);
+            let definitely_missing = fixed_data(&ctx, access_space(&ctx, "Rnone", "C"), 4);
+            let possibly_missing = fixed_data(&ctx, access_space(&ctx, "Rmay", "B"), 3);
+
+            let flow = UnionFlow::from_parts(
+                empty.clone().add_map(definite.clone()),
+                &empty.clone().add_map(possible.clone()),
+                empty.clone().add_map(full_definite.clone()),
+                &empty.clone().add_map(full_possible.clone()),
+                empty.clone().add_map(definitely_missing.clone()),
+                &empty.clone().add_map(possibly_missing.clone()),
+            );
+            let expected = [
+                (
+                    "MUST",
+                    flow.must_dependence(),
+                    empty.clone().add_map(definite.clone()),
+                ),
+                (
+                    "MAY",
+                    flow.may_dependence(),
+                    empty.clone().add_map(definite).add_map(possible),
+                ),
+                (
+                    "FULL_MUST",
+                    flow.full_must_dependence(),
+                    empty.clone().add_map(full_definite.clone()),
+                ),
+                (
+                    "FULL_MAY",
+                    flow.full_may_dependence(),
+                    empty.clone().add_map(full_definite).add_map(full_possible),
+                ),
+                (
+                    "MUST_NO_SOURCE",
+                    flow.must_no_source(),
+                    empty.clone().add_map(definitely_missing.clone()),
+                ),
+                (
+                    "MAY_NO_SOURCE",
+                    flow.may_no_source(),
+                    empty
+                        .clone()
+                        .add_map(definitely_missing)
+                        .add_map(possibly_missing),
+                ),
+            ];
+            let mut actual = String::new();
+            for (name, getter, expected) in expected {
+                writeln!(
+                    actual,
+                    "{name}|{}|{}",
+                    getter.len(),
+                    u8::from(getter.plain_is_equal(&expected)),
+                )
+                .unwrap();
+                assert_eq!(getter.parameter_space(), &parameters);
+            }
+            assert_eq!(actual, include_str!("../tests/fixtures/union_flow.txt"));
+            assert!(flow.ctx().same_context(&ctx));
+            assert!(
+                flow.clone()
+                    .full_may_dependence()
+                    .plain_is_equal(flow.full_may_dependence())
+            );
+        });
+    }
+
+    #[test]
+    fn inclusive_may_results_merge_same_space_disjuncts() {
+        Context::with(|ctx| {
+            let parameters = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+            let empty = UnionMap::empty(parameters);
+            let full_definite = empty.clone().add_map(full(&ctx, "W", "R", "A", 2));
+            let full_possible = empty.clone().add_map(full(&ctx, "W", "R", "A", 3));
+            let projection = empty.clone().add_map(projected(&ctx, "W", "R"));
+            let missing_definite =
+                empty
+                    .clone()
+                    .add_map(fixed_data(&ctx, access_space(&ctx, "R", "A"), 2));
+            let missing_possible = empty.add_map(fixed_data(&ctx, access_space(&ctx, "R", "A"), 3));
+            let flow = UnionFlow::from_parts(
+                projection.clone(),
+                &projection,
+                full_definite.clone(),
+                &full_possible,
+                missing_definite.clone(),
+                &missing_possible,
+            );
+            for (inclusive, definite, possible) in [
+                (flow.full_may_dependence(), &full_definite, &full_possible),
+                (flow.may_no_source(), &missing_definite, &missing_possible),
+            ] {
+                assert_eq!(inclusive.len(), 1);
+                let map = inclusive.entries().next().unwrap();
+                let disjuncts = map.basic_maps().collect::<Vec<_>>();
+                assert_eq!(disjuncts.len(), 2);
+                for relation in [definite, possible] {
+                    let expected = relation
+                        .entries()
+                        .next()
+                        .unwrap()
+                        .basic_maps()
+                        .next()
+                        .unwrap();
+                    assert!(
+                        disjuncts
+                            .iter()
+                            .any(|basic| basic.plain_is_equal(&expected))
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn flow_parts_require_matching_parameters_and_wrapped_full_dependences() {
+        Context::with(|ctx| {
+            let parameters = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+            let empty = UnionMap::empty(parameters);
+            let mismatched = UnionMap::empty(ctx.params_space(0));
+            let unwrapped = empty.clone().add_map(projected(&ctx, "W", "R"));
+            for (full_must, full_non_must) in [
+                (mismatched, empty.clone()),
+                (unwrapped, empty.clone()),
+                (
+                    empty.clone(),
+                    empty.clone().add_map(projected(&ctx, "W", "R")),
+                ),
+            ] {
+                assert!(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = UnionFlow::from_parts(
+                            empty.clone(),
+                            &empty,
+                            full_must,
+                            &full_non_must,
+                            empty.clone(),
+                            &empty,
+                        );
+                    }))
+                    .is_err()
                 );
-            });
-            assert!(preserved.must_dependence().plain_is_equal(&must_dependence));
+            }
         });
     }
 }

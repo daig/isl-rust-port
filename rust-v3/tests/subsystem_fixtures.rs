@@ -357,7 +357,9 @@ fn flow_fixture_matrix_preserves_all_access_classes_and_order_witnesses() {
         assert!(defaults.kill().is_empty());
         assert!(matches!(
             defaults.execution_order(),
-            ExecutionOrder::ScheduleMap(map) if map.is_empty()
+            ExecutionOrder::Schedule(schedule)
+                if schedule.domain().is_empty()
+                    && schedule.domain().parameter_space() == sink.parameter_space()
         ));
 
         let configured = defaults

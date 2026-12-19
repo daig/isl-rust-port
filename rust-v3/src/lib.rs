@@ -89,7 +89,7 @@ pub use context::{
     CancelToken, ClosureAlgorithm, Context, ContextOptions, ConvexHullAlgorithm, GbrMode, OnError,
     PipContext, ScheduleAlgorithm, SeparationBounds,
 };
-pub use derived::{Cell, ExternalVertex, FixedBox, StrideInfo, Vertex, Vertices};
+pub use derived::{Cell, FixedBox, StrideInfo, Vertex, Vertices};
 pub use error::{IslError, IslResult, MatrixError};
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,

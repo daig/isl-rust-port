@@ -348,7 +348,7 @@ This does not make every algebra method return `Result`. The designed quota and 
 
 Use the Rug/GMP baseline behind a private `Int` adapter. Do not expose:
 
-- `rug::Integer`;
+- Rug's integer type;
 - raw GMP types;
 - the coefficient matrix representation;
 - a public numeric-backend trait.

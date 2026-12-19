@@ -163,16 +163,17 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         };
         let first = make_pw_multi("A", "X");
         let original = UnionPwMultiAff::empty(parameters.clone()).add_pw_multi_aff(first.clone());
-        let same_domain = original.clone().add_pw_multi_aff(make_pw_multi("A", "Y"));
+        let same_domain = catch_unwind(AssertUnwindSafe(|| {
+            original.clone().add_pw_multi_aff(make_pw_multi("A", "Y"))
+        }));
+        assert!(same_domain.is_err());
         assert_eq!(original.len(), 1);
-        assert_eq!(same_domain.len(), 2);
-        assert_eq!(same_domain.entries().len(), 2);
         let duplicate = catch_unwind(AssertUnwindSafe(|| {
-            let _ = same_domain.clone().add_pw_multi_aff(first);
+            let _ = original.clone().add_pw_multi_aff(first);
         }));
         assert!(duplicate.is_err());
-        let different_domain = same_domain.add_pw_multi_aff(make_pw_multi("B", "Z"));
-        assert_eq!(different_domain.len(), 3);
+        let different_domain = original.add_pw_multi_aff(make_pw_multi("B", "Z"));
+        assert_eq!(different_domain.len(), 2);
 
         let result_space = set_space(&ctx, 0, 0);
         let explicit_domain = UnionSet::empty(parameters);

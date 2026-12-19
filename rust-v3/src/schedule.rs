@@ -1,7 +1,9 @@
 use crate::aff::parameters_match;
+use crate::int::Int;
+use crate::math::seq;
 use crate::{
-    Context, Id, MultiUnionPwAff, Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff,
-    UnionSet,
+    BasicSet, Constraint, ConstraintKind, Context, Id, IntVec, LocalSpace, MapSpace,
+    MultiUnionPwAff, Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -93,6 +95,208 @@ impl BandState {
             isolate_loop_types,
         }
     }
+
+    fn set_member_loop_type(&mut self, position: usize, kind: AstLoopType, isolate: bool) {
+        let types = if isolate {
+            &mut self.isolate_loop_types
+        } else {
+            &mut self.loop_types
+        };
+        let member = types.get_mut(position).expect("band member out of bounds");
+        if *member == kind {
+            return;
+        }
+        *member = kind;
+
+        let parameters = self.ast_build_options.parameter_space();
+        let spaces = LOOP_TYPES.map(|(_, name)| loop_type_space(parameters, name, isolate));
+        let remaining = self
+            .ast_build_options
+            .entries()
+            .filter(|option| {
+                !spaces
+                    .iter()
+                    .any(|space| option.space() == space.as_space())
+            })
+            .fold(UnionSet::empty(parameters.clone()), UnionSet::add_set);
+        self.ast_build_options = add_loop_types(remaining, types, isolate);
+    }
+
+    fn set_ast_build_options(&mut self, options: UnionSet) {
+        self.loop_types.fill(AstLoopType::Default);
+        self.isolate_loop_types.fill(AstLoopType::Default);
+        self.anchored = false;
+        if options.is_empty() {
+            self.ast_build_options = options;
+            return;
+        }
+        let parameters = options.parameter_space();
+        let option_spaces = [false, true]
+            .into_iter()
+            .flat_map(|isolate| {
+                LOOP_TYPES.into_iter().map(move |(kind, name)| {
+                    (kind, isolate, loop_type_space(parameters, name, isolate))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut remaining = UnionSet::empty(parameters.clone());
+        for option in options.entries() {
+            if let Some((kind, isolate, _)) = option_spaces
+                .iter()
+                .find(|(_, _, space)| option.space() == space.as_space())
+            {
+                let types = if *isolate {
+                    &mut self.isolate_loop_types
+                } else {
+                    &mut self.loop_types
+                };
+                for (position, member) in types.iter_mut().enumerate() {
+                    if option_contains_member(&option, position)
+                        .expect("loop type option requires parameter/local feasibility analysis")
+                    {
+                        assert_eq!(
+                            *member,
+                            AstLoopType::Default,
+                            "conflicting loop type options"
+                        );
+                        *member = *kind;
+                    }
+                }
+            } else {
+                let space = option.space();
+                self.anchored |=
+                    space.is_wrapping() && space.tuple_name(SpaceTuple::Set) == Some("isolate");
+                remaining = remaining.add_set(option);
+            }
+        }
+        let options = add_loop_types(remaining, &self.loop_types, false);
+        self.ast_build_options = add_loop_types(options, &self.isolate_loop_types, true);
+    }
+}
+
+const LOOP_TYPES: [(AstLoopType, &str); 3] = [
+    (AstLoopType::Atomic, "atomic"),
+    (AstLoopType::Unroll, "unroll"),
+    (AstLoopType::Separate, "separate"),
+];
+
+fn loop_type_space(parameters: &Space, name: &str, isolate: bool) -> SetSpace {
+    let range = SetSpace::set_from_params(parameters.clone())
+        .insert_set_dims(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, name);
+    let range = SetSpace::try_from_space(range).expect("loop type set space");
+    if isolate {
+        let map = MapSpace::from_range(range)
+            .into_space()
+            .set_tuple_name(SpaceTuple::In, "isolate");
+        MapSpace::try_from_space(map)
+            .expect("loop type map space")
+            .wrap()
+    } else {
+        range
+    }
+}
+
+fn add_loop_types(mut options: UnionSet, types: &[AstLoopType], isolate: bool) -> UnionSet {
+    let mut first = 0;
+    while first < types.len() {
+        let kind = types[first];
+        let mut end = first + 1;
+        while end < types.len() && types[end] == kind {
+            end += 1;
+        }
+        if let Some((_, name)) = LOOP_TYPES.iter().find(|(loop_type, _)| *loop_type == kind) {
+            let space = loop_type_space(options.parameter_space(), name, isolate);
+            let local = LocalSpace::from(space.as_space().clone());
+            let row = |constant: Int, coefficient: Int| {
+                let mut values = vec![Int::zero(); 2 + space.as_space().n_param()];
+                values[0] = constant;
+                *values.last_mut().expect("set coordinate") = coefficient;
+                IntVec::from_ints(space.ctx(), values)
+            };
+            let lower = -Int::from(first);
+            let upper = Int::from(end - 1);
+            let basic = BasicSet::universe(space.clone());
+            let basic = if end == first + 1 {
+                basic.add_constraint(Constraint::equality(local, row(lower, Int::one())))
+            } else {
+                basic
+                    .add_constraint(Constraint::inequality(
+                        local.clone(),
+                        row(lower, Int::one()),
+                    ))
+                    .add_constraint(Constraint::inequality(local, row(upper, Int::from_i64(-1))))
+            };
+            options = options.add_set(Set::from_basic_set(basic));
+        }
+        first = end;
+    }
+    options
+}
+
+/// Evaluate a constraint or division numerator when all variables with
+/// nonzero coefficients have known values.
+fn evaluate_option_row(row: &[Int], values: &[Option<Int>]) -> Option<Int> {
+    debug_assert_eq!(row.len(), 1 + values.len());
+    let mut result = row[0].clone();
+    for (coefficient, value) in row[1..].iter().zip(values) {
+        if !coefficient.is_zero() {
+            result.addmul(coefficient, value.as_ref()?);
+        }
+    }
+    Some(result)
+}
+
+/// Membership after fixing the loop coordinate. Parameters and unknown local
+/// divisions remain existentially quantified. Resolve explicit divisions and
+/// constant rows directly; a general feasibility test is needed only when a
+/// remaining row depends on an unresolved variable.
+fn option_contains_member(option: &Set, position: usize) -> Option<bool> {
+    let mut unresolved_set = false;
+    for basic in option.basic_sets() {
+        if basic.is_explicit_empty() {
+            continue;
+        }
+        let local = basic.local_space();
+        let n_param = option.space().n_param();
+        let mut values = vec![None; n_param + 1 + local.n_div()];
+        values[n_param] = Some(Int::from(position));
+        for i in 0..local.n_div() {
+            let row = local.divisions().row(i);
+            if row[0].is_zero() {
+                continue;
+            }
+            if let Some(mut value) = evaluate_option_row(&row[1..], &values) {
+                seq::fdiv_q(core::slice::from_mut(&mut value), &row[0]);
+                values[n_param + 1 + i] = Some(value);
+            }
+        }
+        let mut unresolved_basic = false;
+        let mut empty = false;
+        for constraint in basic.constraints() {
+            let (_, kind, row) = constraint.into_parts();
+            match evaluate_option_row(&row, &values) {
+                Some(value) => {
+                    if match kind {
+                        ConstraintKind::Equality => !value.is_zero(),
+                        ConstraintKind::Inequality => value < Int::zero(),
+                    } {
+                        empty = true;
+                        break;
+                    }
+                }
+                None => unresolved_basic = true,
+            }
+        }
+        if !empty {
+            if !unresolved_basic {
+                return Some(true);
+            }
+            unresolved_set = true;
+        }
+    }
+    if unresolved_set { None } else { Some(false) }
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +304,7 @@ impl BandState {
     not(test),
     expect(
         dead_code,
-        reason = "expansion and extension producers are excluded; validated test fixtures cover their stored states"
+        reason = "expansion producers are excluded; validated test fixtures cover stored trees"
     )
 )]
 enum ScheduleTreeKind {
@@ -129,6 +333,7 @@ enum ScheduleTreeKind {
         filter: UnionSet,
         child: Option<Rc<ScheduleTree>>,
     },
+    #[allow(dead_code)] // Explicit leaves are representable; ordinary cursors use implicit leaves.
     Leaf,
     Guard {
         guard: Set,
@@ -198,20 +403,38 @@ impl ScheduleTreeKind {
 }
 
 #[derive(Clone, Debug)]
-struct ScheduleTree {
+pub(crate) struct ScheduleTree {
     kind: ScheduleTreeKind,
     anchored: bool,
 }
 
 impl ScheduleTree {
+    pub(crate) fn kind(&self) -> ScheduleNodeKind {
+        self.kind.kind()
+    }
+
+    pub(crate) fn child_count(&self) -> usize {
+        self.kind.child_count()
+    }
+
     #[track_caller]
     fn new(kind: ScheduleTreeKind) -> Rc<Self> {
         match &kind {
             ScheduleTreeKind::Sequence(children) | ScheduleTreeKind::Set(children) => {
                 assert!(!children.is_empty(), "sequence/set nodes require children");
+                assert!(
+                    children
+                        .iter()
+                        .all(|child| child.kind.kind() == ScheduleNodeKind::Filter),
+                    "sequence/set children must be filters"
+                );
             }
             _ => {}
         }
+        assert!(
+            children_of(&kind).all(|child| child.kind.kind() != ScheduleNodeKind::Domain),
+            "domain nodes must be schedule roots"
+        );
         let anchored = kind.self_anchored() || children_of(&kind).any(|child| child.anchored);
         crate::cow::new(Self { kind, anchored })
     }
@@ -229,17 +452,7 @@ fn children_of(kind: &ScheduleTreeKind) -> impl Iterator<Item = &Rc<ScheduleTree
 }
 
 struct ScheduleCore {
-    domain: UnionSet,
     root: Rc<ScheduleTree>,
-}
-
-impl Clone for ScheduleCore {
-    fn clone(&self) -> Self {
-        Self {
-            domain: self.domain.clone(),
-            root: Rc::clone(&self.root),
-        }
-    }
 }
 
 /// A persistent schedule tree over a statement domain.
@@ -248,25 +461,53 @@ pub struct Schedule(Rc<ScheduleCore>);
 
 impl Schedule {
     #[must_use]
+    pub fn empty(parameter_space: Space) -> Self {
+        Self::from_domain(UnionSet::empty(parameter_space))
+    }
+
+    #[must_use]
     pub fn from_domain(domain: UnionSet) -> Self {
-        let tree_domain = domain.clone();
-        Self(crate::cow::new(ScheduleCore {
+        Self::from_root(ScheduleTree::new(ScheduleTreeKind::Domain {
             domain,
-            root: ScheduleTree::new(ScheduleTreeKind::Domain {
-                domain: tree_domain,
-                child: None,
-            }),
+            child: None,
+        }))
+    }
+
+    /// Construct a schedule rooted at an extension, as in
+    /// `isl_schedule_node_from_extension`.
+    #[must_use]
+    pub fn from_extension(extension: UnionMap) -> Self {
+        Self::from_root(ScheduleTree::new(ScheduleTreeKind::Extension {
+            extension,
+            child: None,
         }))
     }
 
     #[must_use]
     pub fn ctx(&self) -> &Context {
-        self.0.domain.ctx()
+        self.parameter_space().ctx()
     }
 
+    /// The domain payload of the root node.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a schedule rooted at an extension, which has no root domain.
     #[must_use]
+    #[track_caller]
     pub fn domain(&self) -> &UnionSet {
-        &self.0.domain
+        match &self.0.root.kind {
+            ScheduleTreeKind::Domain { domain, .. } => domain,
+            _ => panic!("schedule root is not a domain node"),
+        }
+    }
+
+    pub(crate) fn parameter_space(&self) -> &Space {
+        match &self.0.root.kind {
+            ScheduleTreeKind::Domain { domain, .. } => domain.parameter_space(),
+            ScheduleTreeKind::Extension { extension, .. } => extension.parameter_space(),
+            _ => unreachable!("validated schedule root"),
+        }
     }
 
     pub fn root(&self) -> ScheduleNode {
@@ -277,18 +518,27 @@ impl Schedule {
         }))
     }
 
-    fn with_root(&self, root: Rc<ScheduleTree>) -> Self {
-        Self(crate::cow::new(ScheduleCore {
-            domain: self.0.domain.clone(),
-            root,
-        }))
+    fn from_root(root: Rc<ScheduleTree>) -> Self {
+        assert!(
+            matches!(
+                root.kind.kind(),
+                ScheduleNodeKind::Domain | ScheduleNodeKind::Extension
+            ),
+            "schedule root must be a domain or extension node"
+        );
+        Self(crate::cow::new(ScheduleCore { root }))
     }
 }
 
 impl fmt::Debug for Schedule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Schedule")
-            .field("domain", &self.0.domain)
+        let mut debug = f.debug_struct("Schedule");
+        match &self.0.root.kind {
+            ScheduleTreeKind::Domain { domain, .. } => debug.field("domain", domain),
+            ScheduleTreeKind::Extension { extension, .. } => debug.field("extension", extension),
+            _ => unreachable!("validated schedule root"),
+        };
+        debug
             .field("root_kind", &self.0.root.kind.kind())
             .finish_non_exhaustive()
     }
@@ -567,9 +817,21 @@ impl ScheduleNode {
         self
     }
 
+    /// Replace this subtree while preserving root and filter-child invariants.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the replacement is not valid at this position or its parameters
+    /// differ from the surrounding schedule.
     #[track_caller]
     pub fn replace_with(self, replacement: &Self) -> Self {
         self.ctx().assert_same(replacement.ctx());
+        if self.has_parent() && replacement.kind() != ScheduleNodeKind::Leaf {
+            self.validate_parameter_payload(
+                replacement.schedule().parameter_space(),
+                "replacement",
+            );
+        }
         self.replace_current_subtree(replacement.0.current.clone())
     }
 
@@ -594,17 +856,74 @@ impl ScheduleNode {
         }
     }
 
+    /// Number of outer schedule dimensions, excluding the current node's band.
+    #[allow(dead_code)] // Internal scheduler/flow seam.
+    pub(crate) fn schedule_depth(&self) -> usize {
+        let mut depth = 0usize;
+        let mut path = self.0.path.as_deref();
+        while let Some(frame) = path {
+            if let ScheduleTreeKind::Band { state, .. } = &frame.parent_tree.kind {
+                depth = depth
+                    .checked_add(state.partial_schedule.len())
+                    .expect("schedule depth overflow");
+            }
+            path = frame.parent.as_deref();
+        }
+        depth
+    }
+
+    /// The closest shared ancestor, including either node itself.
+    #[allow(dead_code)] // Internal scheduler/flow seam.
+    pub(crate) fn shared_ancestor(&self, other: &Self) -> Self {
+        fn indices(node: &ScheduleNode) -> Vec<usize> {
+            let mut indices = Vec::with_capacity(node.depth());
+            let mut path = node.0.path.as_deref();
+            while let Some(frame) = path {
+                indices.push(frame.index);
+                path = frame.parent.as_deref();
+            }
+            indices
+        }
+        self.ctx().assert_same(other.ctx());
+        assert!(
+            Rc::ptr_eq(&self.0.schedule.0, &other.0.schedule.0),
+            "not part of same schedule"
+        );
+        let left = indices(self);
+        let right = indices(other);
+        let common = left
+            .iter()
+            .rev()
+            .zip(right.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.clone().ancestor(self.depth() - common)
+    }
+
+    /// Child of `ancestor` whose subtree contains this strict descendant.
+    #[allow(dead_code)] // Internal scheduler/flow seam.
+    pub(crate) fn ancestor_child_position(&self, ancestor: &Self) -> usize {
+        self.ctx().assert_same(ancestor.ctx());
+        assert!(self.depth() > ancestor.depth(), "not a descendant");
+        let child = self.clone().ancestor(self.depth() - ancestor.depth() - 1);
+        let position = child.child_position();
+        assert!(child.parent().same_position(ancestor), "not a descendant");
+        position
+    }
+
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if parameter spaces differ.
+    /// Panics if parameter spaces differ, the insertion crosses the root or
+    /// a sequence/set filter edge, or the subtree is anchored.
     pub fn insert_partial_schedule(self, partial_schedule: MultiUnionPwAff) -> Self {
         self.ctx().assert_same(partial_schedule.ctx());
         assert!(
-            parameters_match(
-                self.0.schedule.domain().parameter_space(),
-                partial_schedule.space(),
-            ),
+            !self.is_subtree_anchored(),
+            "cannot insert band node in anchored subtree"
+        );
+        assert!(
+            parameters_match(self.0.schedule.parameter_space(), partial_schedule.space(),),
             "partial schedule has a different parameter space"
         );
         let members = partial_schedule.len();
@@ -658,8 +977,20 @@ impl ScheduleNode {
     fn validate_parameter_payload(&self, payload_space: &Space, name: &str) {
         self.ctx().assert_same(payload_space.ctx());
         assert!(
-            parameters_match(self.0.schedule.domain().parameter_space(), payload_space),
+            parameters_match(self.0.schedule.parameter_space(), payload_space),
             "schedule {name} has a different parameter space"
+        );
+    }
+
+    #[track_caller]
+    fn check_insert(&self) {
+        assert!(self.has_parent(), "cannot insert node outside of root");
+        assert!(
+            !matches!(
+                self.parent_kind(),
+                ScheduleNodeKind::Sequence | ScheduleNodeKind::Set
+            ),
+            "cannot insert node between set or sequence node and its filter children"
         );
     }
 
@@ -667,6 +998,7 @@ impl ScheduleNode {
         self,
         make_kind: impl FnOnce(Option<Rc<ScheduleTree>>) -> ScheduleTreeKind,
     ) -> Self {
+        self.check_insert();
         let child = self.current_subtree();
         self.replace_current(ScheduleTree::new(make_kind(child)))
     }
@@ -676,6 +1008,11 @@ impl ScheduleNode {
         filters: impl IntoIterator<Item = UnionSet>,
         sequence: bool,
     ) -> Self {
+        let filters = filters.into_iter().collect::<Vec<_>>();
+        for filter in &filters {
+            self.ctx().assert_same(filter.ctx());
+        }
+        self.check_insert();
         let child = self.current_subtree();
         let children = filters
             .into_iter()
@@ -695,7 +1032,7 @@ impl ScheduleNode {
         self.replace_current(ScheduleTree::new(kind))
     }
 
-    fn current_subtree(&self) -> Option<Rc<ScheduleTree>> {
+    pub(crate) fn current_subtree(&self) -> Option<Rc<ScheduleTree>> {
         self.0.current.explicit()
     }
 
@@ -712,18 +1049,32 @@ impl ScheduleNode {
             path = frame.parent.as_deref();
         }
 
-        let requires_explicit_leaf = ancestors.first().is_none_or(|(parent, _)| {
-            matches!(
-                parent.kind,
-                ScheduleTreeKind::Sequence(_) | ScheduleTreeKind::Set(_)
-            )
-        });
-        let replacement =
-            if requires_explicit_leaf && matches!(replacement, CursorSubtree::ImplicitLeaf) {
-                CursorSubtree::Explicit(ScheduleTree::new(ScheduleTreeKind::Leaf))
-            } else {
-                replacement
-            };
+        let replacement_kind = replacement.resolved().kind();
+        if self.has_parent() {
+            assert_ne!(
+                replacement_kind,
+                ScheduleNodeKind::Domain,
+                "domain nodes must be schedule roots"
+            );
+            if matches!(
+                self.parent_kind(),
+                ScheduleNodeKind::Sequence | ScheduleNodeKind::Set
+            ) {
+                assert_eq!(
+                    replacement_kind,
+                    ScheduleNodeKind::Filter,
+                    "sequence/set children must be filters"
+                );
+            }
+        } else {
+            assert!(
+                matches!(
+                    replacement_kind,
+                    ScheduleNodeKind::Domain | ScheduleNodeKind::Extension
+                ),
+                "schedule root must be a domain or extension node"
+            );
+        }
 
         let mut child = replacement.explicit();
         let mut rebuilt = Vec::with_capacity(ancestors.len());
@@ -733,8 +1084,8 @@ impl ScheduleNode {
             child = Some(Rc::clone(&parent));
             rebuilt.push((parent, index));
         }
-        let root = child.unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf));
-        let schedule = self.0.schedule.with_root(Rc::clone(&root));
+        let root = child.expect("validated schedule root");
+        let schedule = Schedule::from_root(root);
 
         let mut path = None;
         for (depth, (parent_tree, index)) in rebuilt.into_iter().rev().enumerate() {
@@ -916,12 +1267,7 @@ impl ScheduleNode {
     /// Panics if this cursor points to another kind of node or the position is out of bounds.
     #[track_caller]
     pub fn band_member_set_ast_loop_type(self, position: usize, loop_type: AstLoopType) -> Self {
-        self.update_band_state(|state| {
-            *state
-                .loop_types
-                .get_mut(position)
-                .expect("band member out of bounds") = loop_type;
-        })
+        self.update_band_state(|state| state.set_member_loop_type(position, loop_type, false))
     }
 
     /// # Panics
@@ -946,12 +1292,7 @@ impl ScheduleNode {
         position: usize,
         loop_type: AstLoopType,
     ) -> Self {
-        self.update_band_state(|state| {
-            *state
-                .isolate_loop_types
-                .get_mut(position)
-                .expect("band member out of bounds") = loop_type;
-        })
+        self.update_band_state(|state| state.set_member_loop_type(position, loop_type, true))
     }
 
     /// # Panics
@@ -967,15 +1308,7 @@ impl ScheduleNode {
             ),
             "AST build options have a different parameter space"
         );
-        let anchored = options.entries().any(|option| {
-            let space = option.space();
-            space.nested(SpaceTuple::Set).is_some()
-                && space.tuple_id(SpaceTuple::Set).and_then(Id::name) == Some("isolate")
-        });
-        self.update_band_state(|state| {
-            state.ast_build_options = options;
-            state.anchored = anchored;
-        })
+        self.update_band_state(|state| state.set_ast_build_options(options))
     }
 
     /// # Panics
@@ -1106,14 +1439,14 @@ enum ResolvedNode<'a> {
 impl ResolvedNode<'_> {
     fn kind(self) -> ScheduleNodeKind {
         match self {
-            Self::Explicit(tree) => tree.kind.kind(),
+            Self::Explicit(tree) => tree.kind(),
             Self::ImplicitLeaf => ScheduleNodeKind::Leaf,
         }
     }
 
     fn child_count(self) -> usize {
         match self {
-            Self::Explicit(tree) => tree.kind.child_count(),
+            Self::Explicit(tree) => tree.child_count(),
             Self::ImplicitLeaf => 0,
         }
     }
@@ -1164,14 +1497,24 @@ fn replace_child(
         ScheduleTreeKind::Mark { mark, .. } => unary!(Mark, mark),
         ScheduleTreeKind::Sequence(children) => {
             let mut children = children.clone();
-            children[index] =
-                replacement.unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf));
+            let replacement = replacement.expect("sequence/set children must be filters");
+            assert_eq!(
+                replacement.kind.kind(),
+                ScheduleNodeKind::Filter,
+                "sequence/set children must be filters"
+            );
+            children[index] = replacement;
             ScheduleTreeKind::Sequence(children)
         }
         ScheduleTreeKind::Set(children) => {
             let mut children = children.clone();
-            children[index] =
-                replacement.unwrap_or_else(|| ScheduleTree::new(ScheduleTreeKind::Leaf));
+            let replacement = replacement.expect("sequence/set children must be filters");
+            assert_eq!(
+                replacement.kind.kind(),
+                ScheduleNodeKind::Filter,
+                "sequence/set children must be filters"
+            );
+            children[index] = replacement;
             ScheduleTreeKind::Set(children)
         }
         ScheduleTreeKind::Leaf => panic!("leaf has no children"),
@@ -1627,6 +1970,9 @@ mod tests {
                 assert_eq!(kind, node.kind());
 
                 let original = node.clone();
+                if !node.has_parent() {
+                    continue;
+                }
                 let changed = node
                     .clone()
                     .insert_mark(ctx.id(format!("cow_{:?}", node.kind())));
@@ -1712,6 +2058,11 @@ mod tests {
             assert!(anchored.is_subtree_anchored());
             assert_eq!(anchored.band_ast_build_options().len(), 1);
             assert!(!changed.is_subtree_anchored());
+            let reset = anchored
+                .band_member_set_ast_loop_type(0, AstLoopType::Separate)
+                .band_set_ast_build_options(UnionSet::empty(parameters(&ctx)));
+            assert!(!reset.is_subtree_anchored());
+            assert!(!reset.schedule().root().is_subtree_anchored());
 
             assert_panics(|| {
                 let _ = changed.clone().band_member_set_coincident(1, true);
@@ -1767,6 +2118,245 @@ mod tests {
             assert_eq!(old_marked.child_at(0).kind(), ScheduleNodeKind::Leaf);
             assert_eq!(sequence.kind(), ScheduleNodeKind::Sequence);
             assert!(!old_marked.same_position(&sequence));
+        });
+    }
+
+    #[test]
+    fn schedule_root_and_filter_children_are_structural_invariants() {
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let root = base.root();
+            let leaf_node = leaf(&base);
+            let rejected = |operation: &mut dyn FnMut()| {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).is_err());
+            };
+            rejected(&mut || {
+                let _ = root.clone().insert_mark(ctx.id("outside"));
+            });
+            rejected(&mut || {
+                let _ = root.clone().replace_with(&leaf_node);
+            });
+            rejected(&mut || {
+                let _ = leaf_node.clone().replace_with(&root);
+            });
+            for sequence in [true, false] {
+                let filters = [
+                    UnionSet::empty(parameters(&ctx)),
+                    UnionSet::empty(parameters(&ctx)),
+                ];
+                let parent = if sequence {
+                    leaf_node.clone().insert_sequence(filters)
+                } else {
+                    leaf_node.clone().insert_set(filters)
+                };
+                let filter = parent.child_at(0);
+                rejected(&mut || {
+                    let _ = filter.clone().insert_mark(ctx.id("between"));
+                });
+                rejected(&mut || {
+                    let _ = filter
+                        .clone()
+                        .insert_filter(UnionSet::empty(parameters(&ctx)));
+                });
+                rejected(&mut || {
+                    let _ = filter
+                        .clone()
+                        .insert_partial_schedule(partial_schedule(&ctx));
+                });
+                rejected(&mut || {
+                    let _ = filter.clone().replace_with(&leaf_node);
+                });
+                let replaced = filter.replace_with(&parent.child_at(1));
+                assert_eq!(replaced.kind(), ScheduleNodeKind::Filter);
+                assert_eq!(replaced.parent_kind(), parent.kind());
+            }
+            let different = Schedule::from_domain(UnionSet::empty(ctx.params_space(1)));
+            let replaced = root.clone().replace_with(&different.root());
+            assert_eq!(replaced.schedule().domain().parameter_space().n_param(), 1);
+            assert_eq!(base.domain().parameter_space().n_param(), 0);
+            let extension = Schedule::from_extension(UnionMap::empty(parameters(&ctx)));
+            let extension_root = extension.root();
+            assert_eq!(extension_root.kind(), ScheduleNodeKind::Extension);
+            assert_eq!(extension.parameter_space(), &parameters(&ctx));
+            assert!(extension.root().is_subtree_anchored());
+            rejected(&mut || {
+                let _ = extension.domain();
+            });
+            rejected(&mut || {
+                let _ = extension_root.clone().insert_mark(ctx.id("outside"));
+            });
+            assert_eq!(
+                extension
+                    .root()
+                    .child(0)
+                    .insert_mark(ctx.id("inside"))
+                    .parent_kind(),
+                ScheduleNodeKind::Extension
+            );
+            assert_eq!(
+                root.replace_with(&extension_root).kind(),
+                ScheduleNodeKind::Extension
+            );
+        });
+    }
+
+    #[test]
+    fn ancestor_helpers_use_positions_even_for_shared_subtrees() {
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let partial = MultiUnionPwAff::new(
+                SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap(),
+                vec![UnionPwAff::empty(parameters(&ctx)); 4],
+                None,
+            );
+            let band = leaf(&base).insert_partial_schedule(partial);
+            let mark = band.child(0).insert_mark(ctx.id("shared"));
+            let sequence = mark.insert_sequence([
+                UnionSet::empty(parameters(&ctx)),
+                UnionSet::empty(parameters(&ctx)),
+            ]);
+            let left = sequence.clone().grandchild(0, 0);
+            let right = sequence.clone().grandchild(1, 0);
+            assert_eq!(left.schedule_depth(), 4);
+            assert_eq!(sequence.schedule_depth(), 4);
+            assert_eq!(sequence.clone().parent().schedule_depth(), 0);
+            assert!(left.shared_ancestor(&right).same_position(&sequence));
+            assert!(left.shared_ancestor(&sequence).same_position(&sequence));
+            assert_eq!(left.ancestor_child_position(&sequence), 0);
+            assert_eq!(right.ancestor_child_position(&sequence), 1);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || left.ancestor_child_position(&right)
+                ))
+                .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || left.shared_ancestor(&base.root())
+                ))
+                .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn band_options_round_trip_member_types_and_reject_conflicts() {
+        Context::with(|ctx| {
+            let base = schedule(&ctx);
+            let p = parameters(&ctx);
+            let range = SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap();
+            let partial = MultiUnionPwAff::new(range, vec![UnionPwAff::empty(p.clone()); 4], None);
+            let band = leaf(&base).insert_partial_schedule(partial);
+            let option = |name, isolate| Set::universe(loop_type_space(&p, name, isolate));
+            let anchored = band.clone().band_set_ast_build_options(
+                UnionSet::empty(p.clone())
+                    .add_set(option("unroll", false))
+                    .add_set(option("atomic", true)),
+            );
+            let view = &anchored;
+            for i in 0..4 {
+                assert_eq!(view.band_member_ast_loop_type(i), AstLoopType::Unroll);
+                assert_eq!(
+                    view.band_member_isolate_ast_loop_type(i),
+                    AstLoopType::Atomic
+                );
+            }
+            assert!(!anchored.is_subtree_anchored());
+            let changed = anchored
+                .clone()
+                .band_member_set_ast_loop_type(1, AstLoopType::Default)
+                .band_member_set_ast_loop_type(2, AstLoopType::Separate);
+            let options = changed.band_ast_build_options();
+            let restored = band.clone().band_set_ast_build_options(options.clone());
+            let view = &restored;
+            assert_eq!(
+                (0..4)
+                    .map(|i| view.band_member_ast_loop_type(i))
+                    .collect::<Vec<_>>(),
+                vec![
+                    AstLoopType::Unroll,
+                    AstLoopType::Default,
+                    AstLoopType::Separate,
+                    AstLoopType::Unroll
+                ]
+            );
+            assert!(view.band_ast_build_options().plain_is_equal(options));
+            let reset = restored.band_set_ast_build_options(UnionSet::empty(p.clone()));
+            let view = &reset;
+            assert!(view.band_ast_build_options().is_empty());
+            for i in 0..4 {
+                assert_eq!(view.band_member_ast_loop_type(i), AstLoopType::Default);
+                assert_eq!(
+                    view.band_member_isolate_ast_loop_type(i),
+                    AstLoopType::Default
+                );
+            }
+            let conflict = UnionSet::empty(p.clone())
+                .add_set(option("atomic", false))
+                .add_set(option("unroll", false));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| band
+                    .clone()
+                    .band_set_ast_build_options(conflict)))
+                .is_err()
+            );
+            let local = LocalSpace::from(loop_type_space(&p, "atomic", false).into_space())
+                .add_division(2, ctx.int_vec([0, 1]));
+            let even = Set::from_basic_set(
+                BasicSet::from_local_space(local.clone())
+                    .add_constraint(Constraint::equality(local, ctx.int_vec([0, 1, -2]))),
+            );
+            let with_div = band.band_set_ast_build_options(UnionSet::empty(p).add_set(even));
+            let view = &with_div;
+            assert_eq!(
+                (0..4)
+                    .map(|i| view.band_member_ast_loop_type(i))
+                    .collect::<Vec<_>>(),
+                vec![
+                    AstLoopType::Atomic,
+                    AstLoopType::Default,
+                    AstLoopType::Atomic,
+                    AstLoopType::Default
+                ]
+            );
+            let context = leaf(&base).insert_context(zero_set(&ctx));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || context.insert_partial_schedule(partial_schedule(&ctx))
+                ))
+                .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn loop_options_with_free_parameter_constraints_need_feasibility_analysis() {
+        Context::with(|ctx| {
+            let p = ctx
+                .params_space(1)
+                .set_dim_name(crate::SpaceDim::Param, 0, "p");
+            let base = Schedule::from_domain(UnionSet::empty(p.clone()));
+            let space = SetSpace::set_from_params(p.clone()).insert_set_dims(0, 1);
+            let partial = MultiUnionPwAff::new(space, vec![UnionPwAff::empty(p.clone())], None);
+            let band = leaf(&base).insert_partial_schedule(partial);
+            let space = loop_type_space(&p, "atomic", false);
+            let local = LocalSpace::from(space.as_space().clone());
+            let option = BasicSet::universe(space.clone())
+                .add_constraint(Constraint::equality(local.clone(), ctx.int_vec([0, 0, 1])));
+            let changed = band.clone().band_set_ast_build_options(
+                UnionSet::empty(p.clone()).add_set(Set::from_basic_set(option)),
+            );
+            let view = &changed;
+            assert_eq!(view.band_member_ast_loop_type(0), AstLoopType::Atomic);
+            let unknown = BasicSet::universe(space)
+                .add_constraint(Constraint::equality(local, ctx.int_vec([0, 1, 1])));
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| band
+                    .band_set_ast_build_options(
+                        UnionSet::empty(p).add_set(Set::from_basic_set(unknown))
+                    )))
+                .is_err()
+            );
         });
     }
 

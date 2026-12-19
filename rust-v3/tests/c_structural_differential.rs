@@ -3,8 +3,8 @@ use isl::QPolynomial;
 use isl::{
     Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, IntMat, IntVec, LocalSpace,
     LocalSpaceDim, Map, MapDim, MapSpace, MultiAff, MultiId, MultiVal, Point, PwAff, PwMultiAff,
-    Schedule, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap,
-    UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by, sccs_by,
+    Schedule, ScheduleNode, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple,
+    UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by, sccs_by,
 };
 use std::env;
 use std::ffi::OsString;
@@ -513,11 +513,142 @@ fn same_source_parameter_polynomial_and_term_match_c() {
     });
 }
 
+#[cfg(feature = "polynomial")]
+#[test]
+fn same_source_qpolynomial_folds_and_coefficient_match_c() {
+    use isl::{FoldKind, QPolynomialFold};
+
+    fn make_fold(kind: FoldKind, space: &SetSpace, items: &[&QPolynomial]) -> QPolynomialFold {
+        items
+            .iter()
+            .fold(QPolynomialFold::empty(kind, space.clone()), |fold, qp| {
+                fold.add_piece((*qp).clone())
+            })
+    }
+
+    let c = run_oracle(&["QPFOLD".into()]);
+    Context::with(|ctx| {
+        let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+        let local = LocalSpace::from(space.as_space().clone());
+        let one = QPolynomial::constant(local.clone(), ctx.val(1));
+        let variable = QPolynomial::variable(local.clone(), 0);
+        let div_two = QPolynomial::variable(local.clone().add_division(2, ctx.int_vec([0, 1])), 1);
+        let div_three =
+            QPolynomial::variable(local.clone().add_division(3, ctx.int_vec([0, 1])), 1);
+        let fraction = QPolynomial::constant(local.clone(), ctx.val_fraction(-1, 3));
+        let positive = QPolynomial::constant(local.clone(), ctx.val_infty());
+        let negative = QPolynomial::constant(local.clone(), ctx.val_neg_infty());
+        let nan = QPolynomial::constant(local, ctx.val_nan());
+        let elements = [
+            &one, &variable, &div_two, &div_three, &one, &fraction, &positive, &negative,
+        ];
+        let reordered = [
+            &negative, &div_three, &fraction, &one, &positive, &variable, &div_two, &one,
+        ];
+        let different = [
+            &negative, &div_three, &fraction, &variable, &positive, &variable, &div_two, &one,
+        ];
+        let left = make_fold(FoldKind::Max, &space, &elements);
+        let right = make_fold(FoldKind::Max, &space, &reordered);
+        let changed = make_fold(FoldKind::Max, &space, &different);
+        let list = make_fold(FoldKind::List, &space, &reordered);
+        let empty1 = QPolynomialFold::empty(FoldKind::Min, space);
+        let empty2 = QPolynomialFold::empty(
+            FoldKind::Max,
+            SetSpace::try_from_space(ctx.set_space(0, 2)).unwrap(),
+        );
+        let collapsed = left
+            .clone()
+            .add_piece(nan.clone())
+            .add_piece(variable.clone());
+        let rust = format!(
+            "COEFFICIENT|{}\nSPECIAL|{},{},{},{},{},{}\nFOLD|{},{},{},{},{},{}\nNANFOLD|{},{},{},{}",
+            u8::from(variable.coefficient(1).plain_is_equal(&one)),
+            u8::from(nan.constant_value().is_some()),
+            u8::from(nan.is_nan()),
+            u8::from(positive.constant_value().is_some()),
+            u8::from(positive.is_infinite()),
+            u8::from(negative.constant_value().is_some()),
+            u8::from(negative.is_negative_infinite()),
+            u8::from(left.plain_is_equal(&right)),
+            u8::from(left.plain_is_equal(&changed)),
+            u8::from(left.plain_is_equal(&list)),
+            u8::from(list.kind() == FoldKind::List),
+            u8::from(empty1.plain_is_equal(&empty2)),
+            u8::from(left.plain_is_equal(&empty1)),
+            collapsed.len(),
+            u8::from(collapsed.iter().next().unwrap().is_nan()),
+            u8::from(collapsed.plain_is_equal(&collapsed)),
+            left.len(),
+        );
+        assert_eq!(rust, c);
+    });
+}
+
 #[test]
 fn same_source_parameter_vertex_activity_domain_matches_fixture() {
     // The corresponding Rust fixture is checked by
     // derived::tests::vertex_and_cell_activity_domains_require_parameter_space.
     assert_eq!(run_oracle(&["PARAMVERTEX".into()]), "VERTEX|1\nCELL|1");
+}
+
+#[test]
+fn same_source_derived_geometry_matches_rust_fixture() {
+    // The crate-private constructors are exercised by
+    // derived::tests::derived_geometry_matches_c_fixture.
+    assert_eq!(
+        run_oracle(&["DERIVED".into()]),
+        include_str!("fixtures/derived_geometry.txt").trim_end(),
+    );
+}
+
+#[test]
+fn same_source_flow_defaults_and_results_match_rust_fixture() {
+    let oracle = run_oracle(&["FLOW".into()]);
+    let (defaults, rest) = oracle.split_once('\n').unwrap();
+    let (override_order, results) = rest.split_once('\n').unwrap();
+    Context::with(|ctx| {
+        let parameters = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+        let space = ctx
+            .map_space(1, 0, 1)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_tuple_name(SpaceTuple::In, "Rmust")
+            .set_tuple_name(SpaceTuple::Out, "A");
+        let sink = UnionMap::empty(parameters.clone())
+            .add_map(Map::universe(MapSpace::try_from_space(space).unwrap()));
+        let access = isl::UnionAccessInfo::from_sink(sink);
+        let schedule_is_empty = matches!(
+            access.execution_order(),
+            isl::ExecutionOrder::Schedule(schedule)
+                if schedule.root().kind() == ScheduleNodeKind::Domain
+                    && schedule.domain().is_empty()
+                    && schedule.domain().parameter_space() == &parameters
+        );
+        assert_eq!(
+            defaults,
+            format!(
+                "DEFAULT|{},{},{},{}",
+                u8::from(schedule_is_empty),
+                u8::from(access.must_source().is_empty()),
+                u8::from(access.may_source().is_empty()),
+                u8::from(access.kill().is_empty()),
+            )
+        );
+        let configured = access.set_schedule_map(UnionMap::empty(parameters));
+        assert_eq!(
+            override_order,
+            format!(
+                "OVERRIDE|{}",
+                u8::from(matches!(
+                    configured.execution_order(),
+                    isl::ExecutionOrder::ScheduleMap(_)
+                ))
+            )
+        );
+    });
+    // The internal producer constructor is exercised by
+    // flow_model::tests::flow_results_match_c_fixture.
+    assert_eq!(results, include_str!("fixtures/union_flow.txt").trim_end());
 }
 
 #[test]
@@ -2596,7 +2727,14 @@ fn same_source_parameter_reordering_matches_c() {
                         format!("p{source_position}"),
                     );
                 }
-                let aligned = UnionMap::empty(model).add_map(Map::from_basic_map(source));
+                // The incoming part's parameters take priority during union insertion.
+                // Use an unrelated map on the model space to align the existing entry.
+                let dummy = Map::universe(
+                    MapSpace::try_from_space(ctx.map_space(0, 0, 0).align_params(&model)).unwrap(),
+                );
+                let aligned = UnionMap::empty(ctx.params_space(0))
+                    .add_map(Map::from_basic_map(source))
+                    .add_map(dummy);
                 let rust_map = aligned.entries().next().expect("aligned map");
                 let rust_basic = rust_map.basic_maps().next().expect("aligned basic map");
                 assert_eq!(
@@ -2620,7 +2758,12 @@ fn repeated_source_parameters_absent_from_model_match_c_alignment() {
         let constraint = Constraint::equality(local.clone(), ctx.int_vec([7, 101, 102, 201, 301]));
         let source = BasicMap::from_constraints(local, vec![constraint]);
         let model = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "m");
-        let aligned = UnionMap::empty(model).add_map(Map::from_basic_map(source));
+        let dummy = Map::universe(
+            MapSpace::try_from_space(ctx.map_space(0, 0, 0).align_params(&model)).unwrap(),
+        );
+        let aligned = UnionMap::empty(ctx.params_space(0))
+            .add_map(Map::from_basic_map(source))
+            .add_map(dummy);
         let rust_map = aligned.entries().next().expect("aligned map");
         let rust_basic = rust_map.basic_maps().next().expect("aligned basic map");
         assert_eq!(canonical_basic_map(&rust_basic), c);
@@ -2919,6 +3062,360 @@ fn same_source_semantic_union_insertion_matches_c() {
 }
 
 #[test]
+fn same_source_union_equality_matches_c() {
+    let c = run_oracle(&["UNIONSEM".into(), "equal".into()]);
+    let expected = c
+        .strip_prefix("UNIONEQ|")
+        .unwrap()
+        .split(',')
+        .map(|value| value == "1")
+        .collect::<Vec<_>>();
+    Context::with(|ctx| {
+        fn parameterize(space: Space, names: [&str; 2]) -> Space {
+            space
+                .set_dim_name(SpaceDim::Param, 0, names[0])
+                .set_dim_name(SpaceDim::Param, 1, names[1])
+        }
+        let set_for = |names, name| {
+            parameterize(ctx.set_space(2, 1), names).set_tuple_name(SpaceTuple::Set, name)
+        };
+        let map_for = |names, domain, range, n_out| {
+            parameterize(ctx.map_space(2, 1, n_out), names)
+                .set_tuple_name(SpaceTuple::In, domain)
+                .set_tuple_name(SpaceTuple::Out, range)
+        };
+        let left_names = ["p", "q"];
+        let right_names = ["q", "p"];
+        let sets = |names, order: [&'static str; 2]| {
+            order
+                .into_iter()
+                .fold(UnionSet::empty(ctx.params_space(0)), |union, name| {
+                    union.add_set(Set::universe(
+                        SetSpace::try_from_space(set_for(names, name)).unwrap(),
+                    ))
+                })
+        };
+        let maps = |names, order: [(&'static str, &'static str); 2]| {
+            order.into_iter().fold(
+                UnionMap::empty(ctx.params_space(0)),
+                |union, (domain, range)| {
+                    union.add_map(Map::universe(
+                        MapSpace::try_from_space(map_for(names, domain, range, 1)).unwrap(),
+                    ))
+                },
+            )
+        };
+        let affines = |names: [&'static str; 2], order: [&'static str; 2]| {
+            order
+                .into_iter()
+                .fold(UnionPwAff::empty(ctx.params_space(0)), |union, name| {
+                    let local = LocalSpace::from(set_for(names, name));
+                    let coefficients = if name == "B" {
+                        [5, 0, 0, 0]
+                    } else if names[0] == "p" {
+                        [0, 1, 2, 1]
+                    } else {
+                        [0, 2, 1, 1]
+                    };
+                    union.add_pw_aff(PwAff::from_aff(Aff::from_coefficients(
+                        local,
+                        1_i64,
+                        ctx.int_vec(coefficients),
+                    )))
+                })
+        };
+        let multi_affines = |names, order: [(&'static str, &'static str, i64); 3]| {
+            order.into_iter().fold(
+                UnionPwMultiAff::empty(ctx.params_space(0)),
+                |union, (domain, range, point)| {
+                    let local = LocalSpace::from(set_for(names, domain));
+                    let equality =
+                        Constraint::equality(local.clone(), ctx.int_vec([-point, 0, 0, 1]));
+                    let set =
+                        Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]));
+                    union.add_pw_multi_aff(PwMultiAff::empty(
+                        MapSpace::try_from_space(map_for(names, domain, range, 0)).unwrap(),
+                        Some(set),
+                    ))
+                },
+            )
+        };
+        let s1 = sets(left_names, ["A", "B"]);
+        let s2 = sets(right_names, ["B", "A"]);
+        let m1 = maps(left_names, [("A", "X"), ("B", "Y")]);
+        let m2 = maps(right_names, [("B", "Y"), ("A", "X")]);
+        let a1 = affines(left_names, ["A", "B"]);
+        let a2 = affines(right_names, ["B", "A"]);
+        let ma1 = multi_affines(left_names, [("A", "X", 0), ("A", "Y", 1), ("B", "Z", 0)]);
+        let ma2 = multi_affines(right_names, [("B", "Z", 0), ("A", "Y", 1), ("A", "X", 0)]);
+        assert_eq!(
+            [
+                s1.plain_is_equal(&s2),
+                s2.plain_is_equal(&s1),
+                m1.plain_is_equal(&m2),
+                m2.plain_is_equal(&m1),
+                a1.plain_is_equal(&a2),
+                a2.plain_is_equal(&a1),
+                ma1.plain_is_equal(&ma2),
+                ma2.plain_is_equal(&ma1),
+            ],
+            expected[..8]
+        );
+        // The polynomial fixture is shared with the unit test in polynomial.rs:
+        // existing public constructors cannot create nonempty PwQPolynomial values.
+        assert_eq!(expected[8..], [true; 4]);
+    });
+}
+
+#[test]
+fn same_source_parameter_domain_and_full_expression_spaces_match_c() {
+    let c = run_oracle(&["PWSPACE".into()]);
+    let lines: Vec<_> = c.lines().collect();
+    Context::with(|ctx| {
+        let params = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+        let domain = SetSpace::try_from_space(params.clone()).unwrap();
+        let range = SetSpace::set_from_params(params.clone())
+            .into_space()
+            .insert_dims(SpaceDim::Set, 0, 1);
+        let local = LocalSpace::from(params.clone());
+        let p = Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([0, 1]));
+        let p1 = Aff::from_coefficients(local, 1_i64, ctx.int_vec([1, 1]));
+        let affine = PwAff::from_aff(p.clone());
+        let named = affine.clone().set_range_tuple_id(ctx.id("V"));
+        assert_eq!(
+            format!(
+                "AFFSPACE|{},{},{},{}",
+                u8::from(affine.space() == &range),
+                u8::from(affine.domain_space() == &params),
+                u8::from(affine.plain_is_equal(&named)),
+                affine.len()
+            ),
+            lines[0]
+        );
+        assert!(named.space().tuple_id(SpaceTuple::Set).is_some());
+        let moved = affine.clone().move_params_to_domain(0, ..);
+        assert_eq!(
+            format!(
+                "AFFMOVE|{},{},{},{}",
+                u8::from(moved.space().is_map()),
+                moved.space().n_param(),
+                moved.space().tuple_dim(SpaceTuple::In).unwrap(),
+                u8::from(moved.space().tuple_id(SpaceTuple::Out).is_none())
+            ),
+            lines[1],
+        );
+
+        let full = SetSpace::set_from_params(params.clone())
+            .into_space()
+            .insert_dims(SpaceDim::Set, 0, 2)
+            .set_tuple_name(SpaceTuple::Set, "R");
+        let multi = MultiAff::new_in_space(full.clone(), vec![p, p1.clone()]);
+        let piecewise = PwMultiAff::from_multi_aff(multi.clone());
+        let elements =
+            isl::MultiPwAff::new_in_space(full.clone(), vec![affine, PwAff::from_aff(p1)], None);
+        let zero = piecewise.clone().drop_range_dims(..);
+        let zero_elements = elements.clone().drop_range_dims(..);
+        let universe = Set::universe(domain.clone());
+        assert_eq!(
+            format!(
+                "MULTISPACE|{},{},{},{},{},{},{},{}",
+                u8::from(multi.space().is_set()),
+                u8::from(multi.space() == piecewise.space()),
+                u8::from(multi.space() == elements.space()),
+                piecewise.len(),
+                zero.len(),
+                zero_elements.len(),
+                u8::from(zero.domain().plain_is_equal(&universe)),
+                u8::from(
+                    zero_elements
+                        .explicit_domain()
+                        .unwrap()
+                        .plain_is_equal(&universe)
+                )
+            ),
+            lines[2]
+        );
+        assert_eq!(zero.pieces().next().unwrap().1.len(), 0);
+        assert!(PwMultiAff::empty_in_space(zero.space().clone(), None).is_empty());
+        let union = UnionPwMultiAff::empty(params.clone()).add_pw_multi_aff(piecewise);
+        assert_eq!(union.len(), 1);
+
+        #[cfg(feature = "polynomial")]
+        {
+            let q = isl::PwQPolynomial::empty(domain.clone());
+            let q_named = q.clone().set_range_tuple_id(ctx.id("V"));
+            let f = isl::PwQPolynomialFold::empty(isl::FoldKind::Max, domain);
+            let f_named = f.clone().set_range_tuple_id(ctx.id("V"));
+            assert_eq!(
+                format!(
+                    "POLYSPACE|{},{},{},{},{},{}",
+                    u8::from(q.space() == &range),
+                    u8::from(q.domain_space() == &params),
+                    u8::from(q.plain_is_equal(&q_named)),
+                    u8::from(f.space() == &range),
+                    u8::from(f.domain_space() == &params),
+                    u8::from(f.plain_is_equal(&f_named))
+                ),
+                lines[3]
+            );
+        }
+    });
+}
+
+#[test]
+fn same_source_piecewise_normalization_matches_rust_fixtures() {
+    // The private piece append operations are tested against these same
+    // results in the expression and polynomial unit tests.
+    assert_eq!(
+        run_oracle(&["PWSEM".into()]),
+        include_str!("fixtures/piecewise_semantics.txt").trim_end(),
+    );
+}
+
+#[test]
+fn same_source_union_alignment_and_insertion_policy_matches_c() {
+    let c = run_oracle(&["UNIONSEM".into(), "policy".into()]);
+    let values = c
+        .strip_prefix("UNIONPOLICY|")
+        .unwrap()
+        .split(',')
+        .map(|value| value.parse::<usize>().unwrap())
+        .collect::<Vec<_>>();
+    Context::with(|ctx| {
+        let p = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+        let space = ctx
+            .set_space(2, 1)
+            .set_dim_name(SpaceDim::Param, 0, "q")
+            .set_dim_name(SpaceDim::Param, 1, "p")
+            .set_tuple_name(SpaceTuple::Set, "B");
+        let map = ctx
+            .map_space(2, 1, 1)
+            .set_dim_name(SpaceDim::Param, 0, "q")
+            .set_dim_name(SpaceDim::Param, 1, "p")
+            .set_tuple_name(SpaceTuple::In, "B")
+            .set_tuple_name(SpaceTuple::Out, "Y");
+        let set = UnionSet::empty(p.clone()).add_set(Set::universe(
+            SetSpace::try_from_space(space.clone()).unwrap(),
+        ));
+        let maps = UnionMap::empty(p.clone()).add_map(Map::universe(
+            MapSpace::try_from_space(map.clone()).unwrap(),
+        ));
+        let affine =
+            Aff::from_coefficients(LocalSpace::from(space), 1_i64, ctx.int_vec([0, 1, 0, 0]));
+        let affines = UnionPwAff::empty(p.clone()).add_pw_aff(PwAff::from_aff(affine.clone()));
+        let multi = UnionPwMultiAff::empty(p).add_pw_multi_aff(PwMultiAff::from_multi_aff(
+            MultiAff::new(MapSpace::try_from_space(map).unwrap(), vec![affine]),
+        ));
+        let q_then_p = |space: &Space| {
+            usize::from(
+                space.n_param() == 2
+                    && space.dim_id(SpaceDim::Param, 0).and_then(Id::name) == Some("q")
+                    && space.dim_id(SpaceDim::Param, 1).and_then(Id::name) == Some("p"),
+            )
+        };
+        assert_eq!(
+            [
+                q_then_p(set.parameter_space()),
+                q_then_p(maps.parameter_space()),
+                q_then_p(affines.parameter_space()),
+                q_then_p(multi.parameter_space())
+            ],
+            values[..4]
+        );
+
+        let point_multi = |range: &str, point: i64| {
+            let runtime = ctx
+                .map_space(0, 1, 0)
+                .set_tuple_name(SpaceTuple::In, "D")
+                .set_tuple_name(SpaceTuple::Out, range);
+            let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "D"));
+            let equality = Constraint::equality(local.clone(), ctx.int_vec([-point, 1]));
+            let set = Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]));
+            PwMultiAff::empty(MapSpace::try_from_space(runtime).unwrap(), Some(set))
+        };
+        let union =
+            UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(point_multi("X", 0));
+        let overlapping = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            union.clone().add_pw_multi_aff(point_multi("Y", 0))
+        }));
+        let disjoint = union.add_pw_multi_aff(point_multi("Y", 1));
+        assert_eq!(
+            [usize::from(overlapping.is_err()), disjoint.len()],
+            values[7..]
+        );
+        // The unit tests in expression.rs and polynomial.rs construct the disjoint
+        // same-key scalar fixtures using their internal piece constructors.
+        assert_eq!(values[4..7], [1, 1, 1]);
+    });
+}
+
+#[test]
+fn same_source_union_dropped_params_matches_c() {
+    let c = run_oracle(&["UNIONSEM".into(), "drop".into()]);
+    Context::with(|ctx| {
+        let build = |with_param: bool| {
+            let count = usize::from(with_param);
+            let mut set = ctx.set_space(count, 1).set_tuple_name(SpaceTuple::Set, "A");
+            let mut map = ctx
+                .map_space(count, 1, 1)
+                .set_tuple_name(SpaceTuple::In, "A")
+                .set_tuple_name(SpaceTuple::Out, "X");
+            if with_param {
+                set = set.set_dim_name(SpaceDim::Param, 0, "unused");
+                map = map.set_dim_name(SpaceDim::Param, 0, "unused");
+            }
+            let params = set.clone().params();
+            let affine = Aff::zero_on_domain(LocalSpace::from(set));
+            (
+                UnionPwAff::empty(params.clone()).add_pw_aff(PwAff::from_aff(affine.clone())),
+                UnionPwMultiAff::empty(params).add_pw_multi_aff(PwMultiAff::from_multi_aff(
+                    MultiAff::new(MapSpace::try_from_space(map).unwrap(), vec![affine]),
+                )),
+            )
+        };
+        let (a1, ma1) = build(true);
+        let (a2, ma2) = build(false);
+        // UnionSet's parameter-drop helper is covered by the companion unit test.
+        assert_eq!(
+            format!(
+                "UNIONDROP|1,{},{}",
+                u8::from(a1.drop_params(..).plain_is_equal(&a2)),
+                u8::from(ma1.drop_params(..).plain_is_equal(&ma2))
+            ),
+            c
+        );
+    });
+}
+
+#[test]
+fn same_source_union_nan_alias_matches_c() {
+    let c = run_oracle(&["UNIONSEM".into(), "nan".into()]);
+    Context::with(|ctx| {
+        let nan = Aff::nan_on_domain(LocalSpace::from(ctx.set_space(0, 1)));
+        let part = PwAff::from_aff(nan.clone());
+        let a1 = UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(part.clone());
+        let a2 = UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(part);
+        let multi = PwMultiAff::from_multi_aff(MultiAff::new(
+            MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap(),
+            vec![nan],
+        ));
+        let ma1 = UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(multi.clone());
+        let ma2 = UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(multi);
+        // The last four fields are also asserted by the polynomial union NaN unit test.
+        assert_eq!(
+            format!(
+                "UNIONNAN|{},{},{},{},1,0,1,0",
+                u8::from(a1.plain_is_equal(&a1.clone())),
+                u8::from(a1.plain_is_equal(&a2)),
+                u8::from(ma1.plain_is_equal(&ma1.clone())),
+                u8::from(ma1.plain_is_equal(&ma2))
+            ),
+            c
+        );
+    });
+}
+
+#[test]
 fn same_source_schedule_cursor_navigation_matches_c() {
     let c_schedule = run_oracle(&["SCHEDULE".to_owned()]);
     Context::with(|ctx| {
@@ -2945,6 +3442,256 @@ fn same_source_schedule_cursor_navigation_matches_c() {
                 u8::from(root.same_position(&reroot)),
             )
         );
+    });
+}
+
+fn schedule_loop_option(
+    ctx: &Context,
+    name: &str,
+    isolate: bool,
+    interval: Option<(i64, i64)>,
+) -> Set {
+    let mut space = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name);
+    if isolate {
+        space = MapSpace::try_from_space(
+            MapSpace::from_range(SetSpace::try_from_space(space).unwrap())
+                .into_space()
+                .set_tuple_name(SpaceTuple::In, "isolate"),
+        )
+        .unwrap()
+        .wrap()
+        .into_space();
+    }
+    let typed = SetSpace::try_from_space(space.clone()).unwrap();
+    let local = LocalSpace::from(space);
+    let mut basic = BasicSet::universe(typed);
+    if let Some((first, last)) = interval {
+        if first == last {
+            basic = basic.add_constraint(Constraint::equality(local, ctx.int_vec([-first, 1])));
+        } else {
+            basic = basic
+                .add_constraint(Constraint::inequality(
+                    local.clone(),
+                    ctx.int_vec([-first, 1]),
+                ))
+                .add_constraint(Constraint::inequality(local, ctx.int_vec([last, -1])));
+        }
+    }
+    Set::from_basic_set(basic)
+}
+
+fn write_schedule_band_fixture(ctx: &Context, p: Space, band: ScheduleNode, rust: &mut String) {
+    use isl::AstLoopType;
+    use std::fmt::Write;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let anchor_space = MapSpace::try_from_space(ctx.map_space(0, 0, 1))
+        .unwrap()
+        .wrap()
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "isolate");
+    let anchor = Set::universe(SetSpace::try_from_space(anchor_space).unwrap());
+    let other = schedule_loop_option(ctx, "other", false, None);
+    let options = UnionSet::empty(p.clone())
+        .add_set(schedule_loop_option(ctx, "unroll", false, Some((0, 1))))
+        .add_set(schedule_loop_option(ctx, "separate", false, Some((3, 3))))
+        .add_set(schedule_loop_option(ctx, "atomic", true, Some((1, 2))))
+        .add_set(anchor.clone())
+        .add_set(other.clone());
+    let band = band.band_set_ast_build_options(options.clone());
+    rust.push_str("OPTIONS|");
+    for position in 0..4 {
+        write!(
+            rust,
+            "{},{},",
+            band.band_member_ast_loop_type(position) as u8,
+            band.band_member_isolate_ast_loop_type(position) as u8
+        )
+        .unwrap();
+    }
+    writeln!(
+        rust,
+        "{},{}",
+        u8::from(band.is_subtree_anchored()),
+        u8::from(band.band_ast_build_options().plain_is_equal(&options))
+    )
+    .unwrap();
+    let reset = band
+        .clone()
+        .band_set_ast_build_options(UnionSet::empty(p.clone()));
+    writeln!(
+        rust,
+        "RESET|{},{}",
+        u8::from(reset.band_ast_build_options().is_empty()),
+        u8::from(!reset.is_subtree_anchored())
+    )
+    .unwrap();
+    let changed = band
+        .band_member_set_ast_loop_type(1, AstLoopType::Atomic)
+        .band_member_set_isolate_ast_loop_type(2, AstLoopType::Default);
+    let expected = UnionSet::empty(p.clone())
+        .add_set(schedule_loop_option(ctx, "unroll", false, Some((0, 0))))
+        .add_set(schedule_loop_option(ctx, "atomic", false, Some((1, 1))))
+        .add_set(schedule_loop_option(ctx, "separate", false, Some((3, 3))))
+        .add_set(schedule_loop_option(ctx, "atomic", true, Some((1, 1))))
+        .add_set(anchor)
+        .add_set(other);
+    let matches = changed.band_ast_build_options().plain_is_equal(&expected);
+    let conflict = UnionSet::empty(p)
+        .add_set(schedule_loop_option(ctx, "unroll", false, Some((0, 0))))
+        .add_set(schedule_loop_option(ctx, "atomic", false, Some((0, 0))));
+    let conflict_rejected = catch_unwind(AssertUnwindSafe(|| {
+        changed.band_set_ast_build_options(conflict)
+    }))
+    .is_err();
+    writeln!(
+        rust,
+        "CHANGED|{},{}",
+        u8::from(matches),
+        u8::from(conflict_rejected)
+    )
+    .unwrap();
+}
+
+#[test]
+fn same_source_schedule_invariants_and_loop_options_match_c() {
+    use isl::MultiUnionPwAff;
+    use std::fmt::Write;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let c = run_oracle(&["SCHEDULE_INVARIANTS".into()]);
+    Context::with(|ctx| {
+        let p = ctx.params_space(0);
+        let domain_space = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+        let typed_domain = SetSpace::try_from_space(domain_space.clone()).unwrap();
+        let domain = UnionSet::empty(p.clone()).add_set(Set::universe(typed_domain.clone()));
+        let base = Schedule::from_domain(domain);
+        let root = base.root();
+        let root_rejected = catch_unwind(AssertUnwindSafe(|| {
+            root.clone().insert_mark(ctx.id("outside"))
+        }))
+        .is_err();
+        let extension = Schedule::from_extension(UnionMap::empty(p.clone()));
+        let extension_domain_rejected = catch_unwind(AssertUnwindSafe(|| {
+            let _ = extension.domain();
+        }))
+        .is_err();
+        let partial = MultiUnionPwAff::new(
+            SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap(),
+            vec![UnionPwAff::empty(p.clone()); 4],
+            None,
+        );
+        let context = root
+            .child_at(0)
+            .insert_context(Set::universe(SetSpace::try_from_space(p.clone()).unwrap()));
+        let anchored_rejected = catch_unwind(AssertUnwindSafe(|| {
+            context.insert_partial_schedule(partial.clone())
+        }))
+        .is_err();
+        let mut rust = format!(
+            "ROOT|{},{},{},{},{}\n",
+            u8::from(root_rejected),
+            u8::from(extension.root().kind() == ScheduleNodeKind::Extension),
+            u8::from(extension_domain_rejected),
+            u8::from(extension.root().is_subtree_anchored()),
+            u8::from(anchored_rejected)
+        );
+        let band = root.child_at(0).insert_partial_schedule(partial);
+        let local = LocalSpace::from(domain_space);
+        let filters = [[0, -1], [-1, 1]].map(|row| {
+            let basic = BasicSet::universe(typed_domain.clone())
+                .add_constraint(Constraint::inequality(local.clone(), ctx.int_vec(row)));
+            UnionSet::empty(p.clone()).add_set(Set::from_basic_set(basic))
+        });
+        let sequence = band.child_at(0).insert_sequence(filters);
+        let filter_rejected = catch_unwind(AssertUnwindSafe(|| {
+            sequence.child_at(0).insert_mark(ctx.id("between"))
+        }))
+        .is_err();
+        // The crate-private ancestor and schedule-depth helpers are covered by the
+        // parallel schedule unit fixture with the same expected C values.
+        writeln!(rust, "CHILDREN|{},1,0,1,4", u8::from(filter_rejected)).unwrap();
+        write_schedule_band_fixture(&ctx, p, band, &mut rust);
+        assert_eq!(rust.trim_end(), c);
+    });
+}
+
+#[test]
+fn same_source_ast_integer_inputs_match_c() {
+    use isl::{AstExpr, AstExprView};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    Context::with(|ctx| {
+        for (name, value) in [
+            ("0", ctx.val(0)),
+            ("-42", ctx.val(-42)),
+            ("1267650600228229401496703205376", ctx.val(1_u128 << 100)),
+            ("18/6", ctx.val_fraction(18, 6)),
+            ("half", ctx.val_fraction(1, 2)),
+            ("-7/3", ctx.val_fraction(-7, 3)),
+            ("nan", ctx.val_nan()),
+            ("pos_inf", ctx.val_infty()),
+            ("neg_inf", ctx.val_neg_infty()),
+        ] {
+            let c = run_oracle(&["ASTINTEGER".into(), name.into()]);
+            let rust = match catch_unwind(AssertUnwindSafe(|| AstExpr::integer(value.clone()))) {
+                Ok(expression) => {
+                    let AstExprView::Integer(integer) = expression.view() else {
+                        panic!("expected integer expression");
+                    };
+                    format!("ASTINTEGER|1,{}", u8::from(integer == &value))
+                }
+                Err(_) => "ASTINTEGER|0,0".into(),
+            };
+            assert_eq!(rust, c, "{name}");
+        }
+    });
+}
+
+#[test]
+fn same_source_ast_option_acceptance_matches_c() {
+    use isl::AstBuild;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    Context::with(|ctx| {
+        let context = Set::universe(SetSpace::anonymous(&ctx, 0, 1));
+        let simple_option = |name| {
+            MapSpace::try_from_space(ctx.map_space(0, 1, 1).set_tuple_name(SpaceTuple::Out, name))
+                .unwrap()
+        };
+        let separation = MapSpace::from_domain_and_range(
+            SetSpace::anonymous(&ctx, 0, 1),
+            SetSpace::try_from_space(
+                MapSpace::anonymous(&ctx, 0, 1, 1)
+                    .wrap()
+                    .into_space()
+                    .set_tuple_name(SpaceTuple::Set, "separation_class"),
+            )
+            .unwrap(),
+        );
+        let arbitrary_params = MapSpace::try_from_space(
+            ctx.map_space(1, 1, 2)
+                .set_dim_name(SpaceDim::Param, 0, "q")
+                .set_tuple_name(SpaceTuple::Out, "strange"),
+        )
+        .unwrap();
+        for (script, space) in [
+            ("{ [i] -> atomic[a] }", simple_option("atomic")),
+            ("{ [i] -> unknown[a] }", simple_option("unknown")),
+            ("{ [i] -> [x,y] }", MapSpace::anonymous(&ctx, 0, 1, 2)),
+            ("{ [i] -> separation_class[[d] -> [c]] }", separation),
+            ("[q] -> { [i] -> strange[a,b] }", arbitrary_params),
+        ] {
+            let c = run_oracle(&["ASTOPTIONS".into(), script.into()]);
+            let parameters = space.as_space().clone().params();
+            let options = UnionMap::empty(parameters).add_map(Map::universe(space));
+            let original = AstBuild::from_context(context.clone());
+            let configured = catch_unwind(AssertUnwindSafe(|| {
+                original.clone().set_options(options.clone())
+            }));
+            let accepted = configured.is_ok();
+            assert_eq!(format!("ASTOPTIONS|{}", u8::from(accepted)), c, "{script}");
+        }
     });
 }
 

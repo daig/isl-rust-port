@@ -360,7 +360,7 @@ equality.
 
 | Type | Meaning |
 |---|---|
-| `PwAff` | ordered `(Set, Aff)` pieces |
+| `PwAff` | `(Set, Aff)` pieces and a full expression space |
 | `PwMultiAff` | piecewise `MultiAff` |
 | `MultiPwAff` | tuple of `PwAff` |
 | `UnionSet` | heterogeneous sets by tuple key |
@@ -369,9 +369,15 @@ equality.
 | `UnionPwMultiAff` | heterogeneous `PwMultiAff` |
 | `MultiUnionPwAff` | result tuple of union pw-affs |
 
-Typical API: `empty` / `from_*` / `new`, `pieces`/`entries`/`at`/`iter`,
-dimension surgery, `plain_is_equal`, optional `explicit_domain`.
-`PwMultiAff` ≠ `MultiPwAff`.
+Use `space()` on `PwAff`, `PwQPolynomial`, and `PwQPolynomialFold` to inspect
+the full expression space, including its result tuple ID. Use
+`empty_in_space` to supply that space directly.
+
+`MultiAff::new_in_space`, `PwMultiAff::empty_in_space`, and
+`MultiPwAff::new_in_space` accept set-shaped results over a parameter domain.
+`PwMultiAff::empty(space, Some(domain))` represents a zero-output domain as
+an ordinary piece. `PwMultiAff::explicit_domain()` returns an owned
+`Option<Set>` computed from the pieces.
 
 Union containers key members by tuple identity; parameters that participate in
 unions should be identified by `Id`, not only a display name
@@ -379,13 +385,19 @@ unions should be identified by `Id`, not only a display name
 
 ### Schedule — `schedule.rs`
 
-- `Schedule`: `from_domain`, `domain`, `root`
+- Build a `Schedule` with `empty`, `from_domain`, or `from_extension`.
+  `domain()` reads the domain root payload and panics for an extension root.
 - `ScheduleNode` is a persistent zipper cursor. Insertion and band edits
   return a cursor at the edited node, ready for further edits or navigation.
+  Insert below a domain or extension root. At a sequence or set, insert
+  below a filter child to preserve the parent-to-filter edge. Band insertion
+  requires an unanchored subtree.
 - `ScheduleNodeKind` identifies the node kind. `ScheduleNodeView` exposes its
   borrowed payload. Direct queries include `domain_set`, `mark_id`, and
   `band_partial_schedule`. Band edits include `band_set_permutable` and
-  `band_member_set_coincident`.
+  `band_member_set_coincident`. The member loop-type setters update
+  `band_ast_build_options()`. Use `band_set_ast_build_options` to replace
+  the options and reload both loop-type lists.
 - `ScheduleConstraints` / `ScheduleConstraintsData`: bag of
   domain/context/validity/proximity/coincidence/condition/conditional_validity —
   **storage only**, no solver
@@ -398,11 +410,14 @@ you need both positions). Compile-fail suite covers this.
 - `AstExprView` borrows integer values, identifiers, or operation arguments
   from an `AstExpr`. Use `integer_val`, `identifier_id`, `op`, and `arguments`
   for individual queries, and `replace_argument` to edit an operation.
+  `AstExpr::integer` requires an integer-valued `Val`.
 - `AstNodeView` borrows block, if, for, user, and mark payloads from an
   `AstNode`. Edit nodes with `block_replace_child`, `if_set_else`,
   `for_set_body`, `mark_set_node`, and `set_annotation`.
 - Create `AstBuild` with `from_context`. Its `context`, `options`, and
   `iterators` getters each have a matching copy-on-write setter.
+  `set_options` accepts arbitrary same-context option maps, including
+  `separation_class`.
 - Create `AstPrintOptions` with `new(&ctx)`. Configure
   `ast_print_outermost_block` and `ast_print_macro_once` on the context.
 
@@ -411,17 +426,20 @@ you need both positions). Compile-fail suite covers this.
 - `ExecutionOrder` = `Schedule` | schedule `UnionMap`
 - `UnionAccessInfoData` / `UnionAccessInfo`: `from_sink`, getters,
   `set_must_source` / `set_may_source` / `set_kill` / `set_schedule` /
-  `set_schedule_map`
-- `UnionFlow`: must/may dependence + no-source accessors
-  Public construction is not part of the consumer API (`pub(crate)` ctor). No
-  dependence algorithm.
+  `set_schedule_map`. `from_sink` starts with an empty `Schedule`.
+- `UnionFlow` exposes `must_dependence`, `may_dependence`,
+  `full_must_dependence`, `full_may_dependence`, `must_no_source`, and
+  `may_no_source`. The full forms retain the wrapped sink and accessed
+  data. Each may result includes the corresponding must result.
 
 ### Derived geometry — `derived.rs`
 
-- `FixedBox` (`offset: MultiAff`, `size: MultiVal`)
-- `StrideInfo` (`stride: Val`, `offset: Aff`)
-- `Vertices` / `Vertex` / `Cell` / `ExternalVertex`
-  Mostly accessors; production constructors are `pub(crate)`.
+- `FixedBox::is_valid()` checks for NaN offsets. The size has a
+  parameter-free space and can include zero-length dimensions.
+- `StrideInfo` provides a positive integer `stride()` and an affine `offset()`.
+- `Vertices` shares indexed `Vertex` handles. `Vertex::activity_domain()`
+  returns `Option<&BasicSet>`. Each `Cell` owns its parameter domain and
+  active vertex IDs.
 
 
 ### Graph helpers — `graph.rs`

@@ -15,6 +15,7 @@
 #include <isl/schedule.h>
 #include <isl/schedule_node.h>
 #include <isl/polynomial.h>
+#include <isl_polynomial_private.h>
 #include <isl/set.h>
 #include <isl/union_set.h>
 #include <isl/union_map.h>
@@ -28,8 +29,12 @@
 #include <isl/vec.h>
 #include <isl/ast.h>
 #include <isl/ast_build.h>
+#include <isl/flow.h>
 #include <isl_ast_build_private.h>
 #include <isl/vertices.h>
+#include <isl_vertices_private.h>
+#include <isl/fixed_box.h>
+#include <isl/stride_info.h>
 #include <isl_tarjan.h>
 
 #include <limits.h>
@@ -572,6 +577,110 @@ static int run_schedule(int argc, char **argv) {
 	return 0;
 }
 
+static isl_multi_union_pw_aff *schedule_test_partial(isl_ctx *ctx) {
+	return isl_multi_union_pw_aff_read_from_str(ctx,
+		"[{ S[i] -> [(i)] }, { S[i] -> [(i)] }, { S[i] -> [(i)] }, { S[i] -> [(i)] }]");
+}
+
+static int run_schedule_invariants(int argc) {
+	isl_ctx *ctx;
+	isl_schedule_node *root, *extension, *context, *bad, *band, *sequence, *left, *right, *shared, *reset;
+	isl_schedule *extension_schedule;
+	isl_union_set *domain, *options, *expected, *actual;
+	isl_union_set_list *filters;
+	int root_rejected, extension_domain_rejected, anchored_rejected, filter_rejected;
+	int i;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	root = isl_schedule_node_from_domain(isl_union_set_read_from_str(ctx, "{ S[i] }"));
+	require_ptr(root, "schedule root");
+	bad = isl_schedule_node_insert_mark(isl_schedule_node_copy(root), isl_id_alloc(ctx, "outside", NULL));
+	root_rejected = !bad;
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	extension = isl_schedule_node_from_extension(isl_union_map_read_from_str(ctx, "{ [] -> S[i] : i = 0 }"));
+	require_ptr(extension, "extension root");
+	extension_schedule = isl_schedule_node_get_schedule(extension);
+	domain = isl_schedule_get_domain(extension_schedule);
+	extension_domain_rejected = !domain;
+	isl_union_set_free(domain);
+	isl_ctx_reset_error(ctx);
+	context = isl_schedule_node_insert_context(isl_schedule_node_child(isl_schedule_node_copy(root), 0),
+		isl_set_read_from_str(ctx, "{ : }"));
+	require_ptr(context, "context node");
+	bad = isl_schedule_node_insert_partial_schedule(isl_schedule_node_copy(context), schedule_test_partial(ctx));
+	anchored_rejected = !bad;
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	printf("ROOT|%d,%d,%d,%d,%d\n", root_rejected,
+		isl_schedule_node_get_type(extension) == isl_schedule_node_extension,
+		extension_domain_rejected, isl_schedule_node_is_subtree_anchored(extension), anchored_rejected);
+
+	band = isl_schedule_node_insert_partial_schedule(isl_schedule_node_child(isl_schedule_node_copy(root), 0), schedule_test_partial(ctx));
+	require_ptr(band, "band node");
+	filters = isl_union_set_list_alloc(ctx, 2);
+	filters = isl_union_set_list_add(filters, isl_union_set_read_from_str(ctx, "{ S[i] : i <= 0 }"));
+	filters = isl_union_set_list_add(filters, isl_union_set_read_from_str(ctx, "{ S[i] : i > 0 }"));
+	sequence = isl_schedule_node_insert_sequence(isl_schedule_node_child(isl_schedule_node_copy(band), 0), filters);
+	require_ptr(sequence, "sequence node");
+	left = isl_schedule_node_child(isl_schedule_node_child(isl_schedule_node_copy(sequence), 0), 0);
+	right = isl_schedule_node_child(isl_schedule_node_child(isl_schedule_node_copy(sequence), 1), 0);
+	shared = isl_schedule_node_get_shared_ancestor(left, right);
+	bad = isl_schedule_node_insert_mark(isl_schedule_node_child(isl_schedule_node_copy(sequence), 0), isl_id_alloc(ctx, "between", NULL));
+	filter_rejected = !bad;
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	printf("CHILDREN|%d,%d,%ld,%ld,%ld\n", filter_rejected,
+		isl_schedule_node_is_equal(shared, sequence),
+		(long)isl_schedule_node_get_ancestor_child_position(left, sequence),
+		(long)isl_schedule_node_get_ancestor_child_position(right, sequence),
+		(long)isl_schedule_node_get_schedule_depth(left));
+	isl_schedule_node_free(shared);
+	isl_schedule_node_free(left);
+	isl_schedule_node_free(right);
+	isl_schedule_node_free(sequence);
+
+	options = isl_union_set_read_from_str(ctx, "{ unroll[i] : 0 <= i <= 1; separate[3]; [isolate[] -> atomic[i]] : 1 <= i <= 2; isolate[[] -> [i]]; other[i] }");
+	expected = isl_union_set_copy(options);
+	band = isl_schedule_node_band_set_ast_build_options(band, options);
+	require_ptr(band, "band with build options");
+	printf("OPTIONS|");
+	for (i = 0; i < 4; ++i)
+		printf("%d,%d,", isl_schedule_node_band_member_get_ast_loop_type(band, i),
+			isl_schedule_node_band_member_get_isolate_ast_loop_type(band, i));
+	actual = isl_schedule_node_band_get_ast_build_options(band);
+	printf("%d,%d\n", isl_schedule_node_is_subtree_anchored(band), isl_union_set_is_equal(actual, expected));
+	isl_union_set_free(expected);
+	isl_union_set_free(actual);
+	reset = isl_schedule_node_band_set_ast_build_options(isl_schedule_node_copy(band), isl_union_set_read_from_str(ctx, "{ }"));
+	require_ptr(reset, "reset band options");
+	actual = isl_schedule_node_band_get_ast_build_options(reset);
+	printf("RESET|%d,%d\n", isl_union_set_is_empty(actual), !isl_schedule_node_is_subtree_anchored(reset));
+	isl_union_set_free(actual);
+	isl_schedule_node_free(reset);
+	band = isl_schedule_node_band_member_set_ast_loop_type(band, 1, isl_ast_loop_atomic);
+	band = isl_schedule_node_band_member_set_isolate_ast_loop_type(band, 2, isl_ast_loop_default);
+	actual = isl_schedule_node_band_get_ast_build_options(band);
+	expected = isl_union_set_read_from_str(ctx, "{ unroll[0]; atomic[1]; separate[3]; [isolate[] -> atomic[1]]; isolate[[] -> [i]]; other[i] }");
+	printf("CHANGED|%d,", isl_union_set_is_equal(actual, expected));
+	isl_union_set_free(actual);
+	isl_union_set_free(expected);
+	bad = isl_schedule_node_band_set_ast_build_options(isl_schedule_node_copy(band),
+		isl_union_set_read_from_str(ctx, "{ unroll[0]; atomic[0] }"));
+	printf("%d\n", !bad);
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	isl_schedule_node_free(band);
+	isl_schedule_node_free(context);
+	isl_schedule_free(extension_schedule);
+	isl_schedule_node_free(extension);
+	isl_schedule_node_free(root);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static isl_space *union_set_space(isl_ctx *ctx, unsigned position) {
 	char name[32];
 	isl_space *space = isl_space_set_alloc(ctx, 0, 1);
@@ -597,6 +706,376 @@ static isl_pw_multi_aff *point_pw_multi_aff(isl_ctx *ctx,
 	snprintf(text, sizeof(text), "{ D[i] -> %s[] : i = %ld }",
 		range, point);
 	return isl_pw_multi_aff_read_from_str(ctx, text);
+}
+
+static int q_then_p(isl_space *space) {
+	int match = isl_space_dim(space, isl_dim_param) == 2 &&
+		!strcmp(isl_space_get_dim_name(space, isl_dim_param, 0), "q") &&
+		!strcmp(isl_space_get_dim_name(space, isl_dim_param, 1), "p");
+	isl_space_free(space);
+	return match;
+}
+
+static isl_union_pw_qpolynomial_fold *read_fold_pair(isl_ctx *ctx,
+	const char *first, const char *second) {
+	isl_pw_qpolynomial_fold *part = isl_pw_qpolynomial_fold_from_pw_qpolynomial(
+		isl_fold_max, isl_pw_qpolynomial_read_from_str(ctx, first));
+	isl_union_pw_qpolynomial_fold *fold =
+		isl_union_pw_qpolynomial_fold_from_pw_qpolynomial_fold(part);
+	return isl_union_pw_qpolynomial_fold_fold_pw_qpolynomial_fold(fold,
+		isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max,
+			isl_pw_qpolynomial_read_from_str(ctx, second)));
+}
+
+static int run_union_equality(isl_ctx *ctx) {
+	isl_union_set *s1 = isl_union_set_read_from_str(ctx,
+		"[p,q] -> { A[i]; B[i] }");
+	isl_union_set *s2 = isl_union_set_read_from_str(ctx,
+		"[q,p] -> { B[i]; A[i] }");
+	isl_union_map *m1 = isl_union_map_read_from_str(ctx,
+		"[p,q] -> { A[i] -> X[j]; B[i] -> Y[j] }");
+	isl_union_map *m2 = isl_union_map_read_from_str(ctx,
+		"[q,p] -> { B[i] -> Y[j]; A[i] -> X[j] }");
+	isl_union_pw_aff *a1 = isl_union_pw_aff_read_from_str(ctx,
+		"[p,q] -> { A[i] -> [(p+2*q+i)]; B[i] -> [(5)] }");
+	isl_union_pw_aff *a2 = isl_union_pw_aff_read_from_str(ctx,
+		"[q,p] -> { B[i] -> [(5)]; A[i] -> [(p+2*q+i)] }");
+	isl_union_pw_multi_aff *ma1 = isl_union_pw_multi_aff_read_from_str(ctx,
+		"[p,q] -> { A[i] -> X[] : i = 0; A[i] -> Y[] : i = 1; B[i] -> Z[] : i = 0 }");
+	isl_union_pw_multi_aff *ma2 = isl_union_pw_multi_aff_read_from_str(ctx,
+		"[q,p] -> { B[i] -> Z[] : i = 0; A[i] -> Y[] : i = 1; A[i] -> X[] : i = 0 }");
+	isl_union_pw_qpolynomial *qp1 = isl_union_pw_qpolynomial_read_from_str(ctx,
+		"[p,q] -> { A[i] -> 3; B[i] -> 5 }");
+	isl_union_pw_qpolynomial *qp2 = isl_union_pw_qpolynomial_read_from_str(ctx,
+		"[q,p] -> { B[i] -> 5; A[i] -> 3 }");
+	isl_union_pw_qpolynomial_fold *f1 = read_fold_pair(ctx,
+		"[p,q] -> { A[i] -> 3 }", "[p,q] -> { B[i] -> 5 }");
+	isl_union_pw_qpolynomial_fold *f2 = read_fold_pair(ctx,
+		"[q,p] -> { B[i] -> 5 }", "[q,p] -> { A[i] -> 3 }");
+	printf("UNIONEQ|%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+		isl_union_set_is_equal(s1, s2), isl_union_set_is_equal(s2, s1),
+		isl_union_map_is_equal(m1, m2), isl_union_map_is_equal(m2, m1),
+		isl_union_pw_aff_plain_is_equal(a1, a2), isl_union_pw_aff_plain_is_equal(a2, a1),
+		isl_union_pw_multi_aff_plain_is_equal(ma1, ma2), isl_union_pw_multi_aff_plain_is_equal(ma2, ma1),
+		isl_union_pw_qpolynomial_plain_is_equal(qp1, qp2), isl_union_pw_qpolynomial_plain_is_equal(qp2, qp1),
+		isl_union_pw_qpolynomial_fold_plain_is_equal(f1, f2), isl_union_pw_qpolynomial_fold_plain_is_equal(f2, f1));
+	isl_union_set_free(s1);
+	isl_union_set_free(s2);
+	isl_union_map_free(m1);
+	isl_union_map_free(m2);
+	isl_union_pw_aff_free(a1);
+	isl_union_pw_aff_free(a2);
+	isl_union_pw_multi_aff_free(ma1);
+	isl_union_pw_multi_aff_free(ma2);
+	isl_union_pw_qpolynomial_free(qp1);
+	isl_union_pw_qpolynomial_free(qp2);
+	isl_union_pw_qpolynomial_fold_free(f1);
+	isl_union_pw_qpolynomial_fold_free(f2);
+	return 0;
+}
+
+static int run_union_policy(isl_ctx *ctx) {
+	isl_union_set *s = isl_union_set_read_from_str(ctx, "[p] -> { A[i] }");
+	s = isl_union_set_add_set(s, isl_set_read_from_str(ctx, "[q,p] -> { B[i] }"));
+	isl_union_map *m = isl_union_map_read_from_str(ctx, "[p] -> { A[i] -> X[j] }");
+	m = isl_union_map_add_map(m, isl_map_read_from_str(ctx, "[q,p] -> { B[i] -> Y[j] }"));
+	isl_union_pw_aff *a = isl_union_pw_aff_read_from_str(ctx, "[p] -> { A[i] -> [(p)] }");
+	a = isl_union_pw_aff_add_pw_aff(a, isl_pw_aff_read_from_str(ctx, "[q,p] -> { B[i] -> [(q)] }"));
+	isl_union_pw_multi_aff *ma = isl_union_pw_multi_aff_read_from_str(ctx, "[p] -> { A[i] -> X[(p)] }");
+	ma = isl_union_pw_multi_aff_add_pw_multi_aff(ma,
+		isl_pw_multi_aff_read_from_str(ctx, "[q,p] -> { B[i] -> Y[(q)] }"));
+	isl_union_pw_qpolynomial *qp = isl_union_pw_qpolynomial_read_from_str(ctx, "[p] -> { A[i] -> p }");
+	qp = isl_union_pw_qpolynomial_add_pw_qpolynomial(qp,
+		isl_pw_qpolynomial_read_from_str(ctx, "[q,p] -> { B[i] -> q }"));
+	printf("UNIONPOLICY|%d,%d,%d,%d,%d",
+		q_then_p(isl_union_set_get_space(s)), q_then_p(isl_union_map_get_space(m)),
+		q_then_p(isl_union_pw_aff_get_space(a)), q_then_p(isl_union_pw_multi_aff_get_space(ma)),
+		q_then_p(isl_union_pw_qpolynomial_get_space(qp)));
+	isl_union_set_free(s);
+	isl_union_map_free(m);
+	isl_union_pw_aff_free(a);
+	isl_union_pw_multi_aff_free(ma);
+	isl_union_pw_qpolynomial_free(qp);
+
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	a = isl_union_pw_aff_read_from_str(ctx, "{ D[i] -> [(2)] : i = 0 }");
+	a = isl_union_pw_aff_add_pw_aff(a, isl_pw_aff_read_from_str(ctx, "{ D[i] -> [(3)] : i = 1 }"));
+	printf(",%d", a == NULL);
+	isl_union_pw_aff_free(a);
+	isl_ctx_reset_error(ctx);
+	qp = isl_union_pw_qpolynomial_read_from_str(ctx, "{ D[i] -> 2 : i = 0 }");
+	qp = isl_union_pw_qpolynomial_add_pw_qpolynomial(qp,
+		isl_pw_qpolynomial_read_from_str(ctx, "{ D[i] -> 3 : i = 1 }"));
+	printf(",%d", qp == NULL);
+	isl_union_pw_qpolynomial_free(qp);
+	isl_ctx_reset_error(ctx);
+	ma = isl_union_pw_multi_aff_from_pw_multi_aff(point_pw_multi_aff(ctx, "X", 0));
+	ma = isl_union_pw_multi_aff_add_pw_multi_aff(ma, point_pw_multi_aff(ctx, "Y", 0));
+	printf(",%d", ma == NULL);
+	isl_union_pw_multi_aff_free(ma);
+	isl_ctx_reset_error(ctx);
+	ma = isl_union_pw_multi_aff_from_pw_multi_aff(point_pw_multi_aff(ctx, "X", 0));
+	ma = isl_union_pw_multi_aff_add_pw_multi_aff(ma, point_pw_multi_aff(ctx, "Y", 1));
+	printf(",%ld\n", (long)isl_union_pw_multi_aff_n_pw_multi_aff(ma));
+	isl_union_pw_multi_aff_free(ma);
+	return 0;
+}
+
+static int run_union_drop_params(isl_ctx *ctx) {
+	isl_union_set *s1 = isl_union_set_read_from_str(ctx, "[unused] -> { A[i] }");
+	isl_union_set *s2 = isl_union_set_read_from_str(ctx, "{ A[i] }");
+	isl_union_pw_aff *a1 = isl_union_pw_aff_read_from_str(ctx, "[unused] -> { A[i] -> [(0)] }");
+	isl_union_pw_aff *a2 = isl_union_pw_aff_read_from_str(ctx, "{ A[i] -> [(0)] }");
+	isl_union_pw_multi_aff *ma1 = isl_union_pw_multi_aff_read_from_str(ctx, "[unused] -> { A[i] -> X[(0)] }");
+	isl_union_pw_multi_aff *ma2 = isl_union_pw_multi_aff_read_from_str(ctx, "{ A[i] -> X[(0)] }");
+	s1 = isl_union_set_project_out(s1, isl_dim_param, 0, 1);
+	a1 = isl_union_pw_aff_drop_dims(a1, isl_dim_param, 0, 1);
+	ma1 = isl_union_pw_multi_aff_drop_dims(ma1, isl_dim_param, 0, 1);
+	printf("UNIONDROP|%d,%d,%d\n", isl_union_set_is_equal(s1, s2),
+		isl_union_pw_aff_plain_is_equal(a1, a2), isl_union_pw_multi_aff_plain_is_equal(ma1, ma2));
+	isl_union_set_free(s1);
+	isl_union_set_free(s2);
+	isl_union_pw_aff_free(a1);
+	isl_union_pw_aff_free(a2);
+	isl_union_pw_multi_aff_free(ma1);
+	isl_union_pw_multi_aff_free(ma2);
+	return 0;
+}
+
+static int run_union_nan(isl_ctx *ctx) {
+	isl_aff *nan = isl_aff_nan_on_domain(isl_local_space_from_space(isl_space_set_alloc(ctx, 0, 1)));
+	isl_pw_aff *part = isl_pw_aff_from_aff(isl_aff_copy(nan));
+	isl_union_pw_aff *a1 = isl_union_pw_aff_from_pw_aff(isl_pw_aff_copy(part));
+	isl_union_pw_aff *a2 = isl_union_pw_aff_from_pw_aff(part);
+	isl_pw_multi_aff *multi = isl_pw_multi_aff_from_multi_aff(isl_multi_aff_from_aff(nan));
+	isl_union_pw_multi_aff *ma1 = isl_union_pw_multi_aff_from_pw_multi_aff(isl_pw_multi_aff_copy(multi));
+	isl_union_pw_multi_aff *ma2 = isl_union_pw_multi_aff_from_pw_multi_aff(multi);
+	isl_pw_qpolynomial *qp = isl_pw_qpolynomial_from_qpolynomial(
+		isl_qpolynomial_nan_on_domain(isl_space_set_alloc(ctx, 0, 1)));
+	isl_union_pw_qpolynomial *qp1 = isl_union_pw_qpolynomial_from_pw_qpolynomial(isl_pw_qpolynomial_copy(qp));
+	isl_union_pw_qpolynomial *qp2 = isl_union_pw_qpolynomial_from_pw_qpolynomial(isl_pw_qpolynomial_copy(qp));
+	isl_pw_qpolynomial_fold *fold = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, qp);
+	isl_union_pw_qpolynomial_fold *f1 = isl_union_pw_qpolynomial_fold_from_pw_qpolynomial_fold(isl_pw_qpolynomial_fold_copy(fold));
+	isl_union_pw_qpolynomial_fold *f2 = isl_union_pw_qpolynomial_fold_from_pw_qpolynomial_fold(fold);
+	printf("UNIONNAN|%d,%d,%d,%d,%d,%d,%d,%d\n",
+		isl_union_pw_aff_plain_is_equal(a1, a1), isl_union_pw_aff_plain_is_equal(a1, a2),
+		isl_union_pw_multi_aff_plain_is_equal(ma1, ma1), isl_union_pw_multi_aff_plain_is_equal(ma1, ma2),
+		isl_union_pw_qpolynomial_plain_is_equal(qp1, qp1), isl_union_pw_qpolynomial_plain_is_equal(qp1, qp2),
+		isl_union_pw_qpolynomial_fold_plain_is_equal(f1, f1), isl_union_pw_qpolynomial_fold_plain_is_equal(f1, f2));
+	isl_union_pw_aff_free(a1);
+	isl_union_pw_aff_free(a2);
+	isl_union_pw_multi_aff_free(ma1);
+	isl_union_pw_multi_aff_free(ma2);
+	isl_union_pw_qpolynomial_free(qp1);
+	isl_union_pw_qpolynomial_free(qp2);
+	isl_union_pw_qpolynomial_fold_free(f1);
+	isl_union_pw_qpolynomial_fold_free(f2);
+	return 0;
+}
+
+static int run_piecewise_semantics(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+
+	isl_pw_aff *a0 = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 }");
+	isl_pw_aff *a2 = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 2 }");
+	isl_pw_aff *a_split = isl_pw_aff_add_disjoint(isl_pw_aff_copy(a0), isl_pw_aff_copy(a2));
+	isl_pw_aff *a_reverse = isl_pw_aff_add_disjoint(isl_pw_aff_copy(a2), isl_pw_aff_copy(a0));
+	isl_pw_aff *a_merged = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 or x = 2 }");
+	isl_pw_aff *a_empty = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(3)] : false }");
+	isl_pw_aff *a_zero = isl_pw_aff_read_from_str(ctx, "{ [x] -> [(0)] }");
+	isl_pw_aff *a_named = isl_pw_aff_set_tuple_id(isl_pw_aff_copy(a_merged),
+		isl_dim_out, isl_id_alloc(ctx, "R", NULL));
+	printf("AFF|%d,%d,%d,%ld,%ld\n", isl_pw_aff_plain_is_equal(a_split, a_reverse),
+		isl_pw_aff_plain_is_equal(a_split, a_merged),
+		isl_pw_aff_plain_is_equal(a_merged, a_named),
+		(long)isl_pw_aff_n_piece(a_empty), (long)isl_pw_aff_n_piece(a_zero));
+
+	isl_pw_multi_aff *m0 = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 }");
+	isl_pw_multi_aff *m2 = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 2 }");
+	isl_pw_multi_aff *m_split = isl_pw_multi_aff_add_disjoint(isl_pw_multi_aff_copy(m0), isl_pw_multi_aff_copy(m2));
+	isl_pw_multi_aff *m_reverse = isl_pw_multi_aff_add_disjoint(isl_pw_multi_aff_copy(m2), isl_pw_multi_aff_copy(m0));
+	isl_pw_multi_aff *m_merged = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : x = 0 or x = 2 }");
+	isl_pw_multi_aff *m_empty = isl_pw_multi_aff_read_from_str(ctx, "{ [x] -> [(3)] : false }");
+	isl_pw_multi_aff *m_zero = isl_pw_multi_aff_drop_dims(isl_pw_multi_aff_copy(m_split), isl_dim_out, 0, 1);
+	isl_set *m_domain = (isl_set *)isl_pw_multi_aff_domain(isl_pw_multi_aff_copy(m_zero));
+	isl_set *expected_domain = isl_set_read_from_str(ctx, "{ [x] : x = 0 or x = 2 }");
+	printf("MULTI|%d,%d,%ld,%ld,%d\n",
+		isl_pw_multi_aff_plain_is_equal(m_split, m_reverse),
+		isl_pw_multi_aff_plain_is_equal(m_split, m_merged),
+		(long)isl_pw_multi_aff_n_piece(m_empty),
+		(long)isl_pw_multi_aff_n_piece(m_zero),
+		isl_set_is_equal(m_domain, expected_domain));
+
+	isl_pw_qpolynomial *q0 = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : x = 0 }");
+	isl_pw_qpolynomial *q2 = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : x = 2 }");
+	isl_pw_qpolynomial *q_split = isl_pw_qpolynomial_add_disjoint(isl_pw_qpolynomial_copy(q0), isl_pw_qpolynomial_copy(q2));
+	isl_pw_qpolynomial *q_reverse = isl_pw_qpolynomial_add_disjoint(isl_pw_qpolynomial_copy(q2), isl_pw_qpolynomial_copy(q0));
+	isl_pw_qpolynomial *q_merged = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : x = 0 or x = 2 }");
+	isl_pw_qpolynomial *q_empty = isl_pw_qpolynomial_read_from_str(ctx, "{ [x] -> 3 : false }");
+	isl_pw_qpolynomial *q_zero = isl_pw_qpolynomial_from_qpolynomial(
+		isl_qpolynomial_zero_on_domain(isl_space_set_alloc(ctx, 0, 1)));
+	printf("POLY|%d,%d,%ld,%ld\n",
+		isl_pw_qpolynomial_plain_is_equal(q_split, q_reverse),
+		isl_pw_qpolynomial_plain_is_equal(q_split, q_merged),
+		(long)isl_pw_qpolynomial_n_piece(q_empty), (long)isl_pw_qpolynomial_n_piece(q_zero));
+
+	isl_pw_qpolynomial_fold *f0 = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, isl_pw_qpolynomial_copy(q0));
+	isl_pw_qpolynomial_fold *f2 = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, isl_pw_qpolynomial_copy(q2));
+	isl_pw_qpolynomial_fold *f_split = isl_pw_qpolynomial_fold_add_disjoint(isl_pw_qpolynomial_fold_copy(f0), isl_pw_qpolynomial_fold_copy(f2));
+	isl_pw_qpolynomial_fold *f_reverse = isl_pw_qpolynomial_fold_add_disjoint(isl_pw_qpolynomial_fold_copy(f2), isl_pw_qpolynomial_fold_copy(f0));
+	isl_pw_qpolynomial_fold *f_merged = isl_pw_qpolynomial_fold_from_pw_qpolynomial(isl_fold_max, isl_pw_qpolynomial_copy(q_merged));
+	isl_pw_qpolynomial_fold *f_empty_domain = isl_pw_qpolynomial_fold_alloc(isl_fold_max,
+		isl_set_empty(isl_space_set_alloc(ctx, 0, 1)),
+		isl_qpolynomial_fold_alloc(isl_fold_max,
+			isl_qpolynomial_val_on_domain(isl_space_set_alloc(ctx, 0, 1), isl_val_int_from_si(ctx, 3))));
+	isl_pw_qpolynomial_fold *f_empty_value = isl_pw_qpolynomial_fold_alloc(isl_fold_max,
+		isl_set_universe(isl_space_set_alloc(ctx, 0, 1)),
+		isl_qpolynomial_fold_empty(isl_fold_max, isl_space_set_alloc(ctx, 0, 1)));
+	printf("FOLD|%d,%d,%ld,%ld\n",
+		isl_pw_qpolynomial_fold_plain_is_equal(f_split, f_reverse),
+		isl_pw_qpolynomial_fold_plain_is_equal(f_split, f_merged),
+		(long)isl_pw_qpolynomial_fold_n_piece(f_empty_domain),
+		(long)isl_pw_qpolynomial_fold_n_piece(f_empty_value));
+
+	isl_pw_aff_free(a0);
+	isl_pw_aff_free(a2);
+	isl_pw_aff_free(a_split);
+	isl_pw_aff_free(a_reverse);
+	isl_pw_aff_free(a_merged);
+	isl_pw_aff_free(a_empty);
+	isl_pw_aff_free(a_zero);
+	isl_pw_aff_free(a_named);
+	isl_pw_multi_aff_free(m0);
+	isl_pw_multi_aff_free(m2);
+	isl_pw_multi_aff_free(m_split);
+	isl_pw_multi_aff_free(m_reverse);
+	isl_pw_multi_aff_free(m_merged);
+	isl_pw_multi_aff_free(m_empty);
+	isl_pw_multi_aff_free(m_zero);
+	isl_set_free(m_domain);
+	isl_set_free(expected_domain);
+	isl_pw_qpolynomial_free(q0);
+	isl_pw_qpolynomial_free(q2);
+	isl_pw_qpolynomial_free(q_split);
+	isl_pw_qpolynomial_free(q_reverse);
+	isl_pw_qpolynomial_free(q_merged);
+	isl_pw_qpolynomial_free(q_empty);
+	isl_pw_qpolynomial_free(q_zero);
+	isl_pw_qpolynomial_fold_free(f0);
+	isl_pw_qpolynomial_fold_free(f2);
+	isl_pw_qpolynomial_fold_free(f_split);
+	isl_pw_qpolynomial_fold_free(f_reverse);
+	isl_pw_qpolynomial_fold_free(f_merged);
+	isl_pw_qpolynomial_fold_free(f_empty_domain);
+	isl_pw_qpolynomial_fold_free(f_empty_value);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_piecewise_spaces(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_params_alloc(ctx, 1);
+	params = isl_space_set_dim_name(params, isl_dim_param, 0, "p");
+	isl_space *range = isl_space_set_from_params(isl_space_copy(params));
+	range = isl_space_add_dims(range, isl_dim_set, 1);
+	isl_pw_aff *aff = isl_pw_aff_from_aff(isl_aff_var_on_domain(
+		isl_local_space_from_space(isl_space_copy(params)), isl_dim_param, 0));
+	isl_space *space = isl_pw_aff_get_space(aff);
+	isl_space *domain = isl_pw_aff_get_domain_space(aff);
+	isl_pw_aff *named = isl_pw_aff_set_tuple_id(isl_pw_aff_copy(aff),
+		isl_dim_out, isl_id_alloc(ctx, "V", NULL));
+	printf("AFFSPACE|%d,%d,%d,%ld\n",
+		isl_space_is_equal(space, range), isl_space_is_equal(domain, params),
+		isl_pw_aff_plain_is_equal(aff, named), (long)isl_pw_aff_n_piece(aff));
+	isl_space_free(space);
+	isl_space_free(domain);
+	isl_pw_aff *moved_aff = isl_pw_aff_move_dims(isl_pw_aff_copy(aff),
+		isl_dim_in, 0, isl_dim_param, 0, 1);
+	space = isl_pw_aff_get_space(moved_aff);
+	printf("AFFMOVE|%d,%ld,%ld,%d\n", isl_space_is_map(space),
+		(long)isl_space_dim(space, isl_dim_param),
+		(long)isl_space_dim(space, isl_dim_in),
+		!isl_space_has_tuple_id(space, isl_dim_out));
+	isl_space_free(space);
+	isl_pw_aff_free(moved_aff);
+	isl_pw_aff_free(aff);
+	isl_pw_aff_free(named);
+
+	isl_multi_aff *multi = isl_multi_aff_read_from_str(ctx, "[p] -> { R[(p), (p+1)] }");
+	isl_space *multi_space = isl_multi_aff_get_space(multi);
+	isl_pw_multi_aff *piecewise = isl_pw_multi_aff_from_multi_aff(isl_multi_aff_copy(multi));
+	isl_space *piece_space = isl_pw_multi_aff_get_space(piecewise);
+	isl_multi_pw_aff *elements = isl_multi_pw_aff_from_multi_aff(multi);
+	isl_space *element_space = isl_multi_pw_aff_get_space(elements);
+	isl_pw_multi_aff *zero = isl_pw_multi_aff_drop_dims(isl_pw_multi_aff_copy(piecewise), isl_dim_out, 0, 2);
+	isl_set *zero_domain = (isl_set *)isl_pw_multi_aff_domain(isl_pw_multi_aff_copy(zero));
+	isl_multi_pw_aff *zero_elements = isl_multi_pw_aff_drop_dims(isl_multi_pw_aff_copy(elements), isl_dim_out, 0, 2);
+	isl_set *element_domain = (isl_set *)isl_multi_pw_aff_domain(isl_multi_pw_aff_copy(zero_elements));
+	isl_set *universe = isl_set_universe(isl_space_copy(params));
+	printf("MULTISPACE|%d,%d,%d,%ld,%ld,%ld,%d,%d\n",
+		isl_space_is_set(multi_space), isl_space_is_equal(multi_space, piece_space),
+		isl_space_is_equal(multi_space, element_space), (long)isl_pw_multi_aff_n_piece(piecewise),
+		(long)isl_pw_multi_aff_n_piece(zero), (long)isl_multi_pw_aff_size(zero_elements),
+		isl_set_is_equal(zero_domain, universe), isl_set_is_equal(element_domain, universe));
+	isl_space_free(multi_space);
+	isl_space_free(piece_space);
+	isl_space_free(element_space);
+	isl_pw_multi_aff_free(piecewise);
+	isl_pw_multi_aff_free(zero);
+	isl_multi_pw_aff_free(elements);
+	isl_multi_pw_aff_free(zero_elements);
+	isl_set_free(zero_domain);
+	isl_set_free(element_domain);
+	isl_set_free(universe);
+
+	isl_pw_qpolynomial *q = isl_pw_qpolynomial_zero(isl_space_copy(range));
+	isl_pw_qpolynomial *q_named = isl_pw_qpolynomial_zero(
+		isl_space_set_tuple_name(isl_space_copy(range), isl_dim_set, "V"));
+	space = isl_pw_qpolynomial_get_space(q);
+	domain = isl_pw_qpolynomial_get_domain_space(q);
+	isl_pw_qpolynomial_fold *f = isl_pw_qpolynomial_fold_zero(isl_space_copy(range), isl_fold_max);
+	isl_pw_qpolynomial_fold *f_named = isl_pw_qpolynomial_fold_zero(
+		isl_space_set_tuple_name(isl_space_copy(range), isl_dim_set, "V"), isl_fold_max);
+	isl_space *fold_space = isl_pw_qpolynomial_fold_get_space(f);
+	isl_space *fold_domain = isl_pw_qpolynomial_fold_get_domain_space(f);
+	printf("POLYSPACE|%d,%d,%d,%d,%d,%d\n",
+		isl_space_is_equal(space, range), isl_space_is_equal(domain, params),
+		isl_pw_qpolynomial_plain_is_equal(q, q_named),
+		isl_space_is_equal(fold_space, range), isl_space_is_equal(fold_domain, params),
+		isl_pw_qpolynomial_fold_plain_is_equal(f, f_named));
+	isl_space_free(space);
+	isl_space_free(domain);
+	isl_space_free(fold_space);
+	isl_space_free(fold_domain);
+	isl_pw_qpolynomial_free(q);
+	isl_pw_qpolynomial_free(q_named);
+	isl_pw_qpolynomial_fold_free(f);
+	isl_pw_qpolynomial_fold_free(f_named);
+	isl_space_free(range);
+	isl_space_free(params);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_union_semantics(int argc, char **argv) {
+	isl_ctx *ctx;
+	int result;
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	if (!strcmp(argv[2], "equal"))
+		result = run_union_equality(ctx);
+	else if (!strcmp(argv[2], "policy"))
+		result = run_union_policy(ctx);
+	else if (!strcmp(argv[2], "drop"))
+		result = run_union_drop_params(ctx);
+	else if (!strcmp(argv[2], "nan"))
+		result = run_union_nan(ctx);
+	else
+		result = 2;
+	isl_ctx_free(ctx);
+	return result;
 }
 
 static int run_unions(int argc, char **argv) {
@@ -721,6 +1200,111 @@ static int run_unions(int argc, char **argv) {
 	isl_union_pw_multi_aff_free(grouped_upma);
 	isl_union_pw_qpolynomial_free(upwqp);
 	isl_union_pw_qpolynomial_fold_free(upwf);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static isl_qpolynomial_fold *fold_elements(enum isl_fold kind,
+	isl_space *space, isl_qpolynomial **elements, size_t n) {
+	isl_qpolynomial_fold *fold = isl_qpolynomial_fold_empty(kind,
+		isl_space_copy(space));
+	for (size_t i = 0; i < n; ++i)
+		fold = isl_qpolynomial_fold_fold(fold,
+			isl_qpolynomial_fold_alloc(kind,
+				isl_qpolynomial_copy(elements[i])));
+	require_ptr(fold, "qpolynomial fold");
+	return fold;
+}
+
+static int run_qpolynomial_folds(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *space = isl_space_set_alloc(ctx, 0, 1);
+	isl_qpolynomial *one = isl_qpolynomial_one_on_domain(isl_space_copy(space));
+	isl_qpolynomial *variable = isl_qpolynomial_var_on_domain(
+		isl_space_copy(space), isl_dim_set, 0);
+	isl_qpolynomial *div_two = isl_qpolynomial_from_aff(
+		isl_aff_read_from_str(ctx, "{ [x] -> [(floor(x/2))] }"));
+	isl_qpolynomial *div_three = isl_qpolynomial_from_aff(
+		isl_aff_read_from_str(ctx, "{ [x] -> [(floor(x/3))] }"));
+	isl_qpolynomial *fraction = isl_qpolynomial_val_on_domain(
+		isl_space_copy(space), isl_val_read_from_str(ctx, "-1/3"));
+	isl_qpolynomial *positive = isl_qpolynomial_infty_on_domain(isl_space_copy(space));
+	isl_qpolynomial *negative = isl_qpolynomial_neginfty_on_domain(isl_space_copy(space));
+	isl_qpolynomial *nan = isl_qpolynomial_nan_on_domain(isl_space_copy(space));
+	require_ptr(variable, "polynomial variable");
+	require_ptr(div_two, "floor(x/2)");
+	require_ptr(div_three, "floor(x/3)");
+	isl_qpolynomial *coefficient = isl_qpolynomial_coeff(variable, isl_dim_in, 0, 1);
+	isl_poly_rec *rec = isl_poly_as_rec(variable->poly);
+	require_ptr(coefficient, "polynomial coefficient");
+	require_ptr(rec, "recursive polynomial");
+	if (coefficient->poly != rec->p[1]) {
+		fprintf(stderr, "C coefficient did not share the original node\n");
+		return 3;
+	}
+	printf("COEFFICIENT|%d\n", isl_qpolynomial_plain_is_equal(coefficient, one));
+	printf("SPECIAL|%d,%d,%d,%d,%d,%d\n",
+		isl_poly_is_cst(nan->poly), isl_qpolynomial_is_nan(nan),
+		isl_poly_is_cst(positive->poly), isl_qpolynomial_is_infty(positive),
+		isl_poly_is_cst(negative->poly), isl_qpolynomial_is_neginfty(negative));
+
+	isl_qpolynomial *elements[] = {
+		one, variable, div_two, div_three, one, fraction, positive, negative
+	};
+	isl_qpolynomial *reordered[] = {
+		negative, div_three, fraction, one, positive, variable, div_two, one
+	};
+	isl_qpolynomial *different[] = {
+		negative, div_three, fraction, variable, positive, variable, div_two, one
+	};
+	isl_qpolynomial_fold *left = fold_elements(isl_fold_max, space, elements, 8);
+	isl_qpolynomial_fold *right = fold_elements(isl_fold_max, space, reordered, 8);
+	isl_qpolynomial_fold *changed = fold_elements(isl_fold_max, space, different, 8);
+	isl_qpolynomial_fold *list = fold_elements(isl_fold_list, space, reordered, 8);
+	isl_qpolynomial_fold *empty1 = isl_qpolynomial_fold_empty(isl_fold_min,
+		isl_space_copy(space));
+	isl_qpolynomial_fold *empty2 = isl_qpolynomial_fold_empty(isl_fold_max,
+		isl_space_set_alloc(ctx, 0, 2));
+	printf("FOLD|%d,%d,%d,%d,%d,%d\n",
+		isl_qpolynomial_fold_plain_is_equal(left, right),
+		isl_qpolynomial_fold_plain_is_equal(left, changed),
+		isl_qpolynomial_fold_plain_is_equal(left, list),
+		isl_qpolynomial_fold_get_type(list) == isl_fold_list,
+		isl_qpolynomial_fold_plain_is_equal(empty1, empty2),
+		isl_qpolynomial_fold_plain_is_equal(left, empty1));
+
+	isl_qpolynomial_fold *nan_fold = isl_qpolynomial_fold_alloc(
+		isl_fold_max, isl_qpolynomial_copy(nan));
+	isl_set *domain = isl_set_universe(isl_space_copy(space));
+	isl_qpolynomial_fold *collapsed = isl_qpolynomial_fold_fold_on_domain(
+		domain, isl_qpolynomial_fold_copy(left), isl_qpolynomial_fold_copy(nan_fold));
+	collapsed = isl_qpolynomial_fold_fold_on_domain(domain, collapsed,
+		isl_qpolynomial_fold_copy(right));
+	printf("NANFOLD|%ld,%d,%d,%ld\n",
+		(long)isl_qpolynomial_list_size(collapsed->list),
+		isl_qpolynomial_fold_is_nan(collapsed),
+		isl_qpolynomial_fold_plain_is_equal(collapsed, collapsed),
+		(long)isl_qpolynomial_list_size(left->list));
+
+	isl_qpolynomial_fold_free(collapsed);
+	isl_qpolynomial_fold_free(nan_fold);
+	isl_set_free(domain);
+	isl_qpolynomial_fold_free(left);
+	isl_qpolynomial_fold_free(right);
+	isl_qpolynomial_fold_free(changed);
+	isl_qpolynomial_fold_free(list);
+	isl_qpolynomial_fold_free(empty1);
+	isl_qpolynomial_fold_free(empty2);
+	isl_qpolynomial_free(coefficient);
+	isl_qpolynomial_free(one);
+	isl_qpolynomial_free(variable);
+	isl_qpolynomial_free(div_two);
+	isl_qpolynomial_free(div_three);
+	isl_qpolynomial_free(fraction);
+	isl_qpolynomial_free(positive);
+	isl_qpolynomial_free(negative);
+	isl_qpolynomial_free(nan);
+	isl_space_free(space);
 	isl_ctx_free(ctx);
 	return 0;
 }
@@ -3694,6 +4278,128 @@ static int run_parameter_vertex_domains(void) {
 	return result < 0 ? 3 : 0;
 }
 
+static void print_fixed_box_fixture(isl_fixed_box *box) {
+	isl_multi_aff *offset;
+	isl_multi_val *size;
+	isl_space *offset_space, *size_space, *expected;
+	isl_val *extent;
+	require_ptr(box, "fixed box fixture");
+	offset = isl_fixed_box_get_offset(box);
+	size = isl_fixed_box_get_size(box);
+	offset_space = isl_multi_aff_get_space(offset);
+	size_space = isl_multi_val_get_space(size);
+	expected = isl_space_drop_all_params(isl_space_range(
+		isl_space_copy(offset_space)));
+	extent = isl_multi_val_get_at(size, 0);
+	printf("BOX|%d,%d,%ld,%ld,%d,", isl_fixed_box_is_valid(box),
+		isl_space_is_map(offset_space),
+		(long)isl_space_dim(offset_space, isl_dim_param),
+		(long)isl_space_dim(size_space, isl_dim_param),
+		isl_space_is_equal(expected, size_space));
+	print_val_token(extent);
+	putchar('\n');
+	isl_val_free(extent);
+	isl_space_free(expected);
+	isl_space_free(offset_space);
+	isl_space_free(size_space);
+	isl_multi_aff_free(offset);
+	isl_multi_val_free(size);
+	isl_fixed_box_free(box);
+}
+
+static void print_derived_cell(isl_cell *cell, const char *label) {
+	isl_basic_set *domain = isl_cell_get_domain(cell);
+	isl_space *space = isl_basic_set_get_space(domain);
+	int i, valid_ids = 1;
+	for (i = 0; i < cell->n_vertices; ++i) {
+		int j;
+		if (cell->ids[i] < 0 || cell->ids[i] >= cell->vertices->n_vertices)
+			valid_ids = 0;
+		for (j = 0; j < i; ++j)
+			if (cell->ids[i] == cell->ids[j])
+				valid_ids = 0;
+	}
+	printf("%s|%d,%d,%d,%d\n", label,
+		isl_space_is_params(space), isl_basic_set_is_rational(domain),
+		cell->n_vertices, valid_ids);
+	isl_space_free(space);
+	isl_basic_set_free(domain);
+}
+
+static isl_stat print_derived_chamber(isl_cell *cell, void *user) {
+	(void)user;
+	print_derived_cell(cell, "CELL");
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static isl_stat print_derived_simplex(isl_cell *cell, void *user) {
+	(void)user;
+	print_derived_cell(cell, "SIMPLEX");
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static isl_stat print_derived_disjoint_cell(isl_cell *cell, void *user) {
+	(void)user;
+	print_derived_cell(cell, "DISJOINT");
+	return isl_cell_foreach_simplex(cell, &print_derived_simplex, NULL);
+}
+
+static int run_derived_geometry(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_map *bounded = isl_map_read_from_str(ctx,
+		"[p] -> { D[x] -> R[y] : p + x <= y <= p + x + 3 }");
+	isl_map *unbounded = isl_map_read_from_str(ctx,
+		"[p] -> { D[x] -> R[y] : p + x <= y }");
+	isl_set *set = isl_set_read_from_str(ctx,
+		"[p] -> { R[y] : p <= y <= p + 3 }");
+	isl_set *strided = isl_set_read_from_str(ctx, "{ [x] : x mod 3 = 0 }");
+	isl_basic_set *square = isl_basic_set_read_from_str(ctx,
+		"[p] -> { [x, y] : 0 <= x <= p and 0 <= y <= p }");
+	isl_stride_info *stride;
+	isl_val *step;
+	isl_aff *shift;
+	isl_vertices *vertices;
+	int i, absent = 0;
+	isl_stat result;
+	print_fixed_box_fixture(isl_map_get_range_simple_fixed_box_hull(bounded));
+	print_fixed_box_fixture(isl_fixed_box_read_from_str(ctx,
+		"{ offset: \"[p] -> { D[x] -> R[(0)] }\", size: \"{ R[0] }\" }"));
+	print_fixed_box_fixture(isl_map_get_range_simple_fixed_box_hull(unbounded));
+	print_fixed_box_fixture(isl_set_get_simple_fixed_box_hull(set));
+
+	stride = isl_set_get_stride_info(strided, 0);
+	require_ptr(stride, "stride fixture");
+	step = isl_stride_info_get_stride(stride);
+	shift = isl_stride_info_get_offset(stride);
+	printf("STRIDE|%d,%d,", isl_val_is_int(step), isl_aff_is_nan(shift));
+	print_val_token(step);
+	putchar('\n');
+	isl_val_free(step);
+	isl_aff_free(shift);
+	isl_stride_info_free(stride);
+
+	vertices = isl_basic_set_compute_vertices(square);
+	require_ptr(vertices, "square vertex fixture");
+	for (i = 0; i < vertices->n_vertices; ++i)
+		absent += vertices->v[i].dom == NULL;
+	printf("VERTICES|%d,%d,%d\n", vertices->n_vertices,
+		vertices->n_chambers, absent);
+	result = isl_vertices_foreach_cell(vertices, &print_derived_chamber, NULL);
+	if (result >= 0)
+		result = isl_vertices_foreach_disjoint_cell(vertices,
+			&print_derived_disjoint_cell, NULL);
+	isl_vertices_free(vertices);
+	isl_basic_set_free(square);
+	isl_set_free(strided);
+	isl_set_free(set);
+	isl_map_free(unbounded);
+	isl_map_free(bounded);
+	isl_ctx_free(ctx);
+	return result < 0 ? 3 : 0;
+}
+
 static int run_space_tuple_builder(int argc, char **argv) {
 	isl_ctx *ctx;
 	isl_space *space;
@@ -5316,6 +6022,139 @@ static int run_space_helpers(void) {
 	return 0;
 }
 
+static int run_ast_integer(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_val *value, *stored;
+	isl_ast_expr *expr;
+	int matches = 0;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	value = is_named_val(argv[2]) ? named_val(ctx, argv[2]) :
+		isl_val_read_from_str(ctx, argv[2]);
+	require_ptr(value, "AST integer input");
+	expr = isl_ast_expr_from_val(isl_val_copy(value));
+	if (expr) {
+		stored = isl_ast_expr_get_val(expr);
+		require_ptr(stored, "AST integer value");
+		matches = isl_ast_expr_get_type(expr) == isl_ast_expr_int &&
+			isl_val_eq(stored, value) == isl_bool_true;
+		isl_val_free(stored);
+	}
+	printf("ASTINTEGER|%d,%d\n", expr != NULL, matches);
+	isl_ast_expr_free(expr);
+	isl_val_free(value);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_ast_options(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_ast_build *build, *configured;
+	isl_union_map *options;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	build = isl_ast_build_from_context(isl_set_universe(isl_space_set_alloc(ctx, 0, 1)));
+	require_ptr(build, "AST build");
+	options = isl_union_map_read_from_str(ctx, argv[2]);
+	require_ptr(options, "AST options");
+	configured = isl_ast_build_set_options(isl_ast_build_copy(build),
+		isl_union_map_copy(options));
+	printf("ASTOPTIONS|%d\n", configured &&
+		isl_union_map_is_equal(configured->options, options) == isl_bool_true &&
+		isl_union_map_is_empty(build->options) == isl_bool_true);
+	isl_ast_build_free(configured);
+	isl_ast_build_free(build);
+	isl_union_map_free(options);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static void print_flow_result(isl_ctx *ctx, const char *name,
+	isl_union_map *relation, const char *expected_text) {
+	isl_union_map *expected = isl_union_map_read_from_str(ctx, expected_text);
+	require_ptr(relation, name);
+	require_ptr(expected, "expected flow result");
+	printf("%s|%ld|%d\n", name, (long)isl_union_map_n_map(relation),
+		isl_union_map_is_equal(relation, expected) == isl_bool_true);
+	isl_union_map_free(expected);
+	isl_union_map_free(relation);
+}
+
+static int run_flow(int argc) {
+	isl_ctx *ctx;
+	isl_union_map *sink;
+	isl_union_access_info *access, *explicit_empty;
+	isl_union_flow *flow;
+	isl_space *parameters;
+	char *defaults, *expected_defaults, *configured;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	sink = isl_union_map_read_from_str(ctx,
+		"[p] -> { Rmust[] -> A[2]; Rmay[] -> B[3]; Rnone[] -> C[4] }");
+	require_ptr(sink, "sink");
+	parameters = isl_union_map_get_space(sink);
+	access = isl_union_access_info_from_sink(sink);
+	require_ptr(access, "access info");
+	defaults = isl_union_access_info_to_str(access);
+	require_ptr(defaults, "default access info");
+	explicit_empty = isl_union_access_info_set_schedule(isl_union_access_info_copy(access),
+		isl_schedule_empty(parameters));
+	require_ptr(explicit_empty, "explicit empty schedule");
+	expected_defaults = isl_union_access_info_to_str(explicit_empty);
+	require_ptr(expected_defaults, "explicit empty schedule string");
+	printf("DEFAULT|%d,%d,%d,%d\n",
+		!strcmp(defaults, expected_defaults),
+		strstr(defaults, "must_source:") == NULL,
+		strstr(defaults, "may_source:") == NULL,
+		strstr(defaults, "kill:") == NULL);
+	free(expected_defaults);
+	free(defaults);
+	isl_union_access_info_free(explicit_empty);
+
+	access = isl_union_access_info_set_must_source(access,
+		isl_union_map_read_from_str(ctx, "[p] -> { W[] -> A[2] }"));
+	access = isl_union_access_info_set_may_source(access,
+		isl_union_map_read_from_str(ctx, "[p] -> { P[] -> B[3] }"));
+	access = isl_union_access_info_set_schedule_map(access,
+		isl_union_map_read_from_str(ctx,
+			"[p] -> { W[] -> [0]; P[] -> [0]; "
+			"Rmust[] -> [1]; Rmay[] -> [1]; Rnone[] -> [1] }"));
+	require_ptr(access, "configured access info");
+	configured = isl_union_access_info_to_str(access);
+	require_ptr(configured, "configured access info string");
+	printf("OVERRIDE|%d\n", strstr(configured, "schedule_map:") != NULL &&
+		strstr(configured, "schedule:") == NULL);
+	free(configured);
+
+	flow = isl_union_access_info_compute_flow(access);
+	require_ptr(flow, "flow");
+	print_flow_result(ctx, "MUST", isl_union_flow_get_must_dependence(flow),
+		"[p] -> { W[] -> Rmust[] }");
+	print_flow_result(ctx, "MAY", isl_union_flow_get_may_dependence(flow),
+		"[p] -> { W[] -> Rmust[]; P[] -> Rmay[] }");
+	print_flow_result(ctx, "FULL_MUST", isl_union_flow_get_full_must_dependence(flow),
+		"[p] -> { W[] -> [Rmust[] -> A[2]] }");
+	print_flow_result(ctx, "FULL_MAY", isl_union_flow_get_full_may_dependence(flow),
+		"[p] -> { W[] -> [Rmust[] -> A[2]]; P[] -> [Rmay[] -> B[3]] }");
+	print_flow_result(ctx, "MUST_NO_SOURCE", isl_union_flow_get_must_no_source(flow),
+		"[p] -> { Rnone[] -> C[4] }");
+	print_flow_result(ctx, "MAY_NO_SOURCE", isl_union_flow_get_may_no_source(flow),
+		"[p] -> { Rnone[] -> C[4]; Rmay[] -> B[3] }");
+	isl_union_flow_free(flow);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -5327,6 +6166,12 @@ int main(int argc, char **argv) {
 		return run_space_helpers();
 	if (!strcmp(argv[1], "OPTIONS"))
 		return run_option_defaults(argc, argv);
+	if (!strcmp(argv[1], "ASTINTEGER"))
+		return run_ast_integer(argc, argv);
+	if (!strcmp(argv[1], "ASTOPTIONS"))
+		return run_ast_options(argc, argv);
+	if (!strcmp(argv[1], "FLOW"))
+		return run_flow(argc);
 	if (!strcmp(argv[1], "MIDGEN"))
 		return run_multi_id_generated(argc, argv);
 	if (!strcmp(argv[1], "MVALGEN"))
@@ -5347,8 +6192,12 @@ int main(int argc, char **argv) {
 		return run_parameter_domains();
 	if (!strcmp(argv[1], "PARAMPOLY"))
 		return run_parameter_polynomial();
+	if (!strcmp(argv[1], "QPFOLD"))
+		return run_qpolynomial_folds();
 	if (!strcmp(argv[1], "PARAMVERTEX"))
 		return run_parameter_vertex_domains();
+	if (!strcmp(argv[1], "DERIVED"))
+		return run_derived_geometry();
 	if (!strcmp(argv[1], "SPACEXFORM"))
 		return run_space_transform(argc, argv);
 	if (!strcmp(argv[1], "SPACEFLAT"))
@@ -5371,10 +6220,18 @@ int main(int argc, char **argv) {
 		return run_id_cmp(argc);
 	if (!strcmp(argv[1], "SCHEDULE"))
 		return run_schedule(argc, argv);
+	if (!strcmp(argv[1], "SCHEDULE_INVARIANTS"))
+		return run_schedule_invariants(argc);
 	if (!strcmp(argv[1], "ITERATE"))
 		return run_iterate(argc, argv);
 	if (!strcmp(argv[1], "UNIONS"))
 		return run_unions(argc, argv);
+	if (!strcmp(argv[1], "PWSPACE"))
+		return run_piecewise_spaces();
+	if (!strcmp(argv[1], "PWSEM"))
+		return run_piecewise_semantics();
+	if (!strcmp(argv[1], "UNIONSEM"))
+		return run_union_semantics(argc, argv);
 	if (!strcmp(argv[1], "EQUALITY"))
 		return run_equality(argc, argv);
 	if (!strcmp(argv[1], "VALCHUNKS"))

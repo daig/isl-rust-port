@@ -721,6 +721,7 @@ impl MultiAff {
 
     pub(crate) fn drop_domain_dims_mut(&mut self, position: usize, count: usize) {
         let core = self.core_mut();
+        ensure_expression_domain_tuple(&mut core.space);
         core.space.drop_dims_mut(SpaceDim::In, position, count);
         for element in &mut core.elements {
             crate::cow::make_mut(element).drop_dims(SpaceDim::Set, position, count);
@@ -729,7 +730,8 @@ impl MultiAff {
 
     pub(crate) fn drop_range_dims_mut(&mut self, position: usize, count: usize) {
         let core = self.core_mut();
-        core.space.drop_dims_mut(SpaceDim::Out, position, count);
+        let dimension = multi_result_dim(&core.space);
+        core.space.drop_dims_mut(dimension, position, count);
         core.elements
             .drain(position..position + count)
             .for_each(drop);
@@ -752,13 +754,27 @@ impl MultiAff {
     ///
     /// Panics if the space is not map-shaped, the element count differs from the range arity, or an element has an incompatible domain.
     pub fn new(space: MapSpace, elements: Vec<Aff>) -> Self {
-        let runtime = space.into_space();
-        let output = runtime
-            .tuple_dim(SpaceTuple::Out)
-            .expect("checked map space");
-        assert_eq!(elements.len(), output, "multi-affine result arity mismatch");
+        Self::new_in_space(space.into_space(), elements)
+    }
+
+    /// Construct an expression on a map space, or a parameter-domain expression
+    /// with a set-shaped result space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the element count differs from the result arity or an element
+    /// has an incompatible domain.
+    #[must_use]
+    #[track_caller]
+    pub fn new_in_space(runtime: crate::Space, elements: Vec<Aff>) -> Self {
         for element in &elements {
             runtime.ctx().assert_same(element.ctx());
+        }
+        let output = runtime
+            .tuple_dim(multi_result_tuple(&runtime))
+            .expect("expression result space");
+        assert_eq!(elements.len(), output, "multi-affine result arity mismatch");
+        for element in &elements {
             assert!(
                 domains_match(&runtime, element.local_space().space()),
                 "multi-affine element has a different domain"
@@ -813,12 +829,9 @@ impl MultiAff {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or the resulting dimension count overflows.
+    /// Panics if the resulting dimension count overflows.
     pub fn add_domain_dims(self, count: usize) -> Self {
-        let position = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("multi-affine value must have a domain tuple");
+        let position = self.space().dim(SpaceDim::In).unwrap_or(0);
         self.insert_domain_dims(position, count)
     }
 
@@ -837,6 +850,7 @@ impl MultiAff {
     #[track_caller]
     pub fn insert_domain_dims(self, position: usize, count: usize) -> Self {
         self.transform(|core| {
+            ensure_expression_domain_tuple(&mut core.space);
             core.space.insert_dims_mut(SpaceDim::In, position, count);
             for element in &mut core.elements {
                 crate::cow::make_mut(element).insert_dims(SpaceDim::Set, position, count);
@@ -860,14 +874,12 @@ impl MultiAff {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or `range` is outside its domain tuple.
+    /// Panics if `range` is outside its domain tuple.
     pub fn drop_domain_dims(self, range: impl RangeBounds<usize>) -> Self {
-        let size = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("multi-affine value must have a domain tuple");
+        let size = self.space().dim(SpaceDim::In).unwrap_or(0);
         let (position, count) = normalize_range(size, range);
         self.transform(|core| {
+            ensure_expression_domain_tuple(&mut core.space);
             core.space.drop_dims_mut(SpaceDim::In, position, count);
             for element in &mut core.elements {
                 crate::cow::make_mut(element).drop_dims(SpaceDim::Set, position, count);
@@ -879,15 +891,16 @@ impl MultiAff {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or `range` is outside its range tuple.
+    /// Panics if `range` is outside its range tuple.
     pub fn drop_range_dims(self, range: impl RangeBounds<usize>) -> Self {
         let size = self
             .space()
-            .dim(SpaceDim::Out)
+            .dim(multi_result_dim(self.space()))
             .expect("multi-affine value must have a range tuple");
         let (position, count) = normalize_range(size, range);
         self.transform(|core| {
-            core.space.drop_dims_mut(SpaceDim::Out, position, count);
+            let dimension = multi_result_dim(&core.space);
+            core.space.drop_dims_mut(dimension, position, count);
             core.elements
                 .drain(position..position + count)
                 .for_each(drop);
@@ -903,6 +916,7 @@ impl MultiAff {
     ) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), source);
         self.transform(|core| {
+            ensure_expression_domain_tuple(&mut core.space);
             core.space
                 .move_dims_mut(SpaceDim::In, destination, SpaceDim::Param, position, count);
             for element in &mut core.elements {
@@ -921,18 +935,16 @@ impl MultiAff {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the value is not map-shaped or either source or destination is out of bounds.
+    /// Panics if either source or destination is out of bounds.
     pub fn move_domain_to_params(
         self,
         destination: usize,
         source: impl RangeBounds<usize>,
     ) -> Self {
-        let size = self
-            .space()
-            .dim(SpaceDim::In)
-            .expect("multi-affine value must have a domain tuple");
+        let size = self.space().dim(SpaceDim::In).unwrap_or(0);
         let (position, count) = normalize_range(size, source);
         self.transform(|core| {
+            ensure_expression_domain_tuple(&mut core.space);
             core.space
                 .move_dims_mut(SpaceDim::Param, destination, SpaceDim::In, position, count);
             for element in &mut core.elements {
@@ -979,11 +991,12 @@ impl MultiAff {
 }
 
 pub(crate) fn domains_match(map_space: &crate::Space, domain: &crate::Space) -> bool {
-    if !map_space.is_map() || !domain.is_set() {
-        return false;
-    }
     parameters_match(map_space, domain)
-        && tuples_match(map_space, SpaceTuple::In, domain, SpaceTuple::Set)
+        && if map_space.is_map() {
+            domain.is_set() && tuples_match(map_space, SpaceTuple::In, domain, SpaceTuple::Set)
+        } else {
+            domain.is_params()
+        }
 }
 
 pub(crate) fn parameters_match(left: &crate::Space, right: &crate::Space) -> bool {
@@ -1003,6 +1016,34 @@ pub(crate) fn tuples_match(
     left.tuple_is_equal(left_tuple, right, right_tuple)
 }
 
+/// The full space of a scalar expression has one result coordinate.
+/// With an absent input tuple (parameter-only domain), it is set-shaped.
+pub(crate) fn scalar_expression_space(domain: crate::Space) -> crate::Space {
+    let space = domain.from_domain_raw();
+    let dimension = multi_result_dim(&space);
+    space.insert_dims(dimension, 0, 1)
+}
+
+/// Extract the domain of an expression, including parameter-only domains.
+pub(crate) fn expression_domain_space(space: &crate::Space) -> crate::Space {
+    if space.is_map() {
+        space.clone().domain_raw()
+    } else {
+        space.clone().params()
+    }
+}
+
+/// Domain-dimension surgery may introduce an input tuple into a set-shaped
+/// expression; its existing set tuple becomes the output tuple.
+pub(crate) fn ensure_expression_domain_tuple(space: &mut crate::Space) {
+    if space.is_set() {
+        if space.is_params() {
+            *space = crate::SetSpace::set_from_params(space.clone()).into_space();
+        }
+        *space = space.clone().from_range_raw();
+    }
+}
+
 impl fmt::Debug for MultiAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiAff")
@@ -1012,7 +1053,7 @@ impl fmt::Debug for MultiAff {
     }
 }
 
-fn multi_result_tuple(space: &crate::Space) -> SpaceTuple {
+pub(crate) fn multi_result_tuple(space: &crate::Space) -> SpaceTuple {
     if space.is_set() {
         SpaceTuple::Set
     } else {
@@ -1024,7 +1065,7 @@ fn multi_result_tuple(space: &crate::Space) -> SpaceTuple {
     }
 }
 
-fn multi_result_dim(space: &crate::Space) -> SpaceDim {
+pub(crate) fn multi_result_dim(space: &crate::Space) -> SpaceDim {
     if space.is_set() {
         SpaceDim::Set
     } else {

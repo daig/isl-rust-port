@@ -94,7 +94,12 @@ pub struct AstExpr(Rc<AstExprInner>);
 
 impl AstExpr {
     #[must_use]
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if `value` is not an integer.
     pub fn integer(value: Val) -> Self {
+        assert!(value.is_integer(), "expecting integer value");
         Self(crate::cow::new(AstExprInner {
             data: AstExprData::Integer(value),
         }))
@@ -565,7 +570,14 @@ struct AstBuildState {
     schedule_node: Option<ScheduleNode>,
 }
 
-/// Persistent AST-build state.
+/// Persistent AST-build state. The active schedule cursor belongs to the code generator.
+///
+/// ```compile_fail
+/// use isl::{AstBuild, Context, Set, SetSpace};
+/// let ctx = Context::new();
+/// let build = AstBuild::from_context(Set::universe(SetSpace::anonymous(&ctx, 0, 0)));
+/// let _ = build.set_schedule_node(None);
+/// ```
 #[derive(Clone, Debug)]
 pub struct AstBuild(Rc<AstBuildState>);
 
@@ -631,14 +643,15 @@ impl AstBuild {
         self
     }
 
+    /// Replace the option maps used for code generation.
+    ///
     /// # Panics
     ///
-    /// Panics if an option range is nested, has the wrong arity, or has an invalid name.
+    /// Panics if the options belong to a different context.
     #[must_use]
     #[track_caller]
     pub fn set_options(mut self, options: UnionMap) -> Self {
         self.ctx().assert_same(options.ctx());
-        validate_ast_options(&options);
         crate::cow::make_mut(&mut self.0).options = options;
         self
     }
@@ -691,7 +704,7 @@ fn validate_ast_build_schedule(context: &Set, node: &ScheduleNode) {
     );
     assert_eq!(
         &context.space().clone().params(),
-        node.schedule().domain().parameter_space(),
+        node.schedule().parameter_space(),
         "AST build schedule node has incompatible parameters"
     );
 }
@@ -737,30 +750,6 @@ fn parameter_has_name(space: &crate::Space, name: &str) -> bool {
         .any(|position| space.dim_id(SpaceDim::Param, position).and_then(Id::name) == Some(name))
 }
 
-#[track_caller]
-fn validate_ast_options(options: &UnionMap) {
-    for option in options.entries() {
-        let space = option.space();
-        assert_eq!(
-            space.tuple_dim(SpaceTuple::Out),
-            Some(1),
-            "AST option range must contain one loop position"
-        );
-        assert!(
-            space.nested(SpaceTuple::Out).is_none(),
-            "AST option range must not be nested"
-        );
-        let name = space
-            .tuple_id(SpaceTuple::Out)
-            .and_then(Id::name)
-            .expect("AST option range must be named");
-        assert!(
-            matches!(name, "atomic" | "unroll" | "separate"),
-            "unknown AST loop option"
-        );
-    }
-}
-
 /// AST print configuration associated with a context.
 #[derive(Clone, Debug)]
 pub struct AstPrintOptions(Context);
@@ -796,6 +785,64 @@ mod tests {
             .set_tuple_id(SpaceTuple::Out, ctx.id(name));
         let map = Map::universe(MapSpace::try_from_space(space).expect("map space"));
         UnionMap::empty(ctx.params_space(0)).add_map(map)
+    }
+
+    #[test]
+    fn ast_integer_requires_an_integer_value() {
+        Context::with(|ctx| {
+            for value in [
+                ctx.val(0),
+                ctx.val(-42),
+                ctx.val(1_u128 << 100),
+                ctx.val_fraction(18, 6),
+            ] {
+                let expression = AstExpr::integer(value.clone());
+                let AstExprView::Integer(integer) = expression.view() else {
+                    panic!("expected integer expression");
+                };
+                assert_eq!(integer, &value);
+            }
+            for value in [
+                ctx.val_fraction(1, 2),
+                ctx.val_fraction(-7, 3),
+                ctx.val_nan(),
+                ctx.val_infty(),
+                ctx.val_neg_infty(),
+            ] {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    AstExpr::integer(value)
+                }));
+                assert!(result.is_err());
+            }
+        });
+    }
+
+    #[test]
+    fn ast_build_accepts_unrestricted_option_maps() {
+        Context::with(|ctx| {
+            let context = Set::universe(set_space(ctx.set_space(0, 1)));
+            let range = MapSpace::try_from_space(ctx.map_space(0, 1, 1))
+                .unwrap()
+                .wrap()
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "separation_class");
+            let separation =
+                MapSpace::from_domain_and_range(set_space(ctx.set_space(0, 1)), set_space(range));
+            let arbitrary = MapSpace::try_from_space(ctx.map_space(0, 1, 2)).unwrap();
+            let options = option(&ctx, "unknown")
+                .add_map(Map::universe(separation))
+                .add_map(Map::universe(arbitrary));
+
+            let empty = AstBuild::from_context(context);
+            let configured = empty.clone().set_options(options.clone());
+            assert!(configured.options().plain_is_equal(&options));
+            assert!(empty.options().is_empty());
+
+            let replacement = option(&ctx, "unroll");
+            let replaced = configured.clone().set_options(replacement.clone());
+            assert!(replaced.options().plain_is_equal(&replacement));
+            assert!(configured.options().plain_is_equal(&options));
+        });
     }
 
     #[test]
@@ -870,10 +917,10 @@ mod tests {
             assert!(configured.0.schedule_node.is_none());
 
             let preserved = configured.clone();
-            assert_panics(|| {
-                let _ = configured.set_options(option(&ctx, "unknown"));
-            });
-            assert_eq!(preserved.options().len(), 1);
+            let replacement = option(&ctx, "unknown");
+            let configured = configured.set_options(replacement.clone());
+            assert!(configured.options().plain_is_equal(&replacement));
+            assert!(preserved.options().plain_is_equal(&option(&ctx, "unroll")));
         });
     }
 

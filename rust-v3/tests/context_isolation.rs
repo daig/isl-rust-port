@@ -167,6 +167,14 @@ rejects_foreign! {
             .add_pw_multi_aff(PwMultiAff::empty(map_space(right), None));
     }
 
+    fn mix_pw_multi_aff_empty_domain(left, right) {
+        let _ = PwMultiAff::empty(map_space(left), Some(universe(right, 1)));
+    }
+
+    fn mix_pw_aff_range_id(left, right) {
+        let _ = PwAff::empty(set_space(left, 1)).set_range_tuple_id(right.id("range"));
+    }
+
     fn mix_multi_pw_aff(left, right) {
         let _ = MultiPwAff::new(map_space(left), vec![PwAff::empty(set_space(right, 1))], None);
     }
@@ -176,7 +184,7 @@ rejects_foreign! {
     }
 
     fn mix_schedule(left, right) {
-        let _ = schedule(left).root().insert_mark(right.id("mark"));
+        let _ = schedule(left).root().child(0).insert_mark(right.id("mark"));
     }
 
     fn mix_schedule_sequence(left, right) {
@@ -185,6 +193,10 @@ rejects_foreign! {
 
     fn mix_schedule_replacement(left, right) {
         let _ = schedule(left).root().child(0).replace_with(&schedule(right).root().child(0));
+    }
+
+    fn mix_schedule_band_options(left, right) {
+        let _ = schedule(left).root().child(0).band_set_ast_build_options(union_set(right));
     }
 
     fn mix_schedule_constraints(left, right) {
@@ -212,6 +224,10 @@ rejects_foreign! {
 
     fn mix_ast_build_context(left, right) {
         let _ = AstBuild::from_context(universe(left, 1)).set_context(universe(right, 1));
+    }
+
+    fn mix_ast_build_options(left, right) {
+        let _ = AstBuild::from_context(universe(left, 1)).set_options(union_map(right));
     }
 
     fn mix_flow(left, right) {
