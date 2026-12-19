@@ -14,6 +14,7 @@ use std::cell::Cell;
 thread_local! {
     static INTEGER_CLONES: Cell<usize> = const { Cell::new(0) };
     static INTEGER_REALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static NORMALIZATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn clone_integer(value: &Integer) -> Integer {
@@ -51,6 +52,8 @@ fn mutate_finite<R>(value: &mut Finite, mutation: impl FnOnce(&mut Finite) -> R)
 }
 
 fn normalize_finite(value: &mut Finite) {
+    #[cfg(test)]
+    NORMALIZATIONS.set(NORMALIZATIONS.get() + 1);
     if value.denominator < 0 {
         value.numerator.neg_assign();
         value.denominator.neg_assign();
@@ -228,7 +231,14 @@ impl<'id> Val<'id> {
     }
 
     pub(crate) fn from_integer(ctx: &Context<'id>, value: Integer) -> Self {
-        Self::from_integers(ctx, value, Integer::from(1))
+        ctx.checkpoint();
+        Self(crate::cow::new(ValInner {
+            ctx: ctx.clone(),
+            kind: ValKind::Finite(Finite {
+                numerator: value,
+                denominator: Integer::from(1),
+            }),
+        }))
     }
 
     pub(crate) fn from_integers(
@@ -951,6 +961,14 @@ fn apply_to_left(left: &mut ValKind, right: &ValKind, operation: BinaryOperation
             let subtract = matches!(operation, BinaryOperation::Sub);
             if let (ValKind::Finite(left), ValKind::Finite(right)) = (&mut *left, right) {
                 mutate_finite(left, |left| {
+                    if left.denominator == 1 && right.denominator == 1 {
+                        if subtract {
+                            left.numerator -= &right.numerator;
+                        } else {
+                            left.numerator += &right.numerator;
+                        }
+                        return;
+                    }
                     let mut addend = Integer::from(&right.numerator * &left.denominator);
                     if subtract {
                         addend.neg_assign();
@@ -968,6 +986,9 @@ fn apply_to_left(left: &mut ValKind, right: &ValKind, operation: BinaryOperation
             if let (ValKind::Finite(left), ValKind::Finite(right)) = (&mut *left, right) {
                 mutate_finite(left, |left| {
                     left.numerator *= &right.numerator;
+                    if left.denominator == 1 && right.denominator == 1 {
+                        return;
+                    }
                     left.denominator *= &right.denominator;
                     normalize_finite(left);
                 });
@@ -1191,9 +1212,45 @@ impl_integer_into_val!(
 
 #[cfg(test)]
 mod tests {
-    use super::{integer_costs, reset_integer_costs};
+    use super::{NORMALIZATIONS, integer_costs, reset_integer_costs};
     use crate::Context;
     use crate::cow::{outer_allocations, reset_outer_allocations};
+
+    #[test]
+    fn integer_construction_skips_normalization() {
+        Context::with(|ctx| {
+            NORMALIZATIONS.set(0);
+            for input in [0, 1, -1, i128::MAX, i128::MIN] {
+                let value = ctx.val(input);
+                assert!(value.is_integer());
+                assert_eq!(value.into_integer(), input);
+            }
+            assert_eq!(NORMALIZATIONS.get(), 0);
+        });
+    }
+
+    #[test]
+    fn integer_arithmetic_skips_normalization() {
+        Context::with(|ctx| {
+            for (a, b) in [(7, -3), (7, 7), (7, -7), (0, 7), (1_i128 << 95, -17)] {
+                let left = ctx.val(a);
+                let right = ctx.val(b);
+                let unique_left = ctx.val(a);
+                let unique_right = ctx.val(b);
+                let sum = ctx.val(a + b);
+                let difference = ctx.val(a - b);
+                let product = ctx.val(a * b);
+
+                NORMALIZATIONS.set(0);
+                assert_eq!(unique_left + &right, sum);
+                assert_eq!(&left - unique_right, difference);
+                assert_eq!(&left * &right, product);
+                assert_eq!(NORMALIZATIONS.get(), 0);
+                assert_eq!(left.into_integer(), a);
+                assert_eq!(right.into_integer(), b);
+            }
+        });
+    }
 
     #[test]
     fn owned_arithmetic_reuses_unique_outer_and_integer_payloads() {

@@ -1001,6 +1001,25 @@ static int run_val(int argc, char **argv) {
 		isl_ctx_free(ctx);
 		return result;
 	}
+	if (!strcmp(op, "add") || !strcmp(op, "sub") || !strcmp(op, "mul")) {
+		if (argc != 5) {
+			isl_ctx_free(ctx);
+			return 2;
+		}
+		a = isl_val_read_from_str(ctx, argv[3]);
+		b = isl_val_read_from_str(ctx, argv[4]);
+		require_ptr(a, "first val");
+		require_ptr(b, "second val");
+		if (!strcmp(op, "add")) r = isl_val_add(a, b);
+		else if (!strcmp(op, "sub")) r = isl_val_sub(a, b);
+		else r = isl_val_mul(a, b);
+		printf("VAL|");
+		print_val_token(r);
+		putchar('\n');
+		isl_val_free(r);
+		isl_ctx_free(ctx);
+		return 0;
+	}
 	if (!strcmp(op, "floor") || !strcmp(op, "ceil") || !strcmp(op, "trunc")
 		|| !strcmp(op, "abs") || !strcmp(op, "inv") || !strcmp(op, "pow2")
 		|| !strcmp(op, "neg")) {

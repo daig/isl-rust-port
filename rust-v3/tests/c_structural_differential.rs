@@ -2780,6 +2780,40 @@ fn same_source_val_edge_semantics_match_c() {
 }
 
 #[test]
+fn same_source_large_integer_arithmetic_matches_c() {
+    let large = 1_i128 << 95;
+    for (a, b) in [
+        (-large, 1_i128 << 31),
+        (large, -17),
+        (large, 0),
+        (0, -large),
+        (7, -7),
+        (7, 7),
+    ] {
+        for operation in ["add", "sub", "mul"] {
+            let c = run_oracle(&["VAL".into(), operation.into(), a.to_string(), b.to_string()]);
+            let expected = c.strip_prefix("VAL|").unwrap().parse::<i128>().unwrap();
+            Context::with(|ctx| {
+                let left = ctx.val(a);
+                let right = ctx.val(b);
+                let results = match operation {
+                    "add" => [ctx.val(a) + &right, &left + ctx.val(b), &left + &right],
+                    "sub" => [ctx.val(a) - &right, &left - ctx.val(b), &left - &right],
+                    "mul" => [ctx.val(a) * &right, &left * ctx.val(b), &left * &right],
+                    _ => unreachable!(),
+                };
+                let expected = ctx.val(expected);
+                for result in results {
+                    assert_eq!(result, expected, "{operation} {a} {b}");
+                }
+                assert_eq!(left, ctx.val(a));
+                assert_eq!(right, ctx.val(b));
+            });
+        }
+    }
+}
+
+#[test]
 fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
     fn named<'id>(ctx: &Context<'id>, name: &str) -> isl::Val<'id> {
         match name {
