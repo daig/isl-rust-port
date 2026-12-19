@@ -1,4 +1,5 @@
 use crate::aff::{Aff, Constraint};
+use crate::math::seq;
 use crate::relation::BasicMap;
 use crate::space::{MapSpace, Reordering, SetSpace};
 use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, RowLayout};
@@ -163,22 +164,14 @@ impl<'id> LocalSpace<'id> {
         let mut values = coefficients.into_values();
         let mut denominator = Int(numerator.clone());
         if denominator.0 < 0 {
-            for value in &mut values {
-                value.0 = -value.0.clone();
-            }
+            seq::neg(&mut values);
             denominator.0 = -denominator.0;
         }
-        let mut divisor = denominator.0.clone();
-        divisor.abs_mut();
-        for coefficient in values.iter().skip(1) {
-            divisor = integer_gcd(divisor, coefficient.0.clone());
-        }
-        if divisor != 1 {
-            denominator.0 /= &divisor;
-            values[0].0 = floor_div(&values[0].0, &divisor);
-            for coefficient in values.iter_mut().skip(1) {
-                coefficient.0 /= &divisor;
-            }
+        let divisor = seq::gcd_with(&denominator, &values[1..]);
+        if divisor.0 != 1 {
+            seq::scale_down(std::slice::from_mut(&mut denominator), &divisor);
+            seq::fdiv_q(&mut values[..1], &divisor);
+            seq::scale_down(&mut values[1..], &divisor);
         }
 
         let inner = crate::cow::make_mut(&mut self.0);
@@ -1138,26 +1131,6 @@ pub(crate) fn move_coefficients(
     }
 }
 
-fn integer_gcd(mut left: rug::Integer, mut right: rug::Integer) -> rug::Integer {
-    left.abs_mut();
-    right.abs_mut();
-    while right != 0 {
-        let remainder = rug::Integer::from(&left % &right);
-        left = right;
-        right = remainder;
-    }
-    left
-}
-
-fn floor_div(value: &rug::Integer, positive_divisor: &rug::Integer) -> rug::Integer {
-    let mut quotient = rug::Integer::from(value / positive_divisor);
-    let remainder = rug::Integer::from(value % positive_divisor);
-    if value < &0 && remainder != 0 {
-        quotient -= 1;
-    }
-    quotient
-}
-
 fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
     if space.is_set() {
         RowLayout::for_set(
@@ -1373,11 +1346,6 @@ mod tests {
             }))
             .is_err()
         );
-
-        assert_eq!(integer_gcd(6.into(), 4.into()), 2);
-        assert_eq!(floor_div(&5.into(), &2.into()), 2);
-        assert_eq!(floor_div(&(-5).into(), &2.into()), -3);
-        assert_eq!(floor_div(&(-6).into(), &2.into()), -3);
 
         Context::with(|ctx| {
             let map = ctx.map_space(1, 2, 3);

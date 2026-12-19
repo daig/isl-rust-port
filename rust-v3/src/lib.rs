@@ -100,6 +100,7 @@ mod flow_model;
 mod graph;
 mod id;
 mod local_space;
+mod math;
 #[cfg(feature = "polynomial")]
 mod polynomial;
 mod relation;

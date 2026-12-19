@@ -1352,6 +1352,131 @@ static int run_vec_ceil(int argc, char **argv) {
 	isl_ctx_free(ctx);
 	return 0;
 }
+static void print_seq_fixture(const char *name, isl_int *values, unsigned n) {
+	unsigned i;
+	printf("%s|", name);
+	for (i = 0; i < n; ++i) {
+		if (i)
+			putchar(',');
+		printf("%ld", (long)isl_int_get_si(values[i]));
+	}
+	putchar('\n');
+}
+
+static int run_seq_core(int argc) {
+	isl_ctx *ctx;
+	isl_int a[4], b[4], dst[4], affine[5], subs[3], lcm[3];
+	isl_int factor, two, six, negative_five, negative_three;
+	long av[] = {-12, 0, 18, -6};
+	long bv[] = {3, -2, 3, 0};
+	long affv[] = {3, 5, 2, -4, 7};
+	long subsv[] = {2, 6, 1};
+	long lcmv[] = {6, -9, 15};
+	unsigned i;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	for (i = 0; i < 4; ++i) {
+		isl_int_init(a[i]);
+		isl_int_init(b[i]);
+		isl_int_init(dst[i]);
+		isl_int_set_si(a[i], av[i]);
+		isl_int_set_si(b[i], bv[i]);
+	}
+	for (i = 0; i < 5; ++i) {
+		isl_int_init(affine[i]);
+		isl_int_set_si(affine[i], affv[i]);
+	}
+	for (i = 0; i < 3; ++i) {
+		isl_int_init(subs[i]);
+		isl_int_init(lcm[i]);
+		isl_int_set_si(subs[i], subsv[i]);
+		isl_int_set_si(lcm[i], lcmv[i]);
+	}
+	isl_int_init(factor);
+	isl_int_init(two);
+	isl_int_init(six);
+	isl_int_init(negative_five);
+	isl_int_init(negative_three);
+	isl_int_set_si(two, 2);
+	isl_int_set_si(six, 6);
+	isl_int_set_si(negative_five, -5);
+	isl_int_set_si(negative_three, -3);
+
+	isl_seq_set(dst, two, 4);
+	print_seq_fixture("set", dst, 4);
+	isl_seq_clr(dst, 4);
+	print_seq_fixture("clr", dst, 4);
+	isl_seq_neg(dst, a, 4);
+	print_seq_fixture("neg", dst, 4);
+	if (!isl_seq_is_neg(a, dst, 4))
+		exit(3);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_sub(dst, b, 4);
+	print_seq_fixture("sub", dst, 4);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_addmul(dst, two, b, 4);
+	print_seq_fixture("addmul", dst, 4);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_submul(dst, two, b, 4);
+	print_seq_fixture("submul", dst, 4);
+	isl_seq_scale(dst, a, two, 4);
+	print_seq_fixture("scale", dst, 4);
+	isl_seq_scale_down(dst, a, six, 4);
+	print_seq_fixture("scale_down", dst, 4);
+	isl_seq_cdiv_q(dst, a, negative_five, 4);
+	print_seq_fixture("ceil", dst, 4);
+	isl_seq_fdiv_q(dst, a, negative_five, 4);
+	print_seq_fixture("floor", dst, 4);
+	isl_seq_fdiv_r(dst, a, negative_five, 4);
+	print_seq_fixture("remainder", dst, 4);
+	isl_seq_combine(dst, negative_three, a, two, b, 4);
+	print_seq_fixture("combine", dst, 4);
+	isl_seq_cpy(dst, a, 4);
+	isl_int_set_si(factor, 3);
+	isl_seq_elim(dst, b, 0, 4, &factor);
+	print_seq_fixture("elim", dst, 4);
+	print_seq_fixture("factor", &factor, 1);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_normalize(ctx, dst, 4);
+	print_seq_fixture("normalize", dst, 4);
+	isl_seq_gcd(a, 4, &factor);
+	print_seq_fixture("gcd", &factor, 1);
+	isl_seq_lcm(lcm, 3, &factor);
+	print_seq_fixture("lcm", &factor, 1);
+	isl_seq_abs_max(a, 4, &factor);
+	print_seq_fixture("max", &factor, 1);
+	isl_seq_inner_product(a, b, 4, &factor);
+	print_seq_fixture("product", &factor, 1);
+	printf("positions|%d,%d,%d,%d\n", isl_seq_first_non_zero(a, 4),
+		isl_seq_last_non_zero(a, 4), isl_seq_abs_min_non_zero(a, 4),
+		isl_seq_any_non_zero(a, 4));
+	printf("cmp|%d\n", isl_seq_cmp(a, b, 4) < 0 ? -1 : 0);
+	isl_seq_substitute(affine, 2, subs, 5, 3, factor);
+	print_seq_fixture("substitute", affine, 5);
+
+	for (i = 0; i < 4; ++i) {
+		isl_int_clear(a[i]);
+		isl_int_clear(b[i]);
+		isl_int_clear(dst[i]);
+	}
+	for (i = 0; i < 5; ++i)
+		isl_int_clear(affine[i]);
+	for (i = 0; i < 3; ++i) {
+		isl_int_clear(subs[i]);
+		isl_int_clear(lcm[i]);
+	}
+	isl_int_clear(factor);
+	isl_int_clear(two);
+	isl_int_clear(six);
+	isl_int_clear(negative_five);
+	isl_int_clear(negative_three);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_mat_product(int argc, char **argv) {
 
 	/* MATPROD rows cols data... * rows2 cols2 data... */
@@ -1424,6 +1549,39 @@ static void print_matrix_payload(__isl_keep isl_mat *matrix) {
 		}
 	}
 }
+
+static int run_mat_sub_transform(int argc) {
+	isl_ctx *ctx;
+	isl_mat *matrix, *transform;
+	long input[2][3] = {{10, 1, 2}, {20, 3, 4}};
+	long coeffs[2][3] = {{2, -1, 4}, {3, 0, 5}};
+	int i, j;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	matrix = isl_mat_zero(ctx, 2, 4);
+	transform = isl_mat_zero(ctx, 2, 3);
+	require_ptr(matrix, "matrix");
+	require_ptr(transform, "transform");
+	for (i = 0; i < 2; ++i)
+		for (j = 0; j < 3; ++j) {
+			isl_int_set_si(matrix->row[i][j], input[i][j]);
+			isl_int_set_si(transform->row[i][j], coeffs[i][j]);
+		}
+	matrix->n_col = 3;
+	if (isl_mat_sub_transform(matrix->row, 2, 1, transform) < 0)
+		exit(3);
+	matrix->n_col = 4;
+	fputs("MATSUBTRANSFORM|", stdout);
+	print_matrix_payload(matrix);
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 
 static void print_vector_payload(__isl_keep isl_vec *vector) {
 	int position;
@@ -5053,6 +5211,10 @@ int main(int argc, char **argv) {
 		return run_vec_move(argc, argv);
 	if (!strcmp(argv[1], "MATMOVE"))
 		return run_mat_move(argc, argv);
+	if (!strcmp(argv[1], "SEQCORE"))
+		return run_seq_core(argc);
+	if (!strcmp(argv[1], "MATSUBTRANSFORM"))
+		return run_mat_sub_transform(argc);
 	if (!strcmp(argv[1], "MATPROD"))
 		return run_mat_product(argc, argv);
 	if (!strcmp(argv[1], "MATINV"))

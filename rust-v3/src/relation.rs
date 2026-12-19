@@ -1,4 +1,5 @@
 use crate::aff::Aff;
+use crate::math::seq;
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, DenseRows, Int, IntVec, realign_values};
 use crate::{
@@ -8,7 +9,6 @@ use crate::{
 use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ops::RangeBounds;
-use rug::Integer;
 use std::rc::Rc;
 
 const FLAG_RATIONAL: u8 = 1 << 0;
@@ -1903,33 +1903,14 @@ impl<'id> Point<'id> {
 fn normalize_point(mut denominator: Int, mut numerators: Vec<Int>) -> (Int, Vec<Int>) {
     if denominator.0 < 0 {
         denominator.0 = -denominator.0;
-        for numerator in &mut numerators {
-            numerator.0 = -numerator.0.clone();
-        }
+        seq::neg(&mut numerators);
     }
-    let mut divisor = denominator.0.clone();
-    divisor.abs_mut();
-    for numerator in &numerators {
-        divisor = gcd(divisor, numerator.0.clone());
-    }
-    if divisor > 1 {
-        denominator.0 /= &divisor;
-        for numerator in &mut numerators {
-            numerator.0 /= &divisor;
-        }
+    let divisor = seq::gcd_with(&denominator, &numerators);
+    if divisor.0 > 1 {
+        seq::scale_down(std::slice::from_mut(&mut denominator), &divisor);
+        seq::scale_down(&mut numerators, &divisor);
     }
     (denominator, numerators)
-}
-
-fn gcd(mut left: Integer, mut right: Integer) -> Integer {
-    left.abs_mut();
-    right.abs_mut();
-    while right != 0 {
-        let remainder = left % &right;
-        left = right;
-        right = remainder;
-    }
-    left
 }
 
 #[cfg(test)]
