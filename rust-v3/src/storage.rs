@@ -1171,6 +1171,152 @@ impl IntMat {
         Ok(Self::from_raw(ctx, inverse))
     }
 
+    /// Compress an affine equality system and return both coordinate transforms.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the compression fails or the context interrupts the computation.
+    #[must_use]
+    pub fn variable_compression(self) -> (Self, Self) {
+        self.try_variable_compression()
+            .expect("invalid compression")
+    }
+
+    /// Compute the compression with cancellation and operation quota checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system is invalid, lacks the required rank,
+    /// or the context interrupts the computation.
+    pub fn try_variable_compression(&self) -> IslResult<(Self, Self)> {
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        let (t, inverse) =
+            crate::math::equalities::variable_compression(&self.clone().into_raw(), true, || {
+                ctx.check_tick()
+            })?;
+        Ok((
+            Self::from_raw(ctx, t),
+            Self::from_raw(
+                ctx,
+                inverse.ok_or_else(|| {
+                    crate::IslError::Internal("missing compression inverse".into())
+                })?,
+            ),
+        ))
+    }
+
+    /// Compress the variables starting at `first` and return both coordinate transforms.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the compression fails or the context interrupts the computation.
+    #[must_use]
+    pub fn final_variable_compression(self, first: usize) -> (Self, Self) {
+        self.try_final_variable_compression(first)
+            .expect("invalid compression")
+    }
+
+    /// Compute the compression with cancellation and operation quota checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system is invalid, lacks the required rank,
+    /// or the context interrupts the computation.
+    pub fn try_final_variable_compression(&self, first: usize) -> IslResult<(Self, Self)> {
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        let (t, inverse) = crate::math::equalities::final_variable_compression(
+            &self.clone().into_raw(),
+            first,
+            true,
+            || ctx.check_tick(),
+        )?;
+        Ok((
+            Self::from_raw(ctx, t),
+            Self::from_raw(
+                ctx,
+                inverse.ok_or_else(|| {
+                    crate::IslError::Internal("missing compression inverse".into())
+                })?,
+            ),
+        ))
+    }
+
+    /// Return the affine lattice of solutions to the row-wise congruences modulo `d`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the compression fails or the context interrupts the computation.
+    #[must_use]
+    pub fn parameter_compression(self, d: IntVec) -> Self {
+        self.ctx().assert_same(d.ctx());
+        let ctx = self.ctx().clone();
+        ctx.check_tick().expect("context unavailable");
+        let transform = crate::math::equalities::parameter_compression(
+            &self.into_raw(),
+            d.into_values(),
+            || ctx.check_tick(),
+        )
+        .expect("invalid compression");
+        Self::from_raw(&ctx, transform)
+    }
+
+    /// Compute the compression with cancellation and operation quota checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system is invalid, lacks the required rank,
+    /// or the context interrupts the computation.
+    pub fn try_parameter_compression(&self, d: &IntVec) -> IslResult<Self> {
+        self.ctx().assert_same(d.ctx());
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        let t = crate::math::equalities::parameter_compression(
+            &self.clone().into_raw(),
+            d.clone().into_values(),
+            || ctx.check_tick(),
+        )?;
+        Ok(Self::from_raw(ctx, t))
+    }
+
+    /// Return the affine lattice of parameters for which the equality system admits integer variables.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the compression fails or the context interrupts the computation.
+    #[must_use]
+    pub fn parameter_compression_ext(self, a: Self) -> Self {
+        self.ctx().assert_same(a.ctx());
+        let ctx = self.ctx().clone();
+        ctx.check_tick().expect("context unavailable");
+        let transform = crate::math::equalities::parameter_compression_ext(
+            &self.into_raw(),
+            a.into_raw(),
+            || ctx.check_tick(),
+        )
+        .expect("invalid compression");
+        Self::from_raw(&ctx, transform)
+    }
+
+    /// Compute the compression with cancellation and operation quota checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system is invalid, lacks the required rank,
+    /// or the context interrupts the computation.
+    pub fn try_parameter_compression_ext(&self, a: &Self) -> IslResult<Self> {
+        self.ctx().assert_same(a.ctx());
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        let t = crate::math::equalities::parameter_compression_ext(
+            &self.clone().into_raw(),
+            a.clone().into_raw(),
+            || ctx.check_tick(),
+        )?;
+        Ok(Self::from_raw(ctx, t))
+    }
+
     /// Compute a scaled integral solution `x` of `A x = d b` for square,
     /// nonsingular `A`. The positive scale `d` is the LCM of the diagonal
     /// pivots after fraction-free row elimination of `A`, as in C isl.

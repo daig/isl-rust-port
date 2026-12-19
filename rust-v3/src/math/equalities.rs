@@ -1,0 +1,410 @@
+//! Integer lattice compression and residue classes from affine equalities.
+
+use super::simplify::{gauss, plain_fixed, plain_is_empty};
+use super::{raw_mat::RawMat, seq};
+use crate::int::Int;
+use crate::relation::BasicRelationData;
+use crate::{IslError, IslResult};
+
+fn particular_solution(
+    constraints: &RawMat,
+    moduli: &[Int],
+    tick: &mut impl FnMut() -> IslResult<()>,
+) -> IslResult<RawMat> {
+    let rows = constraints.rows();
+    let dim = constraints.columns() - 1;
+    let mut system = RawMat::zero(rows, rows + dim);
+    let mut rhs = RawMat::zero(1 + rows, 1);
+    rhs.row_mut(0)[0] = Int::one();
+    for (i, modulus) in moduli.iter().enumerate() {
+        tick()?;
+        system.row_mut(i)[i] = modulus.clone();
+        system.row_mut(i)[rows..].clone_from_slice(&constraints.row(i)[1..]);
+        seq::fdiv_r(&mut system.row_mut(i)[rows..], modulus);
+        rhs.row_mut(1 + i)[0] = -&constraints.row(i)[0];
+        seq::fdiv_r(rhs.row_mut(1 + i), modulus);
+    }
+    let (hermite, transform, _) = system.try_hermite_left(false, true, false, &mut *tick)?;
+    let hermite = hermite
+        .submatrix(0..rows, 0..rows)
+        .to_owned()
+        .linear_to_affine(&mut *tick)?;
+    let mut rhs = hermite.try_inverse_product(rhs, &mut *tick)?;
+    let denominator = rhs.row(0)[0].clone();
+    for i in 1..=rows {
+        tick()?;
+        if !rhs.row(i)[0].is_divisible_by(&denominator) {
+            return Ok(RawMat::zero(dim, 0));
+        }
+        rhs.row_mut(i)[0].div_exact_assign(&denominator);
+    }
+    transform
+        .submatrix(rows..rows + dim, 0..rows)
+        .to_owned()
+        .product(&rhs.submatrix(1..1 + rows, 0..1).to_owned(), &mut *tick)
+}
+
+fn parameter_compression_1(
+    b: &RawMat,
+    d: &[Int],
+    tick: &mut impl FnMut() -> IslResult<()>,
+) -> IslResult<RawMat> {
+    let size = b.columns() - 1;
+    let mut u = RawMat::zero(size, size);
+    u.row_mut(0).clone_from_slice(&b.row(0)[1..]);
+    let u = u.try_unimodular_complete(1, &mut *tick)?;
+    let mut u = u.hermite_right_inverse(&mut *tick)?;
+    for i in 0..size {
+        tick()?;
+        u.row_mut(i)[0] *= &d[0];
+    }
+    u.linear_to_affine(tick)
+}
+
+fn parameter_compression_multi(
+    b: &RawMat,
+    d: &[Int],
+    tick: &mut impl FnMut() -> IslResult<()>,
+) -> IslResult<RawMat> {
+    let denominator = seq::lcm(d);
+    let size = b.columns() - 1;
+    let mut a = RawMat::zero(size, b.rows() * size);
+    for (i, modulus) in d.iter().enumerate() {
+        let mut u = RawMat::zero(size, size);
+        u.row_mut(0).clone_from_slice(&b.row(i)[1..]);
+        let u = u.try_unimodular_complete(1, &mut *tick)?;
+        let first_scale = denominator.div_exact(modulus);
+        for j in 0..size {
+            tick()?;
+            let scale = if j == 0 { &first_scale } else { &denominator };
+            for k in 0..size {
+                a.row_mut(k)[i * size + j] = scale * &u.row(j)[k];
+            }
+        }
+    }
+    let (a, _, _) = a.try_hermite_left(false, false, false, &mut *tick)?;
+    let mut t = a
+        .submatrix(0..size, 0..size)
+        .to_owned()
+        .linear_to_affine(&mut *tick)?;
+    t.row_mut(0)[0] = denominator;
+    let t = t.hermite_right_inverse(&mut *tick)?;
+    debug_assert_eq!(t.row(0)[0], Int::one());
+    t.transpose(tick)
+}
+
+pub(crate) fn parameter_compression(
+    b: &RawMat,
+    mut d: Vec<Int>,
+    mut tick: impl FnMut() -> IslResult<()>,
+) -> IslResult<RawMat> {
+    tick()?;
+    if b.rows() != d.len() || b.columns() == 0 || d.iter().any(|m| m <= &Int::zero()) {
+        return Err(IslError::Invalid("invalid modulo constraints".into()));
+    }
+    let cst = particular_solution(b, &d, &mut tick)?;
+    let columns = b.columns();
+    if cst.columns() == 0 {
+        return Ok(RawMat::zero(columns, 0));
+    }
+    let mut reduced = Vec::new();
+    let mut moduli = Vec::new();
+    for (i, modulus) in d.iter_mut().enumerate() {
+        tick()?;
+        let mut row = b.row(i).to_vec();
+        let gcd = seq::gcd(&row[1..]);
+        if gcd.is_zero() {
+            continue;
+        }
+        if gcd != 1 {
+            seq::scale_down(&mut row[1..], &gcd);
+            let common = gcd.gcd(modulus);
+            modulus.div_exact_assign(&common);
+        }
+        reduced.extend(row);
+        moduli.push(modulus.clone());
+    }
+    let b = RawMat::from_packed(moduli.len(), columns, reduced);
+    let t = match b.rows() {
+        0 => RawMat::identity(columns),
+        1 => parameter_compression_1(&b, &moduli, &mut tick)?,
+        _ => parameter_compression_multi(&b, &moduli, &mut tick)?,
+    };
+    let (mut t, _, _) = t.try_hermite_left(false, false, false, &mut tick)?;
+    for i in 0..cst.rows() {
+        tick()?;
+        t.row_mut(1 + i)[0] = cst.row(i)[0].clone();
+    }
+    Ok(t)
+}
+
+pub(crate) fn parameter_compression_ext(
+    b: &RawMat,
+    coefficients: RawMat,
+    mut tick: impl FnMut() -> IslResult<()>,
+) -> IslResult<RawMat> {
+    tick()?;
+    let rows = coefficients.rows();
+    if b.rows() != rows || rows > coefficients.columns() {
+        return Err(IslError::Invalid(
+            "invalid equality matrix dimensions".into(),
+        ));
+    }
+    let (coefficients, _, _) = coefficients.try_hermite_left(false, false, false, &mut tick)?;
+    let coefficients = coefficients
+        .submatrix(0..rows, 0..rows)
+        .to_owned()
+        .linear_to_affine(&mut tick)?;
+    let coefficients = coefficients.hermite_right_inverse(&mut tick)?;
+    let d = vec![coefficients.row(0)[0].clone(); rows];
+    let b = coefficients
+        .submatrix(1..1 + rows, 1..1 + rows)
+        .to_owned()
+        .product(b, &mut tick)?;
+    parameter_compression(&b, d, tick)
+}
+
+pub(crate) fn final_variable_compression(
+    constraints: &RawMat,
+    first: usize,
+    want_t2: bool,
+    mut tick: impl FnMut() -> IslResult<()>,
+) -> IslResult<(RawMat, Option<RawMat>)> {
+    tick()?;
+    let Some(variables) = constraints
+        .columns()
+        .checked_sub(1)
+        .and_then(|dim| dim.checked_sub(first))
+    else {
+        return Err(IslError::Invalid("invalid first variable".into()));
+    };
+    let rows = constraints.rows();
+    let width = constraints.columns();
+    if variables < rows {
+        return Err(IslError::Invalid("too many equality constraints".into()));
+    }
+    let hermite = constraints.submatrix(0..rows, 1 + first..width).to_owned();
+    let (hermite, basis, inverse) = hermite.try_hermite_left(false, true, want_t2, &mut tick)?;
+    let t2 = if want_t2 {
+        Some(RawMat::try_block_diagonal(
+            RawMat::identity(1 + first),
+            inverse.submatrix(rows..variables, 0..variables).to_owned(),
+            &mut tick,
+        )?)
+    } else {
+        None
+    };
+    let mut affine = RawMat::zero(1 + rows, 1 + first);
+    affine.row_mut(0)[0] = Int::one();
+    for i in 0..rows {
+        tick()?;
+        affine
+            .row_mut(1 + i)
+            .clone_from_slice(&constraints.row(i)[..=first]);
+        seq::neg(affine.row_mut(1 + i));
+    }
+    let hermite = hermite
+        .submatrix(0..rows, 0..rows)
+        .to_owned()
+        .linear_to_affine(&mut tick)?;
+    let mut affine = hermite.try_inverse_product(affine, &mut tick)?;
+    if affine.row(0)[0] != 1 {
+        for i in 1..=rows {
+            tick()?;
+            let gcd = seq::gcd_with(&affine.row(0)[0], &affine.row(i)[1..]);
+            if !affine.row(i)[0].is_divisible_by(&gcd) {
+                return Ok((
+                    RawMat::zero(width, 0),
+                    want_t2.then(|| RawMat::zero(0, width)),
+                ));
+            }
+        }
+        affine.normalize(&mut tick)?;
+    }
+    let u1 = basis
+        .submatrix(0..variables, 0..rows)
+        .to_owned()
+        .linear_to_affine(&mut tick)?;
+    let u2 = basis
+        .submatrix(0..variables, rows..variables)
+        .to_owned()
+        .linear_to_affine(&mut tick)?;
+    let affine = u1
+        .product(&affine, &mut tick)?
+        .affine_direct_sum(&u2, &mut tick)?;
+    let mut transform = RawMat::zero(width, affine.columns());
+    transform.row_mut(0).clone_from_slice(affine.row(0));
+    for i in 1..=first {
+        tick()?;
+        transform.row_mut(i)[i] = affine.row(0)[0].clone();
+    }
+    for i in 1..affine.rows() {
+        tick()?;
+        transform.row_mut(first + i).clone_from_slice(affine.row(i));
+    }
+    Ok((transform, t2))
+}
+
+pub(crate) fn variable_compression(
+    b: &RawMat,
+    want_t2: bool,
+    tick: impl FnMut() -> IslResult<()>,
+) -> IslResult<(RawMat, Option<RawMat>)> {
+    final_variable_compression(b, 0, want_t2, tick)
+}
+
+pub(crate) fn basic_set_dim_residue_class(
+    data: &BasicRelationData,
+    pos: usize,
+    mut tick: impl FnMut() -> IslResult<()>,
+) -> IslResult<(Int, Int)> {
+    tick()?;
+    let layout = data.layout();
+    if pos >= layout.outputs {
+        return Err(IslError::Invalid("set dimension out of bounds".into()));
+    }
+    let pos = layout.parameters + pos;
+    if let Some(value) = plain_fixed(data, 1 + pos) {
+        return Ok((Int::zero(), value));
+    }
+    if plain_is_empty(data) || data.eq.rows() == 0 {
+        return Ok((Int::one(), Int::zero()));
+    }
+    let total = layout.variable_width();
+    let rows = data.eq.rows();
+    let linear = RawMat::from_packed(
+        rows,
+        total,
+        (0..rows)
+            .flat_map(|i| data.eq.row(i)[1..].iter().cloned())
+            .collect(),
+    );
+    let (h, u, _) = linear.try_hermite_left(false, true, false, &mut tick)?;
+    if rows > total || h.hermite_first_zero_col(0, rows) < rows {
+        let mut scratch = data.clone();
+        gauss(&mut scratch, &mut tick)?;
+        return basic_set_dim_residue_class(&scratch, pos - layout.parameters, tick);
+    }
+    let modulo = seq::gcd(&u.row(pos)[rows..]);
+    if modulo.is_zero() || modulo == 1 {
+        return Ok((Int::one(), Int::zero()));
+    }
+    let mut rhs = RawMat::zero(1 + rows, 1);
+    rhs.row_mut(0)[0] = Int::one();
+    for i in 0..rows {
+        tick()?;
+        rhs.row_mut(1 + i)[0] = -&data.eq.row(i)[0];
+    }
+    let h = h
+        .submatrix(0..rows, 0..rows)
+        .to_owned()
+        .linear_to_affine(&mut tick)?;
+    let rhs = h.try_inverse_product(rhs, &mut tick)?;
+    let value = seq::inner_product(
+        &u.row(pos)[..rows],
+        &(1..=rows)
+            .map(|i| rhs.row(i)[0].clone())
+            .collect::<Vec<_>>(),
+    );
+    let denominator = &rhs.row(0)[0];
+    if !value.is_divisible_by(denominator) {
+        return Ok((Int::one(), Int::zero()));
+    }
+    let mut residue = value.div_exact(denominator);
+    seq::fdiv_r(std::slice::from_mut(&mut residue), &modulo);
+    Ok((modulo, residue))
+}
+
+pub(crate) fn set_dim_residue_class<'a>(
+    disjuncts: impl IntoIterator<Item = &'a BasicRelationData>,
+    pos: usize,
+    mut tick: impl FnMut() -> IslResult<()>,
+) -> IslResult<(Int, Int)> {
+    tick()?;
+    let mut parts = disjuncts.into_iter();
+    let Some(first) = parts.next() else {
+        return Ok((Int::zero(), Int::zero()));
+    };
+    let (mut modulo, mut residue) = basic_set_dim_residue_class(first, pos, &mut tick)?;
+    for part in parts {
+        if modulo == 1 {
+            break;
+        }
+        let (m, r) = basic_set_dim_residue_class(part, pos, &mut tick)?;
+        modulo = modulo.gcd(&m).gcd(&(&residue - &r));
+        if !modulo.is_zero() {
+            seq::fdiv_r(std::slice::from_mut(&mut residue), &modulo);
+        }
+    }
+    Ok((modulo, residue))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Context, IslError};
+
+    #[test]
+    fn compression_honors_quota_and_context_cancellation() {
+        let ctx = Context::new();
+        let b = ctx.int_mat(vec![vec![1, 2, 3], vec![0, 4, -1]]);
+        let d = ctx.int_vec(vec![5, 3]);
+        assert_eq!(
+            ctx.with_max_operations(1, |_| b.try_variable_compression())
+                .unwrap_err(),
+            IslError::QuotaExceeded { max_operations: 1 },
+        );
+        assert_eq!(
+            ctx.with_max_operations(1, |_| b.try_parameter_compression(&d))
+                .unwrap_err(),
+            IslError::QuotaExceeded { max_operations: 1 },
+        );
+        ctx.cancel_token().cancel();
+        assert_eq!(b.try_variable_compression().unwrap_err(), IslError::Aborted);
+        assert_eq!(
+            b.try_parameter_compression(&d).unwrap_err(),
+            IslError::Aborted
+        );
+        ctx.resume();
+        assert!(b.try_variable_compression().is_ok());
+        assert!(b.try_parameter_compression(&d).is_ok());
+    }
+
+    #[test]
+    fn residue_class_handles_dependent_and_inconsistent_equalities() {
+        let ctx = Context::new();
+        let local = crate::LocalSpace::from(ctx.set_space(0, 2));
+        let basic = |rows: &[[i64; 3]]| {
+            let constraints = rows
+                .iter()
+                .map(|row| crate::Constraint::equality(local.clone(), ctx.int_vec(row.to_vec())))
+                .collect();
+            crate::BasicSet::from_constraints(local.clone(), constraints)
+        };
+        let (modulo, residue) =
+            basic(&[[-1, -4, 1], [-2, -8, 2], [-3, -12, 3]]).dim_residue_class(1);
+        assert_eq!((modulo.to_i64(), residue.to_i64()), (Some(4), Some(1)));
+        let (modulo, residue) = basic(&[[-1, -4, 1], [-3, -8, 2]]).dim_residue_class(1);
+        assert_eq!((modulo.to_i64(), residue.to_i64()), (Some(1), Some(0)));
+    }
+
+    #[test]
+    fn compression_rejects_operands_from_different_contexts() {
+        let ctx = Context::new();
+        let other = Context::new();
+        let b = ctx.int_mat(vec![vec![1, 2, 3]]);
+        let d = other.int_vec(vec![5]);
+        let a = other.int_mat(vec![vec![2]]);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || b.try_parameter_compression(&d)
+            ))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || b.try_parameter_compression_ext(&a)
+            ))
+            .is_err()
+        );
+    }
+}

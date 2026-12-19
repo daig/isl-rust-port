@@ -1,10 +1,11 @@
 use super::seq;
-use crate::MatrixError;
 use crate::int::Int;
+use crate::{IslResult, MatrixError};
 use std::ops::Range;
 
 /// Context-free dense matrix. Each row has `columns` active entries out of
 /// `max_col` initialized slots, allowing borrowed submatrices and column slack.
+#[derive(Clone)]
 pub(crate) struct RawMat {
     rows: usize,
     columns: usize,
@@ -65,6 +66,96 @@ impl RawMat {
             packed
         };
         (self.rows, self.columns, values)
+    }
+
+    pub(crate) fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub(crate) fn columns(&self) -> usize {
+        self.columns
+    }
+
+    pub(crate) fn transpose(&self, mut tick: impl FnMut() -> IslResult<()>) -> IslResult<Self> {
+        let mut result = Self::zero(self.columns, self.rows);
+        for i in 0..self.rows {
+            tick()?;
+            for (j, value) in self.row(i).iter().enumerate() {
+                result.row_mut(j)[i] = value.clone();
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn product(
+        &self,
+        right: &Self,
+        mut tick: impl FnMut() -> IslResult<()>,
+    ) -> IslResult<Self> {
+        assert_eq!(self.columns, right.rows);
+        let mut result = Self::zero(self.rows, right.columns);
+        for i in 0..self.rows {
+            tick()?;
+            for (j, factor) in self.row(i).iter().enumerate() {
+                seq::addmul(result.row_mut(i), factor, right.row(j));
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn linear_to_affine(
+        &self,
+        mut tick: impl FnMut() -> IslResult<()>,
+    ) -> IslResult<Self> {
+        let mut result = Self::zero(1 + self.rows, 1 + self.columns);
+        result.row_mut(0)[0] = Int::one();
+        for i in 0..self.rows {
+            tick()?;
+            result.row_mut(i + 1)[1..].clone_from_slice(self.row(i));
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn normalize(&mut self, mut tick: impl FnMut() -> IslResult<()>) -> IslResult<()> {
+        let mut gcd = Int::zero();
+        for i in 0..self.rows {
+            tick()?;
+            gcd = seq::gcd_with(&gcd, self.row(i));
+            if gcd == 1 {
+                return Ok(());
+            }
+        }
+        if !gcd.is_zero() {
+            for i in 0..self.rows {
+                tick()?;
+                seq::scale_down(self.row_mut(i), &gcd);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn affine_direct_sum(
+        &self,
+        right: &Self,
+        mut tick: impl FnMut() -> IslResult<()>,
+    ) -> IslResult<Self> {
+        assert_eq!(self.rows, right.rows);
+        let mut result = Self::zero(self.rows, self.columns + right.columns - 1);
+        let denominator = seq::lcm([&self.row(0)[0], &right.row(0)[0]]);
+        let left_scale = denominator.div_exact(&self.row(0)[0]);
+        let right_scale = denominator.div_exact(&right.row(0)[0]);
+        result.row_mut(0)[0] = denominator;
+        for i in 1..self.rows {
+            tick()?;
+            let dst = result.row_mut(i);
+            dst[0] =
+                Int::sum_products(&left_scale, &self.row(i)[0], &right_scale, &right.row(i)[0]);
+            dst[1..self.columns].clone_from_slice(&self.row(i)[1..]);
+            seq::scale(&mut dst[1..self.columns], &left_scale);
+            dst[self.columns..].clone_from_slice(&right.row(i)[1..]);
+            seq::scale(&mut dst[self.columns..], &right_scale);
+        }
+        Ok(result)
     }
 
     pub(crate) fn row(&self, row: usize) -> &[Int] {
@@ -149,6 +240,18 @@ impl RawMat {
     }
 
     pub(crate) fn block_diagonal(left: Self, right: Self, mut tick: impl FnMut()) -> Self {
+        Self::try_block_diagonal(left, right, || {
+            tick();
+            Ok::<_, core::convert::Infallible>(())
+        })
+        .unwrap()
+    }
+
+    pub(crate) fn try_block_diagonal<E>(
+        left: Self,
+        right: Self,
+        mut tick: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
         let rows = left
             .rows
             .checked_add(right.rows)
@@ -163,20 +266,20 @@ impl RawMat {
         let mut right_values = right_values.into_iter();
         let mut result = Self::zero(rows, columns);
         for row in 0..left_rows {
-            tick();
+            tick()?;
             for dst in &mut result.row_mut(row)[..left_columns] {
                 *dst = left_values.next().expect("left row width");
             }
         }
         for row in 0..right_rows {
-            tick();
+            tick()?;
             for dst in
                 &mut result.row_mut(left_rows + row)[left_columns..left_columns + right_columns]
             {
                 *dst = right_values.next().expect("right row width");
             }
         }
-        result
+        Ok(result)
     }
 
     fn swap_columns(&mut self, row0: usize, a: usize, b: usize) {
@@ -191,7 +294,7 @@ impl RawMat {
         }
     }
 
-    fn column_submul(&mut self, row0: usize, dst: usize, src: usize, factor: &Int) {
+    pub(crate) fn column_submul(&mut self, row0: usize, dst: usize, src: usize, factor: &Int) {
         for row in row0..self.rows {
             let row = self.row_mut(row);
             let (dst, src) = pair_mut(row, dst, src);
@@ -229,13 +332,27 @@ impl RawMat {
 
     /// M U = H and H Q = M. Avoid constructing transforms that are unneeded.
     pub(crate) fn hermite_left(
-        mut self,
+        self,
         neg: bool,
         want_u: bool,
         want_q: bool,
         mut tick: impl FnMut(),
     ) -> (Self, Self, Self) {
-        tick();
+        self.try_hermite_left(neg, want_u, want_q, || {
+            tick();
+            Ok::<_, core::convert::Infallible>(())
+        })
+        .unwrap()
+    }
+
+    pub(crate) fn try_hermite_left<E>(
+        mut self,
+        neg: bool,
+        want_u: bool,
+        want_q: bool,
+        mut tick: impl FnMut() -> Result<(), E>,
+    ) -> Result<(Self, Self, Self), E> {
+        tick()?;
         let mut u = if want_u {
             Self::identity(self.columns)
         } else {
@@ -251,7 +368,7 @@ impl RawMat {
             if col == self.columns {
                 break;
             }
-            tick();
+            tick()?;
             let Some(offset) = seq::abs_min_non_zero(&self.row(row)[col..]) else {
                 continue;
             };
@@ -273,7 +390,7 @@ impl RawMat {
 
             let mut first = col + 1;
             while let Some(offset) = seq::first_non_zero(&self.row(row)[first..]) {
-                tick();
+                tick()?;
                 first += offset;
                 let mut factor = self.row(row)[first].clone();
                 seq::fdiv_q(std::slice::from_mut(&mut factor), &self.row(row)[col]);
@@ -301,7 +418,7 @@ impl RawMat {
                 if self.row(row)[i].is_zero() {
                     continue;
                 }
-                tick();
+                tick()?;
                 let mut factor = self.row(row)[i].clone();
                 let factor_slice = std::slice::from_mut(&mut factor);
                 if neg {
@@ -320,7 +437,7 @@ impl RawMat {
             }
             col += 1;
         }
-        (self, u, q)
+        Ok((self, u, q))
     }
 
     /// Match the C right inverse, retaining the null-space columns for
@@ -407,18 +524,29 @@ impl RawMat {
     /// The positive scale d is the LCM of the final diagonal of A; it is
     /// independent of B. This is precisely `isl_mat_inverse_product`.
     pub(crate) fn inverse_product(
-        mut self,
-        mut right: Self,
+        self,
+        right: Self,
         mut tick: impl FnMut(),
     ) -> Result<Self, MatrixError> {
+        self.try_inverse_product(right, || {
+            tick();
+            Ok::<_, MatrixError>(())
+        })
+    }
+
+    pub(crate) fn try_inverse_product<E: From<MatrixError>>(
+        mut self,
+        mut right: Self,
+        mut tick: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
         assert_eq!(
             self.rows, self.columns,
             "matrix inverse product requires a square left matrix"
         );
         assert_eq!(self.rows, right.rows, "row mismatch");
-        tick();
+        tick()?;
         for row in 0..self.rows {
-            tick();
+            tick()?;
             let pivot = (row..self.rows)
                 .filter(|&i| !self.row(i)[row].is_zero())
                 .min_by(|&a, &b| self.row(a)[row].cmp_abs(&self.row(b)[row]))
@@ -431,7 +559,7 @@ impl RawMat {
             }
             let mut first = row + 1;
             while let Some(i) = (first..self.rows).find(|&i| !self.row(i)[row].is_zero()) {
-                tick();
+                tick()?;
                 first = i;
                 let mut factor = self.row(first)[row].clone();
                 seq::fdiv_q(std::slice::from_mut(&mut factor), &self.row(row)[row]);
@@ -450,7 +578,7 @@ impl RawMat {
                 if self.row(i)[row].is_zero() {
                     continue;
                 }
-                tick();
+                tick()?;
                 let pivot = &self.row(row)[row];
                 let value = &self.row(i)[row];
                 let gcd = pivot.gcd(value);
@@ -463,9 +591,9 @@ impl RawMat {
                 seq::combine(dst, &a, src, &b);
             }
         }
-        let scale = self.diagonal_lcm(|| Ok::<_, MatrixError>(()))?;
+        let scale = self.diagonal_lcm(&mut tick)?;
         if scale.is_zero() {
-            return Err(MatrixError::Singular);
+            return Err(MatrixError::Singular.into());
         }
         for row in 0..self.rows {
             let factor = scale.div_exact(&self.row(row)[row]);
@@ -477,23 +605,34 @@ impl RawMat {
     }
 
     pub(crate) fn unimodular_complete(
-        mut self,
+        self,
         rows: usize,
         mut tick: impl FnMut(),
     ) -> Result<Self, MatrixError> {
+        self.try_unimodular_complete(rows, || {
+            tick();
+            Ok::<_, MatrixError>(())
+        })
+    }
+
+    pub(crate) fn try_unimodular_complete<E: From<MatrixError>>(
+        mut self,
+        rows: usize,
+        mut tick: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
         assert_eq!(
             self.rows, self.columns,
             "unimodular_complete requires square matrix"
         );
         assert!(rows <= self.rows, "row count exceeds matrix size");
-        tick();
+        tick()?;
         let prefix = self.submatrix(0..rows, 0..self.columns).to_owned();
-        let (h, _, q) = prefix.hermite_left(false, false, true, &mut tick);
+        let (h, _, q) = prefix.try_hermite_left(false, false, true, &mut tick)?;
         if h.hermite_first_zero_col(0, rows) < rows {
-            return Err(MatrixError::RankDeficient);
+            return Err(MatrixError::RankDeficient.into());
         }
         if (0..rows).any(|r| h.row(r)[r] != 1) {
-            return Err(MatrixError::NonPrimitive);
+            return Err(MatrixError::NonPrimitive.into());
         }
         for row in rows..self.rows {
             seq::cpy(self.row_mut(row), q.row(row));

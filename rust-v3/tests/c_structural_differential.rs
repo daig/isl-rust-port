@@ -6934,3 +6934,908 @@ fn same_source_relation_cow_flags_and_hull_cache_match_c() {
         "COW|48|49|1|1\nUNIQUE|48|1\nHULL|00|11\nUNIQUEHULL|00\nTRANSFORM|158\nPROMOTE|278\nDIV|446"
     );
 }
+
+fn stage2_value(value: &isl::Val) -> String {
+    value
+        .to_i64()
+        .map_or_else(|| "nan".to_owned(), |v| v.to_string())
+}
+
+fn stage2_matrix(matrix: &IntMat) -> String {
+    let elements = (0..matrix.rows())
+        .flat_map(|row| {
+            (0..matrix.cols())
+                .map(move |col| matrix.element(row, col).to_i64().unwrap().to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{}|{}|{elements}", matrix.rows(), matrix.cols())
+}
+
+#[test]
+fn stage2_compression_matches_c() {
+    type CompressionFixture = (
+        &'static str,
+        usize,
+        &'static [&'static [i64]],
+        &'static [i64],
+    );
+    let fixtures: &[CompressionFixture] = &[
+        ("variable", 4, &[&[5, 2, 3, -4], &[1, -1, 2, 3]], &[]),
+        ("variable", 2, &[&[1, 2]], &[]),
+        ("variable", 3, &[], &[]),
+        ("final", 4, &[&[2, 2, 4, 0]], &[1]),
+        ("final", 4, &[&[2, 4, 6, 9]], &[1]),
+        ("final", 3, &[&[1, 4, 2]], &[1]),
+        ("parameter", 3, &[&[1, 2, 3]], &[5]),
+        ("parameter", 3, &[&[1, 1, 0], &[0, 1, -1]], &[4, 6]),
+        ("parameter", 3, &[&[4, 0, 0], &[2, 4, 2]], &[2, 6]),
+        ("parameter", 2, &[&[1, 4]], &[2]),
+        ("parameter", 2, &[&[0, 1], &[1, 1]], &[2, 2]),
+        ("parameter", 1, &[&[6]], &[3]),
+        ("parameter", 3, &[], &[]),
+        (
+            "extended",
+            3,
+            &[&[1, 1, 0], &[0, 1, -1]],
+            &[3, 4, 0, 0, 2, 6, 0],
+        ),
+        ("extended", 2, &[&[1, 2]], &[1, 4]),
+    ];
+    Context::with(|ctx| {
+        for &(op, cols, rows, extra) in fixtures {
+            let mut args = vec![
+                "COMPRESSION".to_owned(),
+                op.to_owned(),
+                rows.len().to_string(),
+                cols.to_string(),
+            ];
+            args.extend(
+                rows.iter()
+                    .flat_map(|row| row.iter().map(ToString::to_string)),
+            );
+            args.extend(extra.iter().map(ToString::to_string));
+            let b = if rows.is_empty() {
+                IntMat::zero(&ctx, 0, cols)
+            } else {
+                ctx.int_mat(rows.iter().map(|row| row.to_vec()).collect())
+            };
+            let result = match op {
+                "variable" | "final" => {
+                    let (t, t2) = if op == "variable" {
+                        b.variable_compression()
+                    } else {
+                        b.final_variable_compression(usize::try_from(extra[0]).unwrap())
+                    };
+                    format!("{}\n{}", stage2_matrix(&t), stage2_matrix(&t2))
+                }
+                "parameter" => stage2_matrix(&b.parameter_compression(ctx.int_vec(extra.to_vec()))),
+                "extended" => {
+                    let cols = usize::try_from(extra[0]).unwrap();
+                    let a =
+                        ctx.int_mat(extra[1..].chunks_exact(cols).map(<[i64]>::to_vec).collect());
+                    stage2_matrix(&b.parameter_compression_ext(a))
+                }
+                _ => unreachable!("unknown compression {op}"),
+            };
+            assert_eq!(result, run_oracle(&args), "{args:?}");
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+struct Stage2Basic<'a> {
+    params: usize,
+    inputs: usize,
+    outputs: usize,
+    rational: bool,
+    div: &'a [&'a [i64]],
+    eq: &'a [&'a [i64]],
+    ineq: &'a [&'a [i64]],
+}
+
+impl Stage2Basic<'_> {
+    fn map(inputs: usize, outputs: usize) -> Self {
+        Self {
+            params: 0,
+            inputs,
+            outputs,
+            rational: false,
+            div: &[],
+            eq: &[],
+            ineq: &[],
+        }
+    }
+
+    fn args(self, args: &mut Vec<String>) {
+        args.extend(
+            [
+                self.params,
+                self.inputs,
+                self.outputs,
+                self.div.len(),
+                self.eq.len(),
+                self.ineq.len(),
+                usize::from(self.rational),
+            ]
+            .map(|v| v.to_string()),
+        );
+        args.extend(
+            [self.div, self.eq, self.ineq]
+                .into_iter()
+                .flatten()
+                .flat_map(|row| row.iter().map(ToString::to_string)),
+        );
+    }
+
+    fn local(self, space: Space) -> LocalSpace {
+        let base = 2 + space.total_dim();
+        self.div
+            .iter()
+            .enumerate()
+            .fold(LocalSpace::from(space), |local, (i, row)| {
+                if row[0] == 0 {
+                    local.add_unknown()
+                } else {
+                    let coefficients = local.ctx().int_vec(row[1..base + i].to_vec());
+                    local.add_division(row[0], coefficients)
+                }
+            })
+    }
+
+    fn constraints(self, local: &LocalSpace) -> Vec<Constraint> {
+        self.eq
+            .iter()
+            .map(|row| (ConstraintKind::Equality, row))
+            .chain(
+                self.ineq
+                    .iter()
+                    .map(|row| (ConstraintKind::Inequality, row)),
+            )
+            .map(|(kind, row)| {
+                Constraint::new(local.clone(), kind, local.ctx().int_vec(row.to_vec()))
+            })
+            .collect()
+    }
+
+    fn basic_map(self, ctx: &Context) -> BasicMap {
+        let local = self.local(ctx.map_space(self.params, self.inputs, self.outputs));
+        let constraints = self.constraints(&local);
+        BasicMap::from_constraints(local, constraints).set_rational(self.rational)
+    }
+
+    fn basic_set(self, ctx: &Context) -> BasicSet {
+        let local = self.local(ctx.set_space(self.params, self.outputs));
+        let constraints = self.constraints(&local);
+        BasicSet::from_constraints(local, constraints).set_rational(self.rational)
+    }
+}
+
+fn stage2_render(local: &LocalSpace, constraints: &[Constraint], empty: bool) -> String {
+    use std::fmt::Write;
+    let space = local.space();
+    let equalities = constraints
+        .iter()
+        .filter(|c| c.kind() == ConstraintKind::Equality)
+        .count();
+    let mut result = format!(
+        "BMAP|{}|{}|{}|{}|{equalities}|{}",
+        space.n_param(),
+        space.dim(SpaceDim::In).unwrap_or(0),
+        space
+            .dim(SpaceDim::Out)
+            .or_else(|| space.dim(SpaceDim::Set))
+            .unwrap(),
+        local.n_div(),
+        constraints.len() - equalities,
+    );
+    for constraint in constraints {
+        let letter = if constraint.kind() == ConstraintKind::Equality {
+            'E'
+        } else {
+            'I'
+        };
+        let coefficients = constraint.coefficients();
+        write!(&mut result, ";{letter}").unwrap();
+        for i in 0..coefficients.len() {
+            write!(
+                &mut result,
+                ",{}",
+                coefficients.element(i).to_i64().unwrap()
+            )
+            .unwrap();
+        }
+    }
+    let (rows, width, divs) = local_div_matrix_i64(local);
+    write!(&mut result, "\nDIVS|{rows}|{width}").unwrap();
+    for row in divs {
+        write!(
+            &mut result,
+            ";{}",
+            row.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+        .unwrap();
+    }
+    write!(&mut result, "\nEMPTY|{}", u8::from(empty)).unwrap();
+    result
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Keep the C fixtures and their comparisons together.
+fn stage2_basic_map_passes_match_c() {
+    let two = Stage2Basic::map(1, 1);
+    let one = Stage2Basic::map(0, 1);
+    let fixtures = [
+        (
+            "normalize",
+            Stage2Basic {
+                eq: &[&[0, 0, 0], &[4, 2, -6]],
+                ineq: &[&[-3, 4, -2], &[12, 0, 0]],
+                ..two
+            },
+        ),
+        (
+            "normalize",
+            Stage2Basic {
+                eq: &[&[3, 2, 4]],
+                ineq: &[&[-3, 4, -2]],
+                rational: true,
+                ..two
+            },
+        ),
+        (
+            "normalize",
+            Stage2Basic {
+                eq: &[&[3, 2, 4]],
+                ..two
+            },
+        ),
+        (
+            "normalize",
+            Stage2Basic {
+                ineq: &[&[-4, 0]],
+                ..one
+            },
+        ),
+        (
+            "gauss",
+            Stage2Basic {
+                eq: &[&[1, -2, 4], &[2, -4, 8], &[-2, 3, 0]],
+                ineq: &[&[0, 2, -4]],
+                ..two
+            },
+        ),
+        (
+            "gauss",
+            Stage2Basic {
+                eq: &[&[1, -2, 4], &[3, -4, 8]],
+                ..two
+            },
+        ),
+        (
+            "gauss",
+            Stage2Basic {
+                div: &[&[0, 0, 0, 0]],
+                eq: &[&[1, 1, -4]],
+                ..one
+            },
+        ),
+        (
+            "sort",
+            Stage2Basic {
+                ineq: &[
+                    &[1, 0, -2],
+                    &[3, 1, 2],
+                    &[2, 1, 2],
+                    &[6, 0, 1],
+                    &[-4, 0, 0],
+                    &[4, 0, 0],
+                ],
+                ..two
+            },
+        ),
+        (
+            "duplicate",
+            Stage2Basic {
+                ineq: &[&[5, 1, 0], &[2, 1, 0], &[8, 0, 1], &[3, -1, 0]],
+                ..two
+            },
+        ),
+        (
+            "duplicate",
+            Stage2Basic {
+                ineq: &[&[0, 1, 0], &[1, -1, 0], &[0, 1, 2]],
+                ..two
+            },
+        ),
+        (
+            "duplicate",
+            Stage2Basic {
+                div: &[&[0, 0, 0, 0]],
+                ineq: &[&[0, -1, 3], &[2, 1, -3]],
+                ..one
+            },
+        ),
+        (
+            "duplicate",
+            Stage2Basic {
+                div: &[&[3, 0, 1, 0, 0]],
+                ineq: &[&[0, 1, 0, 0], &[1, -1, 0, 0]],
+                ..two
+            },
+        ),
+        (
+            "pairs",
+            Stage2Basic {
+                ineq: &[&[0, 1, 0], &[0, 0, 1], &[0, -1, 0], &[0, 0, -1]],
+                ..two
+            },
+        ),
+        (
+            "pairs",
+            Stage2Basic {
+                ineq: &[&[0, 1], &[-1, -1]],
+                ..one
+            },
+        ),
+        (
+            "unit",
+            Stage2Basic {
+                div: &[&[3, -1, 1, 0]],
+                ineq: &[&[4, 0, 1], &[0, 2, -1]],
+                ..one
+            },
+        ),
+        (
+            "unit",
+            Stage2Basic {
+                div: &[&[3, -1, 1, 0]],
+                ineq: &[&[4, 0, 1], &[0, 2, -2]],
+                ..one
+            },
+        ),
+        (
+            "reduce",
+            Stage2Basic {
+                eq: &[&[0, 3, 2]],
+                ineq: &[&[1, 1, 0], &[0, 0, 1]],
+                ..two
+            },
+        ),
+        (
+            "reduce",
+            Stage2Basic {
+                eq: &[&[1, 2, 2]],
+                ineq: &[&[0, 0, 1]],
+                ..two
+            },
+        ),
+        (
+            "finalize",
+            Stage2Basic {
+                div: &[&[3, 0, 1, 0]],
+                ineq: &[&[0, 1, -3], &[2, -1, 3], &[1, 1, 0]],
+                ..one
+            },
+        ),
+        (
+            "hull",
+            Stage2Basic {
+                div: &[&[3, 0, 1, 0]],
+                ineq: &[&[1, 0, 1]],
+                ..one
+            },
+        ),
+        (
+            "sort-divs",
+            Stage2Basic {
+                div: &[
+                    &[4, 1, 1, 0, 0, 0],
+                    &[0, 0, 0, 0, 0, 0],
+                    &[2, 0, -1, 0, 0, 0],
+                ],
+                eq: &[&[0, 0, 1, 2, 3]],
+                ..one
+            },
+        ),
+        (
+            "order-divs",
+            Stage2Basic {
+                div: &[&[4, 1, 1, 0, 0], &[3, 0, 0, 1, 0]],
+                ..one
+            },
+        ),
+        (
+            "drop-other",
+            Stage2Basic {
+                ineq: &[&[0, 1, 0], &[7, 0, 1]],
+                ..two
+            },
+        ),
+        (
+            "reverse",
+            Stage2Basic {
+                eq: &[&[2, -3, 1]],
+                ineq: &[&[0, 1, 0]],
+                ..two
+            },
+        ),
+        (
+            "neg",
+            Stage2Basic {
+                div: &[&[3, 1, 0, 1, 0]],
+                eq: &[&[2, -3, 1, 0]],
+                ineq: &[&[0, 1, 0, 1]],
+                ..two
+            },
+        ),
+        (
+            "underlying",
+            Stage2Basic {
+                params: 1,
+                div: &[&[3, 1, 0, 1, 0, 0]],
+                eq: &[&[2, 1, -3, 1, 0]],
+                ineq: &[&[0, 0, 1, 0, 1]],
+                ..two
+            },
+        ),
+    ];
+    Context::with(|ctx| {
+        for (op, fixture) in fixtures {
+            let mut args = vec!["BASICSTRUCTURE".to_owned(), op.to_owned()];
+            fixture.args(&mut args);
+            let basic = fixture.basic_map(&ctx);
+            if op == "underlying" {
+                let rust = basic.underlying_set();
+                assert_eq!(
+                    stage2_render(
+                        rust.local_space(),
+                        &rust.constraints(),
+                        rust.plain_is_empty()
+                    ),
+                    run_oracle(&args),
+                    "{args:?}"
+                );
+                continue;
+            }
+            let rust = match op {
+                "normalize" => basic.normalize_constraints(),
+                "gauss" => basic.gauss(),
+                "sort" => basic.sort_constraints(),
+                "duplicate" => basic.remove_duplicate_constraints(true),
+                "pairs" => basic.detect_inequality_pairs(),
+                "unit" => basic.eliminate_pure_unit_divs(),
+                "reduce" => basic.reduce_coefficients(),
+                "finalize" => basic.finalize(),
+                "hull" => basic.plain_affine_hull(),
+                "sort-divs" => basic.sort_divs(),
+                "order-divs" => basic.order_divs(),
+                "drop-other" => basic.drop_constraints_not_involving_dims(MapDim::Out, 0, 1),
+                "reverse" => basic.reverse(),
+                "neg" => basic.neg(),
+                _ => unreachable!("unknown relation operation {op}"),
+            };
+            assert_eq!(
+                stage2_render(
+                    rust.local_space(),
+                    &rust.constraints(),
+                    rust.plain_is_empty()
+                ),
+                run_oracle(&args),
+                "{args:?}"
+            );
+        }
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Keep the C fixtures and their comparisons together.
+fn stage2_alignment_gist_and_predicates_match_c() {
+    let two = Stage2Basic::map(1, 1);
+    let equalities = Stage2Basic {
+        eq: &[&[-8, 0, 1]],
+        ..two
+    };
+    let input = Stage2Basic {
+        div: &[&[3, 1, 0, 1, 0]],
+        ineq: &[&[0, 1, 0, 1]],
+        ..two
+    };
+    let model = Stage2Basic {
+        div: &[&[5, 0, 1, 0, 0]],
+        ineq: &[&[0, 1, 0, 0]],
+        ..two
+    };
+    let gist = Stage2Basic {
+        eq: &[&[-8, 0, 1]],
+        ineq: &[&[0, 1, 0], &[5, -1, 0]],
+        ..two
+    };
+    let unit = Stage2Basic::map(0, 1);
+    let modulo = Stage2Basic {
+        div: &[&[3, 0, -1, 1, 0]],
+        eq: &[&[0, 1, -1, 3]],
+        ineq: &[&[0, 0, 1, 0], &[2, 0, -1, 0]],
+        ..two
+    };
+    Context::with(|ctx| {
+        for (op, basic, other) in [
+            ("align", input, model),
+            ("gist", gist, equalities),
+            ("union-gist", gist, equalities),
+            ("gist", input, model),
+            (
+                "align",
+                input,
+                Stage2Basic {
+                    div: &[&[5, 0, 1, 0, 0, 0], &[7, 0, 0, 0, 1, 0]],
+                    ..two
+                },
+            ),
+        ] {
+            let mut args = vec!["BASICSTRUCTURE".to_owned(), op.to_owned()];
+            basic.args(&mut args);
+            other.args(&mut args);
+            let basic = basic.basic_map(&ctx);
+            let model = other.basic_map(&ctx);
+            let rust = match op {
+                "align" => basic.align_divs(&model),
+                "gist" => basic.plain_gist(model),
+                "union-gist" => Map::from_basic_map(basic)
+                    .plain_gist_basic_map(model)
+                    .basic_maps()
+                    .next()
+                    .unwrap(),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                stage2_render(
+                    rust.local_space(),
+                    &rust.constraints(),
+                    rust.plain_is_empty()
+                ),
+                run_oracle(&args),
+                "{args:?}"
+            );
+        }
+        for (a, b) in [
+            (
+                equalities,
+                Stage2Basic {
+                    ineq: &[&[7, 0, -1]],
+                    ..two
+                },
+            ),
+            (input, model),
+            (equalities, equalities),
+        ] {
+            let mut args = vec!["BASICSTRUCTURE".to_owned(), "disjoint".to_owned()];
+            a.args(&mut args);
+            b.args(&mut args);
+            let result = a.basic_map(&ctx).plain_is_disjoint(&b.basic_map(&ctx));
+            assert_eq!(u8::from(result).to_string(), run_oracle(&args), "{args:?}");
+        }
+        for fixture in [
+            equalities,
+            two,
+            modulo,
+            unit,
+            Stage2Basic {
+                eq: &[&[-4, 1]],
+                ..unit
+            },
+            Stage2Basic {
+                eq: &[&[-1, 1, 1]],
+                ..two
+            },
+            Stage2Basic {
+                div: &[&[0, 0, 0, 0, 0]],
+                eq: &[&[-1, 1, 1, 1]],
+                ..two
+            },
+        ] {
+            let mut args = vec!["BASICSTRUCTURE".to_owned(), "predicates".to_owned()];
+            fixture.args(&mut args);
+            let basic = fixture.basic_map(&ctx);
+            let predicates = [
+                basic.plain_is_empty(),
+                basic.plain_is_non_empty(),
+                basic.plain_is_universe(),
+                basic.plain_is_singleton(),
+                basic.plain_is_single_valued(),
+                basic.plain_is_injective(),
+            ]
+            .map(|b| u8::from(b).to_string())
+            .join(",");
+            let result = format!(
+                "{predicates},{}",
+                stage2_value(&basic.plain_val_if_fixed(MapDim::Out, 0))
+            );
+            assert_eq!(result, run_oracle(&args), "{args:?}");
+        }
+    });
+}
+
+#[test]
+fn stage2_residue_classes_match_c() {
+    let two = Stage2Basic::map(0, 2);
+    Context::with(|ctx| {
+        for (pos, fixture) in [
+            (0, two),
+            (
+                1,
+                Stage2Basic {
+                    eq: &[&[-11, 0, 1]],
+                    ..two
+                },
+            ),
+            (
+                1,
+                Stage2Basic {
+                    eq: &[&[-1, -4, 1]],
+                    ..two
+                },
+            ),
+            (
+                1,
+                Stage2Basic {
+                    eq: &[&[2, -8, 2]],
+                    ..two
+                },
+            ),
+            (
+                1,
+                Stage2Basic {
+                    eq: &[&[1, -8, 2]],
+                    ..two
+                },
+            ),
+            (
+                0,
+                Stage2Basic {
+                    eq: &[&[0, 0, 1]],
+                    ..two
+                },
+            ),
+        ] {
+            let mut args = vec![
+                "RESIDUECLASS".to_owned(),
+                "basic".to_owned(),
+                pos.to_string(),
+            ];
+            fixture.args(&mut args);
+            let (m, r) = fixture.basic_set(&ctx).dim_residue_class(pos);
+            assert_eq!(
+                format!("{},{}", stage2_value(&m), stage2_value(&r)),
+                run_oracle(&args),
+                "{args:?}"
+            );
+        }
+        let left = Stage2Basic {
+            eq: &[&[-1, -4, 1]],
+            ..two
+        }
+        .basic_set(&ctx);
+        let right = Stage2Basic {
+            eq: &[&[-3, -4, 1]],
+            ..two
+        }
+        .basic_set(&ctx);
+        let union = left.union(right);
+        let (m, r) = union.dim_residue_class(1);
+        let args = [
+            "RESIDUECLASS",
+            "set",
+            "1",
+            "{ [i,j] : j = 4i + 1 or j = 4i + 3 }",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            format!("{},{}", stage2_value(&m), stage2_value(&r)),
+            run_oracle(&args)
+        );
+        let empty = Set::empty(ctx.set_space(0, 2).try_into_set().unwrap());
+        let (m, r) = empty.dim_residue_class(1);
+        let args = ["RESIDUECLASS", "set", "1", "{ [i,j] : false }"].map(str::to_owned);
+        assert_eq!(
+            format!("{},{}", stage2_value(&m), stage2_value(&r)),
+            run_oracle(&args)
+        );
+    });
+}
+
+#[test]
+fn stage2_local_space_operations_match_c() {
+    Context::with(|ctx| {
+        let base = LocalSpace::from(ctx.set_space(0, 1)).add_division(2, ctx.int_vec(vec![1, 1]));
+        let left = base.clone().add_division(3, ctx.int_vec(vec![-1, 0, 1]));
+        let right = base.add_unknown();
+        let cmp = if left.cmp_divisions(&right).is_lt() {
+            -1
+        } else {
+            1
+        };
+        let involved = [
+            left.involves_dims(LocalSpaceDim::Set, 0, 1),
+            left.involves_dims(LocalSpaceDim::Div, 0, 1),
+            left.involves_dims(LocalSpaceDim::Div, 1, 1),
+        ]
+        .map(u8::from);
+        let point = left.try_extend_point_vec(ctx.int_vec(vec![1, -8])).unwrap();
+        let values = (0..point.len())
+            .map(|i| point.element(i).to_i64().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = format!(
+            "{cmp},{},{},{}\n{}|{values}",
+            involved[0],
+            involved[1],
+            involved[2],
+            point.len()
+        );
+        assert_eq!(result, run_oracle(&["LOCALSTRUCTURE".to_owned()]));
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Keep the C fixtures and their comparisons together.
+fn stage2_tuple_transforms_and_aligned_disjoint_union_match_c() {
+    fn named_set(ctx: &Context, name: &str, dimensions: &[&str]) -> SetSpace {
+        dimensions
+            .iter()
+            .enumerate()
+            .fold(
+                ctx.set_space(0, dimensions.len())
+                    .set_tuple_name(SpaceTuple::Set, name),
+                |space, (i, name)| space.set_dim_name(SpaceDim::Set, i, *name),
+            )
+            .try_into_set()
+            .unwrap()
+    }
+    fn inequality_map(space: MapSpace, row: &[i64]) -> BasicMap {
+        let local = LocalSpace::from(space.into_space());
+        let coefficients = local.ctx().int_vec(row.to_vec());
+        let constraint = Constraint::inequality(local.clone(), coefficients);
+        BasicMap::from_constraints(local, vec![constraint])
+    }
+    fn inequality_set(space: SetSpace, row: &[i64]) -> BasicSet {
+        let local = LocalSpace::from(space.into_space());
+        let coefficients = local.ctx().int_vec(row.to_vec());
+        let constraint = Constraint::inequality(local.clone(), coefficients);
+        BasicSet::from_constraints(local, vec![constraint])
+    }
+    fn basic_snapshot(local: &LocalSpace, constraints: &[Constraint], empty: bool) -> String {
+        format!(
+            "{}\n{}",
+            render_space_tree(local.space()),
+            stage2_render(local, constraints, empty)
+        )
+    }
+    Context::with(|ctx| {
+        let wrapped = MapSpace::from_domain_and_range(
+            named_set(&ctx, "A", &["i"]),
+            named_set(&ctx, "B", &["j", "k"]),
+        )
+        .wrap();
+        let c = named_set(&ctx, "C", &["x"]);
+        let domain = inequality_map(
+            MapSpace::from_domain_and_range(wrapped.clone(), c.clone()),
+            &[-5, 1, 2, 3, 4],
+        );
+        let range = inequality_map(
+            MapSpace::from_domain_and_range(c, wrapped.clone()),
+            &[-5, 4, 1, 2, 3],
+        );
+        let set = inequality_set(named_set(&ctx, "S", &["i"]), &[-5, 1]);
+        for (op, map) in [
+            (
+                "domain-reverse",
+                Map::from_basic_map(domain).domain_reverse(),
+            ),
+            ("range-reverse", Map::from_basic_map(range).range_reverse()),
+            (
+                "from-domain",
+                Map::from_domain(Set::from_basic_set(set.clone())),
+            ),
+            ("from-range", Map::from_range(Set::from_basic_set(set))),
+        ] {
+            let basic = map.basic_maps().next().unwrap();
+            let result = basic_snapshot(
+                basic.local_space(),
+                &basic.constraints(),
+                basic.plain_is_empty(),
+            );
+            assert_eq!(
+                result,
+                run_oracle(&["RELATIONTRANSFORMS".to_owned(), op.to_owned()]),
+                "{op}"
+            );
+        }
+        let params = ctx
+            .set_space(1, 0)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .params();
+        for (op, set) in [
+            (
+                "wrapped-reverse",
+                Set::from_basic_set(inequality_set(wrapped, &[-5, 1, 2, 3])).wrapped_reverse(),
+            ),
+            (
+                "from-params",
+                Set::from_basic_set(inequality_set(params.try_into_set().unwrap(), &[-5, 1]))
+                    .from_params(),
+            ),
+        ] {
+            let basic = set.basic_sets().next().unwrap();
+            let result = basic_snapshot(
+                basic.local_space(),
+                &basic.constraints(),
+                basic.plain_is_empty(),
+            );
+            assert_eq!(
+                result,
+                run_oracle(&["RELATIONTRANSFORMS".to_owned(), op.to_owned()]),
+                "{op}"
+            );
+        }
+
+        let part = |params: [&str; 2], eq: &[i64], ineq: &[i64]| {
+            let space = ctx
+                .map_space(2, 1, 1)
+                .set_tuple_name(SpaceTuple::In, "A")
+                .set_tuple_name(SpaceTuple::Out, "B")
+                .set_dim_name(SpaceDim::In, 0, "i")
+                .set_dim_name(SpaceDim::Out, 0, "j")
+                .set_dim_name(SpaceDim::Param, 0, params[0])
+                .set_dim_name(SpaceDim::Param, 1, params[1]);
+            let local = LocalSpace::from(space);
+            let constraints = vec![
+                Constraint::equality(local.clone(), ctx.int_vec(eq.to_vec())),
+                Constraint::inequality(local.clone(), ctx.int_vec(ineq.to_vec())),
+            ];
+            Map::from_basic_map(BasicMap::from_constraints(local, constraints))
+        };
+        let left = part(["p", "q"], &[0, -1, 0, -1, 1], &[0, 0, -1, 1, 0]);
+        let right = part(["q", "r"], &[0, 0, -1, -1, 1], &[-1, 1, 0, -1, 0]);
+        let union = left.union_disjoint(right);
+        assert!(union.is_disjoint());
+        let result = union
+            .basic_maps()
+            .map(|basic| {
+                basic_snapshot(
+                    basic.local_space(),
+                    &basic.constraints(),
+                    basic.plain_is_empty(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            result,
+            run_oracle(&["RELATIONTRANSFORMS".to_owned(), "union-disjoint".to_owned()])
+        );
+
+        let local = LocalSpace::from(ctx.set_space(1, 2).set_dim_name(SpaceDim::Param, 0, "p"));
+        let fixed = Set::from_basic_set(BasicSet::from_constraints(
+            local.clone(),
+            vec![
+                Constraint::equality(local.clone(), ctx.int_vec(vec![-5, 0, 1, 0])),
+                Constraint::inequality(local, ctx.int_vec(vec![0, -1, 0, 1])),
+            ],
+        ))
+        .plain_multi_val_if_fixed();
+        let result = fixed
+            .iter()
+            .map(|value| stage2_value(&value))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            result,
+            run_oracle(&["RELATIONTRANSFORMS".to_owned(), "fixed".to_owned()])
+        );
+        assert_eq!(fixed.space().n_param(), 0);
+    });
+}

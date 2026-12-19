@@ -4,7 +4,10 @@ use crate::math::seq;
 use crate::relation::BasicMap;
 use crate::space::{MapSpace, Reordering, SetSpace};
 use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout};
-use crate::{Context, Id, IntoIdArg, IntoName, IntoVal, Space, SpaceDim, SpaceTuple, Val};
+use crate::{
+    Context, Id, IntoIdArg, IntoName, IntoVal, IslError, IslResult, Space, SpaceDim, SpaceTuple,
+    Val,
+};
 use core::cmp::Ordering;
 use core::fmt;
 use std::ops::{Bound, RangeBounds};
@@ -273,6 +276,57 @@ impl LocalSpace {
                 .expect("dimension category invalid for this local space"),
         }
     }
+    /// Compare local division tables in the same space using C isl's ordering.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands have different contexts or spaces.
+    #[must_use]
+    pub fn cmp_divisions(&self, other: &Self) -> Ordering {
+        self.ctx().assert_same(other.ctx());
+        assert_eq!(
+            self.space(),
+            other.space(),
+            "local spaces have different spaces"
+        );
+        local_cmp(self.divisions(), other.divisions())
+    }
+
+    /// Whether any explicit local variable depends on the specified dimensions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the dimension category or range is invalid.
+    #[must_use]
+    pub fn involves_dims(&self, dimension: LocalSpaceDim, first: usize, count: usize) -> bool {
+        let dim = self.dim(dimension);
+        assert!(
+            first <= dim && count <= dim - first,
+            "dimension range out of bounds"
+        );
+        let offset = match dimension.to_space_dim() {
+            Some(dimension) => coefficient_column(self.space(), dimension, first, self.n_div()) - 1,
+            None => self.space().total_dim() + first,
+        };
+        local_involves_vars(self.divisions(), offset, count)
+    }
+
+    /// Append the values of the explicit local divisions to a homogeneous point.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unknown divisions, a malformed point, or context cancellation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_extend_point_vec(&self, v: IntVec) -> IslResult<IntVec> {
+        self.ctx().assert_same(v.ctx());
+        self.ctx().check_tick()?;
+        let values = local_extend_point_vec(self.divisions(), v.into_values())?;
+        Ok(IntVec::from_ints(self.ctx(), values))
+    }
+
     fn dimension_is_named_or_nested(&self, dimension: LocalSpaceDim) -> bool {
         dimension
             .to_space_dim()
@@ -965,6 +1019,54 @@ impl LocalSpace {
     }
 }
 
+pub(crate) fn local_cmp(left: &DenseRows, right: &DenseRows) -> Ordering {
+    left.rows().cmp(&right.rows()).then_with(|| {
+        for i in 0..left.rows() {
+            let left = left.row(i);
+            let right = right.row(i);
+            match (left[0].is_zero(), right[0].is_zero()) {
+                (true, true) => continue,
+                (true, false) => return Ordering::Greater,
+                (false, true) => return Ordering::Less,
+                (false, false) => {}
+            }
+            let order = seq::last_non_zero(&left[1..])
+                .cmp(&seq::last_non_zero(&right[1..]))
+                .then_with(|| seq::cmp(left, right));
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        Ordering::Equal
+    })
+}
+
+pub(crate) fn local_involves_vars(div: &DenseRows, first: usize, n: usize) -> bool {
+    let base = div.columns() - 2 - div.rows();
+    let first_div = if first >= base { first - base + 1 } else { 0 };
+    (first_div..div.rows()).any(|i| {
+        let row = div.row(i);
+        !row[0].is_zero() && seq::any_non_zero(&row[2 + first..2 + first + n])
+    })
+}
+
+pub(crate) fn local_extend_point_vec(div: &DenseRows, mut v: Vec<Int>) -> IslResult<Vec<Int>> {
+    if (0..div.rows()).any(|i| div.row(i)[0].is_zero()) {
+        return Err(IslError::Invalid("unknown local variables".into()));
+    }
+    if v.len() != div.columns() - 1 - div.rows() {
+        return Err(IslError::Invalid("incorrect size".into()));
+    }
+    if div.rows() > 0 && v[0] != 1 {
+        return Err(IslError::Invalid("expecting integer point".into()));
+    }
+    for i in 0..div.rows() {
+        let row = div.row(i);
+        v.push(seq::inner_product(&row[1..=v.len()], &v).div_floor(&row[0]));
+    }
+    Ok(v)
+}
+
 fn expand_division_row(
     source: &DenseRows,
     position: usize,
@@ -1269,6 +1371,35 @@ mod tests {
     use super::*;
     use crate::ConstraintKind;
     use crate::test_support::assert_panics;
+
+    #[test]
+    fn extend_point_validates_dimensions_integrality_and_context() {
+        let ctx = Context::new();
+        let other = Context::new();
+        let base = LocalSpace::from(ctx.set_space(0, 1));
+        let fractional = ctx.int_vec(vec![2, 1]);
+        assert_eq!(
+            base.try_extend_point_vec(fractional.clone()).unwrap().len(),
+            2
+        );
+        let with_div = base.clone().add_division(2, ctx.int_vec(vec![0, 1]));
+        assert!(matches!(
+            with_div.try_extend_point_vec(fractional),
+            Err(IslError::Invalid(_))
+        ));
+        assert!(matches!(
+            base.clone()
+                .add_unknown()
+                .try_extend_point_vec(ctx.int_vec(vec![1, 4])),
+            Err(IslError::Invalid(_))
+        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                base.try_extend_point_vec(other.int_vec(vec![1, 4]))
+            }))
+            .is_err()
+        );
+    }
 
     fn values(items: &[Int]) -> Vec<i64> {
         items

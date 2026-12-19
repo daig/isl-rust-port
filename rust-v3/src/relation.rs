@@ -1,12 +1,12 @@
 use crate::aff::Aff;
 use crate::int::Int;
 use crate::local_space::layout_for_space;
-use crate::math::seq;
+use crate::math::{equalities, seq, simplify};
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout, realign_values};
 use crate::{
-    Constraint, ConstraintKind, Context, IntoVal, LocalSpace, MapDim, MapSpace, MultiVal, SetDim,
-    SetSpace, Space, SpaceDim, SpaceTuple, Val,
+    Constraint, ConstraintKind, Context, IntoVal, IslError, IslResult, LocalSpace, MapDim,
+    MapSpace, MultiVal, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
 };
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt;
@@ -99,7 +99,6 @@ impl BasicRelationData {
 
     /// Promote an inequality with C's ordering: prepend to the equalities and
     /// replace the removed inequality by the last inequality.
-    #[allow(dead_code)] // Entry point for equality detection.
     pub(crate) fn inequality_to_equality(&mut self, position: usize) {
         let row = self.ineq.swap_remove_row(position);
         self.eq.prepend_row(row);
@@ -116,7 +115,6 @@ impl BasicRelationData {
     /// Reserve zeroed coefficient slack and division rows in a geometrically growing
     /// batch. Activating the reserved slots takes constant time; expanding the dense
     /// storage additionally costs the initialization of the new coefficients.
-    #[allow(dead_code)] // Entry point for division introduction.
     pub(crate) fn alloc_div(&mut self) -> usize {
         let position = self.div.rows();
         let spare = self
@@ -162,7 +160,7 @@ impl BasicRelationData {
         self.div.insert_columns(column + 1, count);
     }
 
-    fn drop_columns(&mut self, column: usize, count: usize) {
+    pub(crate) fn drop_columns(&mut self, column: usize, count: usize) {
         self.eq.drop_columns(column, count);
         self.ineq.drop_columns(column, count);
         self.div.drop_columns(column + 1, count);
@@ -231,12 +229,10 @@ impl RelationCore {
         &self.space
     }
 
-    #[allow(dead_code)] // Entry point for context-free relation algorithms.
     pub(crate) fn data(&self) -> &BasicRelationData {
         &self.data
     }
 
-    #[allow(dead_code)] // Entry point for context-free relation algorithms.
     pub(crate) fn data_mut(&mut self) -> &mut BasicRelationData {
         self.local_space.take();
         self.data.clear_flags(BasicMapFlags::FINAL);
@@ -255,7 +251,7 @@ impl RelationCore {
         if self.is_explicit_empty() || other.is_explicit_empty() {
             return self.is_explicit_empty() && other.is_explicit_empty();
         }
-        self.data.div == other.data.div
+        crate::local_space::local_cmp(&self.data.div, &other.data.div).is_eq()
             && self.data.eq == other.data.eq
             && self.data.ineq == other.data.ineq
     }
@@ -2221,11 +2217,1168 @@ fn normalize_point(mut denominator: Int, mut numerators: Vec<Int>) -> (Int, Vec<
     (denominator, numerators)
 }
 
+impl RelationCore {
+    fn run_pass(
+        core: &mut Rc<Self>,
+        context: &Context,
+        pass: impl FnOnce(&mut BasicRelationData, &mut dyn FnMut() -> IslResult<()>) -> IslResult<()>,
+    ) -> IslResult<()> {
+        context.check_tick()?;
+        pass(Self::make_mut(core).data_mut(), &mut || {
+            context.check_tick()
+        })
+    }
+
+    fn replace_space(core: &mut Rc<Self>, space: Space) {
+        let flags = core.data.flags.get();
+        let core = crate::cow::make_mut(core);
+        core.data.flags.set(flags);
+        core.local_space.take();
+        core.space = space;
+        core.sync_layout();
+    }
+
+    fn reset_space(core: &mut Rc<Self>, space: Space) {
+        if core.space == space && core.space.has_equal_ids(&space) {
+            return;
+        }
+        let ctx = core.space.ctx().clone();
+        Self::replace_space(core, space);
+        Self::run_pass(core, &ctx, |data, tick| simplify::finalize(data, tick))
+            .expect("cannot finalize relation in new space");
+    }
+
+    fn reverse_columns(core: &mut Rc<Self>, start: usize, left: usize, right: usize) {
+        let ctx = core.space.ctx().clone();
+        if left != 0 && right != 0 {
+            Self::run_pass(core, &ctx, |data, tick| {
+                data.move_columns(start, start + left, right);
+                data.clear_flags(BasicMapFlags::SORTED);
+                *data.sample.get_mut() = None;
+                simplify::gauss(data, &mut *tick)?;
+                simplify::finalize(data, tick)
+            })
+            .expect("cannot reverse relation");
+        }
+    }
+
+    fn underlying_set(core: &mut Rc<Self>) {
+        let locals = core.data.div.rows();
+        let space = &core.space;
+        if space.n_param() == 0
+            && space.dim(SpaceDim::In).unwrap_or(0) == 0
+            && locals == 0
+            && !space.is_named_or_nested(SpaceDim::In)
+            && !space.is_named_or_nested(if space.is_map() {
+                SpaceDim::Out
+            } else {
+                SpaceDim::Set
+            })
+            && !space.is_map()
+        {
+            return;
+        }
+        let space = space.clone().underlying(locals);
+        Self::replace_space(core, space);
+        let core = Self::make_mut(core);
+        core.data.div = DenseRows::empty(1 + core.data.eq.columns());
+        simplify::mark_final(&core.data);
+    }
+
+    fn align_params(core: &mut Rc<Self>, model: &Space) {
+        if core.space.has_equal_params(model) {
+            return;
+        }
+        let ctx = core.space.ctx().clone();
+        let flags = core.data.flags.get();
+        Self::make_mut(core).align_params_to_mut(model);
+        let data = Self::make_mut(core).data_mut();
+        data.flags.set(flags);
+        data.clear_flags(
+            BasicMapFlags::FINAL | BasicMapFlags::SORTED | BasicMapFlags::NORMALIZED_DIVS,
+        );
+        simplify::gauss(data, || ctx.check_tick()).expect("cannot align parameters");
+        simplify::finalize(data, || ctx.check_tick()).expect("cannot finalize aligned relation");
+    }
+}
+
+fn structural_columns(
+    space: &Space,
+    layout: RowLayout,
+    dim: SpaceDim,
+    first: usize,
+    count: usize,
+) -> std::ops::Range<usize> {
+    let width = space.dim(dim).expect("invalid dimension category");
+    assert!(
+        first <= width && count <= width - first,
+        "dimension range out of bounds"
+    );
+    let start = relation_column(layout, dim, first);
+    start..start + count
+}
+
+fn val_if_fixed(ctx: &Context, value: Option<Int>) -> Val {
+    value.map_or_else(|| ctx.val_nan(), |value| Val::from_integer(ctx, value))
+}
+
+macro_rules! basic_structural_pass {
+    ($name:ident, $try_name:ident, $docs:literal, $pass:expr) => {
+        #[doc = $docs]
+        ///
+        /// # Panics
+        ///
+        /// Panics if the pass fails or the context interrupts the computation.
+        #[must_use]
+        pub fn $name(self) -> Self {
+            self.$try_name().expect("relation pass failed")
+        }
+
+        #[doc = $docs]
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the operation fails, is cancelled or exceeds the context quota.
+        pub fn $try_name(mut self) -> IslResult<Self> {
+            let ctx = self.ctx().clone();
+            RelationCore::run_pass(&mut self.core, &ctx, $pass)?;
+            Ok(self)
+        }
+    };
+}
+
+macro_rules! basic_structural_methods {
+    ($ty:ident, $union:ident, $dim:ty, $dimension:ident) => {
+        impl $ty {
+            basic_structural_pass!(gauss, try_gauss, "Put equalities in reverse-column echelon form.", |data, tick| simplify::gauss(data, tick));
+            basic_structural_pass!(normalize_constraints, try_normalize_constraints, "Remove common factors and constant tautologies from constraints.", |data, tick| simplify::normalize_constraints(data, tick));
+            basic_structural_pass!(order_divs, try_order_divs, "Order local divisions after their dependencies.", |data, tick| simplify::order_divs(data, tick));
+            basic_structural_pass!(sort_divs, try_sort_divs, "Order local divisions by dependency and then by their coefficients.", |data, tick| simplify::sort_divs(data, tick));
+            basic_structural_pass!(eliminate_pure_unit_divs, try_eliminate_pure_unit_divs, "Substitute nonintegral local divisions that occur with unit coefficients in inequalities outside their defining constraints.", |data, tick| simplify::eliminate_pure_unit_divs(data, tick));
+            basic_structural_pass!(reduce_coefficients, try_reduce_coefficients, "Factor out common inequality coefficients exposed by equality compression.", |data, tick| simplify::reduce_coefficients(data, tick));
+            basic_structural_pass!(finalize, try_finalize, "Remove obviously redundant local divisions and mark the relation final.", |data, tick| simplify::finalize(data, tick));
+            basic_structural_pass!(plain_affine_hull, try_plain_affine_hull, "Keep only the explicit equalities and local divisions they require.", |data, tick| simplify::plain_affine_hull(data, tick));
+            basic_structural_pass!(detect_inequality_pairs, try_detect_inequality_pairs, "Detect explicit equalities and contradictions among opposite inequalities.", |data, tick| simplify::detect_inequality_pairs(data, None, tick));
+            basic_structural_pass!(normalize_div_expressions, try_normalize_div_expressions, "Remove common factors from the coefficients of local division definitions.", |data, tick| simplify::normalize_div_expressions(data, tick));
+            basic_structural_pass!(reduce_div_coefficients, try_reduce_div_coefficients, "Extract the integral parts of the coefficients of local division definitions.", |data, tick| simplify::reduce_div_coefficients(data, tick));
+            basic_structural_pass!(normalize_divs, try_normalize_divs, "Canonicalize congruences expressed by echelon-form equalities with one local division each.", |data, tick| simplify::normalize_divs(data, None, tick));
+            basic_structural_pass!(remove_duplicate_divs, try_remove_duplicate_divs, "Substitute duplicate local division definitions.", |data, tick| simplify::remove_duplicate_divs(data, None, tick));
+            basic_structural_pass!(eliminate_integral_divs, try_eliminate_integral_divs, "Substitute local divisions with denominator one.", |data, tick| simplify::eliminate_integral_divs(data, None, tick));
+            basic_structural_pass!(eliminate_unit_divs, try_eliminate_unit_divs, "Substitute local divisions in inequalities where they have a unit coefficient.", |data, tick| simplify::eliminate_unit_divs(data, None, tick));
+            basic_structural_pass!(eliminate_divs_eq, try_eliminate_divs_eq, "Eliminate local divisions with unit coefficients in equalities when dependencies permit it.", |data, tick| simplify::eliminate_divs_eq(data, None, tick));
+
+            /// Sort inequalities by their last variable, its coefficient, and the remaining coefficients.
+            #[must_use]
+            pub fn sort_constraints(mut self) -> Self {
+                self.ctx().record_op();
+                // C sorts the rows in place even on a final relation.
+                let flags = self.core.data.flags.get();
+                let core = crate::cow::make_mut(&mut self.core);
+                core.data.flags.set(flags);
+                simplify::sort_constraints(&mut core.data);
+                self
+            }
+
+            /// Merge equal inequalities and exploit opposite pairs.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the context interrupts the computation.
+            #[must_use]
+            pub fn remove_duplicate_constraints(mut self, detect_divs: bool) -> Self {
+                let ctx = self.ctx().clone();
+                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| {
+                    simplify::remove_duplicate_constraints(data, None, detect_divs, tick)
+                }).expect("cannot remove duplicate constraints");
+                self
+            }
+
+            /// Align local divisions to an ordered model, adding definitions as needed.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or spaces, or alignment fails.
+            #[must_use]
+            pub fn align_divs(self, model: &Self) -> Self {
+                self.ctx().assert_same(model.ctx());
+                self.try_align_divs(model).expect("cannot align local divisions")
+            }
+
+            /// Align local divisions with cancellation and operation quota checks.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if the model has a different space, the divisions cannot be ordered, or the context interrupts the computation.
+            pub fn try_align_divs(mut self, model: &Self) -> IslResult<Self> {
+                self.ctx().assert_same(model.ctx());
+                let ctx = self.ctx().clone();
+                if self.space() != model.space() {
+                    return Err(IslError::Invalid("division model has a different space".into()));
+                }
+                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::align_divs(data, model.core.data(), tick))?;
+                Ok(self)
+            }
+
+            /// Insert local divisions at positions specified by a division-table expansion.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if the expansion is invalid or the context interrupts the computation.
+            pub fn try_expand_divs(mut self, local_space: LocalSpace, expansion: &[usize]) -> IslResult<Self> {
+                self.ctx().assert_same(local_space.ctx());
+                let ctx = self.ctx().clone();
+                let (space, div) = local_space.into_parts();
+                if self.space() != &space {
+                    return Err(IslError::Invalid("division expansion has a different space".into()));
+                }
+                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::expand_divs(data, &div, expansion, tick))?;
+                Ok(self)
+            }
+
+            /// Remove constraints also present in the basic context.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or spaces, or gist fails.
+            #[must_use]
+            pub fn plain_gist(self, context: Self) -> Self {
+                self.ctx().assert_same(context.ctx());
+                self.try_plain_gist(context).expect("cannot compute plain gist")
+            }
+
+            /// Compute the syntactic gist with cancellation and operation quota checks.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if the model has a different space or unknown divisions, or the context interrupts the computation.
+            pub fn try_plain_gist(mut self, context: Self) -> IslResult<Self> {
+                self.ctx().assert_same(context.ctx());
+                let ctx = self.ctx().clone();
+                ctx.check_tick()?;
+                if self.space() != context.space() {
+                    return Err(IslError::Invalid("gist context has a different space".into()));
+                }
+                if self.plain_is_empty() || self.plain_is_universe() || context.plain_is_empty() || context.plain_is_universe() {
+                    return Ok(self);
+                }
+                simplify::plain_gist(RelationCore::make_mut(&mut self.core).data_mut(), context.core.data(), || ctx.check_tick())?;
+                Ok(self)
+            }
+
+            /// Keep constraints that involve any of the specified dimensions.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the dimension range is invalid or the context interrupts the computation.
+            #[must_use]
+            pub fn drop_constraints_not_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> Self {
+                if count == 0 {
+                    return Self::from_core(crate::cow::new(RelationCore::universe(LocalSpace::from(self.space().clone()))));
+                }
+                let columns = structural_columns(self.space(), self.core.data.layout(), $dimension(dim), first, count);
+                let ctx = self.ctx().clone();
+                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::drop_constraints_not_involving_dims(data, columns, tick))
+                    .expect("cannot drop constraints");
+                self
+            }
+
+            /// Whether the relation carries an explicit emptiness proof.
+            #[must_use]
+            pub fn plain_is_empty(&self) -> bool {
+                simplify::plain_is_empty(self.core.data())
+            }
+
+            /// Whether the cached sample satisfies the current constraints.
+            #[must_use]
+            pub fn plain_is_non_empty(&self) -> bool {
+                simplify::plain_is_non_empty(self.core.data())
+            }
+
+            /// Whether there are no explicit constraints.
+            #[must_use]
+            pub fn plain_is_universe(&self) -> bool {
+                simplify::plain_is_universe(self.core.data())
+            }
+
+            /// Whether substitution using explicit equalities proves disjointness.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or spaces.
+            #[must_use]
+            pub fn plain_is_disjoint(&self, other: &Self) -> bool {
+                self.ctx().assert_same(other.ctx());
+                assert_eq!(self.space(), other.space(), "relation spaces do not match");
+                simplify::plain_is_disjoint(self.core.data(), other.core.data())
+            }
+
+            /// Whether the relation has the syntactic representation of a singleton.
+            #[must_use]
+            pub fn plain_is_singleton(&self) -> bool {
+                simplify::plain_is_singleton(self.core.data())
+            }
+
+            /// Return the fixed integer value of a dimension, or NaN if there is no explicit fixing equality.
+            #[must_use]
+            pub fn plain_val_if_fixed(&self, dim: $dim, pos: usize) -> Val {
+                let column = structural_columns(self.space(), self.core.data.layout(), $dimension(dim), pos, 1).start;
+                val_if_fixed(self.ctx(), simplify::plain_fixed(self.core.data(), column))
+            }
+
+            /// Whether an explicit equality fixes this dimension to an integer.
+            #[must_use]
+            pub fn plain_is_fixed(&self, dim: $dim, pos: usize) -> bool {
+                !self.plain_val_if_fixed(dim, pos).is_nan()
+            }
+
+            /// Align named parameters to the model's order, adding missing parameters.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands belong to different contexts, a parameter is unnamed, or alignment fails.
+            #[must_use]
+            pub fn align_params(mut self, space: Space) -> Self {
+                self.ctx().assert_same(space.ctx());
+                assert!(space.has_named_params() && self.space().has_named_params(), "parameter alignment requires named parameters");
+                RelationCore::align_params(&mut self.core, &space);
+                self
+            }
+
+            /// Form an ordered union from two basic relations in the same space.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or spaces.
+            #[must_use]
+            pub fn union(self, other: Self) -> $union {
+                self.ctx().assert_same(other.ctx());
+                assert_eq!(self.space(), other.space(), "relation spaces do not match");
+                let mut core = UnionCore::empty(self.space().clone());
+                core.flags.set(UnionMapFlags(0));
+                core.disjuncts.extend([self.core, other.core].into_iter().filter(|part| !part.is_explicit_empty()));
+                $union::from_core(crate::cow::new(core))
+            }
+
+            /// Flatten the parameters, tuples, and local divisions into a set tuple.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the disjuncts have different numbers of local divisions.
+            #[must_use]
+            pub fn underlying_set(mut self) -> BasicSet {
+                RelationCore::underlying_set(&mut self.core);
+                BasicSet::from_core(self.core)
+            }
+
+            /// Negate the output coordinates.
+            #[must_use]
+            #[allow(clippy::should_implement_trait)] // Matches the C isl method name.
+            pub fn neg(mut self) -> Self {
+                let ctx = self.ctx().clone();
+                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| {
+                    let layout = data.layout();
+                    let output = layout.range(CoeffCategory::Out, 1);
+                    for rows in [&mut data.eq, &mut data.ineq] {
+                        for i in 0..rows.rows() {
+                            tick()?;
+                            seq::neg(&mut rows.row_mut(i)[output.clone()]);
+                        }
+                    }
+                    for i in 0..data.div.rows() {
+                        tick()?;
+                        seq::neg(&mut data.div.row_mut(i)[output.start + 1..output.end + 1]);
+                    }
+                    *data.sample.get_mut() = None;
+                    simplify::gauss(data, &mut *tick)?;
+                    simplify::finalize(data, tick)
+                }).expect("cannot negate relation");
+                self
+            }
+        }
+    };
+}
+basic_structural_methods!(BasicSet, Set, SetDim, set_dimension);
+basic_structural_methods!(BasicMap, Map, MapDim, map_dimension);
+
+impl BasicSet {
+    /// Compute a residue class of a set dimension from the explicit equalities.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the coordinate is invalid or the context interrupts the computation.
+    #[must_use]
+    pub fn dim_residue_class(&self, position: usize) -> (Val, Val) {
+        self.try_dim_residue_class(position)
+            .expect("cannot compute residue class")
+    }
+
+    /// Return `(modulus, residue)` with cancellation and operation quota checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the position is invalid or the context interrupts the computation.
+    pub fn try_dim_residue_class(&self, position: usize) -> IslResult<(Val, Val)> {
+        let ctx = self.ctx();
+        let (m, r) = equalities::basic_set_dim_residue_class(self.core.data(), position, || {
+            ctx.check_tick()
+        })?;
+        Ok((Val::from_integer(ctx, m), Val::from_integer(ctx, r)))
+    }
+
+    /// Reverse the map wrapped by the set tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the set tuple does not wrap a map or the context interrupts the computation.
+    #[must_use]
+    pub fn wrapped_reverse(mut self) -> Self {
+        let (left, right) = wrapped_dimensions(self.space(), SpaceTuple::Set);
+        let start = 1 + self.space().n_param();
+        let space = self
+            .space()
+            .clone()
+            .try_into_set()
+            .expect("set space")
+            .wrapped_reverse()
+            .into_space();
+        RelationCore::reverse_columns(&mut self.core, start, left, right);
+        RelationCore::replace_space(&mut self.core, space);
+        self
+    }
+
+    /// Convert a parameter domain into a zero-dimensional basic set.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the set is not a parameter domain or the context interrupts the computation.
+    #[must_use]
+    pub fn from_params(mut self) -> Self {
+        let space = SetSpace::set_from_params(self.space().clone()).into_space();
+        RelationCore::reset_space(&mut self.core, space);
+        self
+    }
+}
+
+fn wrapped_dimensions(space: &Space, tuple: SpaceTuple) -> (usize, usize) {
+    let nested = space.nested(tuple).expect("expected a wrapping tuple");
+    (
+        nested.dim(SpaceDim::In).expect("nested input"),
+        nested.dim(SpaceDim::Out).expect("nested output"),
+    )
+}
+
+impl BasicMap {
+    /// Swap the domain and range of this relation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context interrupts the computation.
+    #[must_use]
+    pub fn reverse(mut self) -> Self {
+        let layout = self.core.data.layout();
+        let space = self
+            .space()
+            .clone()
+            .try_into_map()
+            .expect("map space")
+            .reverse()
+            .into_space();
+        RelationCore::reverse_columns(
+            &mut self.core,
+            1 + layout.parameters,
+            layout.inputs,
+            layout.outputs,
+        );
+        RelationCore::reset_space(&mut self.core, space);
+        self
+    }
+
+    /// Reverse the map wrapped by the domain tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the domain does not wrap a map or the context interrupts the computation.
+    #[must_use]
+    pub fn domain_reverse(mut self) -> Self {
+        let (left, right) = wrapped_dimensions(self.space(), SpaceTuple::In);
+        let start = 1 + self.space().n_param();
+        let space = self
+            .space()
+            .clone()
+            .try_into_map()
+            .expect("map space")
+            .domain_reverse()
+            .into_space();
+        RelationCore::reverse_columns(&mut self.core, start, left, right);
+        RelationCore::replace_space(&mut self.core, space);
+        self
+    }
+
+    /// Reverse the map wrapped by the range tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range does not wrap a map or the context interrupts the computation.
+    #[must_use]
+    pub fn range_reverse(mut self) -> Self {
+        let (left, right) = wrapped_dimensions(self.space(), SpaceTuple::Out);
+        let layout = self.core.data.layout();
+        let space = self
+            .space()
+            .clone()
+            .try_into_map()
+            .expect("map space")
+            .range_reverse()
+            .into_space();
+        RelationCore::reverse_columns(
+            &mut self.core,
+            1 + layout.parameters + layout.inputs,
+            left,
+            right,
+        );
+        RelationCore::replace_space(&mut self.core, space);
+        self
+    }
+
+    /// Use a basic set as the domain of a map with a zero-dimensional range.
+    #[must_use]
+    pub fn from_domain(set: BasicSet) -> Self {
+        Self::from_range(set).reverse()
+    }
+
+    /// Use a basic set as the range of a map with a zero-dimensional domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the conversion fails or the context interrupts the computation.
+    #[must_use]
+    pub fn from_range(set: BasicSet) -> Self {
+        let space = MapSpace::from_range(set.space().clone().try_into_set().expect("set space"))
+            .into_space();
+        let mut core = set.core;
+        RelationCore::reset_space(&mut core, space);
+        Self::from_core(core)
+    }
+
+    /// Whether explicit equalities define every output coordinate.
+    #[must_use]
+    pub fn plain_is_single_valued(&self) -> bool {
+        simplify::plain_is_single_valued(self.core.data())
+    }
+
+    /// Whether the reversed relation is obviously single-valued.
+    #[must_use]
+    pub fn plain_is_injective(&self) -> bool {
+        self.clone().reverse().plain_is_single_valued()
+    }
+}
+
+impl UnionCore {
+    fn for_each_basic(
+        core: &mut Rc<Self>,
+        mut apply: impl FnMut(&mut Rc<RelationCore>) -> IslResult<()>,
+    ) -> IslResult<()> {
+        let core = Self::make_mut(core);
+        for part in &mut core.disjuncts {
+            apply(part)?;
+        }
+        Ok(())
+    }
+
+    fn transform(
+        core: &mut Rc<Self>,
+        space: Space,
+        mut apply: impl FnMut(Rc<RelationCore>) -> Rc<RelationCore>,
+    ) {
+        let core = Self::make_mut(core);
+        core.disjuncts = core.disjuncts.drain(..).map(&mut apply).collect();
+        core.space = space;
+        core.clear_normalized();
+    }
+
+    fn plain_is_universe(&self) -> bool {
+        self.disjuncts
+            .iter()
+            .any(|part| simplify::plain_is_universe(part.data()))
+    }
+
+    fn align_params(core: &mut Rc<Self>, space: &Space) {
+        if core.space.has_equal_params(space) {
+            return;
+        }
+        let core = Self::make_mut(core);
+        core.space.align_params_to_mut(space);
+        for part in &mut core.disjuncts {
+            RelationCore::align_params(part, space);
+        }
+        core.clear_normalized();
+    }
+
+    fn union_disjoint(mut left: Rc<Self>, mut right: Rc<Self>) -> Rc<Self> {
+        if !left.space.has_equal_params(&right.space) {
+            assert!(
+                left.space.has_named_params() && right.space.has_named_params(),
+                "parameter alignment requires named parameters"
+            );
+            Self::align_params(&mut left, &right.space);
+            Self::align_params(&mut right, &left.space);
+        }
+        assert_eq!(left.space, right.space, "relation spaces do not match");
+        if left.disjuncts.is_empty() || right.plain_is_universe() && !left.plain_is_universe() {
+            return right;
+        }
+        if right.disjuncts.is_empty() || left.plain_is_universe() {
+            return left;
+        }
+        let mut result = Self::empty(left.space.clone());
+        result.flags.set(UnionMapFlags(
+            if left.is_disjoint() && right.is_disjoint() {
+                UnionMapFlags::DISJOINT
+            } else {
+                0
+            },
+        ));
+        for source in [left, right] {
+            result.disjuncts.extend(
+                Rc::unwrap_or_clone(source)
+                    .disjuncts
+                    .into_iter()
+                    .filter(|part| !part.is_explicit_empty()),
+            );
+        }
+        crate::cow::new(result)
+    }
+}
+
+macro_rules! union_structural_methods {
+    ($ty:ident, $basic:ident, $dim:ty, $dimension:ident, $gist:ident, $try_gist:ident) => {
+        impl $ty {
+            /// Whether the relation has no disjuncts.
+            #[must_use]
+            pub fn plain_is_empty(&self) -> bool {
+                self.core.disjuncts.is_empty()
+            }
+
+            /// Whether a disjunct has no explicit constraints.
+            #[must_use]
+            pub fn plain_is_universe(&self) -> bool {
+                self.core.plain_is_universe()
+            }
+
+            /// Whether the union has one disjunct with the syntactic representation of a singleton.
+            #[must_use]
+            pub fn plain_is_singleton(&self) -> bool {
+                let [part] = self.core.disjuncts.as_slice() else {
+                    return false;
+                };
+                simplify::plain_is_singleton(part.data())
+            }
+
+            /// Return the fixed value shared by all disjuncts, or NaN if there is no such explicit value.
+            #[must_use]
+            pub fn plain_val_if_fixed(&self, dim: $dim, pos: usize) -> Val {
+                let column = structural_columns(
+                    self.space(),
+                    layout_for_space(self.space(), 0),
+                    $dimension(dim),
+                    pos,
+                    1,
+                )
+                .start;
+                let mut parts = self.core.disjuncts.iter();
+                let value = parts
+                    .next()
+                    .and_then(|part| simplify::plain_fixed(part.data(), column));
+                val_if_fixed(
+                    self.ctx(),
+                    value.filter(|value| {
+                        parts.all(|part| {
+                            simplify::plain_fixed(part.data(), column).as_ref() == Some(value)
+                        })
+                    }),
+                )
+            }
+
+            /// Whether all disjuncts have an explicit equality fixing this dimension to the same integer.
+            #[must_use]
+            pub fn plain_is_fixed(&self, dim: $dim, pos: usize) -> bool {
+                !self.plain_val_if_fixed(dim, pos).is_nan()
+            }
+
+            /// Remove explicitly empty disjuncts.
+            #[must_use]
+            pub fn remove_empty_parts(mut self) -> Self {
+                let core = UnionCore::make_mut(&mut self.core);
+                for i in (0..core.disjuncts.len()).rev() {
+                    if core.disjuncts[i].is_explicit_empty() {
+                        core.disjuncts.swap_remove(i);
+                        if i != core.disjuncts.len() {
+                            core.clear_normalized();
+                        }
+                    }
+                }
+                self
+            }
+
+            /// Align named parameters to the model's order, adding missing parameters.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands belong to different contexts, a parameter is unnamed, or alignment fails.
+            #[must_use]
+            pub fn align_params(mut self, space: Space) -> Self {
+                self.ctx().assert_same(space.ctx());
+                assert!(
+                    space.has_named_params() && self.space().has_named_params(),
+                    "parameter alignment requires named parameters"
+                );
+                UnionCore::align_params(&mut self.core, &space);
+                self
+            }
+
+            /// Combine two unions of disjuncts that are disjoint from one another.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the operands have different contexts or incompatible spaces.
+            #[must_use]
+            pub fn union_disjoint(self, other: Self) -> Self {
+                self.ctx().assert_same(other.ctx());
+                Self::from_core(UnionCore::union_disjoint(self.core, other.core))
+            }
+
+            /// Order local division definitions in each disjunct after their dependencies.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the local definitions cannot be ordered or the context interrupts the computation.
+            #[must_use]
+            pub fn order_divs(mut self) -> Self {
+                let ctx = self.ctx().clone();
+                UnionCore::for_each_basic(&mut self.core, |part| {
+                    RelationCore::run_pass(part, &ctx, |data, tick| {
+                        simplify::order_divs(data, tick)
+                    })
+                })
+                .expect("cannot order divisions");
+                self
+            }
+
+            /// Align explicit local division definitions across disjuncts.
+            ///
+            /// Returns an error if any disjunct contains an unknown division.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if a disjunct has unknown divisions or the context interrupts the computation.
+            pub fn try_align_known_divs(mut self) -> IslResult<Self> {
+                let ctx = self.ctx().clone();
+                ctx.check_tick()?;
+                if self.plain_is_empty() {
+                    return Ok(self);
+                }
+                if self
+                    .core
+                    .disjuncts
+                    .iter()
+                    .any(|part| !part.local_space().divs_known())
+                {
+                    return Err(IslError::Invalid(
+                        "union has unknown local divisions".into(),
+                    ));
+                }
+                UnionCore::for_each_basic(&mut self.core, |part| {
+                    RelationCore::run_pass(part, &ctx, |data, tick| {
+                        simplify::order_divs(data, tick)
+                    })
+                })?;
+                let core = UnionCore::make_mut(&mut self.core);
+                let (first, rest) = core.disjuncts.split_first_mut().expect("nonempty union");
+                for model in &*rest {
+                    RelationCore::run_pass(first, &ctx, |data, tick| {
+                        simplify::align_divs(data, model.data(), tick)
+                    })?;
+                }
+                for part in rest {
+                    RelationCore::run_pass(part, &ctx, |data, tick| {
+                        simplify::align_divs(data, first.data(), tick)
+                    })?;
+                }
+                core.clear_normalized();
+                Ok(self)
+            }
+
+            /// Remove the constraints present in the basic context from every disjunct.
+            #[must_use]
+            pub fn $gist(self, context: $basic) -> Self {
+                self.ctx().assert_same(context.ctx());
+                self.$try_gist(context).expect("cannot compute plain gist")
+            }
+
+            /// Compute the syntactic gist with cancellation and operation quota checks.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if the model has a different space or unknown divisions, or the context interrupts the computation.
+            pub fn $try_gist(mut self, context: $basic) -> IslResult<Self> {
+                self.ctx().assert_same(context.ctx());
+                let ctx = self.ctx().clone();
+                ctx.check_tick()?;
+                if self.space() != context.space() {
+                    return Err(IslError::Invalid(
+                        "gist context has a different space".into(),
+                    ));
+                }
+                if context.plain_is_universe() {
+                    return Ok(self);
+                }
+                if !context.local_space().divs_known() {
+                    return Err(IslError::Invalid("context has unknown divs".into()));
+                }
+                let core = UnionCore::make_mut(&mut self.core);
+                let multiple = core.disjuncts.len() > 1;
+                for part in &mut core.disjuncts {
+                    RelationCore::run_pass(part, &ctx, |data, tick| {
+                        simplify::plain_gist(data, context.core.data(), tick)
+                    })?;
+                    if multiple && simplify::plain_is_universe(part.data()) {
+                        return Ok(Self::from_core(crate::cow::new(UnionCore::singleton(
+                            core.space.clone(),
+                            part.clone(),
+                        ))));
+                    }
+                }
+                core.clear_normalized();
+                if core.disjuncts.len() > 1 {
+                    core.flags
+                        .set(UnionMapFlags(core.flags.get().0 & !UnionMapFlags::DISJOINT));
+                }
+                Ok(self)
+            }
+
+            /// Keep constraints that involve any of the specified dimensions in each disjunct.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the dimension range is invalid or the context interrupts the computation.
+            #[must_use]
+            pub fn drop_constraints_not_involving_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> Self {
+                if count == 0 {
+                    let part = crate::cow::new(RelationCore::universe(LocalSpace::from(
+                        self.space().clone(),
+                    )));
+                    return Self::from_core(crate::cow::new(UnionCore::singleton(
+                        self.space().clone(),
+                        part,
+                    )));
+                }
+                structural_columns(
+                    self.space(),
+                    layout_for_space(self.space(), 0),
+                    $dimension(dim),
+                    first,
+                    count,
+                );
+                let core = UnionCore::make_mut(&mut self.core);
+                for part in &mut core.disjuncts {
+                    *part = $basic::from_core(part.clone())
+                        .drop_constraints_not_involving_dims(dim, first, count)
+                        .into_core();
+                }
+                if core.disjuncts.len() > 1 {
+                    core.flags
+                        .set(UnionMapFlags(core.flags.get().0 & !UnionMapFlags::DISJOINT));
+                }
+                self
+            }
+
+            /// Flatten parameters, tuples, and local divisions into a set tuple.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the disjuncts have different numbers of local divisions.
+            #[must_use]
+            pub fn underlying_set(mut self) -> Set {
+                let space = if let Some(part) = self.core.disjuncts.first() {
+                    let n_div = part.data.div.rows();
+                    assert!(
+                        self.core
+                            .disjuncts
+                            .iter()
+                            .all(|part| part.data.div.rows() == n_div),
+                        "disjuncts have different local division counts"
+                    );
+                    $basic::from_core(part.clone())
+                        .underlying_set()
+                        .space()
+                        .clone()
+                } else {
+                    self.space().clone().underlying(0)
+                };
+                UnionCore::transform(&mut self.core, space, |part| {
+                    $basic::from_core(part).underlying_set().into_core()
+                });
+                Set::from_core(self.core)
+            }
+
+            /// Negate the output coordinates of every disjunct.
+            #[must_use]
+            #[allow(clippy::should_implement_trait)] // Matches the C isl method name.
+            pub fn neg(mut self) -> Self {
+                let core = UnionCore::make_mut(&mut self.core);
+                core.disjuncts = core
+                    .disjuncts
+                    .drain(..)
+                    .map(|part| $basic::from_core(part).neg().into_core())
+                    .collect();
+                self
+            }
+        }
+    };
+}
+union_structural_methods!(
+    Set,
+    BasicSet,
+    SetDim,
+    set_dimension,
+    plain_gist_basic_set,
+    try_plain_gist_basic_set
+);
+union_structural_methods!(
+    Map,
+    BasicMap,
+    MapDim,
+    map_dimension,
+    plain_gist_basic_map,
+    try_plain_gist_basic_map
+);
+
+impl Set {
+    /// Compute a common residue class of a set dimension across the disjuncts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the coordinate is invalid or the context interrupts the computation.
+    #[must_use]
+    pub fn dim_residue_class(&self, position: usize) -> (Val, Val) {
+        self.try_dim_residue_class(position)
+            .expect("cannot compute residue class")
+    }
+
+    /// Return `(modulus, residue)` with cancellation and operation quota checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the position is invalid or the context interrupts the computation.
+    pub fn try_dim_residue_class(&self, position: usize) -> IslResult<(Val, Val)> {
+        let ctx = self.ctx();
+        let (m, r) = equalities::set_dim_residue_class(
+            self.core.disjuncts.iter().map(|part| part.data()),
+            position,
+            || ctx.check_tick(),
+        )?;
+        Ok((Val::from_integer(ctx, m), Val::from_integer(ctx, r)))
+    }
+
+    /// Return the explicitly fixed set coordinates, using NaN for other coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the set has an invalid tuple layout.
+    #[must_use]
+    pub fn plain_multi_val_if_fixed(&self) -> MultiVal {
+        let space = self
+            .space()
+            .clone()
+            .project_out_all_params()
+            .try_into_set()
+            .expect("set space");
+        let n = self.space().dim(SpaceDim::Set).expect("set dimensions");
+        MultiVal::from_iter(
+            space,
+            (0..n).map(|pos| self.plain_val_if_fixed(SetDim::Set, pos)),
+        )
+    }
+
+    /// Reverse the map wrapped by the set tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the set tuple does not wrap a map or the context interrupts the computation.
+    #[must_use]
+    pub fn wrapped_reverse(mut self) -> Self {
+        let space = self
+            .space()
+            .clone()
+            .try_into_set()
+            .expect("set space")
+            .wrapped_reverse()
+            .into_space();
+        UnionCore::transform(&mut self.core, space, |part| {
+            BasicSet::from_core(part).wrapped_reverse().into_core()
+        });
+        self
+    }
+
+    /// Convert a parameter domain into a zero-dimensional set.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the set is not a parameter domain or the context interrupts the computation.
+    #[must_use]
+    pub fn from_params(mut self) -> Self {
+        let space = SetSpace::set_from_params(self.space().clone()).into_space();
+        UnionCore::transform(&mut self.core, space, |part| {
+            BasicSet::from_core(part).from_params().into_core()
+        });
+        self
+    }
+}
+
+impl Map {
+    /// Reverse the domain and range of all disjuncts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context interrupts the computation.
+    #[must_use]
+    pub fn reverse(mut self) -> Self {
+        let space = self
+            .space()
+            .clone()
+            .try_into_map()
+            .expect("map space")
+            .reverse()
+            .into_space();
+        UnionCore::transform(&mut self.core, space, |part| {
+            BasicMap::from_core(part).reverse().into_core()
+        });
+        self
+    }
+
+    /// Reverse the map wrapped by the domain tuple of all disjuncts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the domain does not wrap a map or the context interrupts the computation.
+    #[must_use]
+    pub fn domain_reverse(mut self) -> Self {
+        let space = self
+            .space()
+            .clone()
+            .try_into_map()
+            .expect("map space")
+            .domain_reverse()
+            .into_space();
+        UnionCore::transform(&mut self.core, space, |part| {
+            BasicMap::from_core(part).domain_reverse().into_core()
+        });
+        self
+    }
+
+    /// Reverse the map wrapped by the range tuple of all disjuncts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range does not wrap a map or the context interrupts the computation.
+    #[must_use]
+    pub fn range_reverse(mut self) -> Self {
+        let space = self
+            .space()
+            .clone()
+            .try_into_map()
+            .expect("map space")
+            .range_reverse()
+            .into_space();
+        UnionCore::transform(&mut self.core, space, |part| {
+            BasicMap::from_core(part).range_reverse().into_core()
+        });
+        self
+    }
+
+    /// Use a set as the domain of a map with a zero-dimensional range.
+    #[must_use]
+    pub fn from_domain(set: Set) -> Self {
+        Self::from_range(set).reverse()
+    }
+
+    /// Use a set as the range of a map with a zero-dimensional domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the conversion fails or the context interrupts the computation.
+    #[must_use]
+    pub fn from_range(set: Set) -> Self {
+        let space = MapSpace::from_range(set.space().clone().try_into_set().expect("set space"))
+            .into_space();
+        let mut core = set.core;
+        UnionCore::transform(&mut core, space, |part| {
+            BasicMap::from_range(BasicSet::from_core(part)).into_core()
+        });
+        Self::from_core(core)
+    }
+
+    /// Whether the map is empty or has one obviously single-valued disjunct.
+    #[must_use]
+    pub fn plain_is_single_valued(&self) -> bool {
+        match self.core.disjuncts.as_slice() {
+            [] => true,
+            [part] => simplify::plain_is_single_valued(part.data()),
+            _ => false,
+        }
+    }
+
+    /// Whether the reversed map is obviously single-valued.
+    #[must_use]
+    pub fn plain_is_injective(&self) -> bool {
+        self.clone().reverse().plain_is_single_valued()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cow::{iterator_items, reset_iterator_items};
     use crate::storage::{int_clones, reset_int_clones};
+
+    #[test]
+    fn plain_gist_checks_quota_cancellation_and_context() {
+        let ctx = Context::new();
+        let other = Context::new();
+        let local = LocalSpace::from(ctx.set_space(0, 1));
+        let basic = BasicSet::from_constraints(
+            local.clone(),
+            vec![Constraint::inequality(local, ctx.int_vec(vec![0, 1]))],
+        );
+        assert_eq!(
+            ctx.with_max_operations(1, |_| basic.clone().try_plain_gist(basic.clone()))
+                .unwrap_err(),
+            IslError::QuotaExceeded { max_operations: 1 },
+        );
+        ctx.cancel_token().cancel();
+        assert_eq!(
+            basic.clone().try_plain_gist(basic.clone()).unwrap_err(),
+            IslError::Aborted
+        );
+        ctx.resume();
+        let foreign = BasicSet::universe(one_dimensional_set_space(&other));
+        for operation in [BasicSet::try_plain_gist, |left: BasicSet, right| {
+            left.try_align_divs(&right)
+        }] {
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    operation(basic.clone(), foreign.clone())
+                }))
+                .is_err()
+            );
+        }
+        assert!(basic.clone().plain_gist(basic.clone()).plain_is_universe());
+    }
 
     fn one_dimensional_set_space(ctx: &Context) -> SetSpace {
         SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space")
