@@ -2,6 +2,7 @@
 #include <isl/ctx.h>
 #include <isl/aff.h>
 #include <isl/id.h>
+#include <isl_id_private.h>
 #include <isl/local_space.h>
 #include <isl/map.h>
 #include <isl_map_private.h>
@@ -480,6 +481,43 @@ static int run_id(int argc, char **argv) {
 	putchar('\n');
 	isl_id_free(first);
 	isl_id_free(second);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_id_cmp(int argc) {
+	isl_ctx *ctx;
+	char users[2];
+	const char *names[] = {
+		"Z", "same", "same", "same", "A", NULL, NULL, NULL, "same"
+	};
+	void *tokens[] = {
+		NULL, NULL, &users[1], &users[0], &users[1],
+		NULL, &users[1], &users[0], NULL
+	};
+	isl_id *ids[sizeof(names) / sizeof(names[0])];
+	size_t count = sizeof(ids) / sizeof(ids[0]);
+	size_t i, j;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	for (i = 0; i < count; ++i) {
+		ids[i] = isl_id_alloc(ctx, names[i], tokens[i]);
+		require_ptr(ids[i], "isl_id_alloc");
+	}
+	fputs("IDCMP|", stdout);
+	for (i = 0; i < count; ++i) {
+		for (j = 0; j < count; ++j) {
+			int cmp = isl_id_cmp(ids[i], ids[j]);
+			if (i || j)
+				putchar(',');
+			printf("%d", (cmp > 0) - (cmp < 0));
+		}
+	}
+	putchar('\n');
+	for (i = 0; i < count; ++i)
+		isl_id_free(ids[i]);
 	isl_ctx_free(ctx);
 	return 0;
 }
@@ -4526,6 +4564,8 @@ int main(int argc, char **argv) {
 		return run_point(argc, argv);
 	if (!strcmp(argv[1], "ID"))
 		return run_id(argc, argv);
+	if (!strcmp(argv[1], "IDCMP"))
+		return run_id_cmp(argc);
 	if (!strcmp(argv[1], "SCHEDULE"))
 		return run_schedule(argc, argv);
 	if (!strcmp(argv[1], "ITERATE"))

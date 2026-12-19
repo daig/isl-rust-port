@@ -2510,6 +2510,35 @@ fn same_source_plain_id_interning_matches_c() {
 }
 
 #[test]
+fn same_source_id_order_matches_c() {
+    let c = run_oracle(&["IDCMP".to_owned()]);
+    Context::with(|ctx| {
+        let first_token = isl::IdToken::fresh();
+        let second_token = isl::IdToken::fresh();
+        let ids = [
+            ctx.id("Z"),
+            ctx.id("same"),
+            ctx.id_with_token("same", second_token),
+            ctx.id_with_token("same", first_token),
+            ctx.id_with_token("A", second_token),
+            ctx.anonymous_id(),
+            ctx.anonymous_id_with_token(second_token),
+            ctx.anonymous_id_with_token(first_token),
+            ctx.id("same"),
+        ];
+        let signs = ids
+            .iter()
+            .flat_map(|left| {
+                ids.iter()
+                    .map(move |right| (left.cmp_c(right) as i8).to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(format!("IDCMP|{signs}"), c);
+    });
+}
+
+#[test]
 fn same_source_pointer_fast_path_semantics_match_c() {
     let c_result = run_oracle(&["EQUALITY".to_owned()]);
     Context::with(|ctx| {

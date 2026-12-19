@@ -13,7 +13,7 @@
     "c_symbol": "isl_id_get_hash",
     "rust_item": "Id::hash32",
     "disposition": "excluded_plan",
-    "notes": "identity Hash only",
+    "notes": "Rust Hash by name/token, with an allocation sequence for anonymous plain IDs",
     "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
     "status": "done"
   },

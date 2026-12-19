@@ -1,8 +1,9 @@
 use crate::Context;
+use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroU64;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -131,6 +132,7 @@ pub(crate) struct IdInner<'id> {
     ctx: Context<'id>,
     name: Option<Rc<str>>,
     token: Option<IdToken>,
+    allocation: NonZeroU64,
 }
 
 impl Drop for IdInner<'_> {
@@ -143,6 +145,28 @@ impl Drop for IdInner<'_> {
 }
 
 static NEXT_ID_TOKEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_ID_ALLOCATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_identity(counter: &AtomicU64, exhausted: &str) -> NonZeroU64 {
+    // AtomicU64::try_update requires Rust 1.95; the crate supports Rust 1.88.
+    let mut value = counter.load(AtomicOrdering::Relaxed);
+    loop {
+        let next = value
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("{exhausted}"));
+        match counter.compare_exchange_weak(
+            value,
+            next,
+            AtomicOrdering::Relaxed,
+            AtomicOrdering::Relaxed,
+        ) {
+            Ok(previous) => {
+                return NonZeroU64::new(previous).expect("identity counter starts nonzero");
+            }
+            Err(actual) => value = actual,
+        }
+    }
+}
 
 /// An opaque, context-free identity token for owner-scoped ID data.
 #[repr(transparent)]
@@ -157,12 +181,10 @@ impl IdToken {
     /// Panics if the process exhausts the token identity space.
     #[must_use]
     pub fn fresh() -> Self {
-        let value = NEXT_ID_TOKEN
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .unwrap_or_else(|_| panic!("IdToken identity space exhausted"));
-        Self(NonZeroU64::new(value).expect("IdToken counter starts nonzero"))
+        Self(next_identity(
+            &NEXT_ID_TOKEN,
+            "IdToken identity space exhausted",
+        ))
     }
 }
 
@@ -184,6 +206,10 @@ impl<'id> Id<'id> {
             ctx: ctx.clone(),
             name,
             token,
+            allocation: next_identity(
+                &NEXT_ID_ALLOCATION,
+                "Id allocation identity space exhausted",
+            ),
         }))
     }
 
@@ -234,6 +260,28 @@ impl<'id> Id<'id> {
     pub fn token(&self) -> Option<IdToken> {
         self.0.token
     }
+
+    /// Compare identifiers using the order of `isl_id_cmp`.
+    ///
+    /// Named identifiers precede anonymous ones, with names compared lexicographically.
+    /// For equal names, a missing token precedes any token, and tokens are ordered by
+    /// creation. Distinct Rust identifiers that still tie are ordered by allocation.
+    #[must_use]
+    pub fn cmp_c(&self, other: &Id<'_>) -> Ordering {
+        let by_name = match (self.name(), other.name()) {
+            (Some(left), Some(right)) => left.cmp(right),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        by_name
+            .then_with(|| {
+                self.token()
+                    .map(|token| token.0)
+                    .cmp(&other.token().map(|token| token.0))
+            })
+            .then_with(|| self.0.allocation.cmp(&other.0.allocation))
+    }
 }
 
 impl<'left, 'right> PartialEq<Id<'right>> for Id<'left> {
@@ -249,7 +297,10 @@ impl Eq for Id<'_> {}
 
 impl Hash for Id<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.0).cast::<()>().hash(state);
+        (self.name(), self.token()).hash(state);
+        if self.name().is_none() && self.token().is_none() {
+            self.0.allocation.hash(state);
+        }
     }
 }
 
