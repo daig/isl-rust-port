@@ -1,3 +1,5 @@
+mod algebra;
+
 use crate::math::subtract::{operation, predicate, pw_aff_graph, pw_multi_graph};
 use crate::relation::check_named_alignment;
 use crate::{IslError, LocalSpace, MapDim, SetDim};
@@ -357,6 +359,10 @@ impl UnionSet {
     union_methods!(Set, plain_is_empty);
     semantic_union_empty!();
 
+    pub(crate) fn lookup(&self, space: &Space) -> Option<Set> {
+        self.core.entry_at_space(space)
+    }
+
     #[must_use]
     #[track_caller]
     /// # Panics
@@ -401,6 +407,10 @@ pub struct UnionMap {
 impl UnionMap {
     union_methods!(Map, plain_is_empty);
     semantic_union_empty!();
+
+    pub(crate) fn lookup(&self, space: &Space) -> Option<Map> {
+        self.core.entry_at_space(space)
+    }
 
     #[must_use]
     #[track_caller]
@@ -454,7 +464,24 @@ impl UnionPwAff {
     /// Panics if parameter alignment is impossible or the union already contains an
     /// entry on the same domain space.
     pub fn add_pw_aff(self, value: PwAff) -> Self {
-        Self { core: self.core.insert_separate_space(value) }
+        self.try_add_pw_aff(value)
+            .expect("cannot add piecewise affine entry")
+    }
+
+    /// Add a piecewise affine expression on a separate domain space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on duplicate domains, incompatible parameters or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_add_pw_aff(self, value: PwAff) -> IslResult<Self> {
+        self.ctx().assert_same(value.ctx());
+        Ok(Self {
+            core: self.core.try_insert_separate_space(value)?,
+        })
     }
 
     #[must_use]
@@ -504,10 +531,27 @@ impl UnionPwMultiAff {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if parameter alignment is impossible, another member on the same domain space has
-    /// a domain that is not provably disjoint, or the entry count would overflow.
+    /// Panics if the operands belong to different contexts, domains overlap,
+    /// or the operation fails or is interrupted.
     pub fn add_pw_multi_aff(self, value: PwMultiAff) -> Self {
-        Self { core: self.core.insert_merging(value) }
+        self.try_add_pw_multi_aff(value)
+            .expect("cannot add piecewise multi-affine entry")
+    }
+
+    /// Add a piecewise multi-affine expression on a disjoint domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on overlapping domains, incompatible parameters or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_add_pw_multi_aff(self, value: PwMultiAff) -> IslResult<Self> {
+        self.ctx().assert_same(value.ctx());
+        Ok(Self {
+            core: self.core.try_insert_merging(value)?,
+        })
     }
 }
 
@@ -882,11 +926,9 @@ impl_union_entry!(
 // The structural merge is available internally for provably disjoint pieces.
 impl UnionMergeEntry for PwAff {
     fn merge_same_space_mut(&mut self, other: Self) {
-        self.core.union_add_same_space_mut(
-            other.core,
-            "piecewise affine spaces do not match",
-            "piecewise affine domains are not provably disjoint",
-        );
+        self.core
+            .try_union_add_same_space_mut(other.core)
+            .expect("cannot merge piecewise affine entries");
     }
 }
 
@@ -901,18 +943,12 @@ impl UnionGroupEntry for PwMultiAff {
     fn domain_space(&self) -> Space {
         expression_domain_space(self.space())
     }
-    fn domains_are_plainly_disjoint(&self, other: &Self) -> bool {
-        self.core.domains_are_plainly_disjoint(&other.core)
+    fn try_domains_are_disjoint(&self, other: &Self) -> IslResult<bool> {
+        self.core.try_domains_are_disjoint(&other.core)
     }
-}
 
-impl UnionMergeEntry for PwMultiAff {
-    fn merge_same_space_mut(&mut self, other: Self) {
-        self.core.union_add_same_space_mut(
-            other.core,
-            "piecewise multi-affine spaces do not match",
-            "piecewise multi-affine domains are not provably disjoint",
-        );
+    fn try_merge_same_space_mut(&mut self, other: Self) -> IslResult<()> {
+        self.core.try_union_add_same_space_mut(other.core)
     }
 }
 

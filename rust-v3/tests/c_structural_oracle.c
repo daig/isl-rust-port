@@ -7338,6 +7338,239 @@ static int run_stage2d(int argc, char **argv)
 	return index == argc ? 0 : 2;
 }
 
+/* Compare Rust results with the semantic relation obtained from C isl. */
+static int run_stage2e(int argc, char **argv)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	const char *op = argv[2];
+	int is_set = (int)parse_long(argv[3]);
+	int index = 4;
+	isl_map *result = NULL;
+
+	if (!strncmp(op, "hull-", 5)) {
+		isl_map *map = is_set ?
+			(isl_map *)isl_set_read_from_str(ctx, argv[index++]) :
+			isl_map_read_from_str(ctx, argv[index++]);
+		isl_basic_map *hull;
+		if (!strcmp(op, "hull-shifted"))
+			hull = isl_map_simple_hull(map);
+		else if (!strcmp(op, "hull-unshifted"))
+			hull = isl_map_unshifted_simple_hull(map);
+		else
+			hull = isl_map_plain_unshifted_simple_hull(map);
+		result = isl_map_from_basic_map(hull);
+	} else if (!strncmp(op, "gist-", 5)) {
+		const char *left = argv[index++];
+		const char *right = argv[index++];
+		isl_map *map = is_set ? (isl_map *)isl_set_read_from_str(ctx, left) :
+			isl_map_read_from_str(ctx, left);
+		if (!strcmp(op, "gist-basic-data") || !strcmp(op, "gist-plain-basic-data")) {
+			isl_basic_map *subject, *context;
+			isl_map_free(map);
+			subject = read_stage2_basic(ctx, argv, &index, is_set);
+			context = read_stage2_basic(ctx, argv, &index, is_set);
+			result = isl_map_from_basic_map(!strcmp(op, "gist-basic-data") ?
+				isl_basic_map_gist(subject, context) :
+				isl_basic_map_plain_gist(subject, context));
+		} else if (!strcmp(op, "gist-basic")) {
+			isl_basic_map *context = is_set ?
+				(isl_basic_map *)isl_basic_set_read_from_str(ctx, right) :
+				isl_basic_map_read_from_str(ctx, right);
+			isl_basic_map *subject = isl_map_simple_hull(map);
+			result = isl_map_from_basic_map(isl_basic_map_gist(subject, context));
+		} else if (!strcmp(op, "gist-domain") || !strcmp(op, "gist-range") ||
+		    !strcmp(op, "gist-params")) {
+			public_isl_set *context = (public_isl_set *)isl_set_read_from_str(ctx, right);
+			if (!strcmp(op, "gist-domain"))
+				result = isl_map_gist_domain(map, context);
+			else if (!strcmp(op, "gist-range"))
+				result = isl_map_gist_range(map, context);
+			else
+				result = isl_map_gist_params(map, context);
+		} else {
+			isl_map *context = is_set ? (isl_map *)isl_set_read_from_str(ctx, right) :
+				isl_map_read_from_str(ctx, right);
+			result = !strcmp(op, "gist-plain") ? isl_map_plain_gist(map, context) :
+				isl_map_gist(map, context);
+		}
+	} else if (!strncmp(op, "pw-", 3)) {
+		isl_pw_aff *left = isl_pw_aff_read_from_str(ctx, argv[index++]);
+		isl_pw_aff *right = isl_pw_aff_read_from_str(ctx, argv[index++]);
+		isl_pw_aff *piece = NULL;
+		if (!strcmp(op, "pw-add"))
+			piece = isl_pw_aff_add(left, right);
+		else if (!strcmp(op, "pw-sub"))
+			piece = isl_pw_aff_sub(left, right);
+		else if (!strcmp(op, "pw-union-add"))
+			piece = isl_pw_aff_union_add(left, right);
+		else if (!strcmp(op, "pw-min"))
+			piece = isl_pw_aff_min(left, right);
+		else if (!strcmp(op, "pw-max"))
+			piece = isl_pw_aff_max(left, right);
+		else if (!strcmp(op, "pw-floor")) {
+			isl_pw_aff_free(right);
+			piece = isl_pw_aff_floor(left);
+		} else if (!strcmp(op, "pw-ceil")) {
+			isl_pw_aff_free(right);
+			piece = isl_pw_aff_ceil(left);
+		} else if (!strcmp(op, "pw-mod")) {
+			isl_pw_aff_free(right);
+			piece = isl_pw_aff_mod_val(left, isl_val_int_from_si(ctx, 3));
+		} else if (!strcmp(op, "pw-cond")) {
+			isl_pw_aff *alternative = isl_pw_aff_read_from_str(ctx, argv[index++]);
+			piece = isl_pw_aff_cond(left, right, alternative);
+		} else if (!strcmp(op, "pw-gist")) {
+			isl_pw_aff_free(right);
+			piece = isl_pw_aff_gist(left, (public_isl_set *)isl_set_read_from_str(ctx, argv[index++]));
+		} else if (!strcmp(op, "pw-pullback")) {
+			isl_pw_aff_free(right);
+			piece = isl_pw_aff_pullback_pw_multi_aff(left,
+				isl_pw_multi_aff_read_from_str(ctx, argv[index++]));
+		} else if (!strcmp(op, "pw-compare")) {
+			result = isl_pw_aff_lt_map(left, right);
+		} else if (!strcmp(op, "pw-pos-set")) {
+			isl_pw_aff_free(right);
+			result = (isl_map *)isl_pw_aff_pos_set(left);
+		} else {
+			isl_pw_aff_free(left);
+			isl_pw_aff_free(right);
+			exit(2);
+		}
+		if (!result)
+			result = isl_map_from_pw_aff(piece);
+	} else if (!strcmp(op, "indicator")) {
+		isl_set *set = isl_set_read_from_str(ctx, argv[index++]);
+		result = isl_map_from_pw_aff(isl_set_indicator_function((public_isl_set *)set));
+	} else if (!strncmp(op, "mpa-", 4)) {
+		isl_multi_pw_aff *mpa = isl_multi_pw_aff_read_from_str(ctx, argv[index++]);
+		if (!strcmp(op, "mpa-convert"))
+			result = isl_map_from_pw_multi_aff(isl_pw_multi_aff_from_multi_pw_aff(mpa));
+		else if (!strcmp(op, "mpa-preimage"))
+			result = (isl_map *)isl_set_preimage_multi_pw_aff(
+				isl_set_read_from_str(ctx, argv[index++]), mpa);
+		else if (!strcmp(op, "mpa-upper") && is_set)
+			result = (isl_map *)isl_set_upper_bound_multi_pw_aff(
+				isl_set_read_from_str(ctx, argv[index++]), mpa);
+		else if (!strcmp(op, "mpa-lower") && is_set)
+			result = (isl_map *)isl_set_lower_bound_multi_pw_aff(
+				isl_set_read_from_str(ctx, argv[index++]), mpa);
+		else if (!strcmp(op, "mpa-upper"))
+			result = isl_map_upper_bound_multi_pw_aff(
+				isl_map_read_from_str(ctx, argv[index++]), mpa);
+		else
+			result = isl_map_lower_bound_multi_pw_aff(
+				isl_map_read_from_str(ctx, argv[index++]), mpa);
+	} else if (!strcmp(op, "mupa-opt")) {
+		isl_union_set *set = isl_union_set_read_from_str(ctx, argv[index++]);
+		isl_multi_union_pw_aff *value = isl_multi_union_pw_aff_read_from_str(ctx, argv[index++]);
+		isl_multi_val *min = isl_union_set_min_multi_union_pw_aff(set, value);
+		/* This version exposes the minimum over a domain. Negating the
+		 * objective and its minimum computes the corresponding maximum. */
+		isl_multi_union_pw_aff *negative = isl_multi_union_pw_aff_neg(
+			isl_multi_union_pw_aff_copy(value));
+		isl_multi_val *max = isl_multi_val_neg(
+			isl_union_set_min_multi_union_pw_aff(set, negative));
+		isl_multi_union_pw_aff_free(negative);
+		int i, n = isl_multi_val_size(min);
+		for (i = 0; i < n; ++i) {
+			isl_val *lo = isl_multi_val_get_val(min, i);
+			isl_val *hi = isl_multi_val_get_val(max, i);
+			if (i)
+				putchar('|');
+			print_val_token(lo);
+			putchar(',');
+			print_val_token(hi);
+			isl_val_free(lo);
+			isl_val_free(hi);
+		}
+		putchar('\n');
+		isl_multi_val_free(min);
+		isl_multi_val_free(max);
+		isl_multi_union_pw_aff_free(value);
+		isl_union_set_free(set);
+		isl_ctx_free(ctx);
+		return n >= 0 && argc == index ? 0 : 2;
+	} else if (!strcmp(op, "mupa-graph")) {
+		isl_multi_union_pw_aff *value = isl_multi_union_pw_aff_read_from_str(ctx, argv[index++]);
+		result = isl_union_map_as_map(isl_union_map_from_multi_union_pw_aff(value));
+	} else if (!strcmp(op, "upa-add")) {
+		isl_union_pw_aff *a = isl_union_pw_aff_read_from_str(ctx, argv[index++]);
+		isl_union_pw_aff *b = isl_union_pw_aff_read_from_str(ctx, argv[index++]);
+		result = isl_union_map_as_map(isl_union_map_from_union_pw_aff(isl_union_pw_aff_add(a, b)));
+	} else if (!strcmp(op, "upma-add")) {
+		isl_union_pw_multi_aff *a = isl_union_pw_multi_aff_read_from_str(ctx, argv[index++]);
+		isl_union_pw_multi_aff *b = isl_union_pw_multi_aff_read_from_str(ctx, argv[index++]);
+		result = isl_union_map_as_map(isl_union_map_from_union_pw_multi_aff(
+			isl_union_pw_multi_aff_add(a, b)));
+	} else if (!strncmp(op, "union-", 6)) {
+		const char *left = argv[index++];
+		const char *right = argv[index++];
+		isl_union_map *a = is_set && strcmp(op, "union-deltas") ?
+			(isl_union_map *)isl_union_set_read_from_str(ctx, left) :
+			isl_union_map_read_from_str(ctx, left);
+		isl_union_map *b = is_set && strcmp(op, "union-deltas") ?
+			(isl_union_map *)isl_union_set_read_from_str(ctx, right) :
+			isl_union_map_read_from_str(ctx, right);
+		isl_union_map *u = NULL;
+		if (!strcmp(op, "union-predicates")) {
+			printf("%d|%d|%d\n", isl_union_map_is_subset(a, b),
+				isl_union_map_is_equal(a, b), isl_union_map_is_single_valued(a));
+			isl_union_map_free(a);
+			isl_union_map_free(b);
+			isl_ctx_free(ctx);
+			return argc == index ? 0 : 2;
+		}
+		if (!strcmp(op, "union-compose"))
+			u = isl_union_map_apply_range(a, b);
+		else if (!strcmp(op, "union-add"))
+			u = isl_union_map_union(a, b);
+		else if (!strcmp(op, "union-intersect"))
+			u = is_set ? (isl_union_map *)isl_union_set_intersect(
+				(isl_union_set *)a, (isl_union_set *)b) : isl_union_map_intersect(a, b);
+		else if (!strcmp(op, "union-subtract"))
+			u = isl_union_map_subtract(a, b);
+		else if (!strcmp(op, "union-gist"))
+			u = is_set ? (isl_union_map *)isl_union_set_gist(
+				(isl_union_set *)a, (isl_union_set *)b) : isl_union_map_gist(a, b);
+		else if (!strcmp(op, "union-lexmin")) {
+			u = isl_union_map_lexmin(a);
+			isl_union_map_free(b);
+		} else if (!strcmp(op, "union-lexmax")) {
+			u = isl_union_map_lexmax(a);
+			isl_union_map_free(b);
+		} else if (!strcmp(op, "union-deltas")) {
+			isl_union_map_free(b);
+			u = (isl_union_map *)isl_union_map_deltas(a);
+		} else if (!strcmp(op, "union-gist-domain") || !strcmp(op, "union-gist-range") ||
+		    !strcmp(op, "union-gist-params")) {
+			isl_union_map_free(b);
+			if (!strcmp(op, "union-gist-domain"))
+				u = isl_union_map_gist_domain(a, isl_union_set_read_from_str(ctx, right));
+			else if (!strcmp(op, "union-gist-range"))
+				u = isl_union_map_gist_range(a, isl_union_set_read_from_str(ctx, right));
+			else
+				u = isl_union_map_gist_params(a, isl_set_read_from_str(ctx, right));
+		} else if (!strcmp(op, "union-eq-at") || !strcmp(op, "union-lex-at")) {
+			isl_union_map_free(b);
+			isl_multi_union_pw_aff *value =
+				isl_multi_union_pw_aff_read_from_str(ctx, argv[index++]);
+			u = !strcmp(op, "union-eq-at")
+				? isl_union_map_eq_at_multi_union_pw_aff(a, value)
+				: isl_union_map_lex_lt_at_multi_union_pw_aff(a, value);
+		} else if (!strcmp(op, "union-preimage")) {
+			isl_union_map_free(b);
+			u = isl_union_map_preimage_domain_union_pw_multi_aff(a,
+				isl_union_pw_multi_aff_read_from_str(ctx, argv[index++]));
+		}
+		result = isl_union_map_as_map(u);
+	}
+	if (index >= argc)
+		return 2;
+	compare_stage2d_result(ctx, argv, &index, result, is_set);
+	isl_ctx_free(ctx);
+	return argc == index ? 0 : 2;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -7345,6 +7578,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE2D-AFF-EQUAL"))
 		return run_stage2d_aff_equal(argc, argv);
+	if (!strcmp(argv[1], "STAGE2E"))
+		return run_stage2e(argc, argv);
 	if (!strcmp(argv[1], "STAGE2D"))
 		return run_stage2d(argc, argv);
 	if (!strcmp(argv[1], "INTEGER-EXPRESSIONS"))

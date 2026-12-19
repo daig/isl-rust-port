@@ -422,3 +422,102 @@ rejects_foreign! {
         let _ = a.try_is_equal(&b);
     }
 }
+
+fn exhaust_quota(ctx: &Context) {
+    ctx.reset_operations();
+    ctx.set_max_operations(1);
+    ctx.check().unwrap();
+}
+
+rejects_foreign! {
+    fn stage2e_gist_checks_context_before_cancellation(left, right) {
+        let a = universe(left, 1);
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.gist(b);
+    }
+
+    fn stage2e_plain_hull_checks_context_before_quota(left, right) {
+        let a = BasicSet::universe(set_space(left, 1));
+        let b = BasicSet::universe(set_space(right, 1));
+        exhaust_quota(left);
+        let _ = a.try_plain_unshifted_simple_hull(b);
+    }
+
+    fn stage2e_list_hull_checks_all_contexts_before_cancellation(left, right) {
+        let a = universe(left, 1);
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.clone().try_unshifted_simple_hull_from_set_list(&[a, b]);
+    }
+
+    fn stage2e_affine_add_checks_context_before_quota(left, right) {
+        let a = Aff::zero_on_domain(local_space(left));
+        let b = Aff::zero_on_domain(local_space(right));
+        exhaust_quota(left);
+        let _ = a.try_add(b);
+    }
+
+    fn stage2e_affine_gist_checks_context_before_cancellation(left, right) {
+        let a = Aff::zero_on_domain(local_space(left));
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.try_gist(b);
+    }
+
+    fn stage2e_piecewise_union_add_checks_context_before_quota(left, right) {
+        let a = PwAff::from_aff(Aff::zero_on_domain(local_space(left)));
+        let b = PwAff::from_aff(Aff::zero_on_domain(local_space(right)));
+        exhaust_quota(left);
+        let _ = a.try_union_add(b);
+    }
+
+    fn stage2e_union_gist_checks_context_before_quota(left, right) {
+        let a = union_set(left);
+        let b = union_set(right);
+        exhaust_quota(left);
+        let _ = a.try_gist(b);
+    }
+
+    fn stage2e_union_apply_checks_context_before_cancellation(left, right) {
+        let a = union_map(left);
+        let b = union_map(right);
+        left.cancel_token().cancel();
+        let _ = a.try_apply_range(b);
+    }
+
+    fn stage2e_union_subset_checks_context_before_quota(left, right) {
+        let a = union_map(left);
+        let b = union_map(right);
+        exhaust_quota(left);
+        let _ = a.try_is_subset(&b);
+    }
+
+    fn stage2e_union_min_checks_context_before_cancellation(left, right) {
+        let a = union_set(left);
+        let b = MultiUnionPwAff::zero(set_space(right, 0));
+        left.cancel_token().cancel();
+        let _ = a.try_min_multi_union_pw_aff(&b);
+    }
+
+    fn stage2e_multi_piecewise_preimage_checks_context_before_quota(left, right) {
+        let a = universe(left, 1);
+        let b = MultiPwAff::identity(map_space(right));
+        exhaust_quota(left);
+        let _ = a.try_preimage_multi_pw_aff(b);
+    }
+
+    fn stage2e_add_pw_aff_checks_context_before_cancellation(left, right) {
+        let a = UnionPwAff::empty(left.params_space(0));
+        let b = PwAff::from_aff(Aff::zero_on_domain(local_space(right)));
+        left.cancel_token().cancel();
+        let _ = a.try_add_pw_aff(b);
+    }
+
+    fn stage2e_add_pw_multi_aff_checks_context_before_quota(left, right) {
+        let a = UnionPwMultiAff::empty(left.params_space(0));
+        let b = PwMultiAff::identity(map_space(right));
+        exhaust_quota(left);
+        let _ = a.try_add_pw_multi_aff(b);
+    }
+}

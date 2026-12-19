@@ -1,5 +1,10 @@
 pub(crate) mod algebra;
+#[path = "math/gist.rs"]
+mod gist;
 pub(crate) mod integer;
+#[path = "math/simple_hull.rs"]
+mod simple_hull;
+mod union_algebra;
 
 use crate::aff::Aff;
 use crate::int::Int;

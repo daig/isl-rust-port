@@ -2,7 +2,7 @@ use crate::aff::{
     ensure_expression_domain_tuple, expression_domain_space, multi_result_tuple, parameters_match,
 };
 use crate::space::normalize_range;
-use crate::{Context, Set, SetSpace, Space, SpaceDim};
+use crate::{Context, IslError, IslResult, Set, SetSpace, Space, SpaceDim};
 use core::ops::RangeBounds;
 use std::rc::Rc;
 
@@ -38,11 +38,17 @@ fn pieces_plain_is_equal<'a, T: 'a>(
         })
 }
 
-fn domains_are_disjoint<'a>(domains: impl Iterator<Item = &'a Set> + Clone) -> bool {
+fn domains_are_disjoint<'a>(domains: impl Iterator<Item = &'a Set> + Clone) -> IslResult<bool> {
     let others = domains.clone();
-    domains.enumerate().all(|(position, left)| {
-        others.clone().skip(position + 1).all(|right| left.is_plainly_disjoint(right))
-    })
+    for (position, left) in domains.enumerate() {
+        for right in others.clone().skip(position + 1) {
+            left.ctx().check_tick()?;
+            if !left.is_plainly_disjoint(right) && !left.try_is_disjoint_from(right)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) trait PwValue: Clone {
@@ -170,7 +176,8 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
         Rc::unwrap_or_clone(self.0).pieces
     }
 
-    pub(crate) fn is_disjoint(&self) -> bool {
+    pub(crate) fn try_is_disjoint(&self) -> IslResult<bool> {
+        self.ctx().check_tick()?;
         domains_are_disjoint(self.0.pieces.iter().map(|piece| &piece.domain))
     }
 
@@ -236,23 +243,38 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
         );
     }
 
-    pub(crate) fn domains_are_plainly_disjoint(&self, other: &Self) -> bool {
-        self.0.pieces.iter().all(|left| {
-            other.0.pieces.iter().all(|right| left.domain.is_plainly_disjoint(&right.domain))
-        })
+    pub(crate) fn try_domains_are_disjoint(&self, other: &Self) -> IslResult<bool> {
+        self.ctx().assert_same(other.ctx());
+        for left in &self.0.pieces {
+            for right in &other.0.pieces {
+                self.ctx().check_tick()?;
+                if !left.domain.is_plainly_disjoint(&right.domain)
+                    && !left.domain.try_is_disjoint_from(&right.domain)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
-    pub(crate) fn union_add_same_space_mut(
-        &mut self,
-        other: Self,
-        space_error: &str,
-        overlap_error: &str,
-    ) {
+    pub(crate) fn try_union_add_same_space_mut(&mut self, other: Self) -> IslResult<()> {
         self.ctx().assert_same(other.ctx());
-        assert_eq!(self.space(), other.space(), "{space_error}");
-        assert!(self.domains_are_plainly_disjoint(&other), "{overlap_error}");
+        if self.space() != other.space() {
+            return Err(IslError::Invalid(
+                "piecewise expression spaces differ".into(),
+            ));
+        }
+        if !self.try_domains_are_disjoint(&other)? {
+            return Err(IslError::Invalid(
+                "piecewise expression domains overlap".into(),
+            ));
+        }
         let other = Rc::unwrap_or_clone(other.0);
-        crate::cow::make_mut(&mut self.0).pieces.extend(other.pieces);
+        crate::cow::make_mut(&mut self.0)
+            .pieces
+            .extend(other.pieces);
+        Ok(())
     }
 
     #[cfg(feature = "polynomial")]
@@ -480,9 +502,19 @@ macro_rules! pw_methods {
 
             fn is_empty(&self) -> bool => self.core.is_empty();
 
-            /// Whether all pairs of piece domains are provably disjoint by the
-            /// currently available structural relation checks.
-            fn is_disjoint(&self) -> bool => self.core.is_disjoint();
+            /// Whether all pairs of piece domains are disjoint.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the check fails or the context interrupts it.
+            fn is_disjoint(&self) -> bool => self.try_is_disjoint().expect("piecewise disjointness check failed");
+
+            /// Test whether all pairs of piece domains are disjoint.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if the check fails or the context interrupts it.
+            fn try_is_disjoint(&self) -> crate::IslResult<bool> => self.core.try_is_disjoint();
 
             /// # Panics
             ///

@@ -1,0 +1,1190 @@
+//! Operations on heterogeneous affine expression containers.
+
+use super::{ScalarOrder, empty_multi, invalid, projection, set_space};
+use crate::aff::{expression_domain_space, multi_result_tuple, scalar_expression_space};
+use crate::math::subtract::operation;
+use crate::relation::check_named_alignment;
+use crate::template::union::UnionGroupEntry;
+use crate::{
+    Aff, IntoVal, IslResult, Map, MapSpace, MultiAff, MultiPwAff, PwAff, PwMultiAff, Set, SetSpace,
+    Space, SpaceDim,
+};
+use crate::{MultiUnionPwAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet};
+
+fn range_space(space: &Space) -> Space {
+    if space.is_map() {
+        space.clone().range_raw()
+    } else {
+        space.clone()
+    }
+}
+
+fn union_entry_space(domain: &Space, range: &Space) -> Space {
+    if domain.is_params() {
+        range.clone()
+    } else {
+        MapSpace::from_domain_and_range(set_space(domain), set_space(range)).into_space()
+    }
+}
+
+macro_rules! union_pieces {
+    ($member:ty, $add:ident, $domain:expr, $space:expr, $empty:expr) => {
+        /// Return the domains of all entries.
+        #[must_use]
+        pub fn domain(&self) -> UnionSet {
+            self.entries().fold(
+                UnionSet::empty(self.parameter_space().clone()),
+                |union, entry| union.add_set(entry.domain()),
+            )
+        }
+
+        fn map_members(self, mut f: impl FnMut($member) -> IslResult<$member>) -> IslResult<Self> {
+            let mut result = Self::empty(self.parameter_space().clone());
+            for part in self.entries() {
+                self.ctx().check_tick()?;
+                result = result.$add(f(part)?)?;
+            }
+            Ok(result)
+        }
+
+        fn zip_members(
+            self,
+            other: Self,
+            union: bool,
+            f: impl Fn($member, $member) -> IslResult<$member>,
+        ) -> IslResult<Self> {
+            check_named_alignment(self.parameter_space(), other.parameter_space())?;
+            let left = self.align_params(other.parameter_space());
+            let right = other.align_params(left.parameter_space());
+            let mut result = Self::empty(left.parameter_space().clone());
+            for member in left.entries() {
+                left.ctx().check_tick()?;
+                if let Some(other) = right.entries().find(|part| $space(part) == $space(&member)) {
+                    result = result.$add(f(member, other)?)?;
+                } else if union {
+                    result = result.$add(member)?;
+                }
+            }
+            if union {
+                for member in right.entries() {
+                    right.ctx().check_tick()?;
+                    if !left.entries().any(|part| $space(&part) == $space(&member)) {
+                        result = result.$add(member)?;
+                    }
+                }
+            }
+            Ok(result)
+        }
+
+        fn apply_context(
+            self,
+            context: UnionSet,
+            keep_unmatched: bool,
+            op: impl Fn($member, Set) -> IslResult<$member>,
+        ) -> IslResult<Self> {
+            check_named_alignment(self.parameter_space(), context.parameter_space())?;
+            let value = self.align_params(context.parameter_space());
+            let context = context.align_params(value.parameter_space());
+            let mut result = Self::empty(value.parameter_space().clone());
+            for part in value.entries() {
+                value.ctx().check_tick()?;
+                let domain = $domain(&part);
+                if context.contains(&domain) {
+                    let set = context.extract_set(set_space(&domain));
+                    result = result.$add(op(part, set)?)?;
+                } else if keep_unmatched {
+                    result = result.$add(part)?;
+                }
+            }
+            Ok(result)
+        }
+
+        binary!(
+            intersect_domain_space,
+            try_intersect_domain_space,
+            Space,
+            Self,
+            |value, space| {
+                value.map_members(|part| {
+                    if $domain(&part).has_equal_tuples(&space) {
+                        Ok(part)
+                    } else {
+                        Ok($empty(part.space().clone()))
+                    }
+                })
+            }
+        );
+
+        binary!(
+            intersect_domain,
+            try_intersect_domain,
+            UnionSet,
+            Self,
+            |value, context| {
+                if context.is_params() {
+                    return value.try_intersect_params(context.try_as_set()?);
+                }
+                value.apply_context(context, false, <$member>::try_intersect_domain)
+            }
+        );
+
+        binary!(
+            intersect_params,
+            try_intersect_params,
+            Set,
+            Self,
+            |value, context| {
+                check_named_alignment(value.parameter_space(), context.space())?;
+                value
+                    .align_params(context.space())
+                    .map_members(|part| part.try_intersect_params(context.clone()))
+            }
+        );
+
+        binary!(
+            subtract_domain,
+            try_subtract_domain,
+            UnionSet,
+            Self,
+            |value, context| { value.apply_context(context, true, <$member>::try_subtract_domain) }
+        );
+
+        binary!(gist, try_gist, UnionSet, Self, |value, context| {
+            if context.is_params() {
+                return value.try_gist_params(context.try_as_set()?);
+            }
+            value.apply_context(context, false, <$member>::try_gist)
+        });
+
+        binary!(gist_params, try_gist_params, Set, Self, |value, context| {
+            check_named_alignment(value.parameter_space(), context.space())?;
+            value
+                .align_params(context.space())
+                .map_members(|part| part.try_gist_params(context.clone()))
+        });
+
+        unary!(neg, try_neg, Self, |value| {
+            value.map_members(|part| Ok(part.neg()))
+        });
+
+        scalar_operation!(scale_val, try_scale_val, |value, scale| {
+            if !scale.is_finite() {
+                return Err(invalid("scale factor must be rational"));
+            }
+            value.map_members(|part| part.try_scale_val(&scale))
+        });
+
+        scalar_operation!(scale_down_val, try_scale_down_val, |value, scale| {
+            if !scale.is_finite() || !scale.is_positive() {
+                return Err(invalid("scale divisor must be positive and rational"));
+            }
+            value.map_members(|part| part.try_scale_down_val(&scale))
+        });
+
+        binary!(add, try_add, Self, Self, |left, right| {
+            left.zip_members(right, false, <$member>::try_add)
+        });
+
+        binary!(sub, try_sub, Self, Self, |left, right| {
+            left.zip_members(right, false, <$member>::try_sub)
+        });
+
+        binary!(union_add, try_union_add, Self, Self, |left, right| {
+            left.zip_members(right, true, <$member>::try_union_add)
+        });
+    };
+}
+
+fn scalar_domain(part: &PwAff) -> Space {
+    part.domain_space().clone()
+}
+
+fn multi_domain(part: &PwMultiAff) -> Space {
+    part.domain_space()
+}
+
+fn scalar_space(part: &PwAff) -> Space {
+    part.space().clone()
+}
+
+fn multi_space(part: &PwMultiAff) -> Space {
+    part.space().clone()
+}
+
+impl UnionPwAff {
+    union_pieces!(
+        PwAff,
+        try_add_pw_aff,
+        scalar_domain,
+        scalar_space,
+        PwAff::empty_in_space
+    );
+
+    /// Construct a singleton union of scalar expressions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_pw_aff(value: PwAff) -> Self {
+        Self::try_from_pw_aff(value).expect("cannot construct union piecewise affine expression")
+    }
+
+    /// Construct a singleton union of scalar expressions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if interrupted.
+    pub fn try_from_pw_aff(value: PwAff) -> IslResult<Self> {
+        Self::empty(value.space().clone().params()).try_add_pw_aff(value)
+    }
+
+    /// Construct a singleton union from an affine expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_aff(value: Aff) -> Self {
+        Self::from_pw_aff(PwAff::from_aff(value))
+    }
+
+    /// Construct a constant on a heterogeneous domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the constant is invalid or construction is interrupted.
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "constructor consumes the public domain handle"
+    )]
+    pub fn val_on_domain(domain: UnionSet, value: impl IntoVal) -> Self {
+        let value = value.into_val(domain.ctx());
+        domain.entries().fold(
+            Self::empty(domain.parameter_space().clone()),
+            |union, set| union.add_pw_aff(PwAff::val_on_domain(set, &value)),
+        )
+    }
+
+    /// Extract the scalar function on a given tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if contexts differ, the space is invalid, or the operation is interrupted.
+    #[must_use]
+    pub fn extract_pw_aff(&self, space: Space) -> PwAff {
+        self.try_extract_pw_aff(space)
+            .expect("invalid scalar expression space")
+    }
+
+    /// Extract the scalar function on a given tuple.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid expression space or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_extract_pw_aff(&self, space: Space) -> IslResult<PwAff> {
+        self.ctx().assert_same(space.ctx());
+        self.ctx().check_tick()?;
+        if space.tuple_dim(multi_result_tuple(&space)) != Some(1) {
+            return Err(invalid("scalar expression requires one result coordinate"));
+        }
+        let domain = expression_domain_space(&space);
+        Ok(self
+            .core
+            .entry_at_space(&domain)
+            .filter(|entry| entry.space().has_equal_tuples(&space))
+            .unwrap_or_else(|| PwAff::empty_in_space(space)))
+    }
+
+    unary!(floor, try_floor, Self, |value| {
+        value.map_members(PwAff::try_floor)
+    });
+    unary!(ceil, try_ceil, Self, |value| {
+        value.map_members(PwAff::try_ceil)
+    });
+
+    scalar_operation!(mod_val, try_mod_val, |value, modulus| {
+        if !modulus.is_integer() || !modulus.is_positive() {
+            return Err(invalid("modulus must be a positive integer"));
+        }
+        value.map_members(|part| part.try_mod_val(&modulus))
+    });
+
+    unary!(zero_union_set, try_zero_union_set, UnionSet, |value| {
+        let mut result = UnionSet::empty(value.parameter_space().clone());
+        for entry in value.entries() {
+            result = result.add_set(entry.try_zero_set()?);
+        }
+        Ok(result)
+    });
+
+    binary!(
+        pullback_union_pw_multi_aff,
+        try_pullback_union_pw_multi_aff,
+        UnionPwMultiAff,
+        Self,
+        |outer, inner| {
+            let map = UnionPwMultiAff::try_from_union_pw_aff(outer)?
+                .try_pullback_union_pw_multi_aff(inner)?;
+            let mut result = Self::empty(map.parameter_space().clone());
+            for entry in map.entries() {
+                let piece = entry.try_pw_aff_at(0)?;
+                let domain = scalar_domain(&piece);
+                let existing = result.entries().find(|p| p.domain_space() == &domain);
+                if let Some(existing) = existing {
+                    let merged = existing.try_add_disjoint(piece)?;
+                    result = result.map_members(|p| {
+                        Ok(if p.domain_space() == &domain {
+                            merged.clone()
+                        } else {
+                            p
+                        })
+                    })?;
+                } else {
+                    result = result.try_add_pw_aff(piece)?;
+                }
+            }
+            Ok(result)
+        }
+    );
+}
+
+impl UnionPwMultiAff {
+    union_pieces!(
+        PwMultiAff,
+        try_add_pw_multi_aff,
+        multi_domain,
+        multi_space,
+        empty_multi
+    );
+
+    /// Construct a singleton union of piecewise mappings.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_pw_multi_aff(value: PwMultiAff) -> Self {
+        Self::try_from_pw_multi_aff(value)
+            .expect("cannot construct union piecewise multi-affine expression")
+    }
+
+    /// Construct a singleton union of piecewise mappings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if interrupted.
+    pub fn try_from_pw_multi_aff(value: PwMultiAff) -> IslResult<Self> {
+        Self::empty(value.space().clone().params()).try_add_pw_multi_aff(value)
+    }
+
+    /// Construct a singleton union from a multi-affine mapping.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_multi_aff(value: MultiAff) -> Self {
+        Self::from_pw_multi_aff(PwMultiAff::from_multi_aff(value))
+    }
+
+    /// Construct a singleton union from a scalar affine expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_aff(value: Aff) -> Self {
+        Self::from_pw_multi_aff(PwMultiAff::from_pw_aff(PwAff::from_aff(value)))
+    }
+
+    /// Promote scalar functions to one-coordinate mappings.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_union_pw_aff(value: UnionPwAff) -> Self {
+        Self::try_from_union_pw_aff(value).expect("cannot promote union affine expression")
+    }
+
+    /// Promote scalar functions to one-coordinate mappings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if interrupted.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "conversion consumes the public handle"
+    )]
+    pub fn try_from_union_pw_aff(value: UnionPwAff) -> IslResult<Self> {
+        value.entries().map(PwMultiAff::from_pw_aff).try_fold(
+            Self::empty(value.parameter_space().clone()),
+            Self::try_add_pw_multi_aff,
+        )
+    }
+
+    /// Construct a mapping from each domain to the empty tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_domain(value: UnionSet) -> Self {
+        Self::try_from_domain(value).expect("cannot construct empty-tuple mappings")
+    }
+
+    /// Construct a mapping from each domain to the empty tuple.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if interrupted.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "conversion consumes the public handle"
+    )]
+    pub fn try_from_domain(value: UnionSet) -> IslResult<Self> {
+        let range = SetSpace::set_from_params(value.parameter_space().clone()).into_space();
+        let mut result = Self::empty(value.parameter_space().clone());
+        for set in value.entries() {
+            let space = union_entry_space(set.space(), &range);
+            result = result
+                .try_add_pw_multi_aff(PwMultiAff::try_from_piece(set, MultiAff::zero(space))?)?;
+        }
+        Ok(result)
+    }
+
+    /// Construct the identity on every member of a union set.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_union_set(value: UnionSet) -> Self {
+        Self::try_from_union_set(value).expect("cannot construct union identity")
+    }
+
+    /// Construct the identity on every member of a union set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input contains parameter-only domains or computation is interrupted.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "conversion consumes the public handle"
+    )]
+    pub fn try_from_union_set(value: UnionSet) -> IslResult<Self> {
+        let mut result = Self::empty(value.parameter_space().clone());
+        for set in value.entries() {
+            if !set.space().is_proper_set() {
+                return Err(invalid("identity requires a proper set"));
+            }
+            let identity = MultiAff::try_identity_on_domain(set_space(set.space()))?;
+            result = result.try_add_pw_multi_aff(PwMultiAff::try_from_piece(set, identity)?)?;
+        }
+        Ok(result)
+    }
+
+    /// Extract the function on a given full tuple space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the space belongs to a different context or extraction is interrupted.
+    #[must_use]
+    pub fn extract_pw_multi_aff(&self, space: Space) -> PwMultiAff {
+        self.try_extract_pw_multi_aff(space)
+            .expect("invalid piecewise mapping space")
+    }
+
+    /// Extract the function on a given full tuple space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid expression space or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_extract_pw_multi_aff(&self, space: Space) -> IslResult<PwMultiAff> {
+        self.ctx().assert_same(space.ctx());
+        self.ctx().check_tick()?;
+        if space.tuple_dim(multi_result_tuple(&space)).is_none() {
+            return Err(invalid("expression requires a result tuple"));
+        }
+        Ok(self
+            .core
+            .entry_at_space(&expression_domain_space(&space), &space)
+            .unwrap_or_else(|| empty_multi(space)))
+    }
+
+    /// Collect coordinate expressions over their shared domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the conversion fails or is interrupted.
+    #[must_use]
+    pub fn from_multi_union_pw_aff(value: MultiUnionPwAff) -> Self {
+        Self::try_from_multi_union_pw_aff(value)
+            .expect("cannot collect union coordinate expressions")
+    }
+
+    /// Collect coordinate expressions over their shared domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if input spaces are invalid or the computation is interrupted.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "conversion consumes the public handle"
+    )]
+    pub fn try_from_multi_union_pw_aff(value: MultiUnionPwAff) -> IslResult<Self> {
+        let domain = value.try_domain()?;
+        let mut result = Self::empty(value.space().clone().params());
+        for set in domain.entries() {
+            value.ctx().check_tick()?;
+            let multi = value.extract_on(set.space())?;
+            result = result.try_add_pw_multi_aff(PwMultiAff::try_from_multi_pw_aff(multi)?)?;
+        }
+        Ok(result)
+    }
+
+    fn range_product_impl(self, other: Self, flat: bool) -> IslResult<Self> {
+        check_named_alignment(self.parameter_space(), other.parameter_space())?;
+        let left = self.align_params(other.parameter_space());
+        let right = other.align_params(left.parameter_space());
+        let mut result = Self::empty(left.parameter_space().clone());
+        for a in left.entries() {
+            for b in right.entries() {
+                left.ctx().check_tick()?;
+                if a.domain_space() == b.domain_space() {
+                    let part = if flat {
+                        a.clone().try_flat_range_product(b)?
+                    } else {
+                        a.clone().try_range_product(b)?
+                    };
+                    result = result.try_add_pw_multi_aff(part)?;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    binary!(
+        flat_range_product,
+        try_flat_range_product,
+        Self,
+        Self,
+        |left, right| { left.range_product_impl(right, true) }
+    );
+    binary!(
+        range_product,
+        try_range_product,
+        Self,
+        Self,
+        |left, right| { left.range_product_impl(right, false) }
+    );
+
+    fn range_factor_impl(self, range: bool) -> IslResult<Self> {
+        let mut result = Self::empty(self.parameter_space().clone());
+        for part in self.entries() {
+            self.ctx().check_tick()?;
+            if range_space(part.space()).is_wrapping() {
+                let part = if range {
+                    part.try_range_factor_range()?
+                } else {
+                    part.try_range_factor_domain()?
+                };
+                result = result.try_add_pw_multi_aff(part)?;
+            }
+        }
+        Ok(result)
+    }
+
+    unary!(
+        range_factor_domain,
+        try_range_factor_domain,
+        Self,
+        |value| { value.range_factor_impl(false) }
+    );
+    unary!(range_factor_range, try_range_factor_range, Self, |value| {
+        value.range_factor_impl(true)
+    });
+
+    binary!(
+        pullback_union_pw_multi_aff,
+        try_pullback_union_pw_multi_aff,
+        Self,
+        Self,
+        |outer, inner| {
+            check_named_alignment(outer.parameter_space(), inner.parameter_space())?;
+            let outer = outer.align_params(inner.parameter_space());
+            let inner = inner.align_params(outer.parameter_space());
+            let mut result = Self::empty(outer.parameter_space().clone());
+            for a in outer.entries() {
+                for b in inner.entries() {
+                    outer.ctx().check_tick()?;
+                    if a.domain_space() == range_space(b.space()) {
+                        result =
+                            result.try_add_pw_multi_aff(a.clone().try_pullback_pw_multi_aff(b)?)?;
+                    }
+                }
+            }
+            Ok(result)
+        }
+    );
+}
+
+impl MultiUnionPwAff {
+    /// Construct a zero-output expression with no parameter constraints.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the result space is not a proper zero-dimensional set.
+    #[must_use]
+    pub fn zero(space: SetSpace) -> Self {
+        assert!(
+            space.is_proper_set() && space.as_space().dim(SpaceDim::Set) == Some(0),
+            "expected a proper zero-dimensional set space"
+        );
+        let params = set_space(&space.as_space().clone().params());
+        Self::new(
+            space,
+            Vec::new(),
+            Some(UnionSet::from_set(Set::universe(params))),
+        )
+    }
+
+    /// Promote a scalar union expression to a one-coordinate tuple.
+    #[must_use]
+    pub fn from_union_pw_aff(value: UnionPwAff) -> Self {
+        let space = SetSpace::set_from_params(value.parameter_space().clone())
+            .into_space()
+            .insert_dims(SpaceDim::Set, 0, 1);
+        Self::new(set_space(&space), vec![value], None)
+    }
+
+    /// Convert a multi-affine mapping to a multi-union expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_multi_aff(value: MultiAff) -> Self {
+        Self::from_multi_pw_aff(MultiPwAff::from_multi_aff(value))
+    }
+
+    /// Convert a multi-piecewise affine mapping to a multi-union expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if construction fails or is interrupted.
+    #[must_use]
+    pub fn from_multi_pw_aff(value: MultiPwAff) -> Self {
+        Self::try_from_multi_pw_aff(value)
+            .expect("cannot convert multi-piecewise affine expression")
+    }
+
+    /// Convert a multi-piecewise affine mapping to a multi-union expression.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if interrupted.
+    pub fn try_from_multi_pw_aff(value: MultiPwAff) -> IslResult<Self> {
+        value.ctx().check_tick()?;
+        let (space, elements, domain) = value.core.into_parts();
+        let range = set_space(&range_space(&space));
+        let domain = domain.map(UnionSet::from_set);
+        let items = elements
+            .into_iter()
+            .map(UnionPwAff::try_from_pw_aff)
+            .collect::<IslResult<_>>()?;
+        Ok(Self::new(range, items, domain))
+    }
+
+    /// Separate a union mapping into scalar coordinate functions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is ambiguous or conversion is interrupted.
+    #[must_use]
+    pub fn from_union_pw_multi_aff(value: UnionPwMultiAff) -> Self {
+        Self::try_from_union_pw_multi_aff(value).expect("cannot separate union coordinates")
+    }
+
+    /// Separate a union mapping into scalar coordinate functions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty union, incompatible target spaces or interruption.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "conversion consumes the public handle"
+    )]
+    pub fn try_from_union_pw_multi_aff(value: UnionPwMultiAff) -> IslResult<Self> {
+        value.ctx().check_tick()?;
+        let first = value
+            .entries()
+            .next()
+            .ok_or_else(|| invalid("cannot extract range from an empty union"))?;
+        let range = range_space(first.space());
+        let n = range.dim(SpaceDim::Set).unwrap_or(0);
+        let mut components = vec![UnionPwAff::empty(value.parameter_space().clone()); n];
+        for piece in value.entries() {
+            value.ctx().check_tick()?;
+            if range_space(piece.space()) != range {
+                return Err(invalid("union mapping ranges differ"));
+            }
+            for (i, component) in components.iter_mut().enumerate() {
+                let scalar = piece.try_pw_aff_at(i)?;
+                let prior = component.try_extract_pw_aff(scalar.space().clone())?;
+                let scalar = prior.try_add_disjoint(scalar)?;
+                let space = scalar.domain_space().clone();
+                let mut updated = UnionPwAff::empty(value.parameter_space().clone());
+                for member in component.entries() {
+                    if member.domain_space() != &space {
+                        updated = updated.try_add_pw_aff(member)?;
+                    }
+                }
+                *component = updated.try_add_pw_aff(scalar)?;
+            }
+        }
+        Ok(Self::new(
+            set_space(&range),
+            components,
+            (n == 0).then(|| value.domain()),
+        ))
+    }
+
+    /// Return the shared domain of the coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the computation fails or is interrupted.
+    #[must_use]
+    pub fn domain(&self) -> UnionSet {
+        self.try_domain()
+            .expect("cannot compute union coordinate domain")
+    }
+
+    /// Return the shared domain of the coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the computation fails or is interrupted.
+    pub fn try_domain(&self) -> IslResult<UnionSet> {
+        self.ctx().check_tick()?;
+        if let Some(domain) = self.explicit_domain() {
+            return Ok(domain.clone());
+        }
+        let mut components = self.iter();
+        let domain = components
+            .next()
+            .ok_or_else(|| invalid("missing explicit domain"))?
+            .domain();
+        components.try_fold(domain, |domain, part| domain.try_intersect(part.domain()))
+    }
+
+    fn extract_on(&self, domain: &Space) -> IslResult<MultiPwAff> {
+        let space = union_entry_space(domain, self.space());
+        let scalar = scalar_expression_space(domain.clone());
+        let elements = self
+            .iter()
+            .map(|part| part.try_extract_pw_aff(scalar.clone()))
+            .collect::<IslResult<_>>()?;
+        let domain = self
+            .explicit_domain()
+            .map(|set| set.extract_set(set_space(domain)));
+        Ok(MultiPwAff::new_in_space(space, elements, domain))
+    }
+
+    fn transform(
+        self,
+        mut fn_part: impl FnMut(UnionPwAff) -> IslResult<UnionPwAff>,
+        f_domain: impl FnOnce(UnionSet) -> IslResult<UnionSet>,
+    ) -> IslResult<Self> {
+        let (space, components, domain) = self.core.into_parts();
+        let components = components
+            .into_iter()
+            .map(|part| {
+                space.ctx().check_tick()?;
+                fn_part(part)
+            })
+            .collect::<IslResult<_>>()?;
+        Ok(Self::new(
+            set_space(&space),
+            components,
+            domain.map(f_domain).transpose()?,
+        ))
+    }
+
+    binary!(
+        intersect_domain,
+        try_intersect_domain,
+        UnionSet,
+        Self,
+        |value, context| {
+            check_named_alignment(value.space(), context.parameter_space())?;
+            let value = value.align_params(context.parameter_space());
+            let context = context.align_params(value.space());
+            value.transform(
+                |part| part.try_intersect_domain(context.clone()),
+                |domain| domain.try_intersect(context.clone()),
+            )
+        }
+    );
+
+    binary!(
+        intersect_params,
+        try_intersect_params,
+        Set,
+        Self,
+        |value, context| {
+            check_named_alignment(value.space(), context.space())?;
+            let value = value.align_params(context.space());
+            let context = context.align_params_to(value.space());
+            value.transform(
+                |part| part.try_intersect_params(context.clone()),
+                |domain| domain.try_intersect_params(context.clone()),
+            )
+        }
+    );
+
+    binary!(gist, try_gist, UnionSet, Self, |value, context| {
+        if context.is_params() {
+            return value.try_gist_params(context.try_as_set()?);
+        }
+        check_named_alignment(value.space(), context.parameter_space())?;
+        let value = value.align_params(context.parameter_space());
+        let context = context.align_params(value.space());
+        value.transform(
+            |part| part.try_gist(context.clone()),
+            |domain| {
+                if domain.is_params() {
+                    domain.try_gist_params(context.clone().try_params()?)
+                } else {
+                    domain.try_gist(context.clone())
+                }
+            },
+        )
+    });
+
+    binary!(gist_params, try_gist_params, Set, Self, |value, context| {
+        check_named_alignment(value.space(), context.space())?;
+        let value = value.align_params(context.space());
+        let context = context.align_params_to(value.space());
+        value.transform(
+            |part| part.try_gist_params(context.clone()),
+            |domain| domain.try_gist_params(context.clone()),
+        )
+    });
+
+    unary!(neg, try_neg, Self, |value| {
+        value.transform(UnionPwAff::try_neg, Ok)
+    });
+
+    scalar_operation!(scale_val, try_scale_val, |value, scale| {
+        if !scale.is_finite() {
+            return Err(invalid("scale factor must be rational"));
+        }
+        value.transform(|part| part.try_scale_val(&scale), Ok)
+    });
+
+    scalar_operation!(scale_down_val, try_scale_down_val, |value, scale| {
+        if !scale.is_finite() || !scale.is_positive() {
+            return Err(invalid("scale divisor must be positive and rational"));
+        }
+        value.transform(|part| part.try_scale_down_val(&scale), Ok)
+    });
+
+    fn combine(
+        self,
+        other: Self,
+        union: bool,
+        f: impl Fn(UnionPwAff, UnionPwAff) -> IslResult<UnionPwAff>,
+    ) -> IslResult<Self> {
+        check_named_alignment(self.space(), other.space())?;
+        let left = self.align_params(other.space());
+        let right = other.align_params(left.space());
+        if left.space() != right.space() {
+            return Err(invalid("multi-union affine spaces differ"));
+        }
+        let (space, left, domain) = left.core.into_parts();
+        let (_, right, other) = right.core.into_parts();
+        let domain = domain
+            .zip(other)
+            .map(|(a, b)| {
+                if !union {
+                    return a.try_intersect(b);
+                }
+                for dom in [&a, &b] {
+                    if dom.is_params() && dom.clone().try_as_set()?.plain_is_universe() {
+                        return Ok(dom.clone());
+                    }
+                }
+                if a.is_params() != b.is_params() {
+                    return Err(invalid("cannot union concrete and parameter-only domains"));
+                }
+                a.try_union(b)
+            })
+            .transpose()?;
+        let items = left
+            .into_iter()
+            .zip(right)
+            .map(|(l, r)| f(l, r))
+            .collect::<IslResult<_>>()?;
+        Ok(Self::new(set_space(&space), items, domain))
+    }
+
+    binary!(add, try_add, Self, Self, |left, right| {
+        left.combine(right, false, UnionPwAff::try_add)
+    });
+    binary!(sub, try_sub, Self, Self, |left, right| {
+        left.combine(right, false, UnionPwAff::try_sub)
+    });
+    binary!(union_add, try_union_add, Self, Self, |left, right| {
+        left.combine(right, true, UnionPwAff::try_union_add)
+    });
+
+    binary!(
+        pullback_union_pw_multi_aff,
+        try_pullback_union_pw_multi_aff,
+        UnionPwMultiAff,
+        Self,
+        |value, mapping| {
+            check_named_alignment(value.space(), mapping.parameter_space())?;
+            let value = value.align_params(mapping.parameter_space());
+            let mapping = mapping.align_params(value.space());
+            value.transform(
+                |part| part.try_pullback_union_pw_multi_aff(mapping.clone()),
+                |domain| {
+                    if domain.is_params() {
+                        domain.try_intersect_params(mapping.domain().try_params()?)
+                    } else {
+                        domain.try_preimage_union_pw_multi_aff(mapping.clone())
+                    }
+                },
+            )
+        }
+    );
+
+    unary!(zero_union_set, try_zero_union_set, UnionSet, |value| {
+        if let Some(domain) = value.explicit_domain() {
+            return Ok(domain.clone());
+        }
+        let mut components = value.iter();
+        let zero = components
+            .next()
+            .expect("nonzero arity")
+            .try_zero_union_set()?;
+        components.try_fold(zero, |domain, part| {
+            domain.try_intersect(part.try_zero_union_set()?)
+        })
+    });
+}
+
+macro_rules! union_graph {
+    ($result:ty, $name:ident, $fallible:ident, $value:ty, $body:expr) => {
+        impl $result {
+            #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
+            ///
+            /// # Panics
+            ///
+            /// Panics if graph construction fails or is interrupted.
+            #[must_use]
+            pub fn $name(value: $value) -> Self {
+                Self::$fallible(value).expect("cannot construct union expression graph")
+            }
+
+            /// Construct a union expression graph.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for invalid spaces or interruption.
+            pub fn $fallible(value: $value) -> IslResult<Self> {
+                value.ctx().check_tick()?;
+                $body(value)
+            }
+        }
+    };
+}
+
+union_graph!(
+    UnionMap,
+    from_union_pw_aff,
+    try_from_union_pw_aff,
+    UnionPwAff,
+    |value: UnionPwAff| {
+        value.entries().try_fold(
+            UnionMap::empty(value.parameter_space().clone()),
+            |result, part| Ok(result.add_map(Map::try_from_pw_aff(part)?)),
+        )
+    }
+);
+
+union_graph!(
+    UnionMap,
+    from_union_pw_multi_aff,
+    try_from_union_pw_multi_aff,
+    UnionPwMultiAff,
+    |value: UnionPwMultiAff| {
+        value.entries().try_fold(
+            UnionMap::empty(value.parameter_space().clone()),
+            |result, part| Ok(result.add_map(Map::try_from_pw_multi_aff(part)?)),
+        )
+    }
+);
+
+union_graph!(
+    UnionSet,
+    from_union_pw_multi_aff,
+    try_from_union_pw_multi_aff,
+    UnionPwMultiAff,
+    |value: UnionPwMultiAff| {
+        value.entries().try_fold(
+            UnionSet::empty(value.parameter_space().clone()),
+            |result, part| Ok(result.add_set(Set::try_from_pw_multi_aff(part)?)),
+        )
+    }
+);
+
+union_graph!(
+    UnionMap,
+    from_multi_union_pw_aff,
+    try_from_multi_union_pw_aff,
+    MultiUnionPwAff,
+    |value: MultiUnionPwAff| {
+        if value.explicit_domain().is_some_and(UnionSet::is_params) {
+            return Err(invalid(
+                "zero-dimensional expression has no concrete domain",
+            ));
+        }
+        UnionMap::try_from_union_pw_multi_aff(UnionPwMultiAff::try_from_multi_union_pw_aff(value)?)
+    }
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Equal,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+impl Order {
+    fn compare(self, domain: Set, left: &MultiAff, right: &MultiAff) -> IslResult<Set> {
+        let mut result = Set::empty(set_space(domain.space()));
+        let mut prefix = domain;
+        let strict = match self {
+            Self::Less | Self::LessEqual => Some(ScalarOrder::Less),
+            Self::Greater | Self::GreaterEqual => Some(ScalarOrder::Greater),
+            Self::Equal => None,
+        };
+        for (a, b) in left.iter().zip(right.iter()) {
+            prefix.ctx().check_tick()?;
+            if let Some(strict) = strict {
+                let before = strict.select(prefix.clone(), a.clone(), b.clone())?;
+                result = result.try_union(before)?;
+            }
+            prefix = ScalarOrder::Equal.select(prefix, a.clone(), b.clone())?;
+        }
+        if self.allows_equality() {
+            result.try_union(prefix)
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn allows_equality(self) -> bool {
+        matches!(self, Self::Equal | Self::LessEqual | Self::GreaterEqual)
+    }
+}
+
+impl UnionMap {
+    fn order_at(self, value: MultiUnionPwAff, order: Order) -> IslResult<Self> {
+        check_named_alignment(self.parameter_space(), value.space())?;
+        let relation = self.align_params(value.space());
+        let value = value.align_params(relation.parameter_space());
+        let mut result = Self::empty(relation.parameter_space().clone());
+        if let Some(domain) = value.explicit_domain() {
+            if !order.allows_equality() {
+                return Ok(result);
+            }
+            if domain.is_params() {
+                return relation.try_intersect_params(domain.clone().try_as_set()?);
+            }
+            return relation
+                .try_intersect_domain(domain.clone())?
+                .try_intersect_range(domain.clone());
+        }
+        for member in relation.entries() {
+            relation.ctx().check_tick()?;
+            let space = MapSpace::try_from_space(member.space().clone())
+                .map_err(|_| invalid("expected a map space"))?;
+            let domain = space.clone().domain();
+            let range = space.clone().range();
+            let wrapped = space.wrap();
+            let a = projection(wrapped.clone(), domain.clone(), 0)?;
+            let b = projection(
+                wrapped.clone(),
+                range.clone(),
+                domain.as_space().dim(SpaceDim::Set).unwrap_or(0),
+            )?;
+            let left = PwMultiAff::try_from_multi_pw_aff(value.extract_on(domain.as_space())?)?
+                .try_pullback_multi_aff(a)?;
+            let right = PwMultiAff::try_from_multi_pw_aff(value.extract_on(range.as_space())?)?
+                .try_pullback_multi_aff(b)?;
+            let mut selected = Set::empty(wrapped);
+            for (a, left) in left.pieces() {
+                for (b, right) in right.pieces() {
+                    relation.ctx().check_tick()?;
+                    let common = a.clone().try_intersect(b)?;
+                    selected = selected.try_union(order.compare(common, &left, &right)?)?;
+                }
+            }
+            result = result.add_map(member.try_intersect(selected.try_unwrap()?)?);
+        }
+        Ok(result)
+    }
+
+    binary!(
+        eq_at_multi_union_pw_aff,
+        try_eq_at_multi_union_pw_aff,
+        MultiUnionPwAff,
+        Self,
+        |map, value| { map.order_at(value, Order::Equal) }
+    );
+    binary!(
+        lex_lt_at_multi_union_pw_aff,
+        try_lex_lt_at_multi_union_pw_aff,
+        MultiUnionPwAff,
+        Self,
+        |map, value| { map.order_at(value, Order::Less) }
+    );
+    binary!(
+        lex_le_at_multi_union_pw_aff,
+        try_lex_le_at_multi_union_pw_aff,
+        MultiUnionPwAff,
+        Self,
+        |map, value| { map.order_at(value, Order::LessEqual) }
+    );
+    binary!(
+        lex_gt_at_multi_union_pw_aff,
+        try_lex_gt_at_multi_union_pw_aff,
+        MultiUnionPwAff,
+        Self,
+        |map, value| { map.order_at(value, Order::Greater) }
+    );
+    binary!(
+        lex_ge_at_multi_union_pw_aff,
+        try_lex_ge_at_multi_union_pw_aff,
+        MultiUnionPwAff,
+        Self,
+        |map, value| { map.order_at(value, Order::GreaterEqual) }
+    );
+}

@@ -1,3 +1,5 @@
+mod algebra;
+
 use crate::int::Int;
 use crate::local_space::move_coefficients;
 use crate::math::seq;

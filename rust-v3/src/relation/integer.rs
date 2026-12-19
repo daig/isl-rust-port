@@ -410,7 +410,10 @@ fn local_affine_hull(part: &mut Rc<RelationCore>, tick: &mut Tick<'_>) -> IslRes
     affine_hull::make_strides_explicit(data, tick)
 }
 
-fn align_known_divs(parts: &mut [Rc<RelationCore>], tick: &mut Tick<'_>) -> IslResult<()> {
+pub(super) fn align_known_divs(
+    parts: &mut [Rc<RelationCore>],
+    tick: &mut Tick<'_>,
+) -> IslResult<()> {
     for part in &mut *parts {
         simplify::order_divs(RelationCore::make_mut(part).data_mut(), &mut *tick)?;
     }

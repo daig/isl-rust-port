@@ -68,6 +68,7 @@ macro_rules! operation {
         /// Panics if the operation fails or is interrupted.
         #[must_use]
         #[track_caller]
+        #[allow(clippy::should_implement_trait)]
         pub fn $name(self $(, $other: $ty)?) -> $result {
             $(self.ctx().assert_same($other.ctx());)?
             self.$fallible($($other)?).expect(concat!(stringify!($name), " failed"))

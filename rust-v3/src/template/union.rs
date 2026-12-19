@@ -1,6 +1,6 @@
 use crate::aff::parameters_match;
 use crate::space::{TupleKey, normalize_range};
-use crate::{Context, Space, SpaceDim};
+use crate::{Context, IslError, IslResult, Space, SpaceDim};
 use core::ops::RangeBounds;
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
@@ -130,10 +130,11 @@ pub(crate) trait UnionMergeEntry: UnionEntry {
     fn merge_same_space_mut(&mut self, other: Self);
 }
 
-pub(crate) trait UnionGroupEntry: UnionMergeEntry {
+pub(crate) trait UnionGroupEntry: UnionEntry {
     fn domain_key(&self) -> TupleKey;
     fn domain_space(&self) -> Space;
-    fn domains_are_plainly_disjoint(&self, other: &Self) -> bool;
+    fn try_domains_are_disjoint(&self, other: &Self) -> IslResult<bool>;
+    fn try_merge_same_space_mut(&mut self, other: Self) -> IslResult<()>;
 }
 
 // Use the original model so duplicate source IDs absent from it retain
@@ -195,6 +196,12 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
         self.0.entries.iter().cloned().inspect(|_| crate::cow::record_iterator_item())
     }
 
+    pub(crate) fn entry_at_space(&self, space: &Space) -> Option<E> {
+        self.ctx().assert_same(space.ctx());
+        let position = *self.0.index.get(&space.tuple_key())?;
+        Some(self.0.entries[position].clone())
+    }
+
     #[track_caller]
     pub(crate) fn align_params_to(mut self, model: &Space) -> Self {
         self.align_params_to_mut(model);
@@ -211,18 +218,35 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
         inner.parameter_space = parameter_space;
     }
 
+    #[cfg(feature = "polynomial")]
     #[track_caller]
     pub(crate) fn insert_separate_space(self, entry: E) -> Self {
+        self.try_insert_separate_space(entry)
+            .expect("cannot add union entry")
+    }
+
+    pub(crate) fn try_insert_separate_space(self, entry: E) -> IslResult<Self> {
+        self.ctx().assert_same(entry.ctx());
+        self.ctx().check_tick()?;
+        if entry.is_empty() {
+            return Ok(self);
+        }
+        crate::relation::check_named_alignment(self.parameter_space(), entry.space())?;
         self.insert_with(entry, |_, _| {
-            panic!("additional part must live on a separate domain space")
+            Err(IslError::Invalid(
+                "additional part must live on a separate domain space".into(),
+            ))
         })
     }
 
-    #[track_caller]
-    fn insert_with(mut self, entry: E, merge: impl FnOnce(&mut E, E)) -> Self {
+    fn insert_with(
+        mut self,
+        entry: E,
+        merge: impl FnOnce(&mut E, E) -> IslResult<()>,
+    ) -> IslResult<Self> {
         self.ctx().assert_same(entry.ctx());
         if entry.is_empty() {
-            return self;
+            return Ok(self);
         }
         self = self.align_params_to(entry.space());
         let entry = entry.align_params_to(self.parameter_space());
@@ -235,7 +259,7 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
             }
             Entry::Occupied(slot) => {
                 let position = *slot.get();
-                merge(&mut inner.entries[position], entry);
+                merge(&mut inner.entries[position], entry)?;
                 if inner.entries[position].is_empty() {
                     remove_indexed_entry(
                         &mut inner.entries,
@@ -246,7 +270,7 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
                 }
             }
         }
-        self
+        Ok(self)
     }
 
     pub(crate) fn drop_params(mut self, range: impl RangeBounds<usize>) -> Self {
@@ -316,7 +340,11 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
 impl<E: UnionMergeEntry, M: Clone + Eq> UnionSingleCore<E, M> {
     #[track_caller]
     pub(crate) fn insert_merging(self, entry: E) -> Self {
-        self.insert_with(entry, E::merge_same_space_mut)
+        self.insert_with(entry, |current, value| {
+            current.merge_same_space_mut(value);
+            Ok(())
+        })
+        .expect("cannot merge union entries")
     }
 }
 
@@ -353,6 +381,14 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
         GroupedUnionIter::new(&self.0.groups, self.len())
     }
 
+    pub(crate) fn entry_at_space(&self, domain: &Space, space: &Space) -> Option<E> {
+        self.ctx().assert_same(domain.ctx());
+        self.ctx().assert_same(space.ctx());
+        let group = &self.0.groups[*self.0.index.get(&domain.tuple_key())?];
+        let position = *group.index.get(&space.tuple_key())?;
+        Some(group.entries[position].clone())
+    }
+
     #[track_caller]
     pub(crate) fn align_params_to(self, model: &Space) -> Self {
         let Some(parameter_space) = aligned_parameter_space(self.parameter_space(), model) else {
@@ -374,11 +410,18 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
     }
 
     #[track_caller]
-    pub(crate) fn insert_merging(mut self, value: E) -> Self {
+    pub(crate) fn insert_merging(self, value: E) -> Self {
+        self.try_insert_merging(value)
+            .expect("cannot add union entry")
+    }
+
+    pub(crate) fn try_insert_merging(mut self, value: E) -> IslResult<Self> {
         self.ctx().assert_same(value.ctx());
+        self.ctx().check_tick()?;
         if value.is_empty() {
-            return self;
+            return Ok(self);
         }
+        crate::relation::check_named_alignment(self.parameter_space(), value.space())?;
         self = self.align_params_to(value.space());
         let value = value.align_params_to(self.parameter_space());
         let domain_key = value.domain_key();
@@ -399,13 +442,14 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
         };
         let group = &mut inner.groups[group_position];
         for entry in &group.entries {
-            assert!(
-                entry.space() == value.space() || entry.domains_are_plainly_disjoint(&value),
-                "piecewise multi-affine domain is not provably disjoint from another target"
-            );
+            if entry.space() != value.space() && !entry.try_domains_are_disjoint(&value)? {
+                return Err(IslError::Invalid(
+                    "overlapping domain with another target".into(),
+                ));
+            }
         }
         if let Some(&position) = group.index.get(&full_key) {
-            group.entries[position].merge_same_space_mut(value);
+            group.entries[position].try_merge_same_space_mut(value)?;
             if group.entries[position].is_empty() {
                 inner.remove_entry(group_position, position);
             }
@@ -414,7 +458,7 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
             group.entries.push(value);
             inner.len = inner.len.checked_add(1).expect("union entry count overflow");
         }
-        self
+        Ok(self)
     }
 
     pub(crate) fn drop_params(self, range: impl RangeBounds<usize>) -> Self {

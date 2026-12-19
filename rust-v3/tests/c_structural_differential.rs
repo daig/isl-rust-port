@@ -10338,3 +10338,625 @@ fn stage2d_parametric_split_rows_match_c() {
     args.push("structure".into());
     assert_eq!(stage2c_map_render(&result), run_oracle(&args));
 }
+
+fn stage2e_args(operation: &str, set: bool, operands: &[&str]) -> Vec<String> {
+    ["STAGE2E", operation, if set { "1" } else { "0" }]
+        .into_iter()
+        .chain(operands.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn stage2e_check_set(operation: &str, operands: &[&str], actual: &Set) {
+    let mut args = stage2e_args(operation, true, operands);
+    stage2d_set(&mut args, actual);
+    assert_eq!(run_oracle(&args), "1", "{operation}: {operands:?}");
+}
+
+fn stage2e_check_map(operation: &str, operands: &[&str], actual: &Map) {
+    let mut args = stage2e_args(operation, false, operands);
+    stage2d_map(&mut args, actual);
+    assert_eq!(run_oracle(&args), "1", "{operation}: {operands:?}");
+}
+
+#[test]
+fn stage2e_hulls_keep_input_directions_and_distinguish_shifted_bounds() {
+    let ctx = Context::new();
+    let a = Stage2Basic {
+        ineq: &[&[-1, 1, 0], &[-1, 0, 1]],
+        ..Stage2Basic::map(0, 2)
+    };
+    let b = Stage2Basic {
+        eq: &[&[-2, 0, 1]],
+        ineq: &[&[-3, 1, 0]],
+        ..Stage2Basic::map(0, 2)
+    };
+    let set = Set::from_basic_set(a.basic_set(&ctx)).add_basic_set(b.basic_set(&ctx));
+    let text = "{ [x,y] : x >= 1 and y >= 1; [x,2] : x >= 3 }";
+    let map_a = Stage2Basic {
+        inputs: 1,
+        outputs: 1,
+        ..a
+    };
+    let map_b = Stage2Basic {
+        inputs: 1,
+        outputs: 1,
+        ..b
+    };
+    let map = Map::from_basic_map(map_a.basic_map(&ctx)).add_basic_map(map_b.basic_map(&ctx));
+    let map_text = "{ [x] -> [y] : x >= 1 and y >= 1; [x] -> [2] : x >= 3 }";
+    for (op, set_hull, map_hull) in [
+        (
+            "hull-shifted",
+            set.clone().simple_hull(),
+            map.clone().simple_hull(),
+        ),
+        (
+            "hull-unshifted",
+            set.clone().unshifted_simple_hull(),
+            map.clone().unshifted_simple_hull(),
+        ),
+        (
+            "hull-plain",
+            set.plain_unshifted_simple_hull(),
+            map.plain_unshifted_simple_hull(),
+        ),
+    ] {
+        stage2e_check_set(op, &[text], &Set::from_basic_set(set_hull));
+        stage2e_check_map(op, &[map_text], &Map::from_basic_map(map_hull));
+    }
+}
+
+#[test]
+fn stage2e_simple_hull_and_gist_preserve_required_strides() {
+    let ctx = Context::new();
+    let stride = |divisor: i64, offset: i64| {
+        let div = &[&[divisor, -offset, 1, 0][..]];
+        let eq = &[&[-offset, 1, -divisor][..]];
+        Stage2Basic {
+            div,
+            eq,
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx)
+    };
+    for divisor in [2, 4] {
+        let subject = stride(12, 0);
+        let context = stride(divisor, 0);
+        let result = Set::from_basic_set(subject.gist(context));
+        let text = format!("{{ [x] : x mod {divisor} = 0 }}");
+        stage2e_check_set("gist-basic", &["{ [x] : x mod 12 = 0 }", &text], &result);
+    }
+    let set = Set::from_basic_set(stride(4, 0)).add_basic_set(stride(4, 2));
+    for (op, hull) in [
+        ("hull-shifted", set.clone().simple_hull()),
+        ("hull-unshifted", set.clone().unshifted_simple_hull()),
+        ("hull-plain", set.plain_unshifted_simple_hull()),
+    ] {
+        stage2e_check_set(
+            op,
+            &["{ [x] : x mod 4 = 0; [x] : x mod 4 = 2 }"],
+            &Set::from_basic_set(hull),
+        );
+    }
+}
+
+#[test]
+fn stage2e_gist_compresses_equalities_and_uses_union_context_bounds() {
+    let ctx = Context::new();
+    let subject = Stage2Basic {
+        ineq: &[&[1, 0, 1], &[-2, 1, 0]],
+        ..Stage2Basic::map(0, 2)
+    };
+    let context = Stage2Basic {
+        eq: &[&[0, 2, -1]],
+        ineq: &[&[0, 1, 0]],
+        ..Stage2Basic::map(0, 2)
+    };
+    stage2e_check_set(
+        "gist-basic",
+        &[
+            "{ [x,y] : y >= -1 and x >= 2 }",
+            "{ [x,y] : y = 2x and x >= 0 }",
+        ],
+        &Set::from_basic_set(subject.basic_set(&ctx).gist(context.basic_set(&ctx))),
+    );
+    let left = Stage2Basic {
+        ineq: &[&[0, 1, 0], &[-1, 0, 1]],
+        ..Stage2Basic::map(0, 2)
+    };
+    let right = Stage2Basic {
+        ineq: &[&[-1, 1, 0], &[-1, 0, -1]],
+        ..Stage2Basic::map(0, 2)
+    };
+    let context = Set::from_basic_set(left.basic_set(&ctx)).add_basic_set(right.basic_set(&ctx));
+    let subject = Set::from_basic_set(subject.basic_set(&ctx));
+    let operands = [
+        "{ [x,y] : y >= -1 and x >= 2 }",
+        "{ [x,y] : x >= 0 and y >= 1; [x,y] : x >= 1 and y <= -1 }",
+    ];
+    stage2e_check_set(
+        "gist-union",
+        &operands,
+        &subject.clone().gist(context.clone()),
+    );
+    stage2e_check_set("gist-plain", &operands, &subject.plain_gist(context));
+}
+
+#[test]
+fn stage2e_map_gist_contexts_align_and_keep_the_other_tuple() {
+    let ctx = Context::new();
+    let map = Stage2Basic {
+        params: 1,
+        ineq: &[&[0, 1, 0, 0], &[0, 0, 1, 0], &[0, 0, 0, 1], &[0, 0, -1, 1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let local = map.local(
+        ctx.map_space(1, 1, 1)
+            .set_dim_name(SpaceDim::Param, 0, "p0"),
+    );
+    let map = Map::from_basic_map(BasicMap::from_constraints(
+        local.clone(),
+        map.constraints(&local),
+    ));
+    let side = Stage2Basic {
+        params: 1,
+        ineq: &[&[0, 0, 1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let local = side.local(ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p0"));
+    let side = Set::from_basic_set(BasicSet::from_constraints(
+        local.clone(),
+        side.constraints(&local),
+    ));
+    let params = Set::from_basic_set(BasicSet::from_constraints(
+        LocalSpace::from(map.space().clone().params()),
+        vec![Constraint::inequality(
+            LocalSpace::from(map.space().clone().params()),
+            ctx.int_vec([0, 1]),
+        )],
+    ));
+    let source = "[p0] -> { [x] -> [y] : p0 >= 0 and x >= 0 and y >= 0 and y >= x }";
+    for (op, result, context) in [
+        (
+            "gist-domain",
+            map.clone().gist_domain(side.clone()),
+            "[p0] -> { [x] : x >= 0 }",
+        ),
+        (
+            "gist-range",
+            map.clone().gist_range(side),
+            "[p0] -> { [y] : y >= 0 }",
+        ),
+        (
+            "gist-params",
+            map.gist_params(params),
+            "[p0] -> { : p0 >= 0 }",
+        ),
+    ] {
+        stage2e_check_map(op, &[source, context], &result);
+    }
+}
+
+#[test]
+fn stage2e_piecewise_arithmetic_and_comparisons_match_c() {
+    let ctx = Context::new();
+    let local = LocalSpace::from(ctx.set_space(0, 1));
+    let x = Aff::var_on_domain(local.clone(), SetDim::Set, 0);
+    let left_domain = Set::from_basic_set(
+        Stage2Basic {
+            ineq: &[&[0, 1], &[6, -1]],
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx),
+    );
+    let right_domain = Set::from_basic_set(
+        Stage2Basic {
+            ineq: &[&[-2, 1], &[8, -1]],
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx),
+    );
+    let left = PwAff::from_piece(
+        left_domain.clone(),
+        x.clone().scale_val(2).add_constant_val(1),
+    );
+    let right = PwAff::from_piece(right_domain, x.clone().neg().add_constant_val(10));
+    let operands = [
+        "{ [x] -> [(2x+1)] : 0 <= x <= 6 }",
+        "{ [x] -> [(10-x)] : 2 <= x <= 8 }",
+    ];
+    for (op, value) in [
+        ("pw-add", left.clone().add(right.clone())),
+        ("pw-sub", left.clone().sub(right.clone())),
+        ("pw-min", left.clone().min(right.clone())),
+        ("pw-max", left.clone().max(right.clone())),
+        ("pw-union-add", left.clone().union_add(right.clone())),
+        ("pw-mod", left.clone().mod_val(3)),
+    ] {
+        stage2e_check_map(op, &operands, &Map::from_pw_aff(value));
+    }
+    stage2e_check_map("pw-compare", &operands, &left.clone().lt_map(right.clone()));
+    let rational = PwAff::from_aff(x.clone().scale_down_val(2));
+    let zero = PwAff::from_aff(Aff::zero_on_domain(local));
+    stage2e_check_map(
+        "pw-compare",
+        &["{ [x] -> [(0)] }", "{ [y] -> [(y/2)] }"],
+        &zero.lt_map(rational),
+    );
+    let fractional = PwAff::from_aff(x.clone().add_constant_val(1).scale_down_val(2));
+    stage2e_check_set(
+        "pw-pos-set",
+        &["{ [x] -> [((x+1)/2)] }", "{ [x] -> [(0)] }"],
+        &fractional.pos_set(),
+    );
+    let condition = left_domain.indicator_function();
+    stage2e_check_map(
+        "indicator",
+        &["{ [x] : 0 <= x <= 6 }"],
+        &Map::from_pw_aff(condition.clone()),
+    );
+    let value = condition.cond(left, right);
+    stage2e_check_map(
+        "pw-cond",
+        &[
+            "{ [x] -> [(1)] : 0 <= x <= 6; [x] -> [(0)] : x < 0 or x > 6 }",
+            operands[0],
+            operands[1],
+        ],
+        &Map::from_pw_aff(value),
+    );
+    let a = PwAff::from_aff(x.add_constant_val(1).scale_down_val(3));
+    for (op, value) in [("pw-floor", a.clone().floor()), ("pw-ceil", a.ceil())] {
+        stage2e_check_map(
+            op,
+            &["{ [x] -> [((x+1)/3)] }", operands[1]],
+            &Map::from_pw_aff(value),
+        );
+    }
+}
+
+#[test]
+fn stage2e_multi_piecewise_conversion_preimages_and_bounds_match_c() {
+    let ctx = Context::new();
+    let local = LocalSpace::from(ctx.set_space(0, 1));
+    let x = Aff::var_on_domain(local, SetDim::Set, 0);
+    let mapping = MultiAff::new(
+        MapSpace::anonymous(&ctx, 0, 1, 1),
+        vec![x.clone().scale_val(2).add_constant_val(1)],
+    );
+    let mapping = isl::MultiPwAff::from_multi_aff(mapping);
+    let converted = PwMultiAff::from_multi_pw_aff(mapping.clone());
+    let mapping = isl::MultiPwAff::from_pw_multi_aff(converted);
+    let text = "{ [x] -> [(2x+1)] }";
+    stage2e_check_map(
+        "mpa-convert",
+        &[text],
+        &Map::from_multi_pw_aff(mapping.clone()),
+    );
+    let set = Set::from_basic_set(
+        Stage2Basic {
+            ineq: &[&[-1, 1], &[7, -1]],
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx),
+    );
+    stage2e_check_set(
+        "mpa-preimage",
+        &[text, "{ [x] : 1 <= x <= 7 }"],
+        &set.preimage_multi_pw_aff(mapping.clone()),
+    );
+    let map = Map::universe(MapSpace::anonymous(&ctx, 0, 1, 1));
+    stage2e_check_map(
+        "mpa-upper",
+        &[text, "{ [x] -> [y] }"],
+        &map.clone().upper_bound_multi_pw_aff(mapping.clone()),
+    );
+    stage2e_check_map(
+        "mpa-lower",
+        &[text, "{ [x] -> [y] }"],
+        &map.lower_bound_multi_pw_aff(mapping),
+    );
+}
+
+#[test]
+fn stage2e_union_composition_and_predicates_match_c() {
+    let ctx = Context::new();
+    let a = Stage2Basic {
+        eq: &[&[1, 1, -1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let b_data = Stage2Basic {
+        eq: &[&[0, 2, -1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let a = UnionMap::from_basic_map(a.basic_map(&ctx));
+    let b = UnionMap::from_basic_map(b_data.basic_map(&ctx));
+    let text = ["{ [x] -> [x+1] }", "{ [x] -> [2x] }"];
+    for (op, result) in [
+        ("union-compose", a.clone().apply_range(b.clone())),
+        ("union-add", a.clone().union(b.clone())),
+        ("union-intersect", a.clone().intersect(b.clone())),
+        ("union-subtract", a.clone().subtract(b.clone())),
+        ("union-gist", a.clone().gist(b.clone())),
+    ] {
+        stage2e_check_map(op, &text, &result.as_map());
+    }
+    let local = LocalSpace::from(
+        ctx.map_space(0, 1, 1)
+            .set_tuple_name(SpaceTuple::Out, "other"),
+    );
+    let different_target = Map::from_basic_map(BasicMap::from_constraints(
+        local.clone(),
+        b_data.constraints(&local),
+    ));
+    let both = a.clone().add_map(different_target);
+    assert!(!both.is_single_valued());
+    let oracle = stage2e_args(
+        "union-predicates",
+        false,
+        &["{ [x] -> [x+1]; [x] -> other[2x] }", text[0]],
+    );
+    assert_eq!(
+        run_oracle(&oracle),
+        format!(
+            "{}|{}|{}",
+            u8::from(both.is_subset(&a)),
+            u8::from(both.is_equal(&a)),
+            u8::from(both.is_single_valued())
+        ),
+    );
+}
+
+#[test]
+fn stage2e_integer_gist_tightens_compressed_rows_and_removes_integer_redundancy() {
+    let ctx = Context::new();
+    for (source, context_text, row, equality, context_rows) in [
+        (
+            "{ [x,y] : x >= -1 }",
+            "{ [x,y] : x = 2y and y <= 10 }",
+            [1, 1, 0],
+            &[&[0, 1, -2][..]][..],
+            &[&[10, 0, -1][..]][..],
+        ),
+        (
+            "{ [x,y] : x >= 0 }",
+            "{ [x,y] : 0 <= x+2y and 2y <= x+2 }",
+            [0, 1, 0],
+            &[][..],
+            &[&[0, 1, 2][..], &[2, 1, -2][..]][..],
+        ),
+    ] {
+        let subject = Stage2Basic {
+            ineq: &[&row],
+            ..Stage2Basic::map(0, 2)
+        }
+        .basic_set(&ctx);
+        let context = Stage2Basic {
+            eq: equality,
+            ineq: context_rows,
+            ..Stage2Basic::map(0, 2)
+        }
+        .basic_set(&ctx);
+        let result = Set::from_basic_set(subject.gist(context));
+        stage2e_check_set("gist-basic", &[source, context_text], &result);
+    }
+}
+
+#[test]
+fn stage2e_union_expression_conversions_and_optima_match_c() {
+    let ctx = Context::new();
+    let space = MapSpace::anonymous(&ctx, 0, 1, 2);
+    let local = LocalSpace::from(ctx.set_space(0, 1));
+    let x = Aff::var_on_domain(local, SetDim::Set, 0);
+    let left = MultiAff::new(space.clone(), vec![x.clone(), x.clone().neg()]);
+    let right = MultiAff::new(
+        space,
+        vec![x.clone().scale_val(3), x.clone().add_constant_val(1)],
+    );
+    let left_text = "{ [x] -> [(x),(-x)] }";
+    let right_text = "{ [x] -> [(3x),(x+1)] }";
+    let a = UnionPwMultiAff::from_multi_aff(left.clone());
+    let b = UnionPwMultiAff::from_multi_aff(right);
+    stage2e_check_map(
+        "upma-add",
+        &[left_text, right_text],
+        &UnionMap::from_union_pw_multi_aff(a.clone().add(b)).as_map(),
+    );
+    let value = isl::MultiUnionPwAff::from_union_pw_multi_aff(a);
+    stage2e_check_map(
+        "mupa-graph",
+        &["[{ [x] -> [(x)] }, { [x] -> [(-x)] }]"],
+        &UnionMap::from_multi_union_pw_aff(value.clone()).as_map(),
+    );
+    let domain = UnionSet::from_basic_set(
+        Stage2Basic {
+            ineq: &[&[2, 1], &[5, -1]],
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx),
+    );
+    let args = stage2e_args(
+        "mupa-opt",
+        false,
+        &[
+            "{ [x] : -2 <= x <= 5 }",
+            "[{ [x] -> [(x)] }, { [x] -> [(-x)] }]",
+        ],
+    );
+    let min = domain.min_multi_union_pw_aff(&value);
+    let max = domain.max_multi_union_pw_aff(&value);
+    assert_eq!(
+        run_oracle(&args),
+        format!(
+            "{},{}|{},{}",
+            min.at(0).to_i64().unwrap(),
+            max.at(0).to_i64().unwrap(),
+            min.at(1).to_i64().unwrap(),
+            max.at(1).to_i64().unwrap()
+        )
+    );
+    stage2e_check_map(
+        "upa-add",
+        &["{ [x] -> [(x)] }", "{ [x] -> [(x+1)] }"],
+        &UnionMap::from_union_pw_aff(
+            UnionPwAff::from_aff(x.clone()).add(UnionPwAff::from_aff(x.add_constant_val(1))),
+        )
+        .as_map(),
+    );
+}
+
+#[test]
+fn stage2e_union_lexopt_preimages_and_deltas_match_c() {
+    let ctx = Context::new();
+    let map = Stage2Basic {
+        ineq: &[&[0, -1, 1], &[3, 1, -1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let union = UnionMap::from_basic_map(map.basic_map(&ctx));
+    let text = "{ [x] -> [y] : x <= y <= x+3 }";
+    for (op, result) in [
+        ("union-lexmin", union.clone().lexmin()),
+        ("union-lexmax", union.clone().lexmax()),
+    ] {
+        stage2e_check_map(op, &[text, "{ }"], &result.as_map());
+    }
+    stage2e_check_set(
+        "union-deltas",
+        &[text, "{ }"],
+        &union.clone().deltas().as_set(),
+    );
+    let local = LocalSpace::from(ctx.set_space(0, 1));
+    let value = Aff::var_on_domain(local, SetDim::Set, 0).scale_val(2);
+    let multi = UnionPwMultiAff::from_aff(value);
+    stage2e_check_map(
+        "union-preimage",
+        &[text, "{ }", "{ [x] -> [(2x)] }"],
+        &union.preimage_domain_union_pw_multi_aff(multi).as_map(),
+    );
+}
+
+#[test]
+fn stage2e_affine_gist_and_piecewise_pullbacks_match_c() {
+    let ctx = Context::new();
+    let local = LocalSpace::from(ctx.set_space(0, 1));
+    let x = Aff::var_on_domain(local, SetDim::Set, 0);
+    let value = PwAff::from_aff(x.clone().scale_down_val(3).floor());
+    let domain = Set::from_basic_set(
+        Stage2Basic {
+            eq: &[&[-7, 1]],
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx),
+    );
+    stage2e_check_map(
+        "pw-gist",
+        &["{ [x] -> [(floor(x/3))] }", "{ [x] -> [(0)] }", "{ [7] }"],
+        &Map::from_pw_aff(value.clone().gist(domain)),
+    );
+    let inner = PwMultiAff::from_pw_aff(PwAff::from_aff(x.scale_val(2).add_constant_val(1)));
+    stage2e_check_map(
+        "pw-pullback",
+        &[
+            "{ [x] -> [(floor(x/3))] }",
+            "{ [x] -> [(0)] }",
+            "{ [x] -> [(2x+1)] }",
+        ],
+        &Map::from_pw_aff(value.pullback_pw_multi_aff(inner)),
+    );
+}
+
+#[test]
+fn stage2e_union_set_operations_match_c() {
+    let ctx = Context::new();
+    let interval = |lo: i64, hi: i64| {
+        let lower = [-lo, 1];
+        let upper = [hi, -1];
+        UnionSet::from_basic_set(
+            Stage2Basic {
+                ineq: &[&lower, &upper],
+                ..Stage2Basic::map(0, 1)
+            }
+            .basic_set(&ctx),
+        )
+    };
+    let left = interval(0_i64, 5);
+    let right = interval(3_i64, 9);
+    let text = ["{ [x] : 0 <= x <= 5 }", "{ [x] : 3 <= x <= 9 }"];
+    for (op, actual) in [
+        ("union-add", left.clone().union(right.clone())),
+        ("union-intersect", left.clone().intersect(right.clone())),
+        ("union-subtract", left.clone().subtract(right.clone())),
+        ("union-gist", left.gist(right)),
+    ] {
+        stage2e_check_set(op, &text, &actual.as_set());
+    }
+}
+
+#[test]
+fn stage2e_zero_output_conversion_retains_the_explicit_domain() {
+    let ctx = Context::new();
+    let domain = Set::from_basic_set(
+        Stage2Basic {
+            ineq: &[&[-3, 1], &[6, -1]],
+            ..Stage2Basic::map(0, 1)
+        }
+        .basic_set(&ctx),
+    );
+    let space = MapSpace::anonymous(&ctx, 0, 1, 0);
+    let value = isl::MultiPwAff::new(space, Vec::new(), Some(domain.clone()));
+    let common = PwMultiAff::from_multi_pw_aff(value);
+    assert!(common.domain().is_equal(&domain));
+    let separate = isl::MultiPwAff::from_pw_multi_aff(common);
+    assert!(separate.domain().is_equal(&domain));
+    let union = isl::MultiUnionPwAff::from_multi_pw_aff(separate);
+    let union_domain = UnionSet::from_set(domain);
+    assert!(union.domain().is_equal(&union_domain));
+    let restored = UnionPwMultiAff::from_multi_union_pw_aff(union.clone());
+    assert!(restored.domain().is_equal(&union_domain));
+    stage2e_check_map(
+        "mupa-graph",
+        &["([] : { [x] : 3 <= x <= 6 })"],
+        &UnionMap::from_multi_union_pw_aff(union).as_map(),
+    );
+}
+
+#[test]
+fn stage2e_set_bounds_apply_parameter_expressions() {
+    let ctx = Context::new();
+    let space = ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p");
+    let local = LocalSpace::from(space.clone().params());
+    let bound = Aff::var_on_domain(local, SetDim::Param, 0).scale_down_val(2);
+    let value = isl::MultiPwAff::new_in_space(space.clone(), vec![PwAff::from_aff(bound)], None);
+    let set = Set::universe(SetSpace::try_from_space(space).unwrap());
+    for (op, result) in [
+        (
+            "mpa-lower",
+            set.clone().lower_bound_multi_pw_aff(value.clone()),
+        ),
+        ("mpa-upper", set.upper_bound_multi_pw_aff(value)),
+    ] {
+        stage2e_check_set(op, &["[p] -> { [(p/2)] }", "[p] -> { [x] }"], &result);
+    }
+}
+
+#[test]
+fn stage2e_union_map_comparison_at_affine_tuples_matches_c() {
+    let ctx = Context::new();
+    let space = MapSpace::anonymous(&ctx, 0, 1, 1);
+    let relation = UnionMap::from_map(Map::universe(space.clone()));
+    let mapping = isl::MultiUnionPwAff::from_multi_aff(MultiAff::identity(space));
+    let operands = ["{ [x] -> [y] }", "{ }", "[{ [x] -> [(x)] }]"];
+    for (op, result) in [
+        (
+            "union-eq-at",
+            relation.clone().eq_at_multi_union_pw_aff(mapping.clone()),
+        ),
+        (
+            "union-lex-at",
+            relation.lex_lt_at_multi_union_pw_aff(mapping),
+        ),
+    ] {
+        stage2e_check_map(op, &operands, &result.as_map());
+    }
+}
