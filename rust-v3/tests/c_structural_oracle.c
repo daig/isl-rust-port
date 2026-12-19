@@ -28,6 +28,7 @@
 #include <isl/vec.h>
 #include <isl/ast.h>
 #include <isl/ast_build.h>
+#include <isl/flow.h>
 #include <isl_ast_build_private.h>
 #include <isl/vertices.h>
 #include <isl_vertices_private.h>
@@ -6050,6 +6051,85 @@ static int run_ast_options(int argc, char **argv) {
 	return 0;
 }
 
+static void print_flow_result(isl_ctx *ctx, const char *name,
+	isl_union_map *relation, const char *expected_text) {
+	isl_union_map *expected = isl_union_map_read_from_str(ctx, expected_text);
+	require_ptr(relation, name);
+	require_ptr(expected, "expected flow result");
+	printf("%s|%ld|%d\n", name, (long)isl_union_map_n_map(relation),
+		isl_union_map_is_equal(relation, expected) == isl_bool_true);
+	isl_union_map_free(expected);
+	isl_union_map_free(relation);
+}
+
+static int run_flow(int argc) {
+	isl_ctx *ctx;
+	isl_union_map *sink;
+	isl_union_access_info *access, *explicit_empty;
+	isl_union_flow *flow;
+	isl_space *parameters;
+	char *defaults, *expected_defaults, *configured;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	sink = isl_union_map_read_from_str(ctx,
+		"[p] -> { Rmust[] -> A[2]; Rmay[] -> B[3]; Rnone[] -> C[4] }");
+	require_ptr(sink, "sink");
+	parameters = isl_union_map_get_space(sink);
+	access = isl_union_access_info_from_sink(sink);
+	require_ptr(access, "access info");
+	defaults = isl_union_access_info_to_str(access);
+	require_ptr(defaults, "default access info");
+	explicit_empty = isl_union_access_info_set_schedule(isl_union_access_info_copy(access),
+		isl_schedule_empty(parameters));
+	require_ptr(explicit_empty, "explicit empty schedule");
+	expected_defaults = isl_union_access_info_to_str(explicit_empty);
+	require_ptr(expected_defaults, "explicit empty schedule string");
+	printf("DEFAULT|%d,%d,%d,%d\n",
+		!strcmp(defaults, expected_defaults),
+		strstr(defaults, "must_source:") == NULL,
+		strstr(defaults, "may_source:") == NULL,
+		strstr(defaults, "kill:") == NULL);
+	free(expected_defaults);
+	free(defaults);
+	isl_union_access_info_free(explicit_empty);
+
+	access = isl_union_access_info_set_must_source(access,
+		isl_union_map_read_from_str(ctx, "[p] -> { W[] -> A[2] }"));
+	access = isl_union_access_info_set_may_source(access,
+		isl_union_map_read_from_str(ctx, "[p] -> { P[] -> B[3] }"));
+	access = isl_union_access_info_set_schedule_map(access,
+		isl_union_map_read_from_str(ctx,
+			"[p] -> { W[] -> [0]; P[] -> [0]; "
+			"Rmust[] -> [1]; Rmay[] -> [1]; Rnone[] -> [1] }"));
+	require_ptr(access, "configured access info");
+	configured = isl_union_access_info_to_str(access);
+	require_ptr(configured, "configured access info string");
+	printf("OVERRIDE|%d\n", strstr(configured, "schedule_map:") != NULL &&
+		strstr(configured, "schedule:") == NULL);
+	free(configured);
+
+	flow = isl_union_access_info_compute_flow(access);
+	require_ptr(flow, "flow");
+	print_flow_result(ctx, "MUST", isl_union_flow_get_must_dependence(flow),
+		"[p] -> { W[] -> Rmust[] }");
+	print_flow_result(ctx, "MAY", isl_union_flow_get_may_dependence(flow),
+		"[p] -> { W[] -> Rmust[]; P[] -> Rmay[] }");
+	print_flow_result(ctx, "FULL_MUST", isl_union_flow_get_full_must_dependence(flow),
+		"[p] -> { W[] -> [Rmust[] -> A[2]] }");
+	print_flow_result(ctx, "FULL_MAY", isl_union_flow_get_full_may_dependence(flow),
+		"[p] -> { W[] -> [Rmust[] -> A[2]]; P[] -> [Rmay[] -> B[3]] }");
+	print_flow_result(ctx, "MUST_NO_SOURCE", isl_union_flow_get_must_no_source(flow),
+		"[p] -> { Rnone[] -> C[4] }");
+	print_flow_result(ctx, "MAY_NO_SOURCE", isl_union_flow_get_may_no_source(flow),
+		"[p] -> { Rnone[] -> C[4]; Rmay[] -> B[3] }");
+	isl_union_flow_free(flow);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -6065,6 +6145,8 @@ int main(int argc, char **argv) {
 		return run_ast_integer(argc, argv);
 	if (!strcmp(argv[1], "ASTOPTIONS"))
 		return run_ast_options(argc, argv);
+	if (!strcmp(argv[1], "FLOW"))
+		return run_flow(argc);
 	if (!strcmp(argv[1], "MIDGEN"))
 		return run_multi_id_generated(argc, argv);
 	if (!strcmp(argv[1], "MVALGEN"))

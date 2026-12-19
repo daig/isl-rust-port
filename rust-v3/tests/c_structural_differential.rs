@@ -593,6 +593,55 @@ fn same_source_derived_geometry_matches_rust_fixture() {
 }
 
 #[test]
+fn same_source_flow_defaults_and_results_match_rust_fixture() {
+    let oracle = run_oracle(&["FLOW".into()]);
+    let (defaults, rest) = oracle.split_once('\n').unwrap();
+    let (override_order, results) = rest.split_once('\n').unwrap();
+    Context::with(|ctx| {
+        let parameters = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+        let space = ctx
+            .map_space(1, 0, 1)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_tuple_name(SpaceTuple::In, "Rmust")
+            .set_tuple_name(SpaceTuple::Out, "A");
+        let sink = UnionMap::empty(parameters.clone())
+            .add_map(Map::universe(MapSpace::try_from_space(space).unwrap()));
+        let access = isl::UnionAccessInfo::from_sink(sink);
+        let schedule_is_empty = matches!(
+            access.execution_order(),
+            isl::ExecutionOrder::Schedule(schedule)
+                if schedule.root().kind() == ScheduleNodeKind::Domain
+                    && schedule.domain().is_empty()
+                    && schedule.domain().parameter_space() == &parameters
+        );
+        assert_eq!(
+            defaults,
+            format!(
+                "DEFAULT|{},{},{},{}",
+                u8::from(schedule_is_empty),
+                u8::from(access.must_source().is_empty()),
+                u8::from(access.may_source().is_empty()),
+                u8::from(access.kill().is_empty()),
+            )
+        );
+        let configured = access.set_schedule_map(UnionMap::empty(parameters));
+        assert_eq!(
+            override_order,
+            format!(
+                "OVERRIDE|{}",
+                u8::from(matches!(
+                    configured.execution_order(),
+                    isl::ExecutionOrder::ScheduleMap(_)
+                ))
+            )
+        );
+    });
+    // The internal producer constructor is exercised by
+    // flow_model::tests::flow_results_match_c_fixture.
+    assert_eq!(results, include_str!("fixtures/union_flow.txt").trim_end());
+}
+
+#[test]
 fn same_source_space_unit_and_tuple_builders_match_c() {
     fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
         let parameters = ctx
