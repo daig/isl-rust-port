@@ -5363,6 +5363,41 @@ fn matrix_solve_rejects_rectangular_left_operands() {
 }
 
 #[test]
+fn same_source_nan_affine_domain_validation_matches_c() {
+    let c = run_oracle(&["AFFNAN".to_owned()]);
+    Context::with(|ctx| {
+        let local = LocalSpace::from(ctx.set_space(0, 1));
+        let known = local.clone().add_division(2_i64, ctx.int_vec([0, 1]));
+        let unknown = local.clone().add_unknown();
+        // Same order as run_aff_nan_on_domain in c_structural_oracle.c.
+        let spaces = [
+            local,
+            known.clone(),
+            unknown.clone(),
+            known.add_division(3_i64, ctx.int_vec([0, 0, 1])),
+            unknown.add_division(3_i64, ctx.int_vec([0, 0, 1])),
+            LocalSpace::from(ctx.params_space(1)),
+            LocalSpace::from(ctx.map_space(0, 1, 1)),
+        ];
+        let mut rust = String::from("AFFNAN");
+        for domain in spaces {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Aff::nan_on_domain(domain.clone())
+            }));
+            match result {
+                Ok(aff) => {
+                    assert!(aff.is_nan());
+                    assert!(aff.local_space().is_equal(&domain));
+                    rust.push_str("|1");
+                }
+                Err(_) => rust.push_str("|0"),
+            }
+        }
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
 fn same_source_local_space_equality_matches_c() {
     let c = run_oracle(&["LSEQUAL".to_owned()]);
     Context::with(|ctx| {

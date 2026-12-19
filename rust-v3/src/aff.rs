@@ -256,9 +256,9 @@ impl<'id> Aff<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if `local_space` is not set-shaped.
+    /// Panics if `local_space` is not set-shaped or has unknown local divisions.
     pub fn nan_on_domain(local_space: LocalSpace<'id>) -> Self {
-        assert!(local_space.is_set(), "affine domain must be set-shaped");
+        validate_aff_domain(&local_space);
         Self {
             core: crate::cow::new(AffInner {
                 local_space,
@@ -2166,6 +2166,31 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn nan_affine_requires_known_local_divisions() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1));
+            let unknown = local.clone().add_unknown();
+            let unknown_chain = unknown.clone().add_division(3_i64, ctx.int_vec([0, 0, 1]));
+            for invalid in [unknown, unknown_chain] {
+                assert!(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        Aff::nan_on_domain(invalid)
+                    }))
+                    .is_err()
+                );
+            }
+
+            let known_chain = local
+                .add_division(2_i64, ctx.int_vec([0, 1]))
+                .add_division(3_i64, ctx.int_vec([0, 0, 1]));
+            let nan = Aff::nan_on_domain(known_chain.clone());
+            assert!(nan.is_nan());
+            assert!(nan.local_space().is_equal(&known_chain));
+        });
+    }
+
     #[test]
     fn multi_aff_borrow_sidecar_is_lazy_semantic_and_cow_neutral() {
         Context::with(|ctx| {

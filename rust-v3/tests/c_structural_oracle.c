@@ -2299,6 +2299,66 @@ static isl_local_space *read_set_local_space(isl_ctx *ctx,
 	return ls;
 }
 
+static int run_aff_nan_on_domain(int argc)
+{
+	isl_ctx *ctx;
+	char *known[] = { "2", "0", "1" };
+	char *unknown[] = { "0", "0", "0" };
+	char *known_chain[] = { "2", "0", "1", "3", "0", "0", "1" };
+	char *unknown_chain[] = { "0", "0", "0", "3", "0", "0", "1" };
+	struct {
+		unsigned ndiv;
+		char **rows;
+	} fixtures[] = {
+		{ 0, NULL },
+		{ 1, known },
+		{ 1, unknown },
+		{ 2, known_chain },
+		{ 2, unknown_chain }
+	};
+	size_t fixture_count = sizeof(fixtures) / sizeof(fixtures[0]);
+	isl_local_space *spaces[sizeof(fixtures) / sizeof(fixtures[0]) + 2];
+	size_t i;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	for (i = 0; i < fixture_count; ++i) {
+		int index = 0;
+		spaces[i] = read_set_local_space(ctx, 0, 1,
+			fixtures[i].ndiv, fixtures[i].rows, &index);
+	}
+	spaces[i++] = isl_local_space_from_space(isl_space_params_alloc(ctx, 1));
+	spaces[i] = isl_local_space_from_space(isl_space_alloc(ctx, 0, 1, 1));
+	fputs("AFFNAN", stdout);
+	for (i = 0; i < fixture_count + 2; ++i) {
+		isl_aff *aff;
+
+		require_ptr(spaces[i], "isl_local_space_from_space");
+		aff = isl_aff_nan_on_domain(isl_local_space_copy(spaces[i]));
+		if (!aff) {
+			if (isl_ctx_last_error(ctx) != isl_error_invalid)
+				exit(3);
+			isl_ctx_reset_error(ctx);
+			fputs("|0", stdout);
+		} else {
+			isl_local_space *domain = isl_aff_get_domain_local_space(aff);
+			if (isl_aff_is_nan(aff) != isl_bool_true ||
+			    isl_local_space_is_equal(domain, spaces[i]) != isl_bool_true)
+				exit(3);
+			isl_local_space_free(domain);
+			isl_aff_free(aff);
+			fputs("|1", stdout);
+		}
+		isl_local_space_free(spaces[i]);
+	}
+	putchar('\n');
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_local_space_equal(int argc)
 {
 	isl_ctx *ctx;
@@ -5027,6 +5087,8 @@ int main(int argc, char **argv) {
 		return run_kernel(argc, argv);
 	if (!strcmp(argv[1], "LSEXTRACT"))
 		return run_local_space_extract(argc, argv);
+	if (!strcmp(argv[1], "AFFNAN"))
+		return run_aff_nan_on_domain(argc);
 	if (!strcmp(argv[1], "LSEQUAL"))
 		return run_local_space_equal(argc);
 	if (!strcmp(argv[1], "LSINTERSECT") || !strcmp(argv[1], "LSMERGE"))
