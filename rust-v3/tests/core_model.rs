@@ -458,26 +458,26 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
         let explicit_empty = BasicSet::empty(set_space(&ctx, 0, 1));
         assert!(explicit_empty.is_explicit_empty());
         assert!(!explicit_empty.is_universe());
-        assert!(Set::from_basic_set(explicit_empty.clone()).is_empty());
+        assert!(Set::from_basic_set(explicit_empty.clone()).plain_is_empty());
         assert!(
             Set::empty(set_space(&ctx, 0, 1))
                 .add_basic_set(explicit_empty)
-                .is_empty()
+                .plain_is_empty()
         );
 
         let explicit_empty_map = BasicMap::empty(map_space(&ctx, 0, 1, 1));
-        assert!(Map::from_basic_map(explicit_empty_map.clone()).is_empty());
+        assert!(Map::from_basic_map(explicit_empty_map.clone()).plain_is_empty());
         assert!(
             Map::empty(map_space(&ctx, 0, 1, 1))
                 .add_basic_map(explicit_empty_map)
-                .is_empty()
+                .plain_is_empty()
         );
 
         let finite_empty = Set::empty(set_space(&ctx, 0, 1));
         let with_piece = finite_empty
             .clone()
             .add_basic_set(BasicSet::from_local_space(local));
-        assert!(finite_empty.is_empty());
+        assert!(finite_empty.plain_is_empty());
         assert_eq!(with_piece.n_basic_set(), 1);
         assert_eq!(with_piece.basic_sets().len(), 1);
 

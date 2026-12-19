@@ -15,13 +15,11 @@
 
 //! Exact simplex tableau, following the pivot and constraint order in `isl_tab.c`.
 
-use super::{raw_mat::RawMat, seq, simplify};
+use super::{Tick, raw_mat::RawMat, seq, simplify};
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
 use crate::{IslError, IslResult};
 use core::cmp::Ordering;
-
-type Tick<'a> = dyn FnMut() -> IslResult<()> + 'a;
 
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools)] // The independent flags mirror isl_tab_var.
@@ -107,7 +105,6 @@ pub(crate) struct Tab {
     pub(crate) n_redundant: usize,
     pub(crate) n_param: usize,
     pub(crate) n_div: usize,
-    #[allow(dead_code)] // Dual multipliers are consumed by later optimization layers.
     pub(crate) dual: Option<Vec<Int>>,
     pub(crate) bmap: Option<BasicRelationData>,
     pub(crate) n_sample: usize,

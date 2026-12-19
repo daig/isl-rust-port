@@ -5,11 +5,11 @@ use super::{
     check_named_alignment, equalities, layout_for_space, map_dimension, relation_column, seq,
     set_dimension, simplify, tab,
 };
-use crate::{IntMat, MultiAff};
+use crate::math::Tick;
+use crate::{IntMat, MultiAff, PwMultiAff};
 use core::cmp::Ordering;
 
 type F = BasicMapFlags;
-type Tick<'a> = dyn FnMut() -> IslResult<()> + 'a;
 
 macro_rules! operation {
     ($doc:literal, $name:ident, $try_name:ident, $result:ty $(, $arg:ident : $ty:ty)* $(; $assert:ident)?) => {
@@ -107,7 +107,7 @@ fn sample_satisfies(data: &BasicRelationData, sample: &[Int]) -> bool {
         && (0..data.ineq.rows()).all(|i| seq::inner_product(sample, data.ineq.row(i)) >= 0)
 }
 
-fn intersect(
+pub(crate) fn intersect(
     mut left: Rc<RelationCore>,
     right: Rc<RelationCore>,
     side: Option<SpaceTuple>,
@@ -457,7 +457,7 @@ fn impose_comparison(
     finish(data, tick)
 }
 
-fn overlying(
+pub(super) fn overlying(
     mut core: Rc<RelationCore>,
     like: Rc<RelationCore>,
     tick: &mut Tick<'_>,
@@ -765,11 +765,16 @@ impl BasicMap {
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_from_domain_and_range(domain: BasicSet, range: BasicSet) -> IslResult<Self> {
+    pub fn try_from_domain_and_range(mut domain: BasicSet, mut range: BasicSet) -> IslResult<Self> {
         domain.ctx().assert_same(range.ctx());
+        domain.ctx().check_tick()?;
         if !domain.space().is_proper_set() || !range.space().is_proper_set() {
             return Err(IslError::Invalid("expected proper set spaces".into()));
         }
+        check_named_alignment(domain.space(), range.space())?;
+        let model = range.space().clone();
+        RelationCore::try_align_params(&mut domain.core, &model)?;
+        RelationCore::try_align_params(&mut range.core, domain.space())?;
         Self::from_domain(domain).try_apply_range(Self::from_range(range))
     }
 
@@ -1176,26 +1181,7 @@ fn preimage_space(space: &Space, side: SpaceTuple, affine: &MultiAff) -> IslResu
         ));
     }
     let domain = crate::aff::expression_domain_space(af_space);
-    if side == SpaceTuple::Set {
-        return Ok(domain);
-    }
-    let domain = if domain.is_params() {
-        SetSpace::set_from_params(domain).into_space()
-    } else {
-        domain
-    };
-    let space = if side == SpaceTuple::In {
-        domain
-            .from_domain_raw()
-            .join_raw(space.clone().range_raw().from_range_raw())
-    } else {
-        space
-            .clone()
-            .domain_raw()
-            .from_domain_raw()
-            .join_raw(domain.from_range_raw())
-    };
-    Ok(space)
+    Ok(replace_preimage_tuple(space, side, domain))
 }
 
 struct Preimage<'a> {
@@ -1766,7 +1752,7 @@ fn normalized_equal(left: &UnionCore, right: &UnionCore) -> bool {
             .all(|(a, b)| Rc::ptr_eq(a, b) || basic_cmp(a, b).is_eq())
 }
 
-fn align_union(core: &mut Rc<UnionCore>, model: &Space) -> IslResult<()> {
+pub(super) fn align_union(core: &mut Rc<UnionCore>, model: &Space) -> IslResult<()> {
     check_named_alignment(&core.space, model)?;
     if core.space.has_equal_params(model) {
         return Ok(());
@@ -1972,7 +1958,7 @@ macro_rules! union_algebra {
             /// Panics if the operands have different contexts.
             pub fn try_plain_is_disjoint(&self, other: &Self) -> IslResult<bool> {
                 self.ctx().assert_same(other.ctx());
-                if self.is_empty() || other.is_empty() || !self.space().has_equal_tuples(other.space()) {
+                if self.plain_is_empty() || other.plain_is_empty() || !self.space().has_equal_tuples(other.space()) {
                     return Ok(true);
                 }
                 if !self.space().has_equal_params(other.space()) || Rc::ptr_eq(&self.core, &other.core) {
@@ -2080,7 +2066,7 @@ macro_rules! union_algebra {
             ///
             /// Returns an error for an invalid range or when interrupted.
             pub fn try_remove_divs_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
-                if self.is_empty() { return Ok(self); }
+                if self.plain_is_empty() { return Ok(self); }
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -2431,4 +2417,1407 @@ impl BasicMap {
         Self,
         remove_shifted_constraints
     );
+}
+
+fn align_pair(left: &mut Rc<UnionCore>, right: &mut Rc<UnionCore>) -> IslResult<()> {
+    align_union(left, &right.space)?;
+    align_union(right, &left.space)
+}
+
+fn pair_parts(
+    left: &UnionCore,
+    right: &UnionCore,
+    space: Space,
+    disjoint: bool,
+    check_empty: bool,
+    mut combine: impl FnMut(
+        &Rc<RelationCore>,
+        &Rc<RelationCore>,
+        &mut Tick<'_>,
+    ) -> IslResult<Rc<RelationCore>>,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<UnionCore>> {
+    let mut result = UnionCore::empty(space);
+    for a in &left.disjuncts {
+        for b in &right.disjuncts {
+            tick()?;
+            let part = combine(a, b, tick)?;
+            let empty = if check_empty {
+                RelationCore::semantic_is_empty(&part, tick)?
+            } else {
+                part.is_explicit_empty()
+            };
+            if !empty {
+                result.disjuncts.push(part);
+            }
+        }
+    }
+    result.flags.set(UnionMapFlags(if disjoint {
+        UnionMapFlags::DISJOINT
+    } else {
+        0
+    }));
+    Ok(crate::cow::new(result))
+}
+
+fn intersect_union(
+    mut left: Rc<UnionCore>,
+    mut right: Rc<UnionCore>,
+    params: bool,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<UnionCore>> {
+    tick()?;
+    align_pair(&mut left, &mut right)?;
+    if left.space == right.space {
+        if left.disjuncts.is_empty() || right.plain_is_universe() {
+            return Ok(left);
+        }
+        if right.disjuncts.is_empty() || left.plain_is_universe() {
+            return Ok(right);
+        }
+        if let ([a], [b]) = (left.disjuncts.as_slice(), right.disjuncts.as_slice())
+            && a.data.div.rows() + b.data.div.rows() == 0
+        {
+            let a_one = a.data.eq.rows() + a.data.ineq.rows() == 1;
+            let b_one = b.data.eq.rows() + b.data.ineq.rows() == 1;
+            if a_one || b_one {
+                let (base, added) = if b_one { (&left, b) } else { (&right, a) };
+                let mut result = (*base).clone();
+                let core = UnionCore::make_mut(&mut result);
+                let data = RelationCore::make_mut(&mut core.disjuncts[0]).data_mut();
+                if added.data.eq.rows() != 0 {
+                    insert_constraint(data, added.data.eq.row(0).to_vec(), true);
+                } else {
+                    insert_constraint(data, added.data.ineq.row(0).to_vec(), false);
+                }
+                finish(data, tick)?;
+                if simplify::plain_is_empty(data) {
+                    core.disjuncts.clear();
+                }
+                core.clear_normalized();
+                return Ok(result);
+            }
+        }
+        if union_equal(&left, &right)? {
+            return Ok(left);
+        }
+    } else if !params || right.space.total_dim() != right.space.n_param() {
+        return Err(IslError::Invalid("intersection spaces differ".into()));
+    }
+    pair_parts(
+        &left,
+        &right,
+        left.space.clone(),
+        left.is_disjoint() && right.is_disjoint(),
+        true,
+        |a, b, tick| intersect(a.clone(), b.clone(), None, tick),
+        tick,
+    )
+}
+
+macro_rules! union_intersections {
+    ($ty:ty) => {
+        impl $ty {
+            operation!("Intersect two relations.", intersect, try_intersect, Self, other: Self; other);
+
+            /// Intersect two relations.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for incompatible spaces or interruption.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the contexts differ.
+            pub fn try_intersect(self, other: Self) -> IslResult<Self> {
+                self.ctx().assert_same(other.ctx());
+                let ctx = self.ctx().clone();
+                intersect_union(self.core, other.core, false, &mut || ctx.check_tick()).map(Self::from_core)
+            }
+
+            operation!("Intersect with a parameter domain.", intersect_params, try_intersect_params, Self, params: Set; params);
+
+            /// Intersect with a parameter domain.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for incompatible spaces or interruption.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the contexts differ.
+            pub fn try_intersect_params(self, params: Set) -> IslResult<Self> {
+                self.ctx().assert_same(params.ctx());
+                let ctx = self.ctx().clone();
+                intersect_union(self.core, params.core, true, &mut || ctx.check_tick()).map(Self::from_core)
+            }
+
+            operation!("Add outputs over the common domain.", sum, try_sum, Self, other: Self; other);
+
+            /// Add outputs over the common domain.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error for different spaces or interruption.
+            ///
+            /// # Panics
+            ///
+            /// Panics if the contexts differ.
+            pub fn try_sum(self, other: Self) -> IslResult<Self> {
+                self.ctx().assert_same(other.ctx());
+                let tick = &mut || self.ctx().check_tick();
+                tick()?;
+                if self.space() != other.space() {
+                    return Err(IslError::Invalid("sum requires equal spaces".into()));
+                }
+                pair_parts(&self.core, &other.core, self.space().clone(), false, true,
+                    |a, b, tick| sum(a, b, tick), tick).map(Self::from_core)
+            }
+        }
+    };
+}
+union_intersections!(Set);
+union_intersections!(Map);
+
+fn intersect_side(mut map: Map, mut set: Set, side: SpaceTuple) -> IslResult<Map> {
+    map.ctx().assert_same(set.ctx());
+    let ctx = map.ctx().clone();
+    let tick = &mut || ctx.check_tick();
+    tick()?;
+    align_pair(&mut map.core, &mut set.core)?;
+    if !map
+        .space()
+        .tuple_is_equal(side, set.space(), SpaceTuple::Set)
+    {
+        return Err(IslError::Invalid("incompatible intersection tuple".into()));
+    }
+    let mut space = map.space().clone();
+    if side == SpaceTuple::In {
+        for i in 0..space.dim(SpaceDim::In).expect("map input") {
+            if space.dim_id(SpaceDim::In, i).is_none()
+                && let Some(id) = set.space().dim_id(SpaceDim::Set, i)
+            {
+                space = space.set_dim_id(SpaceDim::In, i, id.clone());
+            }
+        }
+    }
+    if set.plain_is_universe() {
+        reset_union_space(&mut map.core, space, tick)?;
+        return Ok(map);
+    }
+    pair_parts(
+        &map.core,
+        &set.core,
+        space.clone(),
+        map.is_disjoint() && set.is_disjoint(),
+        false,
+        |a, b, tick| {
+            let mut part = intersect(a.clone(), b.clone(), Some(side), tick)?;
+            RelationCore::replace_space(&mut part, space.clone());
+            simplify::mark_final(&part.data);
+            Ok(part)
+        },
+        tick,
+    )
+    .map(Map::from_core)
+}
+
+macro_rules! map_side_intersection {
+    ($name:ident, $fallible:ident, $side:expr) => {
+        operation!("Intersect a map tuple with a set.", $name, $fallible, Self, set: Set; set);
+
+        /// Intersect a map tuple with a set.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for incompatible spaces or interruption.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the contexts differ.
+        pub fn $fallible(self, set: Set) -> IslResult<Self> {
+            self.ctx().assert_same(set.ctx());
+            intersect_side(self, set, $side)
+        }
+    };
+}
+
+fn apply_union(
+    left: &UnionCore,
+    right: &UnionCore,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<UnionCore>> {
+    if !left
+        .space
+        .tuple_is_equal(SpaceTuple::Out, &right.space, SpaceTuple::In)
+    {
+        return Err(IslError::Invalid("composition spaces differ".into()));
+    }
+    let space = left.space.clone().join_raw(right.space.clone());
+    let mut result = pair_parts(
+        left,
+        right,
+        space,
+        false,
+        false,
+        |a, b, tick| apply_range(a, b, tick),
+        tick,
+    )?;
+    if result.disjuncts.len() <= 1 {
+        UnionCore::make_mut(&mut result)
+            .flags
+            .set(UnionMapFlags(UnionMapFlags::DISJOINT));
+    }
+    Ok(result)
+}
+
+fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<()> {
+    let core = UnionCore::make_mut(core);
+    for part in &mut core.disjuncts {
+        reverse_basic(part, tick)?;
+    }
+    core.space = core.space.clone().reverse();
+    core.clear_normalized();
+    Ok(())
+}
+
+impl Map {
+    map_side_intersection!(intersect_domain, try_intersect_domain, SpaceTuple::In);
+    map_side_intersection!(intersect_range, try_intersect_range, SpaceTuple::Out);
+
+    operation!("Compose with a map on the range.", apply_range, try_apply_range, Self, other: Self; other);
+
+    /// Compose with a map on the range.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incompatible spaces or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contexts differ.
+    pub fn try_apply_range(mut self, mut other: Self) -> IslResult<Self> {
+        self.ctx().assert_same(other.ctx());
+        let ctx = self.ctx().clone();
+        let tick = &mut || ctx.check_tick();
+        tick()?;
+        align_pair(&mut self.core, &mut other.core)?;
+        apply_union(&self.core, &other.core, tick).map(Self::from_core)
+    }
+
+    operation!("Apply a map to the domain.", apply_domain, try_apply_domain, Self, other: Self; other);
+
+    /// Apply a map to the domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incompatible spaces or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contexts differ.
+    pub fn try_apply_domain(mut self, mut other: Self) -> IslResult<Self> {
+        self.ctx().assert_same(other.ctx());
+        let ctx = self.ctx().clone();
+        let tick = &mut || ctx.check_tick();
+        tick()?;
+        align_pair(&mut self.core, &mut other.core)?;
+        reverse_union(&mut self.core, tick)?;
+        self.core = apply_union(&self.core, &other.core, tick)?;
+        reverse_union(&mut self.core, tick)?;
+        Ok(self)
+    }
+
+    /// Combine a domain and range with independent coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Panics for incompatible inputs or interruption.
+    #[must_use]
+    #[track_caller]
+    pub fn from_domain_and_range(domain: Set, range: Set) -> Self {
+        domain.ctx().assert_same(range.ctx());
+        Self::try_from_domain_and_range(domain, range).expect("domain and range composition failed")
+    }
+
+    /// Combine a domain and range with independent coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incompatible inputs or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contexts differ.
+    pub fn try_from_domain_and_range(domain: Set, range: Set) -> IslResult<Self> {
+        domain.ctx().assert_same(range.ctx());
+        domain.ctx().check_tick()?;
+        if !domain.space().is_proper_set() || !range.space().is_proper_set() {
+            return Err(IslError::Invalid("expected proper set spaces".into()));
+        }
+        Self::from_domain(domain).try_apply_range(Self::from_range(range))
+    }
+}
+
+impl Set {
+    operation!("Apply a map to this set.", apply, try_apply, Self, map: Map; map);
+
+    /// Apply a map to this set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incompatible spaces or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contexts differ.
+    pub fn try_apply(self, map: Map) -> IslResult<Self> {
+        self.ctx().assert_same(map.ctx());
+        map.try_intersect_domain(self)?.try_range()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProductKind {
+    Both,
+    Domain,
+    Range,
+}
+
+impl ProductKind {
+    fn space(self, left: &Space, right: &Space) -> IslResult<Space> {
+        if !left.has_equal_params(right) {
+            return Err(IslError::Invalid(
+                "product requires equal parameters".into(),
+            ));
+        }
+        if left.is_proper_set() && right.is_proper_set() && self == Self::Range {
+            let left = left.clone().try_into_set().expect("set space");
+            let right = right.clone().try_into_set().expect("set space");
+            return Ok(left.product(right).into_space());
+        }
+        if !left.is_map() || !right.is_map() {
+            return Err(IslError::Invalid(
+                "product requires proper tuple spaces".into(),
+            ));
+        }
+        let left_map = left.clone().try_into_map().expect("map space");
+        let right_map = right.clone().try_into_map().expect("map space");
+        Ok(match self {
+            Self::Both => left_map.product(right_map),
+            Self::Domain if left.tuple_is_equal(SpaceTuple::Out, right, SpaceTuple::Out) => {
+                left_map.domain_product(right_map)
+            }
+            Self::Range if left.tuple_is_equal(SpaceTuple::In, right, SpaceTuple::In) => {
+                left_map.range_product(right_map)
+            }
+            _ => {
+                return Err(IslError::Invalid(
+                    "product requires compatible shared tuples".into(),
+                ));
+            }
+        }
+        .into_space())
+    }
+}
+
+fn basic_product(
+    left: &RelationCore,
+    right: &RelationCore,
+    space: Space,
+    kind: ProductKind,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<RelationCore>> {
+    let l = left.data.layout();
+    let r = right.data.layout();
+    let visible = space.total_dim();
+    let inputs = space.dim(SpaceDim::In).unwrap_or(0);
+    let output = l.parameters + inputs;
+    let right_input = l.parameters
+        + if kind == ProductKind::Range {
+            0
+        } else {
+            l.inputs
+        };
+    let right_output = output
+        + if kind == ProductKind::Domain {
+            0
+        } else {
+            l.outputs
+        };
+    let mut result = fresh(space, l.locals + r.locals);
+    if kind == ProductKind::Range && left.is_rational() && right.is_rational() {
+        result.data.set_flags(F::RATIONAL);
+    }
+    let left_map: Vec<_> = (0..l.parameters + l.inputs)
+        .chain(output..output + l.outputs)
+        .chain(visible..visible + l.locals)
+        .collect();
+    let right_map: Vec<_> = (0..r.parameters)
+        .chain(right_input..right_input + r.inputs)
+        .chain(right_output..right_output + r.outputs)
+        .chain(visible + l.locals..visible + l.locals + r.locals)
+        .collect();
+    append_constraints(&mut result.data, &left.data, &left_map, 0, tick)?;
+    append_constraints(&mut result.data, &right.data, &right_map, l.locals, tick)?;
+    finish(&mut result.data, tick)?;
+    Ok(crate::cow::new(result))
+}
+
+macro_rules! product_method {
+    (basic, $name:ident, $fallible:ident, $kind:ident) => {
+        basic_pair!("Compute a Cartesian product over the specified tuples.", $name, $fallible, Self,
+            |a: Rc<RelationCore>, b: Rc<RelationCore>, tick: &mut Tick<'_>| {
+                let kind = ProductKind::$kind;
+                basic_product(&a, &b, kind.space(&a.space, &b.space)?, kind, tick)
+            }
+        );
+    };
+    (union, $name:ident, $fallible:ident, $kind:ident) => {
+        operation!("Compute a Cartesian product over the specified tuples.", $name, $fallible, Self, other: Self; other);
+
+        /// Compute a Cartesian product over the specified tuples.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if tuples are incompatible or the context is interrupted.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the contexts differ.
+        pub fn $fallible(mut self, mut other: Self) -> IslResult<Self> {
+            self.ctx().assert_same(other.ctx());
+            let ctx = self.ctx().clone();
+            let tick = &mut || ctx.check_tick();
+            tick()?;
+            align_pair(&mut self.core, &mut other.core)?;
+            let kind = ProductKind::$kind;
+            let space = kind.space(self.space(), other.space())?;
+            self.core = pair_parts(&self.core, &other.core, space.clone(), self.is_disjoint() && other.is_disjoint(), true,
+                |left, right, tick| basic_product(left, right, space.clone(), kind, tick), tick)?;
+            if kind == ProductKind::Both { Ok(self) } else { self.try_remove_obvious_duplicates() }
+        }
+    };
+}
+
+macro_rules! flat_product_method {
+    ($name:ident, $fallible:ident, $product:ident, $flatten:ident) => {
+        operation!("Compute a Cartesian product and flatten its product tuples.", $name, $fallible, Self, other: Self; other);
+
+        /// Compute a Cartesian product and flatten its product tuples.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if tuples are incompatible or the context is interrupted.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the contexts differ.
+        pub fn $fallible(self, other: Self) -> IslResult<Self> {
+            self.ctx().assert_same(other.ctx());
+            self.$product(other)?.$flatten()
+        }
+    };
+}
+
+fn flatten_space(space: &Space, side: Option<SpaceTuple>) -> Space {
+    if space.is_map() {
+        let mut map = space.clone().try_into_map().expect("map space");
+        if side != Some(SpaceTuple::Out) {
+            map = map.flatten_domain();
+        }
+        if side != Some(SpaceTuple::In) {
+            map = map.flatten_range();
+        }
+        map.into_space()
+    } else {
+        space
+            .clone()
+            .try_into_set()
+            .expect("set space")
+            .flatten()
+            .into_space()
+    }
+}
+
+macro_rules! flatten_method {
+    ($class:ident, $name:ident, $fallible:ident, $side:expr) => {
+        operation!("Remove nested tuple structure.", $name, $fallible, Self);
+
+        /// Remove nested tuple structure.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the context interrupts the operation.
+        pub fn $fallible(mut self) -> IslResult<Self> {
+            let ctx = self.ctx().clone();
+            ctx.check_tick()?;
+            let space = flatten_space(self.space(), $side);
+            flatten_method!(@reset $class, self, space, ctx);
+            Ok(self)
+        }
+    };
+    (@reset basic, $self:ident, $space:ident, $ctx:ident) => {
+        RelationCore::replace_space(&mut $self.core, $space);
+        simplify::mark_final(&$self.core.data);
+    };
+    (@reset union, $self:ident, $space:ident, $ctx:ident) => {
+        reset_union_space(&mut $self.core, $space, &mut || $ctx.check_tick())?;
+    };
+}
+
+macro_rules! map_product_methods {
+    ($class:ident) => {
+        product_method!($class, product, try_product, Both);
+        product_method!($class, domain_product, try_domain_product, Domain);
+        product_method!($class, range_product, try_range_product, Range);
+        flat_product_method!(flat_product, try_flat_product, try_product, try_flatten);
+        flat_product_method!(
+            flat_domain_product,
+            try_flat_domain_product,
+            try_domain_product,
+            try_flatten_domain
+        );
+        flat_product_method!(
+            flat_range_product,
+            try_flat_range_product,
+            try_range_product,
+            try_flatten_range
+        );
+        flatten_method!($class, flatten, try_flatten, None);
+        flatten_method!(
+            $class,
+            flatten_domain,
+            try_flatten_domain,
+            Some(SpaceTuple::In)
+        );
+        flatten_method!(
+            $class,
+            flatten_range,
+            try_flatten_range,
+            Some(SpaceTuple::Out)
+        );
+    };
+}
+
+impl BasicMap {
+    map_product_methods!(basic);
+}
+impl Map {
+    map_product_methods!(union);
+}
+impl BasicSet {
+    product_method!(basic, product, try_product, Range);
+    flat_product_method!(flat_product, try_flat_product, try_product, try_flatten);
+    flatten_method!(basic, flatten, try_flatten, None);
+}
+impl Set {
+    product_method!(union, product, try_product, Range);
+    flat_product_method!(flat_product, try_flat_product, try_product, try_flatten);
+    flatten_method!(union, flatten, try_flatten, None);
+}
+
+fn factor_space(space: &Space, side: Option<SpaceTuple>, keep_range: bool) -> IslResult<Space> {
+    let invalid = || IslError::Invalid("factor requires a wrapped tuple".into());
+    if space.is_map() {
+        let mut map = space.clone().try_into_map().expect("map space");
+        if side != Some(SpaceTuple::Out) {
+            if !map.domain_is_wrapping() {
+                return Err(invalid());
+            }
+            map = if keep_range {
+                map.domain_factor_range()
+            } else {
+                map.domain_factor_domain()
+            };
+        }
+        if side != Some(SpaceTuple::In) {
+            if !map.range_is_wrapping() {
+                return Err(invalid());
+            }
+            map = if keep_range {
+                map.range_factor_range()
+            } else {
+                map.range_factor_domain()
+            };
+        }
+        Ok(map.into_space())
+    } else {
+        let set = space.clone().try_into_set().expect("set space");
+        if !set.is_wrapping() {
+            return Err(invalid());
+        }
+        Ok(if keep_range {
+            set.factor_range()
+        } else {
+            set.factor_domain()
+        }
+        .into_space())
+    }
+}
+
+fn factor_ranges(
+    old: &Space,
+    new: &Space,
+    side: Option<SpaceTuple>,
+    keep_range: bool,
+) -> impl Iterator<Item = (SpaceDim, usize, usize)> {
+    let dims = if old.is_map() {
+        match side {
+            Some(SpaceTuple::In) => &[SpaceDim::In][..],
+            Some(SpaceTuple::Out) => &[SpaceDim::Out][..],
+            _ => &[SpaceDim::In, SpaceDim::Out][..],
+        }
+    } else {
+        &[SpaceDim::Set][..]
+    };
+    dims.iter().map(move |&dim| {
+        let keep = new.dim(dim).expect("factor dimensions");
+        let remove = old.dim(dim).expect("product dimensions") - keep;
+        (dim, if keep_range { 0 } else { keep }, remove)
+    })
+}
+
+macro_rules! factor_method {
+    ($class:ident, $name:ident, $fallible:ident, $side:expr, $range:literal) => {
+        operation!("Project onto a factor of a wrapped tuple.", $name, $fallible, Self);
+
+        /// Project onto a factor of a wrapped tuple.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for unwrapped tuples or an interrupted computation.
+        pub fn $fallible(mut self) -> IslResult<Self> {
+            let ctx = self.ctx().clone();
+            let tick = &mut || ctx.check_tick();
+            tick()?;
+            let space = factor_space(self.space(), $side, $range)?;
+            let ranges: Vec<_> = factor_ranges(self.space(), &space, $side, $range).collect();
+            for (dim, first, count) in ranges {
+                factor_method!(@project $class, self, dim, first, count, tick);
+            }
+            factor_method!(@reset $class, self, space, tick);
+            Ok(self)
+        }
+    };
+    (@project basic, $self:ident, $dim:ident, $first:ident, $count:ident, $tick:ident) => {
+        project(&mut $self.core, $dim, $first, $count, $tick)?;
+    };
+    (@project union, $self:ident, $dim:ident, $first:ident, $count:ident, $tick:ident) => {
+        project_union(&mut $self.core, $dim, $first, $count, $tick)?;
+    };
+    (@reset basic, $self:ident, $space:ident, $tick:ident) => {
+        RelationCore::replace_space(&mut $self.core, $space);
+        simplify::mark_final(&$self.core.data);
+    };
+    (@reset union, $self:ident, $space:ident, $tick:ident) => {
+        reset_union_space(&mut $self.core, $space, $tick)?;
+    };
+}
+
+macro_rules! map_factor_methods {
+    ($class:ident) => {
+        factor_method!($class, factor_domain, try_factor_domain, None, false);
+        factor_method!($class, factor_range, try_factor_range, None, true);
+        factor_method!(
+            $class,
+            domain_factor_domain,
+            try_domain_factor_domain,
+            Some(SpaceTuple::In),
+            false
+        );
+        factor_method!(
+            $class,
+            domain_factor_range,
+            try_domain_factor_range,
+            Some(SpaceTuple::In),
+            true
+        );
+        factor_method!(
+            $class,
+            range_factor_domain,
+            try_range_factor_domain,
+            Some(SpaceTuple::Out),
+            false
+        );
+        factor_method!(
+            $class,
+            range_factor_range,
+            try_range_factor_range,
+            Some(SpaceTuple::Out),
+            true
+        );
+    };
+}
+impl BasicMap {
+    map_factor_methods!(basic);
+}
+impl Map {
+    map_factor_methods!(union);
+}
+impl Set {
+    factor_method!(union, factor_domain, try_factor_domain, None, false);
+    factor_method!(union, factor_range, try_factor_range, None, true);
+}
+
+fn copy_tuple_id(space: Space, target: SpaceTuple, model: &Space, source: SpaceTuple) -> Space {
+    if let Some(id) = model.tuple_id(source) {
+        space.set_tuple_id(target, id.clone())
+    } else {
+        space
+    }
+}
+
+fn intersect_map_factor(
+    mut map: Map,
+    mut factor: Map,
+    side: SpaceTuple,
+    keep_range: bool,
+) -> IslResult<Map> {
+    let ctx = map.ctx().clone();
+    let tick = &mut || ctx.check_tick();
+    tick()?;
+    align_pair(&mut map.core, &mut factor.core)?;
+    let other_space = factor_space(map.space(), Some(side), !keep_range)?
+        .try_into_map()
+        .expect("factor space");
+    let other = Map::universe(other_space);
+    let (left, right) = if keep_range {
+        (other, factor)
+    } else {
+        (factor, other)
+    };
+    let mut product = if side == SpaceTuple::In {
+        left.try_domain_product(right)?
+    } else {
+        left.try_range_product(right)?
+    };
+    let space = copy_tuple_id(product.space().clone(), side, map.space(), side);
+    reset_union_space(&mut product.core, space, tick)?;
+    map.try_intersect(product)
+}
+
+fn intersect_wrapped_domain(mut map: Map, mut domain: Set, side: SpaceTuple) -> IslResult<Map> {
+    let ctx = map.ctx().clone();
+    let tick = &mut || ctx.check_tick();
+    tick()?;
+    align_pair(&mut map.core, &mut domain.core)?;
+    let nested = map
+        .space()
+        .nested(side)
+        .ok_or_else(|| IslError::Invalid("intersection requires a wrapped tuple".into()))?;
+    let other = Set::universe(
+        nested
+            .clone()
+            .range_raw()
+            .try_into_set()
+            .expect("wrapped range"),
+    );
+    let mut product = domain.try_product(other)?;
+    let space = copy_tuple_id(product.space().clone(), SpaceTuple::Set, map.space(), side);
+    reset_union_space(&mut product.core, space, tick)?;
+    intersect_side(map, product, side)
+}
+
+fn intersect_set_factor(mut set: Set, mut factor: Set, keep_range: bool) -> IslResult<Set> {
+    let ctx = set.ctx().clone();
+    let tick = &mut || ctx.check_tick();
+    tick()?;
+    align_pair(&mut set.core, &mut factor.core)?;
+    let other_space = factor_space(set.space(), None, !keep_range)?
+        .try_into_set()
+        .expect("factor space");
+    let other = Set::universe(other_space);
+    let mut product = if keep_range {
+        other.try_product(factor)?
+    } else {
+        factor.try_product(other)?
+    };
+    let space = copy_tuple_id(
+        product.space().clone(),
+        SpaceTuple::Set,
+        set.space(),
+        SpaceTuple::Set,
+    );
+    reset_union_space(&mut product.core, space, tick)?;
+    set.try_intersect(product)
+}
+
+macro_rules! factor_intersection {
+    ($name:ident, $fallible:ident, $other:ty, $apply:ident $(, $arg:expr)*) => {
+        operation!("Intersect a factor of a wrapped tuple.", $name, $fallible, Self, factor: $other; factor);
+
+        /// Intersect a factor of a wrapped tuple.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for incompatible spaces or interruption.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the contexts differ.
+        pub fn $fallible(self, factor: $other) -> IslResult<Self> {
+            self.ctx().assert_same(factor.ctx());
+            $apply(self, factor $(, $arg)*)
+        }
+    };
+}
+impl Map {
+    factor_intersection!(
+        intersect_domain_factor_domain,
+        try_intersect_domain_factor_domain,
+        Self,
+        intersect_map_factor,
+        SpaceTuple::In,
+        false
+    );
+    factor_intersection!(
+        intersect_domain_factor_range,
+        try_intersect_domain_factor_range,
+        Self,
+        intersect_map_factor,
+        SpaceTuple::In,
+        true
+    );
+    factor_intersection!(
+        intersect_range_factor_domain,
+        try_intersect_range_factor_domain,
+        Self,
+        intersect_map_factor,
+        SpaceTuple::Out,
+        false
+    );
+    factor_intersection!(
+        intersect_range_factor_range,
+        try_intersect_range_factor_range,
+        Self,
+        intersect_map_factor,
+        SpaceTuple::Out,
+        true
+    );
+    factor_intersection!(
+        intersect_domain_wrapped_domain,
+        try_intersect_domain_wrapped_domain,
+        Set,
+        intersect_wrapped_domain,
+        SpaceTuple::In
+    );
+    factor_intersection!(
+        intersect_range_wrapped_domain,
+        try_intersect_range_wrapped_domain,
+        Set,
+        intersect_wrapped_domain,
+        SpaceTuple::Out
+    );
+}
+impl Set {
+    factor_intersection!(
+        intersect_factor_domain,
+        try_intersect_factor_domain,
+        Self,
+        intersect_set_factor,
+        false
+    );
+    factor_intersection!(
+        intersect_factor_range,
+        try_intersect_factor_range,
+        Self,
+        intersect_set_factor,
+        true
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoordinateConstraint {
+    Equate,
+    Oppose,
+    Greater,
+}
+
+fn coordinate_constraint(
+    space: Space,
+    a: (SpaceDim, usize),
+    b: (SpaceDim, usize),
+    kind: CoordinateConstraint,
+) -> IslResult<Rc<RelationCore>> {
+    dim_range(&space, a.0, a.1, 1)?;
+    dim_range(&space, b.0, b.1, 1)?;
+    let mut relation = fresh(space, 0);
+    let layout = relation.data.layout();
+    let ai = relation_column(layout, a.0, a.1);
+    let bi = relation_column(layout, b.0, b.1);
+    if ai == bi && kind == CoordinateConstraint::Equate {
+        return Ok(crate::cow::new(relation));
+    }
+    if ai == bi && kind == CoordinateConstraint::Greater {
+        simplify::set_to_empty(&mut relation.data);
+        return Ok(crate::cow::new(relation));
+    }
+    let mut row = vec![Int::zero(); relation.data.eq.columns()];
+    match kind {
+        CoordinateConstraint::Equate => {
+            row[ai] = Int::from(-1);
+            row[bi] = Int::one();
+        }
+        CoordinateConstraint::Oppose => {
+            row[ai] = Int::one();
+            row[bi] = Int::one();
+        }
+        CoordinateConstraint::Greater => {
+            row[0] = Int::from(-1);
+            row[ai] = Int::one();
+            row[bi] = Int::from(-1);
+        }
+    }
+    insert_constraint(
+        &mut relation.data,
+        row,
+        kind != CoordinateConstraint::Greater,
+    );
+    simplify::mark_final(&relation.data);
+    Ok(crate::cow::new(relation))
+}
+
+macro_rules! coordinate_method {
+    ($class:ident, $name:ident, $fallible:ident, $dim:ty, $convert:ident, $kind:ident, $swap:literal) => {
+        operation!("Add a constraint relating two coordinates.", $name, $fallible, Self,
+            first: $dim, a: usize, second: $dim, b: usize);
+
+        /// Add a constraint relating two coordinates.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for invalid coordinates or interruption.
+        pub fn $fallible(self, first: $dim, a: usize, second: $dim, b: usize) -> IslResult<Self> {
+            let ctx = self.ctx().clone();
+            let tick = &mut || ctx.check_tick();
+            tick()?;
+            let (a, b) = (($convert(first), a), ($convert(second), b));
+            let (a, b) = if $swap { (b, a) } else { (a, b) };
+            let constraint = coordinate_constraint(self.space().clone(), a, b, CoordinateConstraint::$kind)?;
+            coordinate_method!(@apply $class, self, constraint, tick)
+        }
+    };
+    (@apply basic, $self:ident, $constraint:ident, $tick:ident) => {
+        intersect($self.core, $constraint, None, $tick).map(Self::from_core)
+    };
+    (@apply union, $self:ident, $constraint:ident, $tick:ident) => {{
+        let space = $self.space().clone();
+        let constraint = if $constraint.is_explicit_empty() { UnionCore::empty(space) } else { UnionCore::singleton(space, $constraint) };
+        intersect_union($self.core, crate::cow::new(constraint), false, $tick).map(Self::from_core)
+    }};
+}
+impl BasicSet {
+    coordinate_method!(
+        basic,
+        oppose,
+        try_oppose,
+        SetDim,
+        set_dimension,
+        Oppose,
+        false
+    );
+}
+impl BasicMap {
+    coordinate_method!(
+        basic,
+        oppose,
+        try_oppose,
+        MapDim,
+        map_dimension,
+        Oppose,
+        false
+    );
+}
+
+macro_rules! union_coordinates {
+    ($dim:ty, $convert:ident) => {
+        coordinate_method!(union, equate, try_equate, $dim, $convert, Equate, false);
+        coordinate_method!(union, oppose, try_oppose, $dim, $convert, Oppose, false);
+        coordinate_method!(
+            union,
+            order_gt,
+            try_order_gt,
+            $dim,
+            $convert,
+            Greater,
+            false
+        );
+        coordinate_method!(union, order_lt, try_order_lt, $dim, $convert, Greater, true);
+    };
+}
+impl Set {
+    union_coordinates!(SetDim, set_dimension);
+}
+impl Map {
+    union_coordinates!(MapDim, map_dimension);
+}
+
+impl Set {
+    operation!("Map each point to a range of its coordinates.", project_onto_map, try_project_onto_map, Map,
+        dim: SetDim, first: usize, count: usize);
+
+    /// Map each point to a range of its coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid dimensions or interruption.
+    pub fn try_project_onto_map(self, dim: SetDim, first: usize, count: usize) -> IslResult<Map> {
+        self.ctx().check_tick()?;
+        if dim != SetDim::Set || !self.space().is_proper_set() {
+            return Err(IslError::Invalid("expected set dimensions".into()));
+        }
+        dim_range(self.space(), SpaceDim::Set, first, count)?;
+        let mut map = Map::from_domain(self).add_range_dims(count);
+        for i in 0..count {
+            map = map.try_equate(MapDim::In, first + i, MapDim::Out, i)?;
+        }
+        Ok(map)
+    }
+
+    operation!(
+        "Map each point to the same coordinates in a flat space.",
+        flatten_map,
+        try_flatten_map,
+        Map
+    );
+
+    /// Map each point to the same coordinates in a flat space.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a parameter domain or interruption.
+    pub fn try_flatten_map(self) -> IslResult<Map> {
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        if !self.space().is_proper_set() {
+            return Err(IslError::Invalid("expected proper set space".into()));
+        }
+        let domain = self
+            .space()
+            .clone()
+            .try_into_set()
+            .map_err(|_| IslError::Invalid("expected set space".into()))?;
+        let space = MapSpace::from_domain_and_range(domain.clone(), domain.flatten());
+        let mut identity = fresh(space.into_space(), 0);
+        let layout = identity.data.layout();
+        for i in 0..layout.inputs {
+            ctx.check_tick()?;
+            let mut row = vec![Int::zero(); identity.data.eq.columns()];
+            row[1 + layout.parameters + i] = Int::from(-1);
+            row[1 + layout.parameters + layout.inputs + i] = Int::one();
+            identity.data.eq.push(row);
+        }
+        simplify::mark_final(&identity.data);
+        Map::from_basic_map(BasicMap::from_core(crate::cow::new(identity)))
+            .try_intersect_domain(self)
+    }
+}
+
+fn lex_first(space: MapSpace, n: usize, greater: bool, equal: bool) -> IslResult<Map> {
+    let space = space.into_space();
+    let ctx = space.ctx();
+    let tick = &mut || ctx.check_tick();
+    tick()?;
+    let inputs = space.dim(SpaceDim::In).expect("map space");
+    let outputs = space.dim(SpaceDim::Out).expect("map space");
+    if n > inputs.min(outputs) {
+        return Err(IslError::Invalid(
+            "lexicographic prefix out of range".into(),
+        ));
+    }
+    let mut result = UnionCore::empty(space.clone());
+    let first = 1 + space.n_param();
+    if n == 0 && equal {
+        result
+            .disjuncts
+            .push(crate::cow::new(RelationCore::universe(LocalSpace::from(
+                space.clone(),
+            ))));
+    }
+    for i in 0..n {
+        tick()?;
+        let mut part = fresh(space.clone(), 0);
+        let width = part.data.eq.columns();
+        for j in 0..i {
+            let mut row = vec![Int::zero(); width];
+            row[first + j] = Int::from(-1);
+            row[first + inputs + j] = Int::one();
+            part.data.eq.push(row);
+        }
+        let mut row = vec![Int::zero(); width];
+        row[0] = Int::from(if equal && i + 1 == n { 0 } else { -1 });
+        row[first + i] = Int::from(if greater { 1 } else { -1 });
+        row[first + inputs + i] = -&row[first + i];
+        part.data.ineq.push(row);
+        simplify::mark_final(&part.data);
+        result.disjuncts.push(crate::cow::new(part));
+    }
+    result.flags.set(UnionMapFlags(UnionMapFlags::DISJOINT));
+    Ok(Map::from_core(crate::cow::new(result)))
+}
+
+macro_rules! lex_constructor {
+    ($name:ident, $fallible:ident, $prefix:ident, $try_prefix:ident, $greater:literal, $equal:literal) => {
+        /// Construct a lexicographic comparison on a set tuple.
+        ///
+        /// # Panics
+        ///
+        /// Panics if construction fails or is interrupted.
+        #[must_use]
+        #[track_caller]
+        pub fn $name(space: SetSpace) -> Self {
+            Self::$fallible(space).expect("lexicographic comparison failed")
+        }
+
+        /// Construct a lexicographic comparison on a set tuple.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for a parameter domain or interruption.
+        pub fn $fallible(space: SetSpace) -> IslResult<Self> {
+            if !space.is_proper_set() {
+                return Err(IslError::Invalid("expected proper set space".into()));
+            }
+            let n = space.as_space().dim(SpaceDim::Set).expect("set space");
+            Self::$try_prefix(MapSpace::from_set(space), n)
+        }
+
+        /// Compare the first coordinates lexicographically.
+        ///
+        /// # Panics
+        ///
+        /// Panics for an invalid prefix length or interruption.
+        #[must_use]
+        #[track_caller]
+        pub fn $prefix(space: MapSpace, n: usize) -> Self {
+            Self::$try_prefix(space, n).expect("lexicographic comparison failed")
+        }
+
+        /// Compare the first coordinates lexicographically.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for an invalid prefix length or interruption.
+        pub fn $try_prefix(space: MapSpace, n: usize) -> IslResult<Self> {
+            lex_first(space, n, $greater, $equal)
+        }
+    };
+}
+
+macro_rules! lex_parts {
+    ($class:ident, $name:ident, $fallible:ident, $constructor:ident) => {
+        operation!("Compare the two relations lexicographically.", $name, $fallible, Map, other: Self; other);
+
+        /// Compare the two relations lexicographically.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for incompatible spaces or interruption.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the contexts differ.
+        pub fn $fallible(self, other: Self) -> IslResult<Map> {
+            self.ctx().assert_same(other.ctx());
+            lex_parts!(@apply $class, self, other, $constructor)
+        }
+    };
+    (@apply set, $self:ident, $other:ident, $constructor:ident) => {{
+        let space = $self.space().clone().try_into_set().expect("set space");
+        Map::$constructor(space)?.try_intersect_domain($self)?.try_intersect_range($other)
+    }};
+    (@apply map, $self:ident, $other:ident, $constructor:ident) => {{
+        let ctx = $self.ctx().clone();
+        let tick = &mut || ctx.check_tick();
+        tick()?;
+        let space = $self.space().clone().range_raw().try_into_set().expect("range space");
+        let comparison = Map::$constructor(space)?;
+        let mut left = $self;
+        reverse_union(&mut left.core, tick)?;
+        let comparison = comparison.try_apply_domain(left)?;
+        let mut right = $other;
+        reverse_union(&mut right.core, tick)?;
+        comparison.try_apply_range(right)
+    }};
+}
+impl Map {
+    lex_constructor!(
+        lex_lt,
+        try_lex_lt,
+        lex_lt_first,
+        try_lex_lt_first,
+        false,
+        false
+    );
+    lex_constructor!(
+        lex_le,
+        try_lex_le,
+        lex_le_first,
+        try_lex_le_first,
+        false,
+        true
+    );
+    lex_constructor!(
+        lex_gt,
+        try_lex_gt,
+        lex_gt_first,
+        try_lex_gt_first,
+        true,
+        false
+    );
+    lex_constructor!(
+        lex_ge,
+        try_lex_ge,
+        lex_ge_first,
+        try_lex_ge_first,
+        true,
+        true
+    );
+    lex_parts!(map, lex_lt_map, try_lex_lt_map, try_lex_lt);
+    lex_parts!(map, lex_le_map, try_lex_le_map, try_lex_le);
+    lex_parts!(map, lex_gt_map, try_lex_gt_map, try_lex_gt);
+    lex_parts!(map, lex_ge_map, try_lex_ge_map, try_lex_ge);
+}
+impl Set {
+    lex_parts!(set, lex_lt_set, try_lex_lt_set, try_lex_lt);
+    lex_parts!(set, lex_le_set, try_lex_le_set, try_lex_le);
+    lex_parts!(set, lex_gt_set, try_lex_gt_set, try_lex_gt);
+    lex_parts!(set, lex_ge_set, try_lex_ge_set, try_lex_ge);
+}
+
+fn replace_preimage_tuple(space: &Space, side: SpaceTuple, domain: Space) -> Space {
+    if side == SpaceTuple::Set {
+        return domain;
+    }
+    let domain = if domain.is_params() {
+        SetSpace::set_from_params(domain).into_space()
+    } else {
+        domain
+    };
+    if side == SpaceTuple::In {
+        domain
+            .from_domain_raw()
+            .join_raw(space.clone().range_raw().from_range_raw())
+    } else {
+        space
+            .clone()
+            .domain_raw()
+            .from_domain_raw()
+            .join_raw(domain.from_range_raw())
+    }
+}
+
+fn preimage_union(
+    mut core: Rc<UnionCore>,
+    side: SpaceTuple,
+    affine: MultiAff,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<UnionCore>> {
+    let space = preimage_space(&core.space, side, &affine)?;
+    let affine = affine.align_divs();
+    let result = UnionCore::make_mut(&mut core);
+    for part in &mut result.disjuncts {
+        *part = preimage_affine(part, space.clone(), side, &affine, tick)?;
+    }
+    result.space = space;
+    clear_disjoint(result, true);
+    result.clear_normalized();
+    Ok(core)
+}
+
+macro_rules! piecewise_preimage {
+    ($name:ident, $fallible:ident, $side:expr, $restrict:ident) => {
+        operation!("Take the preimage under a piecewise multi-affine expression.", $name, $fallible, Self, affine: PwMultiAff; affine);
+
+        /// Take the preimage under a piecewise multi-affine expression.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for incompatible spaces or interruption.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the contexts differ.
+        pub fn $fallible(mut self, mut affine: PwMultiAff) -> IslResult<Self> {
+            self.ctx().assert_same(affine.ctx());
+            let ctx = self.ctx().clone();
+            let tick = &mut || ctx.check_tick();
+            tick()?;
+            if !self.space().has_equal_params(affine.space()) {
+                align_union(&mut self.core, affine.space())?;
+                affine = affine.align_params(self.space());
+            }
+            let mut result = None;
+            for (domain, expression) in affine.pieces() {
+                let preimage = Self::from_core(preimage_union(self.core.clone(), $side, expression, tick)?);
+                let part = preimage.$restrict(domain)?;
+                result = Some(if let Some(old) = result {
+                    Self::try_union(old, part)?
+                } else {
+                    part
+                });
+            }
+            Ok(result.unwrap_or_else(|| {
+                let domain = crate::aff::expression_domain_space(affine.space());
+                let space = replace_preimage_tuple(self.space(), $side, domain);
+                Self::from_core(crate::cow::new(UnionCore::empty(space)))
+            }))
+        }
+    };
+}
+impl Set {
+    piecewise_preimage!(
+        preimage_pw_multi_aff,
+        try_preimage_pw_multi_aff,
+        SpaceTuple::Set,
+        try_intersect
+    );
+}
+impl Map {
+    piecewise_preimage!(
+        preimage_domain_pw_multi_aff,
+        try_preimage_domain_pw_multi_aff,
+        SpaceTuple::In,
+        try_intersect_domain
+    );
+    piecewise_preimage!(
+        preimage_range_pw_multi_aff,
+        try_preimage_range_pw_multi_aff,
+        SpaceTuple::Out,
+        try_intersect_range
+    );
+}
+
+pub(crate) fn apply_basic_morph(
+    mut set: Rc<RelationCore>,
+    range: &Rc<RelationCore>,
+    affine: &MultiAff,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<RelationCore>> {
+    let space = set.space.ctx().set_space(0, set.space.total_dim());
+    RelationCore::replace_space(&mut set, space);
+    let mut preimage = preimage_affine(
+        &set,
+        crate::aff::expression_domain_space(affine.space()),
+        SpaceTuple::Set,
+        affine,
+        tick,
+    )?;
+    RelationCore::replace_space(&mut preimage, range.space.clone());
+    intersect(preimage, range.clone(), None, tick)
+}
+
+pub(crate) fn apply_union_morph(
+    mut set: Rc<UnionCore>,
+    range: &Rc<RelationCore>,
+    affine: MultiAff,
+    tick: &mut Tick<'_>,
+) -> IslResult<Rc<UnionCore>> {
+    let space = set.space.ctx().set_space(0, set.space.total_dim());
+    reset_union_space(&mut set, space, tick)?;
+    let mut preimage = preimage_union(set, SpaceTuple::Set, affine, tick)?;
+    reset_union_space(&mut preimage, range.space.clone(), tick)?;
+    let union = Set::from_basic_set(BasicSet::from_core(range.clone())).into_core();
+    intersect_union(preimage, union, false, tick)
 }

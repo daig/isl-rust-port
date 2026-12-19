@@ -332,3 +332,38 @@ rejects_foreign! {
             .align_params(&right.params_space(0));
     }
 }
+
+rejects_foreign! {
+    fn integer_intersection_checks_context_before_cancellation(left, right) {
+        let a = universe(left, 1);
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.try_intersect(b);
+    }
+
+    fn integer_composition_checks_context_before_quota(left, right) {
+        let a = Map::universe(map_space(left));
+        let b = Map::universe(map_space(right));
+        let _ = left.with_max_operations(1, |ctx| {
+            ctx.check()?;
+            a.try_apply_range(b)
+        });
+    }
+
+    fn integer_objective_checks_context_before_quota(left, right) {
+        let set = universe(left, 1);
+        let objective = Aff::zero_on_domain(local_space(right));
+        let _ = left.with_max_operations(1, |ctx| {
+            ctx.check()?;
+            set.try_min_val(&objective)
+        });
+    }
+
+    fn piecewise_preimage_checks_context_before_cancellation(left, right) {
+        let map = Map::universe(map_space(left));
+        let affine = MultiAff::new(map_space(right), vec![Aff::zero_on_domain(local_space(right))]);
+        let affine = PwMultiAff::from_multi_aff(affine);
+        left.cancel_token().cancel();
+        let _ = map.try_preimage_domain_pw_multi_aff(affine);
+    }
+}

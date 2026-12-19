@@ -1,4 +1,5 @@
-mod algebra;
+pub(crate) mod algebra;
+pub(crate) mod integer;
 
 use crate::aff::Aff;
 use crate::int::Int;
@@ -223,7 +224,7 @@ impl RelationCore {
         result
     }
 
-    fn make_mut(core: &mut Rc<Self>) -> &mut Self {
+    pub(crate) fn make_mut(core: &mut Rc<Self>) -> &mut Self {
         let core = crate::cow::make_mut(core);
         core.data.clear_flags(BasicMapFlags::FINAL);
         core
@@ -1256,9 +1257,15 @@ impl Set {
         &self.core.space
     }
 
+    /// Test whether all disjuncts are semantically empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics if feasibility testing fails or is interrupted.
     #[must_use]
+    #[track_caller]
     pub fn is_empty(&self) -> bool {
-        self.core.disjuncts.is_empty()
+        self.try_is_empty().expect("emptiness test failed")
     }
 
     #[must_use]
@@ -1531,7 +1538,7 @@ impl Set {
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         self.ctx().assert_same(other.ctx());
         assert_eq!(self.space(), other.space(), "set spaces do not match");
-        if other.is_empty() {
+        if other.plain_is_empty() {
             return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
@@ -1630,9 +1637,15 @@ impl Map {
         &self.core.space
     }
 
+    /// Test whether all disjuncts are semantically empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics if feasibility testing fails or is interrupted.
     #[must_use]
+    #[track_caller]
     pub fn is_empty(&self) -> bool {
-        self.core.disjuncts.is_empty()
+        self.try_is_empty().expect("emptiness test failed")
     }
 
     #[must_use]
@@ -1855,7 +1868,7 @@ impl Map {
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
         self.ctx().assert_same(other.ctx());
         assert_eq!(self.space(), other.space(), "map spaces do not match");
-        if other.is_empty() {
+        if other.plain_is_empty() {
             return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
@@ -2224,7 +2237,7 @@ impl RelationCore {
         })
     }
 
-    fn replace_space(core: &mut Rc<Self>, space: Space) {
+    pub(crate) fn replace_space(core: &mut Rc<Self>, space: Space) {
         let flags = core.data.flags.get();
         let core = crate::cow::make_mut(core);
         core.data.flags.set(flags);
@@ -3229,21 +3242,6 @@ macro_rules! union_structural_methods {
             #[must_use]
             pub fn plain_is_fixed(&self, dim: $dim, pos: usize) -> bool {
                 !self.plain_val_if_fixed(dim, pos).is_nan()
-            }
-
-            /// Remove explicitly empty disjuncts.
-            #[must_use]
-            pub fn remove_empty_parts(mut self) -> Self {
-                let core = UnionCore::make_mut(&mut self.core);
-                for i in (0..core.disjuncts.len()).rev() {
-                    if core.disjuncts[i].is_explicit_empty() {
-                        core.disjuncts.swap_remove(i);
-                        if i != core.disjuncts.len() {
-                            core.clear_normalized();
-                        }
-                    }
-                }
-                self
             }
 
             /// Align named parameters to the model's order, adding missing parameters.

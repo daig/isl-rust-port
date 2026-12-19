@@ -1,8 +1,7 @@
 use crate::aff::parameters_match;
 use crate::int::Int;
-use crate::math::seq;
 use crate::{
-    BasicSet, Constraint, ConstraintKind, Context, Id, IntVec, LocalSpace, MapSpace,
+    BasicSet, Constraint, Context, Id, IntVec, LocalSpace, MapSpace,
     MultiUnionPwAff, Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
@@ -126,7 +125,7 @@ impl BandState {
         self.loop_types.fill(AstLoopType::Default);
         self.isolate_loop_types.fill(AstLoopType::Default);
         self.anchored = false;
-        if options.is_empty() {
+        if options.plain_is_empty() {
             self.ast_build_options = options;
             return;
         }
@@ -151,8 +150,10 @@ impl BandState {
                     &mut self.loop_types
                 };
                 for (position, member) in types.iter_mut().enumerate() {
-                    if option_contains_member(&option, position)
-                        .expect("loop type option requires parameter/local feasibility analysis")
+                    if !option
+                        .clone()
+                        .fix_val(crate::SetDim::Set, 0, position)
+                        .is_empty()
                     {
                         assert_eq!(
                             *member,
@@ -233,70 +234,6 @@ fn add_loop_types(mut options: UnionSet, types: &[AstLoopType], isolate: bool) -
         first = end;
     }
     options
-}
-
-/// Evaluate a constraint or division numerator when all variables with
-/// nonzero coefficients have known values.
-fn evaluate_option_row(row: &[Int], values: &[Option<Int>]) -> Option<Int> {
-    debug_assert_eq!(row.len(), 1 + values.len());
-    let mut result = row[0].clone();
-    for (coefficient, value) in row[1..].iter().zip(values) {
-        if !coefficient.is_zero() {
-            result.addmul(coefficient, value.as_ref()?);
-        }
-    }
-    Some(result)
-}
-
-/// Membership after fixing the loop coordinate. Parameters and unknown local
-/// divisions remain existentially quantified. Resolve explicit divisions and
-/// constant rows directly; a general feasibility test is needed only when a
-/// remaining row depends on an unresolved variable.
-fn option_contains_member(option: &Set, position: usize) -> Option<bool> {
-    let mut unresolved_set = false;
-    for basic in option.basic_sets() {
-        if basic.is_explicit_empty() {
-            continue;
-        }
-        let local = basic.local_space();
-        let n_param = option.space().n_param();
-        let mut values = vec![None; n_param + 1 + local.n_div()];
-        values[n_param] = Some(Int::from(position));
-        for i in 0..local.n_div() {
-            let row = local.divisions().row(i);
-            if row[0].is_zero() {
-                continue;
-            }
-            if let Some(mut value) = evaluate_option_row(&row[1..], &values) {
-                seq::fdiv_q(core::slice::from_mut(&mut value), &row[0]);
-                values[n_param + 1 + i] = Some(value);
-            }
-        }
-        let mut unresolved_basic = false;
-        let mut empty = false;
-        for constraint in basic.constraints() {
-            let (_, kind, row) = constraint.into_parts();
-            match evaluate_option_row(&row, &values) {
-                Some(value) => {
-                    if match kind {
-                        ConstraintKind::Equality => !value.is_zero(),
-                        ConstraintKind::Inequality => value < Int::zero(),
-                    } {
-                        empty = true;
-                        break;
-                    }
-                }
-                None => unresolved_basic = true,
-            }
-        }
-        if !empty {
-            if !unresolved_basic {
-                return Some(true);
-            }
-            unresolved_set = true;
-        }
-    }
-    if unresolved_set { None } else { Some(false) }
 }
 
 #[derive(Clone, Debug)]
@@ -2330,33 +2267,28 @@ mod tests {
     }
 
     #[test]
-    fn loop_options_with_free_parameter_constraints_need_feasibility_analysis() {
+    fn loop_options_use_integer_feasibility_with_parameters_and_locals() {
         Context::with(|ctx| {
             let p = ctx
                 .params_space(1)
                 .set_dim_name(crate::SpaceDim::Param, 0, "p");
             let base = Schedule::from_domain(UnionSet::empty(p.clone()));
-            let space = SetSpace::set_from_params(p.clone()).insert_set_dims(0, 1);
-            let partial = MultiUnionPwAff::new(space, vec![UnionPwAff::empty(p.clone())], None);
+            let range = SetSpace::set_from_params(p.clone()).insert_set_dims(0, 3);
+            let partial = MultiUnionPwAff::new(range, vec![UnionPwAff::empty(p.clone()); 3], None);
             let band = leaf(&base).insert_partial_schedule(partial);
-            let space = loop_type_space(&p, "atomic", false);
-            let local = LocalSpace::from(space.as_space().clone());
-            let option = BasicSet::universe(space.clone())
-                .add_constraint(Constraint::equality(local.clone(), ctx.int_vec([0, 0, 1])));
-            let changed = band.clone().band_set_ast_build_options(
-                UnionSet::empty(p.clone()).add_set(Set::from_basic_set(option)),
-            );
-            let view = &changed;
-            assert_eq!(view.band_member_ast_loop_type(0), AstLoopType::Atomic);
-            let unknown = BasicSet::universe(space)
-                .add_constraint(Constraint::equality(local, ctx.int_vec([0, 1, 1])));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| band
-                    .band_set_ast_build_options(
-                        UnionSet::empty(p).add_set(Set::from_basic_set(unknown))
-                    )))
-                .is_err()
-            );
+            let local =
+                LocalSpace::from(loop_type_space(&p, "atomic", false).into_space()).add_unknown();
+            let option = Set::from_basic_set(BasicSet::from_constraints(
+                local.clone(),
+                vec![
+                    Constraint::equality(local.clone(), ctx.int_vec([0, 1, -1, 0])),
+                    Constraint::equality(local, ctx.int_vec([0, 0, 1, -2])),
+                ],
+            ));
+            let changed = band.band_set_ast_build_options(UnionSet::empty(p).add_set(option));
+            assert_eq!(changed.band_member_ast_loop_type(0), AstLoopType::Atomic);
+            assert_eq!(changed.band_member_ast_loop_type(1), AstLoopType::Default);
+            assert_eq!(changed.band_member_ast_loop_type(2), AstLoopType::Atomic);
         });
     }
 

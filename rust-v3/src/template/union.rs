@@ -465,6 +465,9 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
 
 macro_rules! union_methods {
     ($entry:ty) => {
+        $crate::template::union::union_methods!($entry, is_empty);
+    };
+    ($entry:ty, $empty:ident) => {
         $crate::template::forward_methods! {
             fn ctx(&self) -> &crate::Context => self.core.ctx();
 
@@ -472,7 +475,7 @@ macro_rules! union_methods {
 
             fn len(&self) -> usize => self.core.len();
 
-            fn is_empty(&self) -> bool => self.core.is_empty();
+            fn $empty(&self) -> bool => self.core.is_empty();
 
             fn entries(&self) -> impl ExactSizeIterator<Item = $entry> + '_ => self.core.entries();
 
@@ -503,15 +506,18 @@ macro_rules! union_methods {
 pub(crate) use union_methods;
 
 macro_rules! impl_union_entry {
-    ($entry:ty, $space:ident, $align:ident, $($method:item),* $(,)?) => {
+    ($entry:ty, $space:ident, $align:ident, $empty:ident; $($method:item),* $(,)?) => {
         impl $crate::template::union::UnionEntry for $entry {
             fn ctx(&self) -> &$crate::Context { self.ctx() }
             fn space(&self) -> &$crate::Space { self.$space() }
-            fn is_empty(&self) -> bool { self.is_empty() }
+            fn is_empty(&self) -> bool { self.$empty() }
             fn align_params_to(self, model: &$crate::Space) -> Self { self.$align(model) }
             fn plain_is_equal(&self, other: &Self) -> bool { self.plain_is_equal(other) }
             $($method)*
         }
+    };
+    ($entry:ty, $space:ident, $align:ident, $($method:item),* $(,)?) => {
+        $crate::template::union::impl_union_entry!($entry, $space, $align, is_empty; $($method),*);
     };
 }
 pub(crate) use impl_union_entry;

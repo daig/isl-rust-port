@@ -197,7 +197,7 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
     pub(crate) fn add_piece(mut self, domain: Set, value: V) -> Self {
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(value.ctx());
-        if domain.is_empty() || value.is_default_omitted() {
+        if domain.plain_is_empty() || value.is_default_omitted() {
             return self;
         }
         self.meta().validate_value(&value);

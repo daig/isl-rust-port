@@ -14,7 +14,8 @@ use crate::template::union::{
     UnionGroupEntry, UnionMergeEntry, UnionMultiCore, UnionSingleCore, impl_union_entry,
     union_methods,
 };
-use crate::{Aff, Map, MapSpace, MultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple};
+use crate::relation::integer::val_opt;
+use crate::{Aff, IslResult, Map, MapSpace, MultiAff, MultiVal, Set, SetSpace, Space, SpaceDim, SpaceTuple, Val};
 use core::fmt;
 use core::ops::RangeBounds;
 
@@ -301,6 +302,36 @@ impl fmt::Debug for MultiPwAff {
     }
 }
 
+macro_rules! semantic_union_empty {
+    () => {
+        /// Test whether every member relation is empty.
+        ///
+        /// # Panics
+        ///
+        /// Panics if feasibility testing fails or is interrupted.
+        #[must_use]
+        #[track_caller]
+        pub fn is_empty(&self) -> bool {
+            self.try_is_empty().expect("emptiness test failed")
+        }
+
+        /// Test whether every member relation is empty.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if feasibility testing fails or is interrupted.
+        pub fn try_is_empty(&self) -> crate::IslResult<bool> {
+            self.ctx().check_tick()?;
+            for entry in self.entries() {
+                if !entry.try_is_empty()? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+    };
+}
+
 /// A heterogeneous collection with at most one set per parameter-insensitive tuple key.
 #[derive(Clone)]
 pub struct UnionSet {
@@ -308,7 +339,8 @@ pub struct UnionSet {
 }
 
 impl UnionSet {
-    union_methods!(Set);
+    union_methods!(Set, plain_is_empty);
+    semantic_union_empty!();
 
     #[must_use]
     #[track_caller]
@@ -352,7 +384,8 @@ pub struct UnionMap {
 }
 
 impl UnionMap {
-    union_methods!(Map);
+    union_methods!(Map, plain_is_empty);
+    semantic_union_empty!();
 
     #[must_use]
     #[track_caller]
@@ -790,6 +823,7 @@ macro_rules! relation_union_entry {
             $entry,
             space,
             align_params_to,
+            plain_is_empty;
             fn drop_params(self, position: usize, count: usize) -> Self {
                 self.remove_params(position..position + count)
             }
@@ -1940,6 +1974,248 @@ mod tests {
             assert!(!union_piecewise_multi.plain_is_equal(
                 &UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(piecewise_multi)
             ));
+        });
+    }
+}
+
+
+macro_rules! expression_opt {
+    ($name:ident, $fallible:ident, $result:ty, $maximize:literal, $doc:literal) => {
+        #[doc = $doc]
+        ///
+        /// # Panics
+        ///
+        /// Panics if optimization fails or is interrupted.
+        #[must_use]
+        #[track_caller]
+        pub fn $name(self) -> $result {
+            self.$fallible()
+                .expect("integer expression optimization failed")
+        }
+
+        #[doc = $doc]
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for an unsupported objective or an interrupted computation.
+        pub fn $fallible(self) -> IslResult<$result> {
+            self.ctx().check_tick()?;
+            self.integer_opt($maximize)
+        }
+    };
+}
+
+macro_rules! scalar_opt {
+    () => {
+        expression_opt!(
+            min_val,
+            try_min_val,
+            Val,
+            false,
+            "Minimize the expression over its integer domain."
+        );
+        expression_opt!(
+            max_val,
+            try_max_val,
+            Val,
+            true,
+            "Maximize the expression over its integer domain."
+        );
+    };
+}
+
+macro_rules! multi_opt {
+    () => {
+        expression_opt!(
+            min_multi_val,
+            try_min_multi_val,
+            MultiVal,
+            false,
+            "Minimize each component over its integer domain."
+        );
+        expression_opt!(
+            max_multi_val,
+            try_max_multi_val,
+            MultiVal,
+            true,
+            "Maximize each component over its integer domain."
+        );
+    };
+}
+
+impl PwAff {
+    scalar_opt!();
+
+    fn integer_opt(&self, maximize: bool) -> IslResult<Val> {
+        self.integer_opt_on(maximize, None)
+    }
+
+    fn integer_opt_on(&self, maximize: bool, domain: Option<&Set>) -> IslResult<Val> {
+        let mut optimum = self.ctx().val_nan();
+        for (piece, objective) in self.pieces() {
+            self.ctx().check_tick()?;
+            let piece = if let Some(domain) = domain {
+                piece.try_intersect(domain.clone())?
+            } else {
+                piece
+            };
+            optimum = val_opt(optimum, piece.integer_opt(&objective, maximize)?, maximize);
+        }
+        Ok(optimum)
+    }
+}
+
+impl UnionPwAff {
+    scalar_opt!();
+
+    fn integer_opt(&self, maximize: bool) -> IslResult<Val> {
+        let mut optimum = self.ctx().val_nan();
+        for entry in self.entries() {
+            optimum = val_opt(optimum, entry.integer_opt(maximize)?, maximize);
+        }
+        Ok(optimum)
+    }
+}
+
+fn optimization_range(space: &Space) -> SetSpace {
+    let range = if space.is_map() {
+        space.clone().range_raw()
+    } else {
+        space.clone()
+    };
+    let parameters = range.n_param();
+    range
+        .drop_dims(SpaceDim::Param, 0, parameters)
+        .try_into_set()
+        .expect("expression range space")
+}
+
+impl PwMultiAff {
+    multi_opt!();
+
+    fn integer_opt(&self, maximize: bool) -> IslResult<MultiVal> {
+        let n = self
+            .space()
+            .tuple_dim(multi_result_tuple(self.space()))
+            .expect("result dimensions");
+        let mut result = MultiVal::zero(optimization_range(self.space()));
+        for i in 0..n {
+            let mut optimum = self.ctx().val_nan();
+            for (domain, objective) in self.pieces() {
+                self.ctx().check_tick()?;
+                optimum = val_opt(
+                    optimum,
+                    domain.integer_opt(objective.at(i), maximize)?,
+                    maximize,
+                );
+            }
+            result = result.set_at(i, optimum);
+        }
+        Ok(result)
+    }
+}
+
+impl MultiPwAff {
+    multi_opt!();
+
+    fn integer_opt(&self, maximize: bool) -> IslResult<MultiVal> {
+        let mut result = MultiVal::zero(optimization_range(self.space()));
+        for (i, component) in self.iter().enumerate() {
+            let optimum = component.integer_opt_on(maximize, self.explicit_domain())?;
+            result = result.set_at(i, optimum);
+        }
+        Ok(result)
+    }
+}
+
+impl MultiUnionPwAff {
+    multi_opt!();
+
+    fn integer_opt(&self, maximize: bool) -> IslResult<MultiVal> {
+        let mut result = MultiVal::zero(
+            self.space()
+                .clone()
+                .try_into_set()
+                .expect("multi-union result space"),
+        );
+        for (i, component) in self.iter().enumerate() {
+            result = result.set_at(i, component.integer_opt(maximize)?);
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod optimization_tests {
+    use super::*;
+    use crate::{BasicSet, Constraint, Context, IntVec, LocalSpace};
+
+    #[test]
+    fn parameter_domain_multi_optima_keep_the_result_tuple() {
+        Context::with(|ctx| {
+            let result = ctx
+                .set_space(1, 1)
+                .set_dim_name(SpaceDim::Param, 0, "p")
+                .set_tuple_name(SpaceTuple::Set, "Result");
+            let domain = result.clone().params();
+            let local = LocalSpace::from(domain);
+            let component = Aff::from_coefficients(local.clone(), 1, ctx.int_vec([2, 1]));
+            let restricted = Set::from_basic_set(BasicSet::from_constraints(
+                local.clone(),
+                vec![
+                    Constraint::inequality(local.clone(), ctx.int_vec([-1, 1])),
+                    Constraint::inequality(local, ctx.int_vec([4, -1])),
+                ],
+            ));
+            let scalar = PwAff::empty_in_space(result.clone())
+                .add_piece(restricted.clone(), component.clone());
+            let tuple = MultiAff::new_in_space(result.clone(), vec![component]);
+            let piecewise =
+                PwMultiAff::empty_in_space(result.clone(), None).add_piece(restricted, tuple);
+            let components = MultiPwAff::new_in_space(result, vec![scalar], None);
+            for optimum in [piecewise.min_multi_val(), components.min_multi_val()] {
+                assert_eq!(optimum.at(0), ctx.val(3));
+                assert_eq!(optimum.space().n_param(), 0);
+                assert_eq!(optimum.space().tuple_name(SpaceTuple::Set), Some("Result"));
+            }
+        });
+    }
+
+    #[test]
+    fn piecewise_optimization_keeps_latent_empty_domains_and_ignores_their_values() {
+        Context::with(|ctx| {
+            let space = SetSpace::anonymous(&ctx, 0, 2);
+            let local = LocalSpace::from(space.as_space().clone());
+            let empty = Set::from_basic_set(BasicSet::from_constraints(
+                local.clone(),
+                vec![
+                    Constraint::inequality(local.clone(), ctx.int_vec([-1, 2, -2])),
+                    Constraint::inequality(local.clone(), ctx.int_vec([1, -2, 2])),
+                ],
+            ));
+            let aff = |value| {
+                Aff::from_coefficients(
+                    local.clone(),
+                    1,
+                    IntVec::from_ints(
+                        &ctx,
+                        vec![
+                            crate::int::Int::from(value),
+                            crate::int::Int::zero(),
+                            crate::int::Int::zero(),
+                        ],
+                    ),
+                )
+            };
+            let pw = PwAff::empty(space.clone())
+                .add_piece(empty.clone(), aff(-10))
+                .add_piece(Set::universe(space), aff(5));
+            assert_eq!(pw.len(), 2);
+            let union = UnionSet::empty(ctx.params_space(0)).add_set(empty);
+            assert!(!union.plain_is_empty());
+            assert!(union.is_empty());
+            assert!(!union.plain_is_empty());
+            assert_eq!(pw.min_val(), ctx.val(5));
         });
     }
 }
