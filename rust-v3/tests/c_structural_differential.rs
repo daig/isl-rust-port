@@ -3620,6 +3620,21 @@ fn same_source_local_space_tuple_extraction_matches_c() {
             1,
             vec![vec![2, 1, 2, 3, 4, 5], vec![3, 6, 7, 8, 9, 10, 11]],
         ),
+        // Two explicitly unknown divisions surround a dependent chain and
+        // an independent, completely known chain.
+        (
+            0,
+            1,
+            1,
+            vec![
+                vec![0; 4],
+                vec![2, 1, 3, 4, 5],
+                vec![3, 2, 4, 6, 0, 7],
+                vec![5, 3, 2, 3, 0, 0, 0],
+                vec![7, 4, 6, 8, 0, 0, 0, 11],
+                vec![0; 9],
+            ],
+        ),
         (0, 2, 0, vec![]),
     ];
 

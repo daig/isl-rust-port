@@ -872,10 +872,9 @@ impl<'id> AstBuild<'id> {
     #[track_caller]
     pub fn new(data: AstBuildData<'id>) -> Self {
         assert!(
-            data.context.basic_sets().all(|basic| {
-                (0..basic.local_space().n_div())
-                    .all(|position| basic.local_space().div_is_known(position))
-            }),
+            data.context
+                .basic_sets()
+                .all(|basic| basic.local_space().divs_known()),
             "AST build context contains unknown local divisions"
         );
         let depth = data
