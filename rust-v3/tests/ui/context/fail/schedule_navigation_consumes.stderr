@@ -1,0 +1,19 @@
+error[E0382]: borrow of moved value: `root`
+ --> tests/ui/context/fail/schedule_navigation_consumes.rs:8:17
+  |
+6 |         let root = schedule.root();
+  |             ---- move occurs because `root` has type `ScheduleNode`, which does not implement the `Copy` trait
+7 |         let _leaf = root.child(0);
+  |                          -------- `root` moved due to this method call
+8 |         let _ = root.kind();
+  |                 ^^^^ value borrowed here after move
+  |
+note: `isl::ScheduleNode::child` takes ownership of the receiver `self`, which moves `root`
+ --> src/schedule.rs
+  |
+  |     pub fn child(mut self, index: usize) -> Self {
+  |                      ^^^^
+help: you can `clone` the value and consume it, but this might not be your desired behavior
+  |
+7 |         let _leaf = root.clone().child(0);
+  |                         ++++++++

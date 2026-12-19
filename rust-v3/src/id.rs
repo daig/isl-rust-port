@@ -36,19 +36,19 @@ fn record_id_allocation() {
 }
 
 #[derive(Default)]
-pub(crate) struct IdTable<'id> {
-    plain: HashMap<Rc<str>, Weak<IdInner<'id>>>,
-    named_tokens: HashMap<IdToken, HashMap<Rc<str>, Weak<IdInner<'id>>>>,
-    anonymous_tokens: HashMap<IdToken, Weak<IdInner<'id>>>,
+pub(crate) struct IdTable {
+    plain: HashMap<Rc<str>, Weak<IdInner>>,
+    named_tokens: HashMap<IdToken, HashMap<Rc<str>, Weak<IdInner>>>,
+    anonymous_tokens: HashMap<IdToken, Weak<IdInner>>,
 }
 
-impl<'id> IdTable<'id> {
-    fn plain(&self, name: &str) -> Option<Rc<IdInner<'id>>> {
+impl IdTable {
+    fn plain(&self, name: &str) -> Option<Rc<IdInner>> {
         record_key_probe();
         self.plain.get(name).and_then(Weak::upgrade)
     }
 
-    fn token(&self, name: Option<&str>, token: IdToken) -> Option<Rc<IdInner<'id>>> {
+    fn token(&self, name: Option<&str>, token: IdToken) -> Option<Rc<IdInner>> {
         record_key_probe();
         match name {
             Some(name) => self.named_tokens.get(&token).and_then(|ids| {
@@ -59,7 +59,7 @@ impl<'id> IdTable<'id> {
         }
     }
 
-    fn insert(&mut self, inner: &Rc<IdInner<'id>>) {
+    fn insert(&mut self, inner: &Rc<IdInner>) {
         let weak = Rc::downgrade(inner);
         match (inner.name.as_ref(), inner.token) {
             (Some(name), None) => {
@@ -80,7 +80,7 @@ impl<'id> IdTable<'id> {
         }
     }
 
-    fn remove(&mut self, name: Option<&str>, token: Option<IdToken>, inner: *const IdInner<'id>) {
+    fn remove(&mut self, name: Option<&str>, token: Option<IdToken>, inner: *const IdInner) {
         match (name, token) {
             (Some(name), None) => {
                 record_key_probe();
@@ -127,16 +127,16 @@ impl<'id> IdTable<'id> {
     }
 }
 
-pub(crate) struct IdInner<'id> {
-    ctx: Context<'id>,
+pub(crate) struct IdInner {
+    ctx: Context,
     name: Option<Rc<str>>,
     token: Option<IdToken>,
 }
 
-impl Drop for IdInner<'_> {
+impl Drop for IdInner {
     fn drop(&mut self) {
         let inner = std::ptr::from_ref(self);
-        if let Ok(mut ids) = self.ctx.0.ids.try_borrow_mut() {
+        if let Ok(mut ids) = self.ctx.ids().try_borrow_mut() {
             ids.remove(self.name.as_deref(), self.token, inner);
         }
     }
@@ -157,11 +157,21 @@ impl IdToken {
     /// Panics if the process exhausts the token identity space.
     #[must_use]
     pub fn fresh() -> Self {
-        let value = NEXT_ID_TOKEN
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .unwrap_or_else(|_| panic!("IdToken identity space exhausted"));
+        let mut current = NEXT_ID_TOKEN.load(Ordering::Relaxed);
+        let value = loop {
+            let next = current
+                .checked_add(1)
+                .unwrap_or_else(|| panic!("IdToken identity space exhausted"));
+            match NEXT_ID_TOKEN.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break current,
+                Err(observed) => current = observed,
+            }
+        };
         Self(NonZeroU64::new(value).expect("IdToken counter starts nonzero"))
     }
 }
@@ -174,10 +184,10 @@ impl fmt::Debug for IdToken {
 
 /// An interned identifier with allocation identity and an optional owner token.
 #[derive(Clone)]
-pub struct Id<'id>(pub(crate) Rc<IdInner<'id>>);
+pub struct Id(pub(crate) Rc<IdInner>);
 
-impl<'id> Id<'id> {
-    fn allocate(ctx: &Context<'id>, name: Option<Rc<str>>, token: Option<IdToken>) -> Self {
+impl Id {
+    fn allocate(ctx: &Context, name: Option<Rc<str>>, token: Option<IdToken>) -> Self {
         ctx.record_op();
         record_id_allocation();
         Self(crate::cow::new(IdInner {
@@ -195,33 +205,33 @@ impl<'id> Id<'id> {
         }
     }
 
-    fn intern_plain(ctx: &Context<'id>, name: Cow<'_, str>) -> Self {
-        if let Some(existing) = ctx.0.ids.borrow().plain(name.as_ref()) {
+    fn intern_plain(ctx: &Context, name: Cow<'_, str>) -> Self {
+        if let Some(existing) = ctx.ids().borrow().plain(name.as_ref()) {
             return Self(existing);
         }
 
         let id = Self::allocate(ctx, Some(Self::owned_name(name)), None);
-        ctx.0.ids.borrow_mut().insert(&id.0);
+        ctx.ids().borrow_mut().insert(&id.0);
         id
     }
 
-    fn intern_token(ctx: &Context<'id>, name: Option<Cow<'_, str>>, token: IdToken) -> Self {
-        if let Some(existing) = ctx.0.ids.borrow().token(name.as_deref(), token) {
+    fn intern_token(ctx: &Context, name: Option<Cow<'_, str>>, token: IdToken) -> Self {
+        if let Some(existing) = ctx.ids().borrow().token(name.as_deref(), token) {
             return Self(existing);
         }
 
         let name = name.map(Self::owned_name);
         let id = Self::allocate(ctx, name, Some(token));
-        ctx.0.ids.borrow_mut().insert(&id.0);
+        ctx.ids().borrow_mut().insert(&id.0);
         id
     }
 
-    fn anonymous(ctx: &Context<'id>) -> Self {
+    fn anonymous(ctx: &Context) -> Self {
         Self::allocate(ctx, None, None)
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         &self.0.ctx
     }
 
@@ -236,24 +246,21 @@ impl<'id> Id<'id> {
     }
 }
 
-impl<'left, 'right> PartialEq<Id<'right>> for Id<'left> {
-    fn eq(&self, other: &Id<'right>) -> bool {
-        std::ptr::eq(
-            Rc::as_ptr(&self.0).cast::<()>(),
-            Rc::as_ptr(&other.0).cast::<()>(),
-        )
+impl PartialEq for Id {
+    fn eq(&self, other: &Id) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
-impl Eq for Id<'_> {}
+impl Eq for Id {}
 
-impl Hash for Id<'_> {
+impl Hash for Id {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.0).cast::<()>().hash(state);
+        Rc::as_ptr(&self.0).hash(state);
     }
 }
 
-impl fmt::Debug for Id<'_> {
+impl fmt::Debug for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Id")
             .field("name", &self.name())
@@ -262,40 +269,41 @@ impl fmt::Debug for Id<'_> {
     }
 }
 
-impl<'id> Context<'id> {
+impl Context {
     #[must_use]
-    pub fn id<'name>(&self, name: impl IntoName<'name>) -> Id<'id> {
+    pub fn id<'name>(&self, name: impl IntoName<'name>) -> Id {
         Id::intern_plain(self, name.into_name())
     }
 
     #[must_use]
-    pub fn anonymous_id(&self) -> Id<'id> {
+    pub fn anonymous_id(&self) -> Id {
         Id::anonymous(self)
     }
 
     #[must_use]
-    pub fn id_with_token<'name>(&self, name: impl IntoName<'name>, token: IdToken) -> Id<'id> {
+    pub fn id_with_token<'name>(&self, name: impl IntoName<'name>, token: IdToken) -> Id {
         Id::intern_token(self, Some(name.into_name()), token)
     }
 
     #[must_use]
-    pub fn anonymous_id_with_token(&self, token: IdToken) -> Id<'id> {
+    pub fn anonymous_id_with_token(&self, token: IdToken) -> Id {
         Id::intern_token(self, None, token)
     }
 }
 
 /// A context-resolved identifier argument.
 #[derive(Clone, Debug)]
-pub enum IdArg<'id, 'name> {
-    Id(Id<'id>),
-    Name(Cow<'name, str>),
+pub enum IdArg<'a> {
+    Id(Id),
+    Name(Cow<'a, str>),
 }
 
 mod private {
     pub trait Sealed {}
 
-    impl<'id> Sealed for super::Id<'id> {}
-    impl<'id> Sealed for &super::Id<'id> {}
+    impl Sealed for super::IdArg<'_> {}
+    impl Sealed for super::Id {}
+    impl Sealed for &super::Id {}
     impl Sealed for &str {}
     impl Sealed for String {}
     impl Sealed for &String {}
@@ -303,42 +311,48 @@ mod private {
 }
 
 /// Converts an ID or name into a value resolved by the receiving context.
-pub trait IntoIdArg<'id, 'name>: private::Sealed {
-    fn into_id_arg(self) -> IdArg<'id, 'name>;
+pub trait IntoIdArg<'name>: private::Sealed {
+    fn into_id_arg(self) -> IdArg<'name>;
 }
 
-impl<'id, 'name> IntoIdArg<'id, 'name> for Id<'id> {
-    fn into_id_arg(self) -> IdArg<'id, 'name> {
+impl<'a> IntoIdArg<'a> for IdArg<'a> {
+    fn into_id_arg(self) -> IdArg<'a> {
+        self
+    }
+}
+
+impl<'name> IntoIdArg<'name> for Id {
+    fn into_id_arg(self) -> IdArg<'name> {
         IdArg::Id(self)
     }
 }
 
-impl<'id, 'name> IntoIdArg<'id, 'name> for &Id<'id> {
-    fn into_id_arg(self) -> IdArg<'id, 'name> {
+impl<'name> IntoIdArg<'name> for &Id {
+    fn into_id_arg(self) -> IdArg<'name> {
         IdArg::Id(self.clone())
     }
 }
 
-impl<'id, 'name> IntoIdArg<'id, 'name> for &'name str {
-    fn into_id_arg(self) -> IdArg<'id, 'name> {
+impl<'name> IntoIdArg<'name> for &'name str {
+    fn into_id_arg(self) -> IdArg<'name> {
         IdArg::Name(Cow::Borrowed(self))
     }
 }
 
-impl<'id, 'name> IntoIdArg<'id, 'name> for String {
-    fn into_id_arg(self) -> IdArg<'id, 'name> {
+impl<'name> IntoIdArg<'name> for String {
+    fn into_id_arg(self) -> IdArg<'name> {
         IdArg::Name(Cow::Owned(self))
     }
 }
 
-impl<'id, 'name> IntoIdArg<'id, 'name> for &'name String {
-    fn into_id_arg(self) -> IdArg<'id, 'name> {
+impl<'name> IntoIdArg<'name> for &'name String {
+    fn into_id_arg(self) -> IdArg<'name> {
         IdArg::Name(Cow::Borrowed(self.as_str()))
     }
 }
 
-impl<'id, 'name> IntoIdArg<'id, 'name> for Cow<'name, str> {
-    fn into_id_arg(self) -> IdArg<'id, 'name> {
+impl<'name> IntoIdArg<'name> for Cow<'name, str> {
+    fn into_id_arg(self) -> IdArg<'name> {
         IdArg::Name(self)
     }
 }
@@ -372,11 +386,15 @@ impl<'name> IntoName<'name> for Cow<'name, str> {
     }
 }
 
-impl<'id> IdArg<'id, '_> {
+impl IdArg<'_> {
     #[must_use]
-    pub(crate) fn resolve(self, ctx: &Context<'id>) -> Id<'id> {
+    #[track_caller]
+    pub(crate) fn resolve(self, ctx: &Context) -> Id {
         match self {
-            Self::Id(id) => id,
+            Self::Id(id) => {
+                id.ctx().assert_same(ctx);
+                id
+            }
             Self::Name(name) => ctx.id(name),
         }
     }
@@ -512,7 +530,7 @@ mod tests {
 
             let replacement = ctx.id("temporary");
             assert_eq!(replacement.name(), Some("temporary"));
-            assert_eq!(ctx.0.ids.borrow().len(), 1);
+            assert_eq!(ctx.ids().borrow().len(), 1);
         });
     }
 
@@ -520,7 +538,7 @@ mod tests {
     fn live_hits_borrow_names_and_allocate_no_intern_storage() {
         Context::with(|ctx| {
             let live = ctx.id("stable");
-            let table_len = ctx.0.ids.borrow().len();
+            let table_len = ctx.ids().borrow().len();
 
             reset_cost_counts();
             for _ in 0..10_000 {
@@ -528,7 +546,7 @@ mod tests {
             }
 
             assert_eq!(cost_counts(), (10_000, 0, 0));
-            assert_eq!(ctx.0.ids.borrow().len(), table_len);
+            assert_eq!(ctx.ids().borrow().len(), table_len);
         });
     }
 
@@ -570,7 +588,7 @@ mod tests {
         Context::with(|ctx| {
             let first = ctx.id("reentrant");
             let weak = Rc::downgrade(&first.0);
-            let table = ctx.0.ids.borrow();
+            let table = ctx.ids().borrow();
             drop(first);
             assert!(weak.upgrade().is_none());
             assert_eq!(table.len(), 1);
@@ -578,7 +596,7 @@ mod tests {
 
             let replacement = ctx.id("reentrant");
             assert_eq!(replacement.name(), Some("reentrant"));
-            assert_eq!(ctx.0.ids.borrow().len(), 1);
+            assert_eq!(ctx.ids().borrow().len(), 1);
         });
     }
 }

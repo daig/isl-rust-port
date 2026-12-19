@@ -1,0 +1,244 @@
+use isl::{
+    Aff, AstBuild, AstExpr, AstNode, AstOp, BasicMap, BasicSet, Constraint, Context, IdArg,
+    LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff, MultiUnionPwAff, MultiVal, Point,
+    PwAff, PwMultiAff, Schedule, ScheduleConstraints, ScheduleConstraintsData, Set, SetDim,
+    SetSpace, SpaceDim, SpaceTuple, UnionAccessInfo, UnionAccessInfoData, UnionMap, UnionPwAff,
+    UnionPwMultiAff, UnionSet,
+};
+
+fn set_space(ctx: &Context, dims: usize) -> SetSpace {
+    SetSpace::try_from_space(ctx.set_space(0, dims)).unwrap()
+}
+
+fn map_space(ctx: &Context) -> MapSpace {
+    MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap()
+}
+
+fn local_space(ctx: &Context) -> LocalSpace {
+    LocalSpace::from(ctx.set_space(0, 1))
+}
+
+fn universe(ctx: &Context, dims: usize) -> Set {
+    Set::universe(set_space(ctx, dims))
+}
+
+fn union_set(ctx: &Context) -> UnionSet {
+    UnionSet::empty(ctx.params_space(0))
+}
+
+fn union_map(ctx: &Context) -> UnionMap {
+    UnionMap::empty(ctx.params_space(0))
+}
+
+fn schedule(ctx: &Context) -> Schedule {
+    Schedule::from_domain(union_set(ctx))
+}
+
+fn expr(ctx: &Context) -> AstExpr {
+    AstExpr::integer(ctx.val(1))
+}
+
+fn node(ctx: &Context) -> AstNode {
+    AstNode::user(expr(ctx))
+}
+
+macro_rules! rejects_foreign {
+    ($($(#[$attr:meta])* fn $name:ident($left:ident, $right:ident) $body:block)*) => {
+        $(
+            $(#[$attr])*
+            #[test]
+            #[should_panic(expected = "different contexts")]
+            fn $name() {
+                let $left = &Context::new();
+                let $right = &Context::new();
+                $body
+            }
+        )*
+    };
+}
+
+rejects_foreign! {
+    fn mix_val_arithmetic(left, right) {
+        let _ = left.val(1) + right.val(2);
+    }
+
+    fn foreign_val_conversion(left, right) {
+        let _ = left.val(right.val(1));
+    }
+
+    fn foreign_borrowed_val_conversion(left, right) {
+        let foreign = right.val(1);
+        let _ = <&isl::Val as isl::IntoVal>::into_val(&foreign, left);
+    }
+
+    fn mix_val_min(left, right) {
+        let _ = left.val_nan().min(right.val(1));
+    }
+
+    fn mix_val_gcd(left, right) {
+        let _ = left.val(1).gcd(right.val(1));
+    }
+
+    fn foreign_id_conversion(left, right) {
+        let _ = left.params_space(1).set_dim_id(SpaceDim::Param, 0, IdArg::Id(right.id("p")));
+    }
+
+    fn mix_id_space(left, right) {
+        let _ = left.set_space(0, 1).set_tuple_id(SpaceTuple::Set, right.id("S"));
+    }
+
+    fn mix_spaces(left, right) {
+        let _ = MapSpace::from_domain_and_range(set_space(left, 1), set_space(right, 1));
+    }
+
+    fn mix_space_alignment(left, right) {
+        let _ = left.params_space(0).align_params(&right.params_space(0));
+    }
+
+    fn mix_local_space_intersection(left, right) {
+        let _ = local_space(left).intersect(local_space(right));
+    }
+
+    fn mix_low_level(left, right) {
+        let _ = Constraint::equality(local_space(left), right.int_vec([0, 1]));
+    }
+
+    fn mix_vector_matrix(left, right) {
+        let _ = left.int_vec([1]).mul_matrix(right.int_mat(vec![vec![2]]));
+    }
+
+    fn mix_matrix_concat(left, right) {
+        let _ = left.int_mat(vec![]).concat_rows(right.int_mat(vec![]));
+    }
+
+    fn mix_matrix_solve(left, right) {
+        let _ = left.int_mat(vec![vec![0]]).solve_matrix(right.int_mat(vec![vec![1]]));
+    }
+
+    fn mix_matrix_element(left, right) {
+        let _ = left.int_mat(vec![vec![1]]).set_element(0, 0, right.val(3));
+    }
+
+    fn mix_affine(left, right) {
+        let _ = MultiAff::new(map_space(left), vec![Aff::zero_on_domain(local_space(right))]);
+    }
+
+    fn mix_multi_value_splice(left, right) {
+        let _ = MultiVal::zero(set_space(left, 1)).range_splice(0, MultiVal::zero(set_space(right, 1)));
+    }
+
+    fn mix_multi_id_element(left, right) {
+        let _ = MultiId::new(set_space(left, 1), vec![left.id("i")]).set_at(0, right.id("i"));
+    }
+
+    fn mix_basic_relation(left, right) {
+        let basic = BasicSet::universe(set_space(left, 1));
+        let foreign = Constraint::equality(local_space(right), right.int_vec([0, 1]));
+        let _ = basic.add_constraint(foreign);
+    }
+
+    fn mix_relation(left, right) {
+        let _ = universe(left, 1).plain_is_equal(&universe(right, 1));
+    }
+
+    fn mix_map_disjunct(left, right) {
+        let _ = Map::empty(map_space(left)).add_basic_map(BasicMap::universe(map_space(right)));
+    }
+
+    fn mix_point_coordinate(left, right) {
+        let point = Point::new(set_space(left, 1), 1, left.int_vec([0]));
+        let _ = point.set_coordinate(SetDim::Set, 0, right.val(1));
+    }
+
+    fn mix_union(left, right) {
+        let _ = union_set(left).add_set(universe(right, 1));
+    }
+
+    fn mix_empty_union_member(left, right) {
+        let _ = union_set(left).add_set(Set::empty(set_space(right, 1)));
+    }
+
+    fn mix_union_pw_aff(left, right) {
+        let _ = UnionPwAff::empty(left.params_space(0)).add_pw_aff(PwAff::empty(set_space(right, 1)));
+    }
+
+    fn mix_union_pw_multi_aff(left, right) {
+        let _ = UnionPwMultiAff::empty(left.params_space(0))
+            .add_pw_multi_aff(PwMultiAff::empty(map_space(right), None));
+    }
+
+    fn mix_multi_pw_aff(left, right) {
+        let _ = MultiPwAff::new(map_space(left), vec![PwAff::empty(set_space(right, 1))], None);
+    }
+
+    fn mix_multi_union_pw_aff(left, right) {
+        let _ = MultiUnionPwAff::new(set_space(left, 0), vec![], Some(union_set(right)));
+    }
+
+    fn mix_schedule(left, right) {
+        let _ = schedule(left).root().insert_mark(right.id("mark"));
+    }
+
+    fn mix_schedule_sequence(left, right) {
+        let _ = schedule(left).root().child(0).insert_sequence([union_set(left), union_set(right)]);
+    }
+
+    fn mix_schedule_replacement(left, right) {
+        let _ = schedule(left).root().child(0).replace_with(&schedule(right).root().child(0));
+    }
+
+    fn mix_schedule_constraints(left, right) {
+        let _ = ScheduleConstraints::new(ScheduleConstraintsData {
+            proximity: union_map(right),
+            ..ScheduleConstraintsData::on_domain(union_set(left))
+        });
+    }
+
+    fn mix_ast(left, right) {
+        let _ = AstExpr::operation(AstOp::Add, vec![expr(left), expr(right)]);
+    }
+
+    fn mix_ast_block(left, right) {
+        let _ = left.ast_block(vec![node(right)]);
+    }
+
+    fn mix_ast_else(left, right) {
+        let _ = AstNode::if_node(expr(left), node(left), Some(node(right)));
+    }
+
+    fn mix_ast_annotation(left, right) {
+        let _ = node(left).set_annotation(Some(right.id("mark")));
+    }
+
+    fn mix_ast_build_context(left, right) {
+        let _ = AstBuild::from_context(universe(left, 1)).set_context(universe(right, 1));
+    }
+
+    fn mix_flow(left, right) {
+        let _ = UnionAccessInfo::from_sink(union_map(left)).set_must_source(union_map(right));
+    }
+
+    fn mix_flow_constructor(left, right) {
+        let _ = UnionAccessInfo::new(UnionAccessInfoData {
+            kill: union_map(right),
+            ..UnionAccessInfoData::from_sink(union_map(left))
+        });
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn mix_polynomial(left, right) {
+        let _ = isl::QPolynomial::constant(local_space(left), right.val(1));
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn mix_polynomial_fold(left, right) {
+        let fold = isl::QPolynomialFold::empty(isl::FoldKind::Min, set_space(left, 1));
+        let _ = fold.add_piece(isl::QPolynomial::constant(local_space(right), right.val(1)));
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn mix_polynomial_union(left, right) {
+        let _ = isl::UnionPwQPolynomial::empty(left.params_space(0))
+            .add_piece(isl::PwQPolynomial::empty(set_space(right, 1)));
+    }
+}

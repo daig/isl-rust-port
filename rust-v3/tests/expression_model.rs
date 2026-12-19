@@ -5,16 +5,11 @@ use isl::{
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
+fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set space")
 }
 
-fn map_space<'id>(
-    ctx: &Context<'id>,
-    parameters: usize,
-    input: usize,
-    output: usize,
-) -> MapSpace<'id> {
+fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
     MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map space")
 }
 
@@ -234,7 +229,7 @@ fn points_preserve_void_and_normalized_rational_coordinates() {
     });
 }
 
-fn assert_aff_surgery<'id>(affine: &Aff<'id>) {
+fn assert_aff_surgery(affine: &Aff) {
     assert_eq!(
         affine.clone().add_params(1).local_space().space().n_param(),
         3
@@ -321,11 +316,7 @@ fn assert_aff_surgery<'id>(affine: &Aff<'id>) {
     );
 }
 
-fn assert_multi_aff_surgery<'id>(
-    runtime_map: &Space<'id>,
-    affine: &Aff<'id>,
-    other_affine: Aff<'id>,
-) -> MultiAff<'id> {
+fn assert_multi_aff_surgery(runtime_map: &Space, affine: &Aff, other_affine: Aff) -> MultiAff {
     let expected_second = other_affine.clone();
     let multi = MultiAff::new(
         MapSpace::try_from_space(runtime_map.clone()).expect("map space"),
@@ -380,7 +371,7 @@ fn assert_multi_aff_surgery<'id>(
     multi
 }
 
-fn assert_pw_aff_surgery<'id>(affine: Aff<'id>) -> PwAff<'id> {
+fn assert_pw_aff_surgery(affine: Aff) -> PwAff {
     let piecewise = PwAff::from_aff(affine);
     assert_eq!(piecewise.clone().add_params(1).domain_space().n_param(), 3);
     assert_eq!(
@@ -438,7 +429,7 @@ fn assert_pw_aff_surgery<'id>(affine: Aff<'id>) -> PwAff<'id> {
     piecewise
 }
 
-fn assert_pw_multi_aff_surgery<'id>(multi: &MultiAff<'id>) -> PwMultiAff<'id> {
+fn assert_pw_multi_aff_surgery(multi: &MultiAff) -> PwMultiAff {
     let piecewise_multi = PwMultiAff::from_multi_aff(multi.clone());
     assert_eq!(
         piecewise_multi.clone().drop_params(0..1).space().n_param(),
@@ -458,7 +449,7 @@ fn assert_pw_multi_aff_surgery<'id>(multi: &MultiAff<'id>) -> PwMultiAff<'id> {
     piecewise_multi
 }
 
-fn assert_multi_pw_aff_surgery<'id>(runtime_map: Space<'id>, piecewise: &PwAff<'id>) {
+fn assert_multi_pw_aff_surgery(runtime_map: Space, piecewise: &PwAff) {
     let multi_piecewise = MultiPwAff::new(
         MapSpace::try_from_space(runtime_map).expect("map space"),
         vec![piecewise.clone(), piecewise.clone()],
@@ -521,11 +512,7 @@ fn assert_multi_pw_aff_surgery<'id>(runtime_map: Space<'id>, piecewise: &PwAff<'
     );
 }
 
-fn assert_union_aff_surgery<'id>(
-    ctx: &Context<'id>,
-    piecewise: PwAff<'id>,
-    piecewise_multi: PwMultiAff<'id>,
-) {
+fn assert_union_aff_surgery(ctx: &Context, piecewise: PwAff, piecewise_multi: PwMultiAff) {
     let parameters = ctx.params_space(2);
     let union_aff = UnionPwAff::empty(parameters.clone()).add_pw_aff(piecewise);
     assert_eq!(

@@ -22,11 +22,17 @@ proptest = "1.9"
 static_assertions = "1.1"
 trybuild = "1.0"
 
+# Cargo supplies the feature directly instead of relying on trybuild's
+# detection of the test binary's build directory.
+[[test]]
+name = "polynomial_paths"
+path = "tests/ui/context/polynomial/pass/polynomial_paths.rs"
+harness = false
+required-features = ["polynomial"]
+
 [lints.rust]
 unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-# Explicit brand names distinguish context identity from ordinary borrow lifetimes.
-elidable_lifetime_names = "allow"

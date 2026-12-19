@@ -1,5 +1,0 @@
-error[E0599]: no associated function or constant named `default` found for struct `isl::Context<'id>` in the current scope
- --> tests/ui/context_brand/fail/removed_context_default.rs:4:22
-  |
-4 |     let _ = Context::default();
-  |                      ^^^^^^^ associated function or constant not found in `isl::Context<'_>`

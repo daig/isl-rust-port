@@ -1,7 +1,6 @@
 use crate::id::IdTable;
 use crate::{IslError, IslResult};
 use core::fmt;
-use core::marker::PhantomData;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -106,11 +105,10 @@ macro_rules! define_context_options {
         /// use isl::{Context, ContextOptions};
         ///
         /// let options = ContextOptions::default().with_schedule_serialize_sccs(true);
-        /// Context::with_options(options, |ctx| {
-        ///     assert!(ctx.schedule_serialize_sccs());
-        ///     ctx.set_schedule_serialize_sccs(false);
-        ///     assert!(!ctx.schedule_serialize_sccs());
-        /// });
+        /// let ctx = Context::with_options(options);
+        /// assert!(ctx.schedule_serialize_sccs());
+        /// ctx.set_schedule_serialize_sccs(false);
+        /// assert!(!ctx.schedule_serialize_sccs());
         /// ```
         #[derive(Clone, Debug, Eq, PartialEq)]
         #[allow(clippy::struct_excessive_bools, reason = "C isl exposes independent boolean options")]
@@ -153,7 +151,7 @@ macro_rules! define_context_options {
             )*
         }
 
-        impl Context<'_> {
+        impl Context {
             $(
                 $(#[$attribute])*
                 #[must_use]
@@ -257,7 +255,7 @@ mod options_tests {
                         assert_eq!(defaults.$field(), $default);
                         let configured = defaults.$with($value);
                         assert_eq!(configured.$field(), $value);
-                        Context::with_options(configured, |ctx| {
+                        Context::with_configured(configured, |ctx| {
                             let alias = ctx.clone();
                             assert_eq!(alias.$field(), $value);
                             ctx.$set($default);
@@ -323,8 +321,6 @@ mod options_tests {
     }
 }
 
-pub(crate) type Invariant<'id> = PhantomData<Cell<&'id ()>>;
-
 pub(crate) struct CtxInner {
     identity: u64,
     options: RefCell<ContextOptions>,
@@ -334,14 +330,13 @@ pub(crate) struct CtxInner {
     abort_state: Arc<AtomicU64>,
 }
 
-pub(crate) struct ContextState<'id> {
+struct ContextState {
     inner: CtxInner,
-    pub(crate) ids: RefCell<IdTable<'id>>,
-    brand: Invariant<'id>,
+    ids: RefCell<IdTable>,
 }
 
 #[cfg(test)]
-impl Drop for ContextState<'_> {
+impl Drop for ContextState {
     fn drop(&mut self) {
         CONTEXT_DROPS.with(|drops| drops.set(drops.get() + 1));
     }
@@ -349,51 +344,21 @@ impl Drop for ContextState<'_> {
 
 /// Shared state and options for one independent isl object universe.
 ///
-/// `'id` is an invariant, generatively created context identity—not a borrow of the local
-/// [`Context`] variable passed to [`Context::with`]. Every object created by this context retains a
-/// strong direct or transitive path to the same inner allocation.
-///
-/// A `Context<'id>` can be cloned and stored with its objects inside the generating closure, but
-/// neither the context nor any branded object can leave that closure through safe Rust.
+/// Every object retains a strong path to its context. Contexts and objects can
+/// be stored in owned, `'static` data structures on their creating thread.
 #[derive(Clone)]
-pub struct Context<'id>(pub(crate) Rc<ContextState<'id>>);
+pub struct Context(Rc<ContextState>);
 
-impl<'id> Context<'id> {
-    /// Creates one fresh context universe for the duration of `f`.
-    ///
-    /// The higher-ranked closure makes `'fresh` unnameable outside this invocation. `f` may return
-    /// context-free data, but it cannot return the context or an object constructed from it.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use isl::Context;
-    ///
-    /// let finite = Context::with(|ctx| {
-    ///     let value = ctx.val_fraction(3, 2);
-    ///     value.is_finite()
-    /// });
-    /// assert!(finite);
-    /// ```
-    ///
-    /// Branded values cannot escape:
-    ///
-    /// ```compile_fail
-    /// use isl::Context;
-    ///
-    /// let _value = Context::with(|ctx| ctx.val(1));
-    /// ```
-    pub fn with<R>(f: impl for<'fresh> FnOnce(Context<'fresh>) -> R) -> R {
-        Self::with_options(ContextOptions::default(), f)
+impl Context {
+    /// Creates a fresh context with default options.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_options(ContextOptions::default())
     }
 
-    /// Creates one fresh context universe initialized with `options`.
-    ///
-    /// This has the same generative non-escape contract as [`Context::with`].
-    pub fn with_options<R>(
-        options: ContextOptions,
-        f: impl for<'fresh> FnOnce(Context<'fresh>) -> R,
-    ) -> R {
+    /// Creates a fresh context initialized with `options`.
+    #[must_use]
+    pub fn with_options(options: ContextOptions) -> Self {
         let state = ContextState {
             inner: CtxInner {
                 identity: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -404,17 +369,41 @@ impl<'id> Context<'id> {
                 options: RefCell::new(options),
             },
             ids: RefCell::new(IdTable::default()),
-            brand: PhantomData,
         };
         let context = Self(crate::cow::new(state));
         #[cfg(test)]
         CONTEXT_ALLOCATIONS.with(|allocations| allocations.set(allocations.get() + 1));
-        f(context)
+        context
     }
 
+    /// Runs `f` with a fresh context using default options.
+    pub fn with<R>(f: impl FnOnce(Context) -> R) -> R {
+        f(Self::new())
+    }
+
+    /// Runs `f` with a fresh context initialized with `options`.
+    pub fn with_configured<R>(options: ContextOptions, f: impl FnOnce(Context) -> R) -> R {
+        f(Self::with_options(options))
+    }
+
+    pub(crate) fn ids(&self) -> &RefCell<IdTable> {
+        &self.0.ids
+    }
+
+    /// Returns whether both handles refer to the same context.
+    #[inline]
     #[must_use]
-    pub(crate) fn same(&self, other: &Self) -> bool {
+    pub fn same_context(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    #[inline]
+    #[track_caller]
+    pub(crate) fn assert_same(&self, other: &Self) {
+        assert!(
+            self.same_context(other),
+            "cannot combine isl objects from different contexts"
+        );
     }
 
     #[must_use]
@@ -551,7 +540,13 @@ impl<'id> Context<'id> {
     }
 }
 
-impl fmt::Debug for Context<'_> {
+impl Default for Context {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
             .field("identity", &self.0.inner.identity)
@@ -559,13 +554,13 @@ impl fmt::Debug for Context<'_> {
     }
 }
 
-struct OperationBudget<'ctx, 'id> {
-    ctx: &'ctx Context<'id>,
+struct OperationBudget<'ctx> {
+    ctx: &'ctx Context,
     max_operations: u64,
     operations: u64,
 }
 
-impl Drop for OperationBudget<'_, '_> {
+impl Drop for OperationBudget<'_> {
     fn drop(&mut self) {
         self.ctx.set_max_operations(self.max_operations);
         let total = self.operations.saturating_add(self.ctx.operations());
@@ -633,10 +628,7 @@ mod tests {
         });
     }
 
-    fn assert_single_context_path<'id, T>(
-        ctx: Context<'id>,
-        build: impl FnOnce(&Context<'id>) -> T,
-    ) {
+    fn assert_single_context_path<T>(ctx: Context, build: impl FnOnce(&Context) -> T) {
         assert_eq!(ctx.strong_count(), 1);
         let value = build(&ctx);
         assert_eq!(
@@ -656,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn generative_context_allocates_one_inner_and_tears_down_normally() {
+    fn context_allocates_one_inner_and_tears_down_normally() {
         let before = lifecycle_counts();
         Context::with(|ctx| {
             assert_eq!(ctx.strong_count(), 1);
@@ -694,7 +686,7 @@ mod tests {
             });
         });
         Context::with(|ctx| {
-            assert_single_context_path(ctx, |ctx| ctx.ast_block(Vec::<AstNode<'_>>::new()));
+            assert_single_context_path(ctx, |ctx| ctx.ast_block(Vec::<AstNode>::new()));
         });
         #[cfg(feature = "polynomial")]
         Context::with(|ctx| {

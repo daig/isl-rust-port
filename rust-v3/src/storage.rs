@@ -9,18 +9,18 @@ use std::rc::Rc;
 pub(crate) use crate::int::{int_clones, reset_int_clones};
 
 #[derive(Clone)]
-struct IntVecInner<'id> {
-    ctx: Context<'id>,
+struct IntVecInner {
+    ctx: Context,
     values: Vec<Int>,
 }
 
 /// An opaque dense arbitrary-precision integer vector.
 #[derive(Clone)]
-pub struct IntVec<'id>(Rc<IntVecInner<'id>>);
+pub struct IntVec(Rc<IntVecInner>);
 
-impl<'id> Context<'id> {
+impl Context {
     #[must_use]
-    pub fn int_vec(&self, values: impl IntoIterator<Item = i64>) -> IntVec<'id> {
+    pub fn int_vec(&self, values: impl IntoIterator<Item = i64>) -> IntVec {
         self.record_op();
         IntVec(crate::cow::new(IntVecInner {
             ctx: self.clone(),
@@ -29,10 +29,10 @@ impl<'id> Context<'id> {
     }
 }
 
-impl<'id> IntVec<'id> {
+impl IntVec {
     /// Construct a zero-filled vector.
     #[must_use]
-    pub fn zero(ctx: &Context<'id>, len: usize) -> Self {
+    pub fn zero(ctx: &Context, len: usize) -> Self {
         ctx.record_op();
         Self(crate::cow::new(IntVecInner {
             ctx: ctx.clone(),
@@ -40,7 +40,7 @@ impl<'id> IntVec<'id> {
         }))
     }
 
-    pub(crate) fn from_ints(ctx: &Context<'id>, values: Vec<Int>) -> Self {
+    pub(crate) fn from_ints(ctx: &Context, values: Vec<Int>) -> Self {
         Self(crate::cow::new(IntVecInner {
             ctx: ctx.clone(),
             values,
@@ -48,7 +48,7 @@ impl<'id> IntVec<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         &self.0.ctx
     }
 
@@ -67,7 +67,7 @@ impl<'id> IntVec<'id> {
     /// # Panics
     ///
     /// Panics if `position` is outside the vector.
-    fn get(&self, position: usize) -> Val<'id> {
+    fn get(&self, position: usize) -> Val {
         let value = self
             .0
             .values
@@ -81,7 +81,7 @@ impl<'id> IntVec<'id> {
     /// # Panics
     ///
     /// Panics if `position` is outside the vector.
-    fn set(mut self, position: usize, value: impl IntoVal<'id>) -> Self {
+    fn set(mut self, position: usize, value: impl IntoVal) -> Self {
         assert!(position < self.len(), "vector position out of bounds");
         let integer = value.into_val(self.ctx()).into_storage_integer();
         crate::cow::make_mut(&mut self.0).values[position] = integer;
@@ -89,13 +89,13 @@ impl<'id> IntVec<'id> {
     }
 
     #[must_use]
-    pub fn element(&self, position: usize) -> Val<'id> {
+    pub fn element(&self, position: usize) -> Val {
         self.get(position)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_element(self, position: usize, value: impl IntoVal<'id>) -> Self {
+    pub fn set_element(self, position: usize, value: impl IntoVal) -> Self {
         self.set(position, value)
     }
 
@@ -130,9 +130,9 @@ impl<'id> IntVec<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn fill(mut self, value: impl IntoVal<'id>) -> Self {
-        self.ctx().record_op();
+    pub fn fill(mut self, value: impl IntoVal) -> Self {
         let value = value.into_val(self.ctx());
+        self.ctx().record_op();
         assert!(value.is_integer(), "vector fill requires an integer");
         let integer = value.into_integer();
         for slot in &mut crate::cow::make_mut(&mut self.0).values {
@@ -143,7 +143,7 @@ impl<'id> IntVec<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn scale(mut self, value: impl IntoVal<'id>) -> Self {
+    pub fn scale(mut self, value: impl IntoVal) -> Self {
         let factor = value.into_val(self.ctx()).into_storage_integer();
         if factor == 1 {
             return self;
@@ -157,7 +157,7 @@ impl<'id> IntVec<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn scale_down(mut self, value: impl IntoVal<'id>) -> Self {
+    pub fn scale_down(mut self, value: impl IntoVal) -> Self {
         let divisor = value.into_val(self.ctx()).into_storage_integer();
         assert_ne!(divisor, 0, "vector scale-down divisor must be nonzero");
         assert!(
@@ -218,6 +218,7 @@ impl<'id> IntVec<'id> {
     #[must_use]
     #[track_caller]
     pub fn concat(mut self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         if other.is_empty() {
             return self;
         }
@@ -303,7 +304,8 @@ impl<'id> IntVec<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn mul_matrix(self, matrix: IntMat<'id>) -> Self {
+    pub fn mul_matrix(self, matrix: IntMat) -> Self {
+        self.ctx().assert_same(matrix.ctx());
         assert_eq!(self.len(), matrix.rows(), "vector-matrix shape mismatch");
         self.ctx().record_op();
         let rows = matrix.rows();
@@ -374,17 +376,18 @@ impl<'id> IntVec<'id> {
     }
 }
 
-impl fmt::Debug for IntVec<'_> {
+impl fmt::Debug for IntVec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(&self.0.values).finish()
     }
 }
 
-impl<'id> Add for IntVec<'id> {
+impl Add for IntVec {
     type Output = Self;
 
     #[track_caller]
     fn add(mut self, other: Self) -> Self::Output {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(self.len(), other.len(), "vector length mismatch");
         self.ctx().record_op();
         let right = other.into_values();
@@ -396,7 +399,7 @@ impl<'id> Add for IntVec<'id> {
     }
 }
 
-impl<'id> Neg for IntVec<'id> {
+impl Neg for IntVec {
     type Output = Self;
 
     fn neg(mut self) -> Self::Output {
@@ -425,8 +428,8 @@ fn resolve_range(range: impl std::ops::RangeBounds<usize>, len: usize) -> (usize
 }
 
 #[derive(Clone)]
-struct IntMatInner<'id> {
-    ctx: Context<'id>,
+struct IntMatInner {
+    ctx: Context,
     rows: usize,
     columns: usize,
     values: Vec<Int>,
@@ -434,15 +437,15 @@ struct IntMatInner<'id> {
 
 /// An opaque row-major arbitrary-precision integer matrix.
 #[derive(Clone)]
-pub struct IntMat<'id>(Rc<IntMatInner<'id>>);
+pub struct IntMat(Rc<IntMatInner>);
 
-impl<'id> Context<'id> {
+impl Context {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if the rows have different widths.
-    pub fn int_mat(&self, rows: Vec<Vec<i64>>) -> IntMat<'id> {
+    pub fn int_mat(&self, rows: Vec<Vec<i64>>) -> IntMat {
         let columns = rows.first().map_or(0, Vec::len);
         assert!(
             rows.iter().all(|row| row.len() == columns),
@@ -459,7 +462,7 @@ impl<'id> Context<'id> {
     }
 }
 
-impl<'id> IntMat<'id> {
+impl IntMat {
     /// Construct a zero-filled matrix.
     ///
     /// # Panics
@@ -467,13 +470,13 @@ impl<'id> IntMat<'id> {
     /// Panics if `rows * columns` exceeds [`usize::MAX`].
     #[must_use]
     #[track_caller]
-    pub fn zero(ctx: &Context<'id>, rows: usize, columns: usize) -> Self {
+    pub fn zero(ctx: &Context, rows: usize, columns: usize) -> Self {
         ctx.record_op();
         Self::zeroed(ctx, rows, columns)
     }
 
     #[track_caller]
-    fn zeroed(ctx: &Context<'id>, rows: usize, columns: usize) -> Self {
+    fn zeroed(ctx: &Context, rows: usize, columns: usize) -> Self {
         let len = rows.checked_mul(columns).expect("matrix size overflow");
         Self(crate::cow::new(IntMatInner {
             ctx: ctx.clone(),
@@ -484,7 +487,7 @@ impl<'id> IntMat<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         &self.0.ctx
     }
 
@@ -500,7 +503,7 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     #[track_caller]
-    fn get(&self, row: usize, column: usize) -> Val<'id> {
+    fn get(&self, row: usize, column: usize) -> Val {
         Val::from_integer(self.ctx(), self.integer(row, column).clone())
     }
 
@@ -511,7 +514,7 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     #[track_caller]
-    fn set(mut self, row: usize, column: usize, value: impl IntoVal<'id>) -> Self {
+    fn set(mut self, row: usize, column: usize, value: impl IntoVal) -> Self {
         let index = self.index(row, column);
         let integer = value.into_val(self.ctx()).into_storage_integer();
         crate::cow::make_mut(&mut self.0).values[index] = integer;
@@ -519,13 +522,13 @@ impl<'id> IntMat<'id> {
     }
 
     #[must_use]
-    pub fn element(&self, row: usize, column: usize) -> Val<'id> {
+    pub fn element(&self, row: usize, column: usize) -> Val {
         self.get(row, column)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_element(self, row: usize, column: usize, value: impl IntoVal<'id>) -> Self {
+    pub fn set_element(self, row: usize, column: usize, value: impl IntoVal) -> Self {
         self.set(row, column, value)
     }
 
@@ -570,12 +573,12 @@ impl<'id> IntMat<'id> {
     }
 
     #[must_use]
-    pub fn identity(ctx: &Context<'id>, size: usize) -> Self {
+    pub fn identity(ctx: &Context, size: usize) -> Self {
         ctx.record_op();
         Self::identity_matrix(ctx, size)
     }
 
-    fn identity_matrix(ctx: &Context<'id>, size: usize) -> Self {
+    fn identity_matrix(ctx: &Context, size: usize) -> Self {
         let mut mat = Self::zeroed(ctx, size, size);
         let inner = crate::cow::make_mut(&mut mat.0);
         for i in 0..size {
@@ -585,7 +588,7 @@ impl<'id> IntMat<'id> {
     }
 
     #[must_use]
-    pub fn from_row(row: IntVec<'id>) -> Self {
+    pub fn from_row(row: IntVec) -> Self {
         let ctx = row.ctx().clone();
         let values = row.into_values();
         let columns = values.len();
@@ -738,6 +741,7 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn concat_rows(mut self, bottom: Self) -> Self {
+        self.ctx().assert_same(bottom.ctx());
         assert_eq!(self.columns(), bottom.columns(), "column mismatch");
         let add_rows = bottom.rows();
         let total_rows = self
@@ -763,7 +767,8 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn append_row(self, bottom: IntVec<'id>) -> Self {
+    pub fn append_row(self, bottom: IntVec) -> Self {
+        self.ctx().assert_same(bottom.ctx());
         assert_eq!(self.columns(), bottom.len(), "row width mismatch");
         self.concat_rows(Self::from_row(bottom))
     }
@@ -924,6 +929,7 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn product(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(
             self.columns(),
             other.rows(),
@@ -963,7 +969,8 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn mul_vector(self, vector: IntVec<'id>) -> IntVec<'id> {
+    pub fn mul_vector(self, vector: IntVec) -> IntVec {
+        self.ctx().assert_same(vector.ctx());
         assert_eq!(self.columns(), vector.len(), "matrix-vector shape mismatch");
         self.ctx().record_op();
         let rows = self.rows();
@@ -990,6 +997,7 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn block_diagonal(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         let r1 = self.rows();
         let c1 = self.columns();
         let r2 = other.rows();
@@ -1013,6 +1021,7 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn affine_direct_sum(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(
             self.rows(),
             other.rows(),
@@ -1186,6 +1195,7 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     pub fn has_linearly_independent_rows(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(self.columns(), other.columns(), "column mismatch");
         let stacked = self.clone().concat_rows(other.clone());
         stacked.rank() == self.rank() + other.rank()
@@ -1233,7 +1243,8 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn solve_vector(self, vector: IntVec<'id>) -> Result<IntVec<'id>, MatrixError> {
+    pub fn solve_vector(self, vector: IntVec) -> Result<IntVec, MatrixError> {
+        self.ctx().assert_same(vector.ctx());
         assert_eq!(self.rows(), vector.len(), "row mismatch");
         let right = Self::from_row(vector).transpose();
         let solved = self.solve_matrix(right)?;
@@ -1247,6 +1258,7 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn solve_matrix(self, right: Self) -> Result<Self, MatrixError> {
+        self.ctx().assert_same(right.ctx());
         assert_eq!(self.rows(), right.rows(), "row mismatch");
         let inv = self.square_right_inverse()?;
         Ok(inv.product(right))
@@ -1297,6 +1309,7 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     pub fn row_basis_extension(self, basis: Self) -> Self {
+        self.ctx().assert_same(basis.ctx());
         assert_eq!(
             self.columns(),
             basis.columns(),
@@ -1343,7 +1356,7 @@ impl<'id> IntMat<'id> {
 }
 
 fn eliminate_integer_row(
-    inner: &mut IntMatInner<'_>,
+    inner: &mut IntMatInner,
     destination: usize,
     source: usize,
     position: usize,
@@ -1388,7 +1401,7 @@ fn eliminate_integer_row(
     }
 }
 
-fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
+fn reverse_gauss(mut matrix: IntMat) -> IntMat {
     let rows = matrix.rows();
     let columns = matrix.columns();
     if rows == 0 {
@@ -1449,7 +1462,7 @@ fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
     matrix
 }
 
-fn hermite_first_zero_col(h: &IntMat<'_>, first_col: usize, n_row: usize) -> usize {
+fn hermite_first_zero_col(h: &IntMat, first_col: usize, n_row: usize) -> usize {
     let mut row = 0usize;
     for col in first_col..h.columns() {
         while row < n_row && h.integer(row, col).is_zero() {
@@ -1473,7 +1486,7 @@ fn lcm_int(a: &Int, b: &Int) -> Int {
     (&a.div_exact(&gcd) * b).abs()
 }
 
-fn mat_swap_cols_from<'id>(mut mat: IntMat<'id>, row0: usize, i: usize, j: usize) -> IntMat<'id> {
+fn mat_swap_cols_from(mut mat: IntMat, row0: usize, i: usize, j: usize) -> IntMat {
     if i == j {
         return mat;
     }
@@ -1485,11 +1498,11 @@ fn mat_swap_cols_from<'id>(mut mat: IntMat<'id>, row0: usize, i: usize, j: usize
     mat
 }
 
-fn mat_swap_cols_all<'id>(mat: IntMat<'id>, i: usize, j: usize) -> IntMat<'id> {
+fn mat_swap_cols_all(mat: IntMat, i: usize, j: usize) -> IntMat {
     mat_swap_cols_from(mat, 0, i, j)
 }
 
-fn mat_neg_col_from<'id>(mut mat: IntMat<'id>, row0: usize, col: usize) -> IntMat<'id> {
+fn mat_neg_col_from(mut mat: IntMat, row0: usize, col: usize) -> IntMat {
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in row0..inner.rows {
         inner.values[row * inner.columns + col].neg_assign();
@@ -1497,13 +1510,7 @@ fn mat_neg_col_from<'id>(mut mat: IntMat<'id>, row0: usize, col: usize) -> IntMa
     mat
 }
 
-fn mat_col_submul<'id>(
-    mut mat: IntMat<'id>,
-    row0: usize,
-    j: usize,
-    i: usize,
-    m: &Int,
-) -> IntMat<'id> {
+fn mat_col_submul(mut mat: IntMat, row0: usize, j: usize, i: usize, m: &Int) -> IntMat {
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in row0..inner.rows {
         let start = row * inner.columns;
@@ -1516,7 +1523,7 @@ fn mat_col_submul<'id>(
     mat
 }
 
-fn mat_row_addmul<'id>(mut mat: IntMat<'id>, i: usize, j: usize, m: &Int) -> IntMat<'id> {
+fn mat_row_addmul(mut mat: IntMat, i: usize, j: usize, m: &Int) -> IntMat {
     mat.ctx().record_op();
     let inner = crate::cow::make_mut(&mut mat.0);
     let columns = inner.columns;
@@ -1533,14 +1540,14 @@ fn mat_row_addmul<'id>(mut mat: IntMat<'id>, i: usize, j: usize, m: &Int) -> Int
     mat
 }
 
-fn mat_col_combine<'id>(
-    mut mat: IntMat<'id>,
+fn mat_col_combine(
+    mut mat: IntMat,
     dst: usize,
     a: &Int,
     src_i: usize,
     b: &Int,
     src_j: usize,
-) -> IntMat<'id> {
+) -> IntMat {
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in 0..inner.rows {
         let start = row * inner.columns;
@@ -1554,7 +1561,7 @@ fn mat_col_combine<'id>(
     mat
 }
 
-fn mat_col_scale<'id>(mut mat: IntMat<'id>, col: usize, s: &Int) -> IntMat<'id> {
+fn mat_col_scale(mut mat: IntMat, col: usize, s: &Int) -> IntMat {
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in 0..inner.rows {
         inner.values[row * inner.columns + col] *= s;
@@ -1562,18 +1569,18 @@ fn mat_col_scale<'id>(mut mat: IntMat<'id>, col: usize, s: &Int) -> IntMat<'id> 
     mat
 }
 
-fn smallest_nonzero_column(mat: &IntMat<'_>, row: usize, start: usize) -> Option<usize> {
+fn smallest_nonzero_column(mat: &IntMat, row: usize, start: usize) -> Option<usize> {
     (start..mat.columns())
         .filter(|&column| !mat.integer(row, column).is_zero())
         .min_by(|&left, &right| mat.integer(row, left).cmp_abs(mat.integer(row, right)))
 }
 
-fn hermite_left<'id>(
-    mut matrix: IntMat<'id>,
+fn hermite_left(
+    mut matrix: IntMat,
     neg: bool,
     want_u: bool,
     want_q: bool,
-) -> (IntMat<'id>, IntMat<'id>, IntMat<'id>) {
+) -> (IntMat, IntMat, IntMat) {
     let n_row = matrix.rows();
     let n_col = matrix.columns();
     let ctx = matrix.ctx().clone();
@@ -1676,10 +1683,10 @@ fn hermite_left<'id>(
     (matrix, u, q)
 }
 
-fn hermite_right_inverse<'id, E: From<MatrixError>>(
-    mat: IntMat<'id>,
-    tick: impl Fn(&Context<'id>) -> Result<(), E>,
-) -> Result<IntMat<'id>, E> {
+fn hermite_right_inverse<E: From<MatrixError>>(
+    mat: IntMat,
+    tick: impl Fn(&Context) -> Result<(), E>,
+) -> Result<IntMat, E> {
     let rows = mat.rows();
     let columns = mat.columns();
     let ctx = mat.ctx().clone();
@@ -1766,7 +1773,7 @@ fn hermite_right_inverse<'id, E: From<MatrixError>>(
     Ok(inv)
 }
 
-impl<'id> Neg for IntMat<'id> {
+impl Neg for IntMat {
     type Output = Self;
     fn neg(mut self) -> Self::Output {
         self.ctx().record_op();
@@ -1777,7 +1784,7 @@ impl<'id> Neg for IntMat<'id> {
     }
 }
 
-impl fmt::Debug for IntMat<'_> {
+impl fmt::Debug for IntMat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut list = f.debug_list();
         for row in self.0.values.chunks(self.0.columns.max(1)) {
@@ -2093,7 +2100,7 @@ mod tests {
                 .set_element(0, 3)
                 .set_element(1, -6)
                 .set_element(2, 9);
-            assert!(vector.ctx().same(&ctx));
+            assert!(vector.ctx().same_context(&ctx));
             assert_eq!(vector.len(), 3);
             assert!(!vector.is_empty());
             assert_eq!(vector.element(1).to_i64(), Some(-6));
@@ -2162,7 +2169,7 @@ mod tests {
                 .set_element(1, 0, 4)
                 .set_element(1, 1, 5)
                 .set_element(1, 2, 6);
-            assert!(matrix.ctx().same(&ctx));
+            assert!(matrix.ctx().same_context(&ctx));
             assert_eq!((matrix.rows(), matrix.cols()), (2, 3));
             assert_eq!(matrix.element(1, 2).to_i64(), Some(6));
             assert!(

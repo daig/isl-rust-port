@@ -1,91 +1,53 @@
 #![forbid(unsafe_code)]
 //! A native Rust representation of isl's persistent data model.
 //!
-//! # Context-scoped object universes
+//! # Owned contexts and handles
 //!
-//! Every isl object belongs to exactly one [`Context`]. A context is created with
-//! [`Context::with`], which supplies a fresh, invariant lifetime brand to its closure:
-//!
-//! ```
-//! use isl::Context;
-//!
-//! let answer = Context::with(|ctx| {
-//!     let value = ctx.val(40) + ctx.val(2);
-//!     value.to_i64()
-//! });
-//! assert_eq!(answer, Some(42));
-//! ```
-//!
-//! `Context<'id>` and values such as [`Set<'id>`](Set), and
-//! [`Schedule<'id>`](Schedule) are ordinary owned, movable, O(1)-clone handles. The `'id`
-//! parameter is not a borrow of the closure's local `ctx` variable. It statically identifies the
-//! one context universe reached by the handle. Object graphs can therefore use normal containers
-//! and helper functions while the closure is active:
+//! Every isl object belongs to one [`Context`]. Use [`Context::new`] for default
+//! settings or [`Context::with_options`] to supply a configuration. Contexts and
+//! object handles are owned, `'static`, and cheap to clone. Each object keeps its
+//! context alive, so it can be stored in a compiler pass, cache, or other
+//! long-lived data structure. [`Context::with`] and [`Context::with_configured`]
+//! pass a new context to a closure, which can return handles.
 //!
 //! ```
-//! use isl::{Context, Val};
+//! use isl::{Context, Schedule, Set, SetSpace, UnionSet};
 //!
-//! struct Analysis<'id> {
-//!     values: Vec<Val<'id>>,
+//! struct CompilerPass {
+//!     ctx: Context,
+//!     domain: Set,
+//!     schedule: Schedule,
 //! }
 //!
-//! fn analyze<'id>(ctx: Context<'id>) -> i64 {
-//!     let analysis = Analysis {
-//!         values: vec![ctx.val(20), ctx.val(22)],
-//!     };
-//!     analysis
-//!         .values
-//!         .iter()
-//!         .map(|value| value.to_i64().unwrap())
-//!         .sum()
-//! }
-//!
-//! let answer = Context::with(analyze);
-//! assert_eq!(answer, 42);
-//! ```
-//!
-//! The closure may return only context-free output. A context or branded object cannot escape:
-//!
-//! ```compile_fail
-//! use isl::Context;
-//!
-//! let _escaped = Context::with(|ctx| ctx.val(1));
-//! ```
-//!
-//! This boundary also prevents accidental cross-context algebra. Nested contexts may coexist, and
-//! pure comparisons of values, IDs, and spaces have explicit cross-brand semantics, but operands
-//! of one algebraic operation must have the same brand:
-//!
-//! ```compile_fail
-//! use isl::Context;
-//!
-//! Context::with(|left| {
-//!     let lhs = left.val(1);
-//!     Context::with(|right| {
-//!         let _ = lhs + right.val(2);
-//!     });
+//! let pass = Context::with(|ctx| {
+//!     let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+//!     let domain = Set::universe(space);
+//!     let schedule = Schedule::from_domain(
+//!         UnionSet::empty(ctx.params_space(0)).add_set(domain.clone()),
+//!     );
+//!     CompilerPass { ctx, domain, schedule }
 //! });
+//! assert!(pass.ctx.same_context(pass.domain.ctx()));
+//! assert!(pass.ctx.same_context(pass.schedule.ctx()));
 //! ```
+//!
+//! Contexts and objects are `!Send + !Sync`. A [`CancelToken`] is `Send + Sync`
+//! and can signal a context from another thread.
+//!
+//! # Context isolation
+//!
+//! Operations that combine objects panic if the operands belong to different
+//! contexts, before changing either operand. Use [`Context::same_context`] to
+//! check whether two handles refer to the same context. Numeric comparisons of
+//! [`Val`], identity comparisons of [`Id`], and structural equality of
+//! [`Space`] also work across independent contexts.
 //!
 //! # Construction
 //!
-//! Context-only roots are methods on [`Context`], including [`Context::val`],
-//! [`Context::id`], [`Context::params_space`], [`Context::set_space`],
-//! [`Context::map_space`], [`Context::int_vec`], and [`Context::int_mat`]. Constructors with a
-//! richer witness remain on the result type; for example, a set is constructed from a branded
-//! [`SetSpace`]. Existing objects derive their context from their receiver, so safe APIs do not
-//! accept a redundant context argument.
-//!
-//! # Application lifetime
-//!
-//! Build and consume long-lived isl-backed application state inside one `Context::with` call,
-//! passing it through functions generic over `'id`. Return context-free results at the boundary.
-//! Frameworks that require ordinary `'static` application state must instead scope a context to a
-//! session/callback and retain only context-free output between invocations. The primary API does
-//! not erase a live brand or provide a runtime-checked owner wrapper.
-//!
-//! All context-bearing handles are `!Send + !Sync`. [`CancelToken`] is the deliberate exception:
-//! it is context-free and may cross threads to signal work running inside its originating context.
+//! Context-only roots include [`Context::val`], [`Context::id`],
+//! [`Context::set_space`], [`Context::map_space`], [`Context::int_vec`], and
+//! [`Context::int_mat`]. Other constructors infer the context from their inputs.
+//! For example, [`Set::universe`] takes a [`SetSpace`].
 
 mod aff;
 mod ast_model;
@@ -101,6 +63,10 @@ mod id;
 mod int;
 mod local_space;
 #[cfg(feature = "polynomial")]
+#[cfg_attr(
+    doctest,
+    doc = include_str!("../tests/ui/context/polynomial/fail/removed_positional_polynomial_accessors.md")
+)]
 mod polynomial;
 mod relation;
 mod schedule;

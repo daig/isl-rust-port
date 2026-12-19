@@ -32,18 +32,18 @@ impl LocalSpaceDim {
 }
 
 #[derive(Clone)]
-struct LocalSpaceInner<'id> {
-    space: Space<'id>,
+struct LocalSpaceInner {
+    space: Space,
     divisions: DenseRows,
 }
 
 /// A runtime space together with ordered local integer-division definitions.
 #[derive(Clone)]
-pub struct LocalSpace<'id>(Rc<LocalSpaceInner<'id>>);
+pub struct LocalSpace(Rc<LocalSpaceInner>);
 
-impl<'id> LocalSpace<'id> {
+impl LocalSpace {
     #[must_use]
-    pub fn from(space: Space<'id>) -> Self {
+    pub fn from(space: Space) -> Self {
         let columns = 2 + space.total_dim();
         Self(crate::cow::new(LocalSpaceInner {
             space,
@@ -52,12 +52,12 @@ impl<'id> LocalSpace<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.0.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.0.space
     }
 
@@ -105,11 +105,8 @@ impl<'id> LocalSpace<'id> {
     /// # Panics
     ///
     /// Panics if coefficient widths differ, or the denominator is not a finite nonzero integer.
-    pub fn add_division(
-        mut self,
-        denominator: impl IntoVal<'id>,
-        coefficients: IntVec<'id>,
-    ) -> Self {
+    pub fn add_division(mut self, denominator: impl IntoVal, coefficients: IntVec) -> Self {
+        self.ctx().assert_same(coefficients.ctx());
         let denominator = denominator.into_val(self.ctx());
         let Some((numerator, unit)) = denominator.finite_parts() else {
             panic!("known division denominator must be finite");
@@ -160,7 +157,7 @@ impl<'id> LocalSpace<'id> {
     /// # Panics
     ///
     /// Panics if `position` is outside the local-division list.
-    pub fn division(&self, position: usize) -> Option<(Val<'id>, IntVec<'id>)> {
+    pub fn division(&self, position: usize) -> Option<(Val, IntVec)> {
         let row = self.0.divisions.row(position);
         if row[0].is_zero() {
             return None;
@@ -201,7 +198,8 @@ impl<'id> LocalSpace<'id> {
     /// Align named parameters to `model`, preserving division expressions.
     #[must_use]
     #[track_caller]
-    pub fn align_params(mut self, model: &Space<'id>) -> Self {
+    pub fn align_params(mut self, model: &Space) -> Self {
+        self.ctx().assert_same(model.ctx());
         assert!(
             self.space().has_named_params() && model.has_named_params(),
             "align_params requires named parameters on both spaces"
@@ -229,7 +227,7 @@ impl<'id> LocalSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn dim_id(&self, dimension: LocalSpaceDim, position: usize) -> Option<&Id<'id>> {
+    pub fn dim_id(&self, dimension: LocalSpaceDim, position: usize) -> Option<&Id> {
         match dimension {
             LocalSpaceDim::Div => {
                 assert!(position < self.n_div(), "div position out of bounds");
@@ -270,7 +268,7 @@ impl<'id> LocalSpace<'id> {
         self,
         dimension: LocalSpaceDim,
         position: usize,
-        id: impl IntoIdArg<'id, 'name>,
+        id: impl IntoIdArg<'name>,
     ) -> Self {
         match dimension {
             LocalSpaceDim::Div => panic!("local divisions do not carry identifiers"),
@@ -300,7 +298,7 @@ impl<'id> LocalSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_tuple_id<'name>(self, tuple: SpaceTuple, id: impl IntoIdArg<'id, 'name>) -> Self {
+    pub fn set_tuple_id<'name>(self, tuple: SpaceTuple, id: impl IntoIdArg<'name>) -> Self {
         let mut this = self;
         let space = this.space().clone().set_tuple_id(tuple, id);
         crate::cow::make_mut(&mut this.0).space = space;
@@ -393,7 +391,7 @@ impl<'id> LocalSpace<'id> {
     /// Extract the affine expression of a known local division (C `isl_local_space_get_div`).
     #[must_use]
     #[track_caller]
-    pub fn div(&self, position: usize) -> Aff<'id> {
+    pub fn div(&self, position: usize) -> Aff {
         assert!(position < self.n_div(), "div position out of bounds");
         assert!(self.div_is_known(position), "expression of div unknown");
         assert!(self.is_set(), "cannot represent divs of map spaces");
@@ -427,7 +425,7 @@ impl<'id> LocalSpace<'id> {
     ///   domain and local vars on the trailing range block (zeros on the range copy of `D`)
     #[must_use]
     #[track_caller]
-    pub fn lifting(self) -> BasicMap<'id> {
+    pub fn lifting(self) -> BasicMap {
         assert!(self.is_set(), "lifting only defined on set spaces");
         let n_div = self.n_div();
         let set_space = self.space().clone();
@@ -604,6 +602,7 @@ impl<'id> LocalSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn intersect(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         assert!(
             self.space() == other.space(),
             "intersect requires identical spaces"
@@ -884,7 +883,8 @@ impl<'id> LocalSpace<'id> {
         (rows, cols, data)
     }
 
-    pub(crate) fn align_params_to_mut(&mut self, model: &Space<'id>) -> Reordering {
+    pub(crate) fn align_params_to_mut(&mut self, model: &Space) -> Reordering {
+        self.ctx().assert_same(model.ctx());
         let inner = crate::cow::make_mut(&mut self.0);
         let reordering = inner.space.align_params_to_mut(model);
         inner.divisions.realign_columns(
@@ -1074,7 +1074,7 @@ pub(crate) fn move_coefficients(
     }
 }
 
-fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
+fn layout_for_space(space: &Space, n_local: usize) -> RowLayout {
     if space.is_set() {
         RowLayout::for_set(
             space.n_param(),
@@ -1094,7 +1094,7 @@ fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
 }
 
 fn coefficient_column(
-    space: &Space<'_>,
+    space: &Space,
     dimension: SpaceDim,
     position: usize,
     n_local: usize,
@@ -1110,7 +1110,7 @@ fn coefficient_column(
     range.start + position
 }
 
-impl fmt::Debug for LocalSpace<'_> {
+impl fmt::Debug for LocalSpace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalSpace")
             .field("space", self.space())
@@ -1123,7 +1123,7 @@ impl fmt::Debug for LocalSpace<'_> {
 /// Returns (upper, lower) coefficient rows in set+div layout `[cst, params, set, locals]`.
 /// upper: f - m d >= 0
 /// lower: -(f - (m-1)) + m d >= 0
-fn floor_div_coeffs_on_set(ls: &LocalSpace<'_>, div: usize) -> (Vec<Int>, Vec<Int>) {
+fn floor_div_coeffs_on_set(ls: &LocalSpace, div: usize) -> (Vec<Int>, Vec<Int>) {
     let row = ls.0.divisions.row(div);
     let m = row[0].clone();
     assert!(m != 0, "known division denominator must be nonzero");
@@ -1219,7 +1219,7 @@ mod tests {
                     .set_dim_id(SpaceDim::Set, 0, coordinate.clone()),
             )
             .set_tuple_id(SpaceTuple::Set, tuple.clone());
-            assert!(local.ctx().same(&ctx));
+            assert!(local.ctx().same_context(&ctx));
             assert!(local.is_set());
             assert!(!local.is_params());
             assert_eq!(local.dim(LocalSpaceDim::Param), 1);
@@ -1652,7 +1652,7 @@ mod tests {
         });
     }
 
-    fn division_row_i64(ls: &LocalSpace<'_>, pos: usize) -> Vec<i64> {
+    fn division_row_i64(ls: &LocalSpace, pos: usize) -> Vec<i64> {
         ls.0.divisions
             .row(pos)
             .iter()

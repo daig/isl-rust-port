@@ -1,0 +1,8 @@
+error[E0515]: cannot return value referencing local variable `root`
+ --> tests/ui/context/fail/escape_schedule_view.rs:7:9
+  |
+7 |         root.view()
+  |         ----^^^^^^^
+  |         |
+  |         returns a value referencing data owned by the current function
+  |         `root` is borrowed here

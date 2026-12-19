@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use core::ops::RangeBounds;
-struct PwAffPieceCore<'id> {
-    domain: Set<'id>,
-    value: Aff<'id>,
+struct PwAffPieceCore {
+    domain: Set,
+    value: Aff,
 }
-impl<'id> Clone for PwAffPieceCore<'id> {
+impl Clone for PwAffPieceCore {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -21,12 +21,12 @@ impl<'id> Clone for PwAffPieceCore<'id> {
     }
 }
 
-struct PwAffInner<'id> {
-    domain_space: Space<'id>,
-    pieces: Vec<PwAffPieceCore<'id>>,
+struct PwAffInner {
+    domain_space: Space,
+    pieces: Vec<PwAffPieceCore>,
     disjoint: bool,
 }
-impl<'id> Clone for PwAffInner<'id> {
+impl Clone for PwAffInner {
     fn clone(&self) -> Self {
         Self {
             domain_space: self.domain_space.clone(),
@@ -38,15 +38,15 @@ impl<'id> Clone for PwAffInner<'id> {
 
 /// A scalar affine expression defined piecewise over an ordered set partition.
 #[derive(Clone)]
-pub struct PwAff<'id> {
-    core: Rc<PwAffInner<'id>>,
+pub struct PwAff {
+    core: Rc<PwAffInner>,
 }
 
-impl<'id> PwAff<'id> {
+impl PwAff {
     fn transform(
         mut self,
-        update_space: impl FnOnce(&mut Space<'id>),
-        mut update_piece: impl FnMut(&mut PwAffPieceCore<'id>),
+        update_space: impl FnOnce(&mut Space),
+        mut update_piece: impl FnMut(&mut PwAffPieceCore),
     ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.domain_space);
@@ -109,7 +109,8 @@ impl<'id> PwAff<'id> {
         }
     }
 
-    fn align_params_to_mut(&mut self, model: &Space<'id>) {
+    fn align_params_to_mut(&mut self, model: &Space) {
+        self.ctx().assert_same(model.ctx());
         if parameters_match(&self.core.domain_space, model) {
             return;
         }
@@ -122,7 +123,7 @@ impl<'id> PwAff<'id> {
     }
 
     #[must_use]
-    pub fn empty(space: SetSpace<'id>) -> Self {
+    pub fn empty(space: SetSpace) -> Self {
         Self {
             core: crate::cow::new(PwAffInner {
                 domain_space: space.into_space(),
@@ -133,7 +134,7 @@ impl<'id> PwAff<'id> {
     }
 
     #[must_use]
-    pub fn from_aff(value: Aff<'id>) -> Self {
+    pub fn from_aff(value: Aff) -> Self {
         let checked = SetSpace::try_from_space(value.local_space().space().clone())
             .expect("affine domain must be set-shaped");
         let domain = Set::universe(checked);
@@ -143,12 +144,12 @@ impl<'id> PwAff<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.domain_space.ctx()
     }
 
     #[must_use]
-    pub fn domain_space(&self) -> &Space<'id> {
+    pub fn domain_space(&self) -> &Space {
         &self.core.domain_space
     }
 
@@ -168,7 +169,7 @@ impl<'id> PwAff<'id> {
     }
 
     #[must_use]
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, Aff<'id>)> + '_ {
+    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, Aff)> + '_ {
         self.core.pieces.iter().map(|piece| {
             crate::cow::record_iterator_item();
             (piece.domain.clone(), piece.value.clone())
@@ -177,7 +178,9 @@ impl<'id> PwAff<'id> {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn add_piece(mut self, domain: Set<'id>, value: Aff<'id>) -> Self {
+    pub(crate) fn add_piece(mut self, domain: Set, value: Aff) -> Self {
+        self.ctx().assert_same(domain.ctx());
+        self.ctx().assert_same(value.ctx());
         assert_eq!(
             self.domain_space(),
             domain.space(),
@@ -350,12 +353,13 @@ impl<'id> PwAff<'id> {
         )
     }
 
-    pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
+    pub(crate) fn align_params_to(mut self, model: &Space) -> Self {
         self.align_params_to_mut(model);
         self
     }
 
     fn union_add_same_space_mut(&mut self, other: Self) {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(
             self.domain_space(),
             other.domain_space(),
@@ -382,7 +386,12 @@ impl<'id> PwAff<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if self.involves_nan() || other.involves_nan() {
             return false;
         }
@@ -404,7 +413,7 @@ impl<'id> PwAff<'id> {
     }
 }
 
-impl fmt::Debug for PwAff<'_> {
+impl fmt::Debug for PwAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwAff")
             .field("domain_space", &self.core.domain_space)
@@ -414,11 +423,11 @@ impl fmt::Debug for PwAff<'_> {
     }
 }
 
-struct PwMultiAffPieceCore<'id> {
-    domain: Set<'id>,
-    value: MultiAff<'id>,
+struct PwMultiAffPieceCore {
+    domain: Set,
+    value: MultiAff,
 }
-impl<'id> Clone for PwMultiAffPieceCore<'id> {
+impl Clone for PwMultiAffPieceCore {
     fn clone(&self) -> Self {
         Self {
             domain: self.domain.clone(),
@@ -427,13 +436,13 @@ impl<'id> Clone for PwMultiAffPieceCore<'id> {
     }
 }
 
-struct PwMultiAffInner<'id> {
-    space: Space<'id>,
-    pieces: Vec<PwMultiAffPieceCore<'id>>,
-    explicit_domain: Option<Set<'id>>,
+struct PwMultiAffInner {
+    space: Space,
+    pieces: Vec<PwMultiAffPieceCore>,
+    explicit_domain: Option<Set>,
     disjoint: bool,
 }
-impl<'id> Clone for PwMultiAffInner<'id> {
+impl Clone for PwMultiAffInner {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -445,12 +454,12 @@ impl<'id> Clone for PwMultiAffInner<'id> {
 }
 
 /// A tuple-valued affine expression defined piecewise over one domain space.
-pub struct PwMultiAff<'id> {
-    core: Rc<PwMultiAffInner<'id>>,
-    explicit_domain_view: OnceCell<Option<Set<'id>>>,
+pub struct PwMultiAff {
+    core: Rc<PwMultiAffInner>,
+    explicit_domain_view: OnceCell<Option<Set>>,
 }
 
-impl<'id> Clone for PwMultiAff<'id> {
+impl Clone for PwMultiAff {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -459,12 +468,12 @@ impl<'id> Clone for PwMultiAff<'id> {
     }
 }
 
-impl<'id> PwMultiAff<'id> {
+impl PwMultiAff {
     fn transform(
         mut self,
-        update_space: impl FnOnce(&mut Space<'id>),
-        mut update_piece: impl FnMut(&mut PwMultiAffPieceCore<'id>),
-        update_explicit_domain: impl FnOnce(&mut Option<Set<'id>>),
+        update_space: impl FnOnce(&mut Space),
+        mut update_piece: impl FnMut(&mut PwMultiAffPieceCore),
+        update_explicit_domain: impl FnOnce(&mut Option<Set>),
     ) -> Self {
         drop(self.explicit_domain_view.take());
         let core = crate::cow::make_mut(&mut self.core);
@@ -479,7 +488,7 @@ impl<'id> PwMultiAff<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn empty(space: MapSpace<'id>, explicit_domain: Option<Set<'id>>) -> Self {
+    pub fn empty(space: MapSpace, explicit_domain: Option<Set>) -> Self {
         let runtime = space.into_space();
         validate_explicit_domain(&runtime, explicit_domain.as_ref());
         Self {
@@ -494,7 +503,7 @@ impl<'id> PwMultiAff<'id> {
     }
 
     #[must_use]
-    pub fn from_multi_aff(value: MultiAff<'id>) -> Self {
+    pub fn from_multi_aff(value: MultiAff) -> Self {
         let space = value.space().clone();
         let domain = set_universe_for_map_domain(&space);
         let checked =
@@ -506,17 +515,17 @@ impl<'id> PwMultiAff<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.core.space
     }
 
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&Set<'id>> {
+    pub fn explicit_domain(&self) -> Option<&Set> {
         self.explicit_domain_view
             .get_or_init(|| self.core.explicit_domain.clone())
             .as_ref()
@@ -537,7 +546,7 @@ impl<'id> PwMultiAff<'id> {
         self.core.disjoint
     }
 
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set<'id>, MultiAff<'id>)> + '_ {
+    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, MultiAff)> + '_ {
         self.core.pieces.iter().map(|piece| {
             crate::cow::record_iterator_item();
             (piece.domain.clone(), piece.value.clone())
@@ -546,7 +555,9 @@ impl<'id> PwMultiAff<'id> {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn add_piece(mut self, domain: Set<'id>, value: MultiAff<'id>) -> Self {
+    pub(crate) fn add_piece(mut self, domain: Set, value: MultiAff) -> Self {
+        self.ctx().assert_same(domain.ctx());
+        self.ctx().assert_same(value.ctx());
         assert!(
             domains_match(self.space(), domain.space()),
             "piece domain does not match the expression domain"
@@ -636,7 +647,8 @@ impl<'id> PwMultiAff<'id> {
     }
 
     #[must_use]
-    pub(crate) fn align_params_to(self, model: &Space<'id>) -> Self {
+    pub(crate) fn align_params_to(self, model: &Space) -> Self {
+        self.ctx().assert_same(model.ctx());
         if parameters_match(self.space(), model) {
             return self;
         }
@@ -657,6 +669,7 @@ impl<'id> PwMultiAff<'id> {
     }
 
     fn union_add_same_space_mut(&mut self, other: Self) {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(
             self.space(),
             other.space(),
@@ -709,7 +722,12 @@ impl<'id> PwMultiAff<'id> {
             .any(|piece| piece.value.involves_nan())
     }
 
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if self.involves_nan() || other.involves_nan() {
             return false;
         }
@@ -735,7 +753,7 @@ impl<'id> PwMultiAff<'id> {
     }
 }
 
-impl fmt::Debug for PwMultiAff<'_> {
+impl fmt::Debug for PwMultiAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PwMultiAff")
             .field("space", &self.core.space)
@@ -746,12 +764,12 @@ impl fmt::Debug for PwMultiAff<'_> {
     }
 }
 
-struct MultiPwAffInner<'id> {
-    space: Space<'id>,
-    elements: Vec<PwAff<'id>>,
-    explicit_domain: Option<Set<'id>>,
+struct MultiPwAffInner {
+    space: Space,
+    elements: Vec<PwAff>,
+    explicit_domain: Option<Set>,
 }
-impl<'id> Clone for MultiPwAffInner<'id> {
+impl Clone for MultiPwAffInner {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -762,12 +780,12 @@ impl<'id> Clone for MultiPwAffInner<'id> {
 }
 
 /// A tuple whose elements are scalar piecewise-affine expressions.
-pub struct MultiPwAff<'id> {
-    core: Rc<MultiPwAffInner<'id>>,
-    explicit_domain_view: OnceCell<Option<Set<'id>>>,
+pub struct MultiPwAff {
+    core: Rc<MultiPwAffInner>,
+    explicit_domain_view: OnceCell<Option<Set>>,
 }
 
-impl<'id> Clone for MultiPwAff<'id> {
+impl Clone for MultiPwAff {
     fn clone(&self) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -776,12 +794,12 @@ impl<'id> Clone for MultiPwAff<'id> {
     }
 }
 
-impl<'id> MultiPwAff<'id> {
+impl MultiPwAff {
     fn transform(
         mut self,
-        update_space: impl FnOnce(&mut Space<'id>),
-        mut update_element: impl FnMut(&mut PwAff<'id>),
-        update_explicit_domain: impl FnOnce(&mut Option<Set<'id>>),
+        update_space: impl FnOnce(&mut Space),
+        mut update_element: impl FnMut(&mut PwAff),
+        update_explicit_domain: impl FnOnce(&mut Option<Set>),
     ) -> Self {
         drop(self.explicit_domain_view.take());
         let core = crate::cow::make_mut(&mut self.core);
@@ -799,11 +817,7 @@ impl<'id> MultiPwAff<'id> {
     /// # Panics
     ///
     /// Panics if element arity or the explicit domain do not match `space`.
-    pub fn new(
-        space: MapSpace<'id>,
-        elements: Vec<PwAff<'id>>,
-        explicit_domain: Option<Set<'id>>,
-    ) -> Self {
+    pub fn new(space: MapSpace, elements: Vec<PwAff>, explicit_domain: Option<Set>) -> Self {
         let runtime = space.into_space();
         let arity = runtime
             .tuple_dim(SpaceTuple::Out)
@@ -815,6 +829,7 @@ impl<'id> MultiPwAff<'id> {
         );
         validate_explicit_domain(&runtime, explicit_domain.as_ref());
         for element in &elements {
+            runtime.ctx().assert_same(element.ctx());
             assert!(
                 domains_match(&runtime, element.domain_space()),
                 "multi-piecewise-affine element has a different domain"
@@ -831,17 +846,17 @@ impl<'id> MultiPwAff<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.core.space
     }
 
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&Set<'id>> {
+    pub fn explicit_domain(&self) -> Option<&Set> {
         self.explicit_domain_view
             .get_or_init(|| self.core.explicit_domain.clone())
             .as_ref()
@@ -862,7 +877,7 @@ impl<'id> MultiPwAff<'id> {
     /// # Panics
     ///
     /// Panics if `position` is outside the element tuple.
-    pub fn at(&self, position: usize) -> PwAff<'id> {
+    pub fn at(&self, position: usize) -> PwAff {
         self.core
             .elements
             .get(position)
@@ -870,7 +885,7 @@ impl<'id> MultiPwAff<'id> {
             .expect("multi-piecewise-affine position out of bounds")
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = PwAff<'id>> + '_ {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = PwAff> + '_ {
         self.core.elements.iter().cloned().map(|element| {
             crate::cow::record_iterator_item();
             element
@@ -1056,7 +1071,12 @@ impl<'id> MultiPwAff<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if self.involves_nan() || other.involves_nan() {
             return false;
         }
@@ -1078,7 +1098,7 @@ impl<'id> MultiPwAff<'id> {
     }
 }
 
-impl fmt::Debug for MultiPwAff<'_> {
+impl fmt::Debug for MultiPwAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiPwAff")
             .field("space", &self.core.space)
@@ -1088,13 +1108,13 @@ impl fmt::Debug for MultiPwAff<'_> {
     }
 }
 
-struct UnionSetInner<'id> {
-    parameter_space: Space<'id>,
-    entries: Vec<Set<'id>>,
-    index: HashMap<TupleKey<'id>, usize>,
+struct UnionSetInner {
+    parameter_space: Space,
+    entries: Vec<Set>,
+    index: HashMap<TupleKey, usize>,
 }
 
-impl<'id> Clone for UnionSetInner<'id> {
+impl Clone for UnionSetInner {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1106,17 +1126,17 @@ impl<'id> Clone for UnionSetInner<'id> {
 
 /// A heterogeneous collection with at most one set per parameter-insensitive tuple key.
 #[derive(Clone)]
-pub struct UnionSet<'id> {
-    core: Rc<UnionSetInner<'id>>,
+pub struct UnionSet {
+    core: Rc<UnionSetInner>,
 }
 
-impl<'id> UnionSet<'id> {
+impl UnionSet {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space<'id>) -> Self {
+    pub fn empty(parameter_space: Space) -> Self {
         assert!(
             parameter_space.is_params(),
             "union set requires a parameter space"
@@ -1131,12 +1151,12 @@ impl<'id> UnionSet<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space<'id> {
+    pub fn parameter_space(&self) -> &Space {
         &self.core.parameter_space
     }
 
@@ -1151,7 +1171,7 @@ impl<'id> UnionSet<'id> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = Set<'id>> + '_ {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = Set> + '_ {
         self.core.entries.iter().cloned().map(|entry| {
             crate::cow::record_iterator_item();
             entry
@@ -1160,7 +1180,8 @@ impl<'id> UnionSet<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn add_set(mut self, set: Set<'id>) -> Self {
+    pub fn add_set(mut self, set: Set) -> Self {
+        self.ctx().assert_same(set.ctx());
         if set.is_empty() {
             return self;
         }
@@ -1213,7 +1234,12 @@ impl<'id> UnionSet<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
         }
@@ -1228,7 +1254,7 @@ impl<'id> UnionSet<'id> {
     }
 }
 
-impl fmt::Debug for UnionSet<'_> {
+impl fmt::Debug for UnionSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionSet")
             .field("parameter_space", &self.core.parameter_space)
@@ -1237,13 +1263,13 @@ impl fmt::Debug for UnionSet<'_> {
     }
 }
 
-struct UnionMapInner<'id> {
-    parameter_space: Space<'id>,
-    entries: Vec<crate::Map<'id>>,
-    index: HashMap<TupleKey<'id>, usize>,
+struct UnionMapInner {
+    parameter_space: Space,
+    entries: Vec<crate::Map>,
+    index: HashMap<TupleKey, usize>,
 }
 
-impl<'id> Clone for UnionMapInner<'id> {
+impl Clone for UnionMapInner {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1255,17 +1281,17 @@ impl<'id> Clone for UnionMapInner<'id> {
 
 /// A heterogeneous collection with at most one map per parameter-insensitive tuple key.
 #[derive(Clone)]
-pub struct UnionMap<'id> {
-    core: Rc<UnionMapInner<'id>>,
+pub struct UnionMap {
+    core: Rc<UnionMapInner>,
 }
 
-impl<'id> UnionMap<'id> {
+impl UnionMap {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space<'id>) -> Self {
+    pub fn empty(parameter_space: Space) -> Self {
         assert!(
             parameter_space.is_params(),
             "union map requires a parameter space"
@@ -1280,12 +1306,12 @@ impl<'id> UnionMap<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space<'id> {
+    pub fn parameter_space(&self) -> &Space {
         &self.core.parameter_space
     }
 
@@ -1300,7 +1326,7 @@ impl<'id> UnionMap<'id> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = crate::Map<'id>> + '_ {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = crate::Map> + '_ {
         self.core.entries.iter().cloned().map(|entry| {
             crate::cow::record_iterator_item();
             entry
@@ -1309,7 +1335,8 @@ impl<'id> UnionMap<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn add_map(mut self, map: crate::Map<'id>) -> Self {
+    pub fn add_map(mut self, map: crate::Map) -> Self {
+        self.ctx().assert_same(map.ctx());
         if map.is_empty() {
             return self;
         }
@@ -1344,7 +1371,12 @@ impl<'id> UnionMap<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
         }
@@ -1359,7 +1391,7 @@ impl<'id> UnionMap<'id> {
     }
 }
 
-impl fmt::Debug for UnionMap<'_> {
+impl fmt::Debug for UnionMap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionMap")
             .field("parameter_space", &self.core.parameter_space)
@@ -1368,13 +1400,13 @@ impl fmt::Debug for UnionMap<'_> {
     }
 }
 
-struct UnionPwAffInner<'id> {
-    parameter_space: Space<'id>,
-    entries: Vec<PwAff<'id>>,
-    index: HashMap<TupleKey<'id>, usize>,
+struct UnionPwAffInner {
+    parameter_space: Space,
+    entries: Vec<PwAff>,
+    index: HashMap<TupleKey, usize>,
 }
 
-impl<'id> Clone for UnionPwAffInner<'id> {
+impl Clone for UnionPwAffInner {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1386,15 +1418,15 @@ impl<'id> Clone for UnionPwAffInner<'id> {
 
 /// A scalar piecewise-affine expression over heterogeneous domain spaces.
 #[derive(Clone)]
-pub struct UnionPwAff<'id>(Rc<UnionPwAffInner<'id>>);
+pub struct UnionPwAff(Rc<UnionPwAffInner>);
 
-impl<'id> UnionPwAff<'id> {
+impl UnionPwAff {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space<'id>) -> Self {
+    pub fn empty(parameter_space: Space) -> Self {
         assert!(parameter_space.is_params(), "expected a parameter space");
         Self(crate::cow::new(UnionPwAffInner {
             parameter_space,
@@ -1404,12 +1436,12 @@ impl<'id> UnionPwAff<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.0.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space<'id> {
+    pub fn parameter_space(&self) -> &Space {
         &self.0.parameter_space
     }
 
@@ -1424,7 +1456,7 @@ impl<'id> UnionPwAff<'id> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwAff<'id>> + '_ {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwAff> + '_ {
         self.0.entries.iter().cloned().inspect(|_| {
             crate::cow::record_iterator_item();
         })
@@ -1436,7 +1468,8 @@ impl<'id> UnionPwAff<'id> {
     ///
     /// Panics if parameter alignment is impossible or a same-key member has a domain that is not
     /// provably disjoint from the value's domain.
-    pub fn add_pw_aff(mut self, value: PwAff<'id>) -> Self {
+    pub fn add_pw_aff(mut self, value: PwAff) -> Self {
+        self.ctx().assert_same(value.ctx());
         if value.is_empty() {
             return self;
         }
@@ -1490,7 +1523,12 @@ impl<'id> UnionPwAff<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if self.involves_nan() || other.involves_nan() {
             return false;
         }
@@ -1508,7 +1546,7 @@ impl<'id> UnionPwAff<'id> {
     }
 }
 
-impl fmt::Debug for UnionPwAff<'_> {
+impl fmt::Debug for UnionPwAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionPwAff")
             .field("parameter_space", &self.0.parameter_space)
@@ -1517,13 +1555,13 @@ impl fmt::Debug for UnionPwAff<'_> {
     }
 }
 
-struct UnionPwMultiAffGroup<'id> {
-    domain_space: Space<'id>,
-    entries: Vec<PwMultiAff<'id>>,
-    index: HashMap<TupleKey<'id>, usize>,
+struct UnionPwMultiAffGroup {
+    domain_space: Space,
+    entries: Vec<PwMultiAff>,
+    index: HashMap<TupleKey, usize>,
 }
 
-impl<'id> Clone for UnionPwMultiAffGroup<'id> {
+impl Clone for UnionPwMultiAffGroup {
     fn clone(&self) -> Self {
         Self {
             domain_space: self.domain_space.clone(),
@@ -1533,14 +1571,14 @@ impl<'id> Clone for UnionPwMultiAffGroup<'id> {
     }
 }
 
-struct UnionPwMultiAffInner<'id> {
-    parameter_space: Space<'id>,
+struct UnionPwMultiAffInner {
+    parameter_space: Space,
     len: usize,
-    groups: Vec<UnionPwMultiAffGroup<'id>>,
-    index: HashMap<TupleKey<'id>, usize>,
+    groups: Vec<UnionPwMultiAffGroup>,
+    index: HashMap<TupleKey, usize>,
 }
 
-impl<'id> Clone for UnionPwMultiAffInner<'id> {
+impl Clone for UnionPwMultiAffInner {
     fn clone(&self) -> Self {
         Self {
             parameter_space: self.parameter_space.clone(),
@@ -1551,15 +1589,15 @@ impl<'id> Clone for UnionPwMultiAffInner<'id> {
     }
 }
 
-struct GroupedPwMultiAffIter<'a, 'id> {
-    groups: &'a [UnionPwMultiAffGroup<'id>],
+struct GroupedPwMultiAffIter<'a> {
+    groups: &'a [UnionPwMultiAffGroup],
     group: usize,
     entry: usize,
     remaining: usize,
 }
 
-impl<'a, 'id> GroupedPwMultiAffIter<'a, 'id> {
-    fn new(groups: &'a [UnionPwMultiAffGroup<'id>], remaining: usize) -> Self {
+impl<'a> GroupedPwMultiAffIter<'a> {
+    fn new(groups: &'a [UnionPwMultiAffGroup], remaining: usize) -> Self {
         Self {
             groups,
             group: 0,
@@ -1569,8 +1607,8 @@ impl<'a, 'id> GroupedPwMultiAffIter<'a, 'id> {
     }
 }
 
-impl<'a, 'id> Iterator for GroupedPwMultiAffIter<'a, 'id> {
-    type Item = PwMultiAff<'id>;
+impl Iterator for GroupedPwMultiAffIter<'_> {
+    type Item = PwMultiAff;
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(group) = self.groups.get(self.group) {
@@ -1592,25 +1630,25 @@ impl<'a, 'id> Iterator for GroupedPwMultiAffIter<'a, 'id> {
     }
 }
 
-impl ExactSizeIterator for GroupedPwMultiAffIter<'_, '_> {
+impl ExactSizeIterator for GroupedPwMultiAffIter<'_> {
     fn len(&self) -> usize {
         self.remaining
     }
 }
 
-impl core::iter::FusedIterator for GroupedPwMultiAffIter<'_, '_> {}
+impl core::iter::FusedIterator for GroupedPwMultiAffIter<'_> {}
 
 /// Piecewise multi-affine expressions grouped first by domain and then by full expression space.
 #[derive(Clone)]
-pub struct UnionPwMultiAff<'id>(Rc<UnionPwMultiAffInner<'id>>);
+pub struct UnionPwMultiAff(Rc<UnionPwMultiAffInner>);
 
-impl<'id> UnionPwMultiAff<'id> {
+impl UnionPwMultiAff {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space<'id>) -> Self {
+    pub fn empty(parameter_space: Space) -> Self {
         assert!(parameter_space.is_params(), "expected a parameter space");
         Self(crate::cow::new(UnionPwMultiAffInner {
             parameter_space,
@@ -1621,12 +1659,12 @@ impl<'id> UnionPwMultiAff<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.0.parameter_space.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space<'id> {
+    pub fn parameter_space(&self) -> &Space {
         &self.0.parameter_space
     }
 
@@ -1641,7 +1679,7 @@ impl<'id> UnionPwMultiAff<'id> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwMultiAff<'id>> + '_ {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = PwMultiAff> + '_ {
         GroupedPwMultiAffIter::new(&self.0.groups, self.0.len)
     }
 
@@ -1651,7 +1689,8 @@ impl<'id> UnionPwMultiAff<'id> {
     ///
     /// Panics if parameter alignment is impossible, a same-space member has a domain that is not
     /// provably disjoint from the value's domain, or the entry count would overflow.
-    pub fn add_pw_multi_aff(mut self, value: PwMultiAff<'id>) -> Self {
+    pub fn add_pw_multi_aff(mut self, value: PwMultiAff) -> Self {
+        self.ctx().assert_same(value.ctx());
         if value.is_empty() {
             return self;
         }
@@ -1752,7 +1791,12 @@ impl<'id> UnionPwMultiAff<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if self.involves_nan() || other.involves_nan() {
             return false;
         }
@@ -1778,7 +1822,7 @@ impl<'id> UnionPwMultiAff<'id> {
     }
 }
 
-impl fmt::Debug for UnionPwMultiAff<'_> {
+impl fmt::Debug for UnionPwMultiAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionPwMultiAff")
             .field("parameter_space", &self.0.parameter_space)
@@ -1796,13 +1840,13 @@ impl fmt::Debug for UnionPwMultiAff<'_> {
     }
 }
 
-struct MultiUnionPwAffInner<'id> {
-    space: Space<'id>,
-    elements: Vec<UnionPwAff<'id>>,
-    explicit_domain: Option<UnionSet<'id>>,
+struct MultiUnionPwAffInner {
+    space: Space,
+    elements: Vec<UnionPwAff>,
+    explicit_domain: Option<UnionSet>,
 }
 
-impl<'id> Clone for MultiUnionPwAffInner<'id> {
+impl Clone for MultiUnionPwAffInner {
     fn clone(&self) -> Self {
         Self {
             space: self.space.clone(),
@@ -1814,20 +1858,20 @@ impl<'id> Clone for MultiUnionPwAffInner<'id> {
 
 /// A tuple whose elements are union piecewise-affine expressions.
 #[derive(Clone)]
-pub struct MultiUnionPwAff<'id> {
-    core: Rc<MultiUnionPwAffInner<'id>>,
+pub struct MultiUnionPwAff {
+    core: Rc<MultiUnionPwAffInner>,
 }
 
-impl<'id> MultiUnionPwAff<'id> {
+impl MultiUnionPwAff {
     #[must_use]
     #[track_caller]
     /// # Panics
     ///
     /// Panics if element arity or the explicit domain do not match `space`.
     pub fn new(
-        space: SetSpace<'id>,
-        elements: Vec<UnionPwAff<'id>>,
-        explicit_domain: Option<UnionSet<'id>>,
+        space: SetSpace,
+        elements: Vec<UnionPwAff>,
+        explicit_domain: Option<UnionSet>,
     ) -> Self {
         let runtime = space.into_space();
         let arity = runtime
@@ -1855,12 +1899,12 @@ impl<'id> MultiUnionPwAff<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.core.space
     }
 
@@ -1879,7 +1923,7 @@ impl<'id> MultiUnionPwAff<'id> {
     /// # Panics
     ///
     /// Panics if `position` is outside the element tuple.
-    pub fn at(&self, position: usize) -> UnionPwAff<'id> {
+    pub fn at(&self, position: usize) -> UnionPwAff {
         self.core
             .elements
             .get(position)
@@ -1888,14 +1932,14 @@ impl<'id> MultiUnionPwAff<'id> {
     }
 
     #[must_use]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = UnionPwAff<'id>> + '_ {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = UnionPwAff> + '_ {
         self.core.elements.iter().cloned().inspect(|_| {
             crate::cow::record_iterator_item();
         })
     }
 
     #[must_use]
-    pub fn explicit_domain(&self) -> Option<&UnionSet<'id>> {
+    pub fn explicit_domain(&self) -> Option<&UnionSet> {
         self.core.explicit_domain.as_ref()
     }
 
@@ -1950,7 +1994,7 @@ impl<'id> MultiUnionPwAff<'id> {
     }
 }
 
-impl fmt::Debug for MultiUnionPwAff<'_> {
+impl fmt::Debug for MultiUnionPwAff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiUnionPwAff")
             .field("space", &self.core.space)
@@ -1960,7 +2004,10 @@ impl fmt::Debug for MultiUnionPwAff<'_> {
     }
 }
 
-fn validate_explicit_domain<'id>(space: &Space<'id>, explicit_domain: Option<&Set<'id>>) {
+fn validate_explicit_domain(space: &Space, explicit_domain: Option<&Set>) {
+    if let Some(domain) = explicit_domain {
+        space.ctx().assert_same(domain.ctx());
+    }
     let zero_result = space.tuple_dim(SpaceTuple::Out) == Some(0);
     match (zero_result, explicit_domain) {
         (true, Some(domain)) => assert!(
@@ -1973,7 +2020,7 @@ fn validate_explicit_domain<'id>(space: &Space<'id>, explicit_domain: Option<&Se
     }
 }
 
-fn option_set_equal<'id>(left: Option<&Set<'id>>, right: Option<&Set<'id>>) -> bool {
+fn option_set_equal(left: Option<&Set>, right: Option<&Set>) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left), Some(right)) => left.plain_is_equal(right),
@@ -1981,13 +2028,14 @@ fn option_set_equal<'id>(left: Option<&Set<'id>>, right: Option<&Set<'id>>) -> b
     }
 }
 
-fn set_universe_for_map_domain<'id>(space: &Space<'id>) -> Set<'id> {
+fn set_universe_for_map_domain(space: &Space) -> Set {
     let domain_space =
         SetSpace::try_from_space(map_domain_space(space)).expect("map domain set space");
     Set::universe(domain_space)
 }
 
-fn validate_union_parameters<'id>(parameter_space: &Space<'id>, entry_space: &Space<'id>) {
+fn validate_union_parameters(parameter_space: &Space, entry_space: &Space) {
+    parameter_space.ctx().assert_same(entry_space.ctx());
     assert!(
         parameters_match(parameter_space, entry_space),
         "union entry has a different parameter space"
@@ -1995,21 +2043,21 @@ fn validate_union_parameters<'id>(parameter_space: &Space<'id>, entry_space: &Sp
 }
 
 #[cfg(test)]
-fn set_tuple_key_matches<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
+fn set_tuple_key_matches(left: &Space, right: &Space) -> bool {
     left.is_set()
         && right.is_set()
         && crate::aff::tuples_match(left, SpaceTuple::Set, right, SpaceTuple::Set)
 }
 
 #[cfg(test)]
-fn map_tuple_key_matches<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
+fn map_tuple_key_matches(left: &Space, right: &Space) -> bool {
     left.is_map()
         && right.is_map()
         && crate::aff::tuples_match(left, SpaceTuple::In, right, SpaceTuple::In)
         && crate::aff::tuples_match(left, SpaceTuple::Out, right, SpaceTuple::Out)
 }
 
-fn union_piece_domains<'id>(space: &Space<'id>, pieces: &[PwMultiAffPieceCore<'id>]) -> Set<'id> {
+fn union_piece_domains(space: &Space, pieces: &[PwMultiAffPieceCore]) -> Set {
     let domain_space =
         SetSpace::try_from_space(map_domain_space(space)).expect("map domain set space");
     pieces
@@ -2019,7 +2067,7 @@ fn union_piece_domains<'id>(space: &Space<'id>, pieces: &[PwMultiAffPieceCore<'i
         })
 }
 
-fn map_domain_space<'id>(space: &Space<'id>) -> Space<'id> {
+fn map_domain_space(space: &Space) -> Space {
     assert!(space.is_map(), "expected a map space");
     let mut domain = space.ctx().set_space(
         space.n_param(),
@@ -2059,7 +2107,7 @@ mod tests {
         SetSpace::try_from_space(space).expect("set-shaped space")
     }
 
-    fn singleton_set<'id>(ctx: &Context<'id>, space: Space<'id>, value: i64) -> Set<'id> {
+    fn singleton_set(ctx: &Context, space: Space, value: i64) -> Set {
         let local = LocalSpace::from(space);
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-value, 1]));
         Set::from_basic_set(BasicSet::from_local_space(local).add_constraint(equality))

@@ -67,7 +67,7 @@ mod tests {
         Set, SetSpace, SpaceDim, SpaceTuple,
     };
 
-    fn set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
+    fn set_space(ctx: &Context) -> SetSpace {
         SetSpace::try_from_space(ctx.set_space(1, 2)).expect("set-shaped space")
     }
 
@@ -85,6 +85,77 @@ mod tests {
             assert!(!preserved.is_rational());
             assert!(preserved.is_universe());
         });
+    }
+
+    #[test]
+    #[should_panic(expected = "different contexts")]
+    fn cross_context_constraint_rejection_preserves_shared_core() {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+        let ctx = Context::new();
+        let foreign = Context::new();
+        let original = BasicSet::universe(set_space(&ctx));
+        let sibling = original.clone();
+        let constraint = crate::Constraint::equality(
+            LocalSpace::from(foreign.set_space(1, 2)),
+            foreign.int_vec([0, 0, 1, 0]),
+        );
+        ctx.reset_operations();
+        reset_outer_allocations();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| original.add_constraint(constraint)))
+            .expect_err("foreign constraint must panic");
+        assert_eq!(outer_allocations(), 0);
+        assert_eq!(ctx.operations(), 0);
+        assert!(sibling.ctx().same_context(&ctx));
+        assert!(sibling.is_universe());
+        assert_eq!(sibling.n_equality(), 0);
+        assert_eq!(sibling.n_inequality(), 0);
+        resume_unwind(panic);
+    }
+
+    #[test]
+    #[should_panic(expected = "different contexts")]
+    fn cross_context_fill_preserves_shared_vector_and_operation_count() {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+        let ctx = Context::new();
+        let vector = ctx.int_vec([1, 2]);
+        let sibling = vector.clone();
+        let foreign = Context::new().val(3);
+        ctx.reset_operations();
+        reset_outer_allocations();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| vector.fill(foreign)))
+            .expect_err("foreign value must panic");
+        assert_eq!(outer_allocations(), 0);
+        assert_eq!(ctx.operations(), 0);
+        assert_eq!(sibling.element(0).to_i64(), Some(1));
+        assert_eq!(sibling.element(1).to_i64(), Some(2));
+        resume_unwind(panic);
+    }
+
+    #[test]
+    #[should_panic(expected = "different contexts")]
+    fn cross_context_iterator_rejection_preserves_shared_ast_build() {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+        let ctx = Context::new();
+        let foreign = Context::new();
+        let context = Set::universe(set_space(&ctx));
+        let existing = ctx.id("existing");
+        let build = crate::AstBuild::from_context(context).set_iterators([existing.clone()]);
+        let sibling = build.clone();
+        let replacement = [ctx.id("replacement"), foreign.id("foreign")];
+        reset_outer_allocations();
+
+        let panic = catch_unwind(AssertUnwindSafe(|| build.set_iterators(replacement)))
+            .expect_err("foreign iterator must panic");
+        assert_eq!(outer_allocations(), 0);
+        assert!(sibling.ctx().same_context(&ctx));
+        assert_eq!(sibling.iterators().last(), Some(&existing));
+        assert_eq!(sibling.iterators().len(), 3);
+        resume_unwind(panic);
     }
 
     #[test]

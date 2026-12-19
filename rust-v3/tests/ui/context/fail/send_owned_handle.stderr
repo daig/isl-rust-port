@@ -1,0 +1,71 @@
+error[E0277]: `Rc<isl::val::ValInner>` cannot be sent between threads safely
+ --> tests/ui/context/fail/send_owned_handle.rs:6:19
+  |
+6 |     assert_send::<Val>();
+  |                   ^^^ `Rc<isl::val::ValInner>` cannot be sent between threads safely
+  |
+  = help: within `Val`, the trait `Send` is not implemented for `Rc<isl::val::ValInner>`
+note: required because it appears within the type `Val`
+ --> src/val.rs
+  |
+  | pub struct Val(Rc<ValInner>);
+  |            ^^^
+note: required by a bound in `assert_send`
+ --> tests/ui/context/fail/send_owned_handle.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<isl::relation::UnionCore>` cannot be sent between threads safely
+ --> tests/ui/context/fail/send_owned_handle.rs:7:19
+  |
+7 |     assert_send::<Set>();
+  |                   ^^^ `Rc<isl::relation::UnionCore>` cannot be sent between threads safely
+  |
+  = help: within `isl::Set`, the trait `Send` is not implemented for `Rc<isl::relation::UnionCore>`
+note: required because it appears within the type `isl::Set`
+ --> src/relation.rs
+  |
+  | pub struct Set {
+  |            ^^^
+note: required by a bound in `assert_send`
+ --> tests/ui/context/fail/send_owned_handle.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<isl::schedule::ScheduleCore>` cannot be sent between threads safely
+ --> tests/ui/context/fail/send_owned_handle.rs:8:19
+  |
+8 |     assert_send::<Schedule>();
+  |                   ^^^^^^^^ `Rc<isl::schedule::ScheduleCore>` cannot be sent between threads safely
+  |
+  = help: within `isl::Schedule`, the trait `Send` is not implemented for `Rc<isl::schedule::ScheduleCore>`
+note: required because it appears within the type `isl::Schedule`
+ --> src/schedule.rs
+  |
+  | pub struct Schedule(Rc<ScheduleCore>);
+  |            ^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/ui/context/fail/send_owned_handle.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<isl::ast_model::AstNodeInner>` cannot be sent between threads safely
+ --> tests/ui/context/fail/send_owned_handle.rs:9:19
+  |
+9 |     assert_send::<AstNode>();
+  |                   ^^^^^^^ `Rc<isl::ast_model::AstNodeInner>` cannot be sent between threads safely
+  |
+  = help: within `AstNode`, the trait `Send` is not implemented for `Rc<isl::ast_model::AstNodeInner>`
+note: required because it appears within the type `AstNode`
+ --> src/ast_model.rs
+  |
+  | pub struct AstNode(Rc<AstNodeInner>);
+  |            ^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/ui/context/fail/send_owned_handle.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`

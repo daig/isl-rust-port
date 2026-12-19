@@ -1,0 +1,23 @@
+error[E0277]: `Rc<isl::context::ContextState>` cannot be sent between threads safely
+ --> tests/ui/context/fail/send_context.rs:5:28
+  |
+5 |         std::thread::spawn(move || drop(ctx));
+  |         ------------------ -------^^^^^^^^^^
+  |         |                  |
+  |         |                  `Rc<isl::context::ContextState>` cannot be sent between threads safely
+  |         |                  within this `{closure@$DIR/tests/ui/context/fail/send_context.rs:5:28: 5:35}`
+  |         required by a bound introduced by this call
+  |
+  = help: within `{closure@$DIR/tests/ui/context/fail/send_context.rs:5:28: 5:35}`, the trait `Send` is not implemented for `Rc<isl::context::ContextState>`
+note: required because it appears within the type `isl::Context`
+ --> src/context.rs
+  |
+  | pub struct Context(Rc<ContextState>);
+  |            ^^^^^^^
+note: required because `ctx` is used within this closure
+ --> tests/ui/context/fail/send_context.rs:5:41
+  |
+5 |         std::thread::spawn(move || drop(ctx));
+  |                                         ^^^
+note: required by a bound in `spawn`
+ --> $RUST/std/src/thread/functions.rs

@@ -3,12 +3,12 @@ use core::fmt;
 use std::rc::Rc;
 
 /// The mutually exclusive execution-order witness for dependence input.
-pub enum ExecutionOrder<'id> {
-    Schedule(Schedule<'id>),
-    ScheduleMap(UnionMap<'id>),
+pub enum ExecutionOrder {
+    Schedule(Schedule),
+    ScheduleMap(UnionMap),
 }
 
-impl<'id> Clone for ExecutionOrder<'id> {
+impl Clone for ExecutionOrder {
     fn clone(&self) -> Self {
         match self {
             Self::Schedule(schedule) => Self::Schedule(schedule.clone()),
@@ -17,7 +17,7 @@ impl<'id> Clone for ExecutionOrder<'id> {
     }
 }
 
-impl fmt::Debug for ExecutionOrder<'_> {
+impl fmt::Debug for ExecutionOrder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Schedule(schedule) => f.debug_tuple("Schedule").field(schedule).finish(),
@@ -31,15 +31,15 @@ impl fmt::Debug for ExecutionOrder<'_> {
 /// Pass to [`UnionAccessInfo::new`]. Prefer [`UnionAccessInfoData::from_sink`] plus
 /// struct-update syntax for sparse construction.
 #[derive(Debug)]
-pub struct UnionAccessInfoData<'id> {
-    pub sink: UnionMap<'id>,
-    pub must_source: UnionMap<'id>,
-    pub may_source: UnionMap<'id>,
-    pub kill: UnionMap<'id>,
-    pub order: ExecutionOrder<'id>,
+pub struct UnionAccessInfoData {
+    pub sink: UnionMap,
+    pub must_source: UnionMap,
+    pub may_source: UnionMap,
+    pub kill: UnionMap,
+    pub order: ExecutionOrder,
 }
 
-impl<'id> Clone for UnionAccessInfoData<'id> {
+impl Clone for UnionAccessInfoData {
     fn clone(&self) -> Self {
         Self {
             sink: self.sink.clone(),
@@ -51,10 +51,10 @@ impl<'id> Clone for UnionAccessInfoData<'id> {
     }
 }
 
-impl<'id> UnionAccessInfoData<'id> {
+impl UnionAccessInfoData {
     /// Default bag for a required sink: empty sources/kill and an empty schedule map.
     #[must_use]
-    pub fn from_sink(sink: UnionMap<'id>) -> Self {
+    pub fn from_sink(sink: UnionMap) -> Self {
         let parameters = sink.parameter_space().clone();
         Self {
             sink,
@@ -67,15 +67,15 @@ impl<'id> UnionAccessInfoData<'id> {
 }
 
 /// Persistent dependence-analysis input state; computation is intentionally absent.
-pub struct UnionAccessInfo<'id>(Rc<UnionAccessInfoData<'id>>);
+pub struct UnionAccessInfo(Rc<UnionAccessInfoData>);
 
-impl<'id> Clone for UnionAccessInfo<'id> {
+impl Clone for UnionAccessInfo {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<'id> UnionAccessInfo<'id> {
+impl UnionAccessInfo {
     /// Builds access-info from its full logical state.
     ///
     /// # Panics
@@ -83,7 +83,7 @@ impl<'id> UnionAccessInfo<'id> {
     /// Panics if any operand's parameter space disagrees with `sink`.
     #[must_use]
     #[track_caller]
-    pub fn new(data: UnionAccessInfoData<'id>) -> Self {
+    pub fn new(data: UnionAccessInfoData) -> Self {
         let UnionAccessInfoData {
             sink,
             must_source,
@@ -116,48 +116,48 @@ impl<'id> UnionAccessInfo<'id> {
 
     /// Minimal constructor: required sink, empty sources/kill, empty schedule map.
     #[must_use]
-    pub fn from_sink(sink: UnionMap<'id>) -> Self {
+    pub fn from_sink(sink: UnionMap) -> Self {
         Self::new(UnionAccessInfoData::from_sink(sink))
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.0.sink.ctx()
     }
 
     #[must_use]
-    pub fn parameter_space(&self) -> &Space<'id> {
+    pub fn parameter_space(&self) -> &Space {
         self.0.sink.parameter_space()
     }
 
     #[must_use]
-    pub fn sink(&self) -> &UnionMap<'id> {
+    pub fn sink(&self) -> &UnionMap {
         &self.0.sink
     }
 
     #[must_use]
-    pub fn must_source(&self) -> &UnionMap<'id> {
+    pub fn must_source(&self) -> &UnionMap {
         &self.0.must_source
     }
 
     #[must_use]
-    pub fn may_source(&self) -> &UnionMap<'id> {
+    pub fn may_source(&self) -> &UnionMap {
         &self.0.may_source
     }
 
     #[must_use]
-    pub fn kill(&self) -> &UnionMap<'id> {
+    pub fn kill(&self) -> &UnionMap {
         &self.0.kill
     }
 
     #[must_use]
-    pub fn execution_order(&self) -> &ExecutionOrder<'id> {
+    pub fn execution_order(&self) -> &ExecutionOrder {
         &self.0.order
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_must_source(mut self, relation: UnionMap<'id>) -> Self {
+    pub fn set_must_source(mut self, relation: UnionMap) -> Self {
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).must_source = relation;
         self
@@ -165,7 +165,7 @@ impl<'id> UnionAccessInfo<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_may_source(mut self, relation: UnionMap<'id>) -> Self {
+    pub fn set_may_source(mut self, relation: UnionMap) -> Self {
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).may_source = relation;
         self
@@ -173,7 +173,7 @@ impl<'id> UnionAccessInfo<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_kill(mut self, relation: UnionMap<'id>) -> Self {
+    pub fn set_kill(mut self, relation: UnionMap) -> Self {
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).kill = relation;
         self
@@ -181,7 +181,7 @@ impl<'id> UnionAccessInfo<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_schedule(mut self, schedule: Schedule<'id>) -> Self {
+    pub fn set_schedule(mut self, schedule: Schedule) -> Self {
         validate_parameters(self.parameter_space(), schedule.domain().parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::Schedule(schedule);
         self
@@ -189,14 +189,14 @@ impl<'id> UnionAccessInfo<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_schedule_map(mut self, schedule: UnionMap<'id>) -> Self {
+    pub fn set_schedule_map(mut self, schedule: UnionMap) -> Self {
         validate_parameters(self.parameter_space(), schedule.parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::ScheduleMap(schedule);
         self
     }
 }
 
-impl fmt::Debug for UnionAccessInfo<'_> {
+impl fmt::Debug for UnionAccessInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionAccessInfo")
             .field("sink", &self.0.sink)
@@ -208,14 +208,14 @@ impl fmt::Debug for UnionAccessInfo<'_> {
     }
 }
 
-struct UnionFlowInner<'id> {
-    must_dependence: UnionMap<'id>,
-    may_dependence: UnionMap<'id>,
-    must_no_source: UnionMap<'id>,
-    may_no_source: UnionMap<'id>,
+struct UnionFlowInner {
+    must_dependence: UnionMap,
+    may_dependence: UnionMap,
+    must_no_source: UnionMap,
+    may_no_source: UnionMap,
 }
 
-impl<'id> Clone for UnionFlowInner<'id> {
+impl Clone for UnionFlowInner {
     fn clone(&self) -> Self {
         Self {
             must_dependence: self.must_dependence.clone(),
@@ -227,23 +227,23 @@ impl<'id> Clone for UnionFlowInner<'id> {
 }
 
 /// A fully materialized dependence result produced outside this model-only milestone.
-pub struct UnionFlow<'id>(Rc<UnionFlowInner<'id>>);
+pub struct UnionFlow(Rc<UnionFlowInner>);
 
-impl<'id> Clone for UnionFlow<'id> {
+impl Clone for UnionFlow {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
     }
 }
 
-impl<'id> UnionFlow<'id> {
+impl UnionFlow {
     #[cfg(test)]
     #[must_use]
     #[track_caller]
     pub(crate) fn from_parts(
-        must_dependence: UnionMap<'id>,
-        may_dependence: UnionMap<'id>,
-        must_no_source: UnionMap<'id>,
-        may_no_source: UnionMap<'id>,
+        must_dependence: UnionMap,
+        may_dependence: UnionMap,
+        must_no_source: UnionMap,
+        may_no_source: UnionMap,
     ) -> Self {
         let parameters = must_dependence.parameter_space();
         validate_parameters(parameters, may_dependence.parameter_space());
@@ -258,32 +258,32 @@ impl<'id> UnionFlow<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.0.must_dependence.ctx()
     }
 
     #[must_use]
-    pub fn must_dependence(&self) -> &UnionMap<'id> {
+    pub fn must_dependence(&self) -> &UnionMap {
         &self.0.must_dependence
     }
 
     #[must_use]
-    pub fn may_dependence(&self) -> &UnionMap<'id> {
+    pub fn may_dependence(&self) -> &UnionMap {
         &self.0.may_dependence
     }
 
     #[must_use]
-    pub fn must_no_source(&self) -> &UnionMap<'id> {
+    pub fn must_no_source(&self) -> &UnionMap {
         &self.0.must_no_source
     }
 
     #[must_use]
-    pub fn may_no_source(&self) -> &UnionMap<'id> {
+    pub fn may_no_source(&self) -> &UnionMap {
         &self.0.may_no_source
     }
 }
 
-impl fmt::Debug for UnionFlow<'_> {
+impl fmt::Debug for UnionFlow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionFlow")
             .field("must_dependence", &self.0.must_dependence)
@@ -294,7 +294,8 @@ impl fmt::Debug for UnionFlow<'_> {
     }
 }
 
-fn validate_parameters<'id>(expected: &Space<'id>, actual: &Space<'id>) {
+fn validate_parameters(expected: &Space, actual: &Space) {
+    expected.ctx().assert_same(actual.ctx());
     assert_eq!(expected, actual, "dependence parameter-space mismatch");
 }
 
@@ -304,13 +305,13 @@ mod tests {
     use crate::test_support::assert_panics;
     use crate::{Map, MapSpace, UnionSet};
 
-    fn relation<'id>(ctx: &Context<'id>) -> UnionMap<'id> {
+    fn relation(ctx: &Context) -> UnionMap {
         let parameters = ctx.params_space(0);
         let space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map-shaped space");
         UnionMap::empty(parameters).add_map(Map::universe(space))
     }
 
-    fn dynamic_relation<'id>(ctx: &Context<'id>, name: &str) -> UnionMap<'id> {
+    fn dynamic_relation(ctx: &Context, name: &str) -> UnionMap {
         let parameters = ctx.params_space(0);
         let space = ctx
             .map_space(0, 1, 1)
@@ -428,7 +429,7 @@ mod tests {
             assert!(flow.may_dependence().plain_is_equal(&may_dependence));
             assert!(flow.must_no_source().plain_is_equal(&must_no_source));
             assert!(flow.may_no_source().plain_is_equal(&may_no_source));
-            assert!(flow.ctx().same(&ctx));
+            assert!(flow.ctx().same_context(&ctx));
 
             let preserved = flow.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));

@@ -1,0 +1,8 @@
+error[E0515]: cannot return value referencing local variable `expression`
+ --> tests/ui/context/fail/escape_ast_view.rs:6:9
+  |
+6 |         expression.view()
+  |         ----------^^^^^^^
+  |         |
+  |         returns a value referencing data owned by the current function
+  |         `expression` is borrowed here

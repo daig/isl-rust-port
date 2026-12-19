@@ -48,7 +48,7 @@ struct RelationFacts {
 }
 
 impl RelationFacts {
-    fn constructed(local_space: &LocalSpace<'_>) -> Self {
+    fn constructed(local_space: &LocalSpace) -> Self {
         Self {
             empty: TruthState::KnownFalse,
             finalized: TruthState::KnownTrue,
@@ -67,11 +67,11 @@ impl RelationFacts {
 }
 
 #[derive(Clone, Debug)]
-struct RelationMemo<'id> {
-    feasibility_sample: RefCell<Memo<IntVec<'id>>>,
+struct RelationMemo {
+    feasibility_sample: RefCell<Memo<IntVec>>,
 }
 
-impl RelationMemo<'_> {
+impl RelationMemo {
     fn not_computed() -> Self {
         Self {
             feasibility_sample: RefCell::new(Memo::NotComputed),
@@ -89,17 +89,17 @@ enum RelationChange {
 }
 
 #[derive(Clone, Debug)]
-struct RelationCore<'id> {
-    local_space: LocalSpace<'id>,
+struct RelationCore {
+    local_space: LocalSpace,
     equalities: DenseRows,
     inequalities: DenseRows,
     semantic_flags: u8,
     facts: Cell<RelationFacts>,
-    memo: RelationMemo<'id>,
+    memo: RelationMemo,
 }
 
-impl<'id> RelationCore<'id> {
-    fn universe(local_space: LocalSpace<'id>) -> Self {
+impl RelationCore {
+    fn universe(local_space: LocalSpace) -> Self {
         let columns = local_space.layout().constraint_width();
         let facts = RelationFacts::constructed(&local_space);
         Self {
@@ -112,7 +112,7 @@ impl<'id> RelationCore<'id> {
         }
     }
 
-    fn empty(local_space: LocalSpace<'id>) -> Self {
+    fn empty(local_space: LocalSpace) -> Self {
         let mut result = Self::universe(local_space);
         result.semantic_flags |= FLAG_EXPLICIT_EMPTY;
         let mut facts = result.facts.get();
@@ -223,7 +223,7 @@ impl<'id> RelationCore<'id> {
         self.facts.set(facts);
     }
 
-    fn add_constraint(&mut self, constraint: Constraint<'id>) {
+    fn add_constraint(&mut self, constraint: Constraint) {
         let (local_space, kind, coefficients) = constraint.into_parts();
         assert!(
             self.local_space.plain_is_equal(&local_space),
@@ -236,7 +236,7 @@ impl<'id> RelationCore<'id> {
         self.invalidate(RelationChange::ConstraintInserted);
     }
 
-    fn constraints(&self) -> Vec<Constraint<'id>> {
+    fn constraints(&self) -> Vec<Constraint> {
         let mut result = Vec::with_capacity(self.equalities.rows() + self.inequalities.rows());
         for row in 0..self.equalities.rows() {
             result.push(Constraint::equality(
@@ -338,7 +338,8 @@ impl<'id> RelationCore<'id> {
             .move_columns(destination_column, source_column, count);
         self.invalidate(RelationChange::CoordinateLayoutChanged);
     }
-    fn align_params_to_mut(&mut self, model: &Space<'id>) {
+    fn align_params_to_mut(&mut self, model: &Space) {
+        self.local_space.ctx().assert_same(model.ctx());
         let source_params = self.local_space.space().n_param();
         let reordering = self.local_space.align_params_to_mut(model);
         self.equalities.realign_columns(
@@ -358,7 +359,7 @@ impl<'id> RelationCore<'id> {
 }
 
 fn relation_move_is_identity(
-    space: &Space<'_>,
+    space: &Space,
     destination: SpaceDim,
     destination_position: usize,
     source: SpaceDim,
@@ -396,7 +397,7 @@ fn map_dimension(dimension: MapDim) -> SpaceDim {
     }
 }
 
-fn relation_column(local_space: &LocalSpace<'_>, dimension: SpaceDim, position: usize) -> usize {
+fn relation_column(local_space: &LocalSpace, dimension: SpaceDim, position: usize) -> usize {
     let layout = local_space.layout();
     let category = match dimension {
         SpaceDim::Param => CoeffCategory::Param,
@@ -410,18 +411,18 @@ fn relation_column(local_space: &LocalSpace<'_>, dimension: SpaceDim, position: 
 
 /// A conjunction of affine constraints over a set space.
 #[derive(Clone)]
-pub struct BasicSet<'id> {
-    core: Rc<RelationCore<'id>>,
+pub struct BasicSet {
+    core: Rc<RelationCore>,
 }
 
-impl<'id> BasicSet<'id> {
+impl BasicSet {
     #[must_use]
-    pub fn universe(space: SetSpace<'id>) -> Self {
+    pub fn universe(space: SetSpace) -> Self {
         Self::from_local_space(LocalSpace::from(space.into_space()))
     }
 
     #[must_use]
-    pub fn empty(space: SetSpace<'id>) -> Self {
+    pub fn empty(space: SetSpace) -> Self {
         let local_space = LocalSpace::from(space.into_space());
         Self {
             core: crate::cow::new(RelationCore::empty(local_space)),
@@ -433,7 +434,7 @@ impl<'id> BasicSet<'id> {
     /// # Panics
     ///
     /// Panics if `local_space` is not set-shaped.
-    pub fn from_local_space(local_space: LocalSpace<'id>) -> Self {
+    pub fn from_local_space(local_space: LocalSpace) -> Self {
         assert!(local_space.is_set(), "basic set requires a set local space");
         Self {
             core: crate::cow::new(RelationCore::universe(local_space)),
@@ -442,10 +443,10 @@ impl<'id> BasicSet<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn from_constraints(
-        local_space: LocalSpace<'id>,
-        constraints: Vec<Constraint<'id>>,
-    ) -> Self {
+    pub fn from_constraints(local_space: LocalSpace, constraints: Vec<Constraint>) -> Self {
+        for constraint in &constraints {
+            local_space.ctx().assert_same(constraint.ctx());
+        }
         let mut result = Self::from_local_space(local_space);
         for constraint in constraints {
             result = result.add_constraint(constraint);
@@ -454,17 +455,17 @@ impl<'id> BasicSet<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.local_space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         self.core.local_space.space()
     }
 
     #[must_use]
-    pub fn local_space(&self) -> &LocalSpace<'id> {
+    pub fn local_space(&self) -> &LocalSpace {
         &self.core.local_space
     }
     /// Returns the affine argument of a local integer division.
@@ -478,7 +479,7 @@ impl<'id> BasicSet<'id> {
     /// Panics if any local division is unknown or `position` is out of bounds.
     #[must_use]
     #[track_caller]
-    pub fn local_div(&self, position: usize) -> Aff<'id> {
+    pub fn local_div(&self, position: usize) -> Aff {
         assert!(
             self.local_space().divs_known(),
             "some local division expressions are unknown"
@@ -497,7 +498,7 @@ impl<'id> BasicSet<'id> {
     }
 
     #[must_use]
-    pub fn constraints(&self) -> Vec<Constraint<'id>> {
+    pub fn constraints(&self) -> Vec<Constraint> {
         self.core.constraints()
     }
 
@@ -517,7 +518,8 @@ impl<'id> BasicSet<'id> {
     }
 
     #[must_use]
-    pub fn add_constraint(mut self, constraint: Constraint<'id>) -> Self {
+    pub fn add_constraint(mut self, constraint: Constraint) -> Self {
+        self.ctx().assert_same(constraint.ctx());
         crate::cow::make_mut(&mut self.core).add_constraint(constraint);
         self
     }
@@ -613,16 +615,21 @@ impl<'id> BasicSet<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
-    fn from_core(core: Rc<RelationCore<'id>>) -> Self {
+    fn from_core(core: Rc<RelationCore>) -> Self {
         Self { core }
     }
 }
 
-impl fmt::Debug for BasicSet<'_> {
+impl fmt::Debug for BasicSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BasicSet")
             .field("local_space", &self.core.local_space)
@@ -636,18 +643,18 @@ impl fmt::Debug for BasicSet<'_> {
 
 /// A conjunction of affine constraints over a map space.
 #[derive(Clone)]
-pub struct BasicMap<'id> {
-    core: Rc<RelationCore<'id>>,
+pub struct BasicMap {
+    core: Rc<RelationCore>,
 }
 
-impl<'id> BasicMap<'id> {
+impl BasicMap {
     #[must_use]
-    pub fn universe(space: MapSpace<'id>) -> Self {
+    pub fn universe(space: MapSpace) -> Self {
         Self::from_local_space(LocalSpace::from(space.into_space()))
     }
 
     #[must_use]
-    pub fn empty(space: MapSpace<'id>) -> Self {
+    pub fn empty(space: MapSpace) -> Self {
         let local_space = LocalSpace::from(space.into_space());
         Self {
             core: crate::cow::new(RelationCore::empty(local_space)),
@@ -659,7 +666,7 @@ impl<'id> BasicMap<'id> {
     /// # Panics
     ///
     /// Panics if `local_space` is not map-shaped.
-    pub fn from_local_space(local_space: LocalSpace<'id>) -> Self {
+    pub fn from_local_space(local_space: LocalSpace) -> Self {
         assert!(
             local_space.space().is_map(),
             "basic map requires a map local space"
@@ -671,10 +678,10 @@ impl<'id> BasicMap<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn from_constraints(
-        local_space: LocalSpace<'id>,
-        constraints: Vec<Constraint<'id>>,
-    ) -> Self {
+    pub fn from_constraints(local_space: LocalSpace, constraints: Vec<Constraint>) -> Self {
+        for constraint in &constraints {
+            local_space.ctx().assert_same(constraint.ctx());
+        }
         let mut result = Self::from_local_space(local_space);
         for constraint in constraints {
             result = result.add_constraint(constraint);
@@ -683,17 +690,17 @@ impl<'id> BasicMap<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.local_space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         self.core.local_space.space()
     }
 
     #[must_use]
-    pub fn local_space(&self) -> &LocalSpace<'id> {
+    pub fn local_space(&self) -> &LocalSpace {
         &self.core.local_space
     }
 
@@ -708,7 +715,7 @@ impl<'id> BasicMap<'id> {
     }
 
     #[must_use]
-    pub fn constraints(&self) -> Vec<Constraint<'id>> {
+    pub fn constraints(&self) -> Vec<Constraint> {
         self.core.constraints()
     }
 
@@ -728,7 +735,8 @@ impl<'id> BasicMap<'id> {
     }
 
     #[must_use]
-    pub fn add_constraint(mut self, constraint: Constraint<'id>) -> Self {
+    pub fn add_constraint(mut self, constraint: Constraint) -> Self {
+        self.ctx().assert_same(constraint.ctx());
         crate::cow::make_mut(&mut self.core).add_constraint(constraint);
         self
     }
@@ -859,16 +867,21 @@ impl<'id> BasicMap<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
-    fn from_core(core: Rc<RelationCore<'id>>) -> Self {
+    fn from_core(core: Rc<RelationCore>) -> Self {
         Self { core }
     }
 }
 
-impl fmt::Debug for BasicMap<'_> {
+impl fmt::Debug for BasicMap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BasicMap")
             .field("local_space", &self.core.local_space)
@@ -887,11 +900,11 @@ struct UnionFacts {
 }
 
 #[derive(Clone, Debug)]
-struct UnionMemo<'id> {
-    simple_hulls: RefCell<[Memo<Rc<RelationCore<'id>>>; 2]>,
+struct UnionMemo {
+    simple_hulls: RefCell<[Memo<Rc<RelationCore>>; 2]>,
 }
 
-impl UnionMemo<'_> {
+impl UnionMemo {
     fn not_computed() -> Self {
         Self {
             simple_hulls: RefCell::new([Memo::NotComputed, Memo::NotComputed]),
@@ -904,15 +917,15 @@ impl UnionMemo<'_> {
 }
 
 #[derive(Clone, Debug)]
-struct UnionCore<'id> {
-    space: Space<'id>,
-    disjuncts: Vec<Rc<RelationCore<'id>>>,
+struct UnionCore {
+    space: Space,
+    disjuncts: Vec<Rc<RelationCore>>,
     facts: Cell<UnionFacts>,
-    memo: UnionMemo<'id>,
+    memo: UnionMemo,
 }
 
-impl<'id> UnionCore<'id> {
-    fn empty(space: Space<'id>) -> Self {
+impl UnionCore {
+    fn empty(space: Space) -> Self {
         Self {
             space,
             disjuncts: Vec::new(),
@@ -924,7 +937,7 @@ impl<'id> UnionCore<'id> {
         }
     }
 
-    fn singleton(space: Space<'id>, disjunct: Rc<RelationCore<'id>>) -> Self {
+    fn singleton(space: Space, disjunct: Rc<RelationCore>) -> Self {
         Self {
             space,
             disjuncts: vec![disjunct],
@@ -979,25 +992,25 @@ impl<'id> UnionCore<'id> {
 
 /// A finite ordered union of basic sets.
 #[derive(Clone)]
-pub struct Set<'id> {
-    core: Rc<UnionCore<'id>>,
+pub struct Set {
+    core: Rc<UnionCore>,
 }
 
-impl<'id> Set<'id> {
+impl Set {
     #[must_use]
-    pub fn empty(space: SetSpace<'id>) -> Self {
+    pub fn empty(space: SetSpace) -> Self {
         Self {
             core: crate::cow::new(UnionCore::empty(space.into_space())),
         }
     }
 
     #[must_use]
-    pub fn universe(space: SetSpace<'id>) -> Self {
+    pub fn universe(space: SetSpace) -> Self {
         Self::from_basic_set(BasicSet::universe(space))
     }
 
     #[must_use]
-    pub fn from_basic_set(basic: BasicSet<'id>) -> Self {
+    pub fn from_basic_set(basic: BasicSet) -> Self {
         if basic.is_explicit_empty() {
             let space = SetSpace::try_from_space(basic.space().clone()).expect("checked set space");
             return Self::empty(space);
@@ -1010,12 +1023,12 @@ impl<'id> Set<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.core.space
     }
 
@@ -1035,7 +1048,7 @@ impl<'id> Set<'id> {
     }
 
     #[must_use]
-    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet<'id>> + '_ {
+    pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet> + '_ {
         self.core.disjuncts.iter().cloned().map(|core| {
             crate::cow::record_iterator_item();
             BasicSet::from_core(core)
@@ -1047,7 +1060,8 @@ impl<'id> Set<'id> {
     /// # Panics
     ///
     /// Panics if `basic` has a different space.
-    pub fn add_basic_set(mut self, basic: BasicSet<'id>) -> Self {
+    pub fn add_basic_set(mut self, basic: BasicSet) -> Self {
+        self.ctx().assert_same(basic.ctx());
         assert_eq!(
             self.space(),
             basic.space(),
@@ -1171,8 +1185,8 @@ impl<'id> Set<'id> {
 
     fn surgery(
         mut self,
-        update_space: impl FnOnce(&mut Space<'id>),
-        update_relation: impl Fn(&mut RelationCore<'id>),
+        update_space: impl FnOnce(&mut Space),
+        update_relation: impl Fn(&mut RelationCore),
     ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.space);
@@ -1237,7 +1251,12 @@ impl<'id> Set<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
@@ -1253,6 +1272,7 @@ impl<'id> Set<'id> {
     }
 
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(self.space(), other.space(), "set spaces do not match");
         if other.is_empty() {
             return;
@@ -1268,12 +1288,13 @@ impl<'id> Set<'id> {
         self
     }
 
-    pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
+    pub(crate) fn align_params_to(mut self, model: &Space) -> Self {
         self.align_params_to_mut(model);
         self
     }
 
-    pub(crate) fn align_params_to_mut(&mut self, model: &Space<'id>) {
+    pub(crate) fn align_params_to_mut(&mut self, model: &Space) {
+        self.ctx().assert_same(model.ctx());
         if crate::aff::parameters_match(self.space(), model) {
             return;
         }
@@ -1286,7 +1307,7 @@ impl<'id> Set<'id> {
     }
 }
 
-impl fmt::Debug for Set<'_> {
+impl fmt::Debug for Set {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Set")
             .field("space", &self.core.space)
@@ -1298,25 +1319,25 @@ impl fmt::Debug for Set<'_> {
 
 /// A finite ordered union of basic maps.
 #[derive(Clone)]
-pub struct Map<'id> {
-    core: Rc<UnionCore<'id>>,
+pub struct Map {
+    core: Rc<UnionCore>,
 }
 
-impl<'id> Map<'id> {
+impl Map {
     #[must_use]
-    pub fn empty(space: MapSpace<'id>) -> Self {
+    pub fn empty(space: MapSpace) -> Self {
         Self {
             core: crate::cow::new(UnionCore::empty(space.into_space())),
         }
     }
 
     #[must_use]
-    pub fn universe(space: MapSpace<'id>) -> Self {
+    pub fn universe(space: MapSpace) -> Self {
         Self::from_basic_map(BasicMap::universe(space))
     }
 
     #[must_use]
-    pub fn from_basic_map(basic: BasicMap<'id>) -> Self {
+    pub fn from_basic_map(basic: BasicMap) -> Self {
         if basic.is_explicit_empty() {
             let space = MapSpace::try_from_space(basic.space().clone()).expect("checked map space");
             return Self::empty(space);
@@ -1329,12 +1350,12 @@ impl<'id> Map<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.core.space
     }
 
@@ -1354,7 +1375,7 @@ impl<'id> Map<'id> {
     }
 
     #[must_use]
-    pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap<'id>> + '_ {
+    pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap> + '_ {
         self.core.disjuncts.iter().cloned().map(|core| {
             crate::cow::record_iterator_item();
             BasicMap::from_core(core)
@@ -1366,7 +1387,8 @@ impl<'id> Map<'id> {
     /// # Panics
     ///
     /// Panics if `basic` has a different space.
-    pub fn add_basic_map(mut self, basic: BasicMap<'id>) -> Self {
+    pub fn add_basic_map(mut self, basic: BasicMap) -> Self {
+        self.ctx().assert_same(basic.ctx());
         assert_eq!(
             self.space(),
             basic.space(),
@@ -1529,8 +1551,8 @@ impl<'id> Map<'id> {
 
     fn surgery(
         mut self,
-        update_space: impl FnOnce(&mut Space<'id>),
-        update_relation: impl Fn(&mut RelationCore<'id>),
+        update_space: impl FnOnce(&mut Space),
+        update_relation: impl Fn(&mut RelationCore),
     ) -> Self {
         let core = crate::cow::make_mut(&mut self.core);
         update_space(&mut core.space);
@@ -1549,11 +1571,17 @@ impl<'id> Map<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
 
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
+        self.ctx().assert_same(other.ctx());
         assert_eq!(self.space(), other.space(), "map spaces do not match");
         if other.is_empty() {
             return;
@@ -1564,7 +1592,8 @@ impl<'id> Map<'id> {
         core.invalidate_after_disjunct_change();
     }
 
-    pub(crate) fn align_params_to(mut self, model: &Space<'id>) -> Self {
+    pub(crate) fn align_params_to(mut self, model: &Space) -> Self {
+        self.ctx().assert_same(model.ctx());
         if crate::aff::parameters_match(self.space(), model) {
             return self;
         }
@@ -1578,7 +1607,7 @@ impl<'id> Map<'id> {
     }
 }
 
-impl fmt::Debug for Map<'_> {
+impl fmt::Debug for Map {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Map")
             .field("space", &self.core.space)
@@ -1598,20 +1627,20 @@ enum PointRepr {
 }
 
 #[derive(Clone, Debug)]
-struct PointCore<'id> {
-    space: Space<'id>,
+struct PointCore {
+    space: Space,
     repr: PointRepr,
 }
 
 /// A rational point or the distinguished void point in a set space.
 #[derive(Clone)]
-pub struct Point<'id> {
-    core: Rc<PointCore<'id>>,
+pub struct Point {
+    core: Rc<PointCore>,
 }
 
-impl<'id> Point<'id> {
+impl Point {
     #[must_use]
-    pub fn void(space: SetSpace<'id>) -> Self {
+    pub fn void(space: SetSpace) -> Self {
         Self {
             core: crate::cow::new(PointCore {
                 space: space.into_space(),
@@ -1625,11 +1654,8 @@ impl<'id> Point<'id> {
     /// # Panics
     ///
     /// Panics if arities differ, or the denominator is not a finite nonzero integer.
-    pub fn new(
-        space: SetSpace<'id>,
-        denominator: impl IntoVal<'id>,
-        numerators: IntVec<'id>,
-    ) -> Self {
+    pub fn new(space: SetSpace, denominator: impl IntoVal, numerators: IntVec) -> Self {
+        space.ctx().assert_same(numerators.ctx());
         let runtime = space.into_space();
         let denominator = denominator.into_val(runtime.ctx());
         let Some((denominator, unit)) = denominator.finite_parts() else {
@@ -1660,12 +1686,12 @@ impl<'id> Point<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.core.space.ctx()
     }
 
     #[must_use]
-    pub fn space(&self) -> &Space<'id> {
+    pub fn space(&self) -> &Space {
         &self.core.space
     }
 
@@ -1675,7 +1701,7 @@ impl<'id> Point<'id> {
     }
 
     #[must_use]
-    pub fn denominator(&self) -> Option<Val<'id>> {
+    pub fn denominator(&self) -> Option<Val> {
         match &self.core.repr {
             PointRepr::Void => None,
             PointRepr::Coordinates { denominator, .. } => {
@@ -1689,7 +1715,7 @@ impl<'id> Point<'id> {
     /// # Panics
     ///
     /// Panics if this is a void point, the dimension category is invalid, or `position` is out of bounds.
-    pub fn coordinate(&self, dimension: SetDim, position: usize) -> Val<'id> {
+    pub fn coordinate(&self, dimension: SetDim, position: usize) -> Val {
         let offset = match dimension {
             SetDim::Param => {
                 assert!(
@@ -1721,7 +1747,7 @@ impl<'id> Point<'id> {
     /// # Panics
     ///
     /// Panics if this is a void point.
-    pub fn coordinates(&self) -> MultiVal<'id> {
+    pub fn coordinates(&self) -> MultiVal {
         assert!(!self.is_void(), "void point has no coordinates");
         let space = SetSpace::try_from_space(self.space().clone()).expect("point set space");
         let arity = self
@@ -1743,7 +1769,7 @@ impl<'id> Point<'id> {
         mut self,
         dimension: SetDim,
         position: usize,
-        value: impl IntoVal<'id>,
+        value: impl IntoVal,
     ) -> Self {
         let offset = match dimension {
             SetDim::Param => {
@@ -1854,7 +1880,8 @@ impl<'id> Point<'id> {
     }
 
     #[must_use]
-    pub fn align_params(mut self, model: &Space<'id>) -> Self {
+    pub fn align_params(mut self, model: &Space) -> Self {
+        self.ctx().assert_same(model.ctx());
         let core = crate::cow::make_mut(&mut self.core);
         let source_parameters = core.space.n_param();
         let reordering = core.space.align_params_to_mut(model);
@@ -1871,7 +1898,12 @@ impl<'id> Point<'id> {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    #[track_caller]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
         }
@@ -1921,7 +1953,7 @@ mod tests {
     use crate::cow::{iterator_items, reset_iterator_items};
     use crate::storage::{int_clones, reset_int_clones};
 
-    fn one_dimensional_set_space<'id>(ctx: &Context<'id>) -> SetSpace<'id> {
+    fn one_dimensional_set_space(ctx: &Context) -> SetSpace {
         SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space")
     }
     #[test]

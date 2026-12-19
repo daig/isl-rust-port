@@ -52,11 +52,11 @@ fn invalid_arity(op: AstOp) -> usize {
     }
 }
 
-fn integer<'id>(ctx: &Context<'id>, value: i64) -> AstExpr<'id> {
+fn integer(ctx: &Context, value: i64) -> AstExpr {
     AstExpr::integer(ctx.val(value))
 }
 
-fn integer_value(expression: &AstExpr<'_>) -> i64 {
+fn integer_value(expression: &AstExpr) -> i64 {
     let AstExprView::Integer(value) = expression.view() else {
         panic!("expected integer expression");
     };
@@ -149,14 +149,14 @@ fn ast_operation_matrix_covers_every_kind_arity_and_persistent_edit() {
     });
 }
 
-fn user_value(node: &AstNode<'_>) -> i64 {
+fn user_value(node: &AstNode) -> i64 {
     let AstNodeView::User { expr } = node.view() else {
         panic!("expected user node");
     };
     integer_value(expr)
 }
 
-fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
+fn assert_node_kind_contracts(ctx: &Context, nodes: &[AstNode]) {
     for node in nodes {
         let kind = match node.view() {
             AstNodeView::Block { .. } => AstNodeKind::Block,
@@ -175,11 +175,7 @@ fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
     }
 }
 
-fn assert_block_and_if_cow<'id>(
-    block: &AstNode<'id>,
-    if_node: &AstNode<'id>,
-    replacement: &AstNode<'id>,
-) {
+fn assert_block_and_if_cow(block: &AstNode, if_node: &AstNode, replacement: &AstNode) {
     let AstNodeView::Block {
         children: original_children,
     } = block.view()
@@ -222,12 +218,12 @@ fn assert_block_and_if_cow<'id>(
     ));
 }
 
-fn assert_for_and_mark_cow<'id>(
-    normal_for: &AstNode<'id>,
-    degenerate_for: &AstNode<'id>,
-    mark: &AstNode<'id>,
-    mark_id: &Id<'id>,
-    replacement: &AstNode<'id>,
+fn assert_for_and_mark_cow(
+    normal_for: &AstNode,
+    degenerate_for: &AstNode,
+    mark: &AstNode,
+    mark_id: &Id,
+    replacement: &AstNode,
 ) {
     let AstNodeView::For {
         body: original_body,
@@ -335,13 +331,13 @@ fn ast_node_matrix_covers_views_optional_states_and_cow() {
     });
 }
 
-fn typed_map<'id>(ctx: &Context<'id>) -> UnionMap<'id> {
+fn typed_map(ctx: &Context) -> UnionMap {
     let parameters = ctx.params_space(0);
     let space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
     UnionMap::empty(parameters).add_map(Map::universe(space))
 }
 
-fn statement_schedule<'id>(ctx: &Context<'id>) -> Schedule<'id> {
+fn statement_schedule(ctx: &Context) -> Schedule {
     let parameters = ctx.params_space(0);
     let statement_space = SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set-shaped space");
     let domain = UnionSet::empty(parameters).add_set(Set::universe(statement_space));

@@ -1,13 +1,13 @@
 # QUICKSTART_REF
 
 Native Rust data model for Integer Set Library (ISL) objects, crate path
-[`rust-v3/`](.), package name `isl`.
+[`rust-v3/`](rust-v3/), package name `isl`.
 
 **Scope of this file:** the implemented public API in `rust-v3`, not the older
 ports (`rust/`, `rust-v2/`), the C headers under `include/isl/`, or the broader
 future surface in `rust-port-api-design.md`.
 
-**Status:** persistent object graph only. Context branding, exact coefficient
+**Status:** persistent object graph only. Owned contexts, exact coefficient
 storage, copy-on-write handles, relations, piecewise/union expressions, schedule
 trees, AST values, flow inputs/results, derived geometry shapes, mutable context
 options, dense matrix algebra helpers, and optional quasi-polynomials
@@ -20,19 +20,15 @@ in this milestone.
 ## What This Library Is
 
 A `#![forbid(unsafe_code)]` Rust crate that models ISL-shaped values as ordinary
-owned, O(1)-clone `Rc` handles. Every context-bearing type carries an invariant
-lifetime brand `'id` that identifies one context universe. Values own (or
-transitively own) the context; `'id` is **not** a borrow of the local `ctx`
-variable.
+owned, `'static`, O(1)-clone `Rc` handles. Each handle keeps its context alive
+and can be stored in an application struct on its creating thread.
 
 ```rust
 use isl::Context;
 
-let answer = Context::with(|ctx| {
-    let value = ctx.val(40) + ctx.val(2);
-    value.to_i64()
-});
-assert_eq!(answer, Some(42));
+let ctx = Context::new();
+let answer = ctx.val(40) + ctx.val(2);
+assert_eq!(answer.to_i64(), Some(42));
 ```
 
 Depend on it locally:
@@ -44,7 +40,7 @@ isl = { path = "rust-v3" }
 # isl = { path = "rust-v3", features = ["polynomial"] }
 ```
 
-- Rust 1.88+, edition 2024, `publish = false`
+- Rust 1.95+, edition 2024, `publish = false`
 - Runtime dependencies are `num-bigint`, `num-integer`, and `num-traits`
 - Features: `default = []`, `polynomial`, `stream` (declared; currently exposes no API)
 
@@ -54,27 +50,27 @@ isl = { path = "rust-v3" }
 
 | Path | Role |
 |---|---|
-| [`rust-v3/src/lib.rs`](src/lib.rs) | crate root, sole public re-export list |
-| [`rust-v3/src/context.rs`](src/context.rs) | `Context`, options, cancel tokens/scopes |
-| [`rust-v3/src/val.rs`](src/val.rs) | exact extended rationals |
-| [`rust-v3/src/id.rs`](src/id.rs) | interned IDs + owner tokens |
-| [`rust-v3/src/storage.rs`](src/storage.rs) | `IntVec` / `IntMat` (+ dense linear algebra) |
-| [`rust-v3/src/space.rs`](src/space.rs) | runtime spaces + `SetSpace` / `MapSpace` |
-| [`rust-v3/src/local_space.rs`](src/local_space.rs) | space + local divisions |
-| [`rust-v3/src/aff.rs`](src/aff.rs) | constraints, affine, multi containers |
-| [`rust-v3/src/relation.rs`](src/relation.rs) | basic/disjunctive sets & maps, points |
-| [`rust-v3/src/expression.rs`](src/expression.rs) | pw/multi/union expression families |
-| [`rust-v3/src/schedule.rs`](src/schedule.rs) | schedule trees + constraints bag |
-| [`rust-v3/src/ast_model.rs`](src/ast_model.rs) | AST expr/node/build/print-options |
-| [`rust-v3/src/flow_model.rs`](src/flow_model.rs) | access-info + flow result shapes |
-| [`rust-v3/src/derived.rs`](src/derived.rs) | fixed box / stride / vertices views |
-| [`rust-v3/src/graph.rs`](src/graph.rs) | Tarjan SCC helpers (`sccs_by`) |
-| [`rust-v3/src/polynomial.rs`](src/polynomial.rs) | feature-gated quasi-polynomials |
-| [`rust-v3/src/error.rs`](src/error.rs) | `MatrixError` |
-| [`rust-v3/src/cow.rs`](src/cow.rs) | internal COW helpers (private) |
-| [`rust-v3/examples/minimal.rs`](examples/minimal.rs) | end-to-end construction walkthrough |
-| [`rust-v3/tests/`](tests) | model + compile-fail UI suites |
-| [`rust-v3/archive/`](archive) | historical data-model design notes |
+| [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) | crate root, sole public re-export list |
+| [`rust-v3/src/context.rs`](rust-v3/src/context.rs) | `Context`, options, cancel tokens/scopes |
+| [`rust-v3/src/val.rs`](rust-v3/src/val.rs) | exact extended rationals |
+| [`rust-v3/src/id.rs`](rust-v3/src/id.rs) | interned IDs + owner tokens |
+| [`rust-v3/src/storage.rs`](rust-v3/src/storage.rs) | `IntVec` / `IntMat` (+ dense linear algebra) |
+| [`rust-v3/src/space.rs`](rust-v3/src/space.rs) | runtime spaces + `SetSpace` / `MapSpace` |
+| [`rust-v3/src/local_space.rs`](rust-v3/src/local_space.rs) | space + local divisions |
+| [`rust-v3/src/aff.rs`](rust-v3/src/aff.rs) | constraints, affine, multi containers |
+| [`rust-v3/src/relation.rs`](rust-v3/src/relation.rs) | basic/disjunctive sets & maps, points |
+| [`rust-v3/src/expression.rs`](rust-v3/src/expression.rs) | pw/multi/union expression families |
+| [`rust-v3/src/schedule.rs`](rust-v3/src/schedule.rs) | schedule trees + constraints bag |
+| [`rust-v3/src/ast_model.rs`](rust-v3/src/ast_model.rs) | AST expr/node/build/print-options |
+| [`rust-v3/src/flow_model.rs`](rust-v3/src/flow_model.rs) | access-info + flow result shapes |
+| [`rust-v3/src/derived.rs`](rust-v3/src/derived.rs) | fixed box / stride / vertices views |
+| [`rust-v3/src/graph.rs`](rust-v3/src/graph.rs) | Tarjan SCC helpers (`sccs_by`) |
+| [`rust-v3/src/polynomial.rs`](rust-v3/src/polynomial.rs) | feature-gated quasi-polynomials |
+| [`rust-v3/src/error.rs`](rust-v3/src/error.rs) | `MatrixError` |
+| [`rust-v3/src/cow.rs`](rust-v3/src/cow.rs) | internal COW helpers (private) |
+| [`rust-v3/examples/minimal.rs`](rust-v3/examples/minimal.rs) | end-to-end construction walkthrough |
+| [`rust-v3/tests/`](rust-v3/tests) | model + compile-fail UI suites |
+| [`rust-v3/archive/`](rust-v3/archive) | historical data-model design notes |
 
 Implementation modules are **private**. Consumers only see the flat `isl::*`
 re-exports from `lib.rs`.
@@ -83,19 +79,22 @@ re-exports from `lib.rs`.
 
 ## Primary Entry Points
 
-### 1. Context boundary
+### 1. Create a context
 
 ```rust
-Context::with(|ctx| { ... })
-Context::with_options(options, |ctx| { ... })
+let ctx = Context::new();
+let configured = Context::with_options(options);
 ```
 
-Higher-ranked closures mint a fresh brand. The closure may return only
-context-free data; `Context` and branded objects cannot escape.
+Each constructor creates an independent context. `Context::default()` uses
+the same defaults as `new`. `Context::with(|ctx| ...)` and
+`Context::with_configured(options, |ctx| ...)` also create fresh contexts and
+allow the closure to return owned handles. Use `ctx.same_context(&other)`
+to check whether two handles refer to the same context.
 
 ### 2. Context factories (context-only roots)
 
-| Family | Methods on `Context<'id>` |
+| Family | Methods on `Context` |
 |---|---|
 | Scalars | `val`, `val_nan`, `val_infty`, `val_neg_infty`, `val_fraction`, `val_from_chunks` |
 | IDs | `id`, `anonymous_id`, `id_with_token`, `anonymous_id_with_token` |
@@ -111,8 +110,7 @@ Zero-filled dense storage uses the frozen associated constructors
 
 ### 3. Witness-rooted constructors
 
-Constructors that already receive a branded witness stay on the result type
-(no redundant `&Context`):
+Constructors on the result type infer the context from their inputs.
 
 - `LocalSpace::from`
 - `Constraint::{new,equality,inequality}`
@@ -164,16 +162,11 @@ Full walkthrough: `cargo run --manifest-path rust-v3/Cargo.toml --example minima
 
 ## Core Types and Concepts
 
-### Branding axis
+### Context identity and space shape
 
-| Axis | Encoding | Prevents |
-|---|---|---|
-| Context universe | invariant `'id` | cross-context algebra / escape |
-| Runtime space shape | `Space<'id>` data + `SetSpace`/`MapSpace` wrappers | mismatched params/tuples at construction |
-
-There is **no** static tuple-spec lattice (`Dyn` / `Exact` / `TupleSpec` are gone).
-Shape checks are runtime (`SetSpace::try_from_space`, `MapSpace::try_from_space`,
-`Space::try_into_set` / `try_into_map`).
+Operations that combine objects from different contexts panic before changing
+either operand. Space shapes are checked by `SetSpace::try_from_space`,
+`MapSpace::try_from_space`, `Space::try_into_set`, and `Space::try_into_map`.
 
 ### Ownership / COW
 
@@ -181,16 +174,17 @@ Shape checks are runtime (`SetSpace::try_from_space`, `MapSpace::try_from_space`
 - Transformers generally **consume `self`**, return a new value, and are
   `#[must_use]`. Discarding the result does not mutate other clones.
 - Nested COW: outer collections and inner disjuncts/pieces detach independently.
-- All branded graphs are `!Send + !Sync`. Exception: `CancelToken` (`Send + Sync`).
+- Contexts and handles are `!Send + !Sync`. A `CancelToken` is `Send + Sync`
+  and can signal its context from another thread.
 
 ### Equality
 
 | API | Meaning |
 |---|---|
-| `Val` `==` / `partial_cmp` | numeric; cross-brand OK; no `Eq` (NaN) |
-| `Id` `==` / `Hash` | pointer identity; cross-brand observation OK |
-| `Space` `==` / `Hash` | structural metadata (+ ID identity) |
-| `plain_is_equal` | representation equality (order/flags matter) |
+| `Val` `==` / `partial_cmp` | numeric; cross-context OK; no `Eq` (NaN) |
+| `Id` `==` / `Hash` | pointer identity; cross-context observation OK |
+| `Space` `==` / `Hash` | structural metadata including ID identity, across contexts |
+| `plain_is_equal` | same-context representation equality (order and flags matter) |
 | `is_equal` (selected types) | stronger structural compare where defined |
 | `is_disjoint` etc. | retained facts/caches, not newly proved |
 
@@ -218,7 +212,7 @@ See the crate root re-exports. [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs)
 
 ### Context & control — `context.rs`
 
-- `Context<'id>`, `ContextOptions`
+- `Context`, `ContextOptions`
 - `CancelToken`, `IslError`, `IslResult<T>`
 - `PipContext`, `GbrMode`, `ClosureAlgorithm`, `ConvexHullAlgorithm`, `OnError`,
   `SeparationBounds`, and `ScheduleAlgorithm`
@@ -236,13 +230,12 @@ use isl::{Context, ContextOptions, GbrMode};
 let options = ContextOptions::default()
     .with_gbr(GbrMode::Once)
     .with_schedule_serialize_sccs(true);
-Context::with_options(options, |ctx| {
-    assert!(ctx.schedule_serialize_sccs());
-    assert_eq!(ctx.gbr(), GbrMode::Once);
-    let other = ctx.clone();
-    ctx.set_schedule_serialize_sccs(false);
-    assert!(!other.schedule_serialize_sccs());
-});
+let ctx = Context::with_options(options);
+assert!(ctx.schedule_serialize_sccs());
+assert_eq!(ctx.gbr(), GbrMode::Once);
+let alias = ctx.clone();
+ctx.set_schedule_serialize_sccs(false);
+assert!(!alias.schedule_serialize_sccs());
 ```
 
 Defaults include `PipContext::Gbr`, `GbrMode::Always`, `ClosureAlgorithm::Isl`,
@@ -254,7 +247,7 @@ to `true`.
 
 ### Scalars — `val.rs`
 
-- `Val<'id>`, `IntoVal<'id>`
+- `Val`, `IntoVal`
 - Factories on context (above)
 - Predicates: `is_nan`, `is_infinity`, `is_pos_infinity`, `is_neg_infinity`,
   `is_finite`, `is_integer`, `is_rational`, `is_zero` / `is_one` / `is_neg_one`,
@@ -263,13 +256,13 @@ to `true`.
   `numerator` / `denominator`, `abs_num_chunks`
 - Compare helpers: `abs_eq`, `is_divisible_by`
 - Ops: `Add`/`Sub`/`Mul`/`Div`/`Neg` for `Val` and `&Val`, RHS via `IntoVal`
-  (integer primitives + same-brand `Val`)
+  (integer primitives + same-context `Val`)
 - Methods: `abs`, `floor`, `ceil`, `trunc`, `inv`, `pow2`, `min`, `max`,
   `mod_floor`, `gcd`, `gcdext`
 
 ### IDs — `id.rs`
 
-- `Id<'id>`, `IdToken`, `IdArg<'id, 'name>`, `IntoIdArg`, `IntoName`
+- `Id`, `IdToken`, `IdArg<'a>`, `IntoIdArg`, `IntoName`
 - Interned plain names (weak table); anonymous always fresh
 - Optional owner identity via `IdToken::fresh()` + `id_with_token` /
   `anonymous_id_with_token` (process-unique; never reused)
@@ -278,23 +271,23 @@ to `true`.
 
 ### Storage — `storage.rs`
 
-- `IntVec<'id>`: `zero`, `len`, `is_empty`, `element`/`set_element`,
+- `IntVec`: `zero`, `len`, `is_empty`, `element`/`set_element`,
   `insert_zeros`/`drop`/`move_elements`/`concat`/`resize_zeroed`, `sort`,
   `normalize`, `ceil`, `mul_matrix`, `is_equal`, `cmp_element`, `clear`, `fill`
-- `IntMat<'id>`: `zero`, `rows`/`cols`, `element`/`set_element`, row/column
+- `IntMat`: `zero`, `rows`/`cols`, `element`/`set_element`, row/column
   geometry edits (`append_zero_*`, `insert_zero_*`, `drop_*`, `swap_*`,
   `move_cols`, `transpose`, `concat_rows`), `identity`, `from_row`, `product`,
   `mul_vector`, block/affine helpers, rank/kernel/basis, `left_hermite`,
   `right_inverse`, `solve_vector` / `solve_matrix`, `unimodular_complete`
   → `Result<_, MatrixError>`
-- `IntMat::try_right_inverse(&self)` → `IslResult<IntMat<'id>>` with checks during Hermite reduction
+- `IntMat::try_right_inverse(&self)` → `IslResult<IntMat>` with checks during Hermite reduction
 - Empty `ctx.int_mat(Vec::new())` is `0×0`
 
 ### Spaces — `space.rs`
 
-- Runtime: `Space<'id>`
+- Runtime: `Space`
 - Selectors: `SpaceDim`, `SpaceTuple`, `SetDim`, `MapDim`, `AffCoeffDim`
-- Checked wrappers: `SetSpace<'id>`, `MapSpace<'id>` (no type parameters beyond brand)
+- Checked wrappers: `SetSpace`, `MapSpace`
 - Factories: `ctx.params_space(p)`, `ctx.set_space(p, n)`, `ctx.map_space(p, in, out)`
 - Queries: shape flags, `n_param`, `dim`, `total_dim`, tuple/dim ids & names, nested
 - Edits: set/reset tuple & dim ids/names, nested attach/clear, insert/drop/move dims,
@@ -304,7 +297,7 @@ to `true`.
 
 ### Local space — `local_space.rs`
 
-- `LocalSpace<'id>`, `LocalSpaceDim`
+- `LocalSpace`, `LocalSpaceDim`
 - `From<Space>`, `space`, `is_set` / `is_params`, `n_div`, `div_is_known`,
   `divs_known`
 - `add_unknown`, `add_division`, `division` → `Option<(Val, IntVec)>`, `div` → `Aff`
@@ -317,11 +310,11 @@ to `true`.
 | Type | Role |
 |---|---|
 | `ConstraintKind` | `Equality` / `Inequality` |
-| `Constraint<'id>` | one exact integer row over a local space |
-| `Aff<'id>` | rational affine or NaN over set-shaped domain |
-| `MultiAff<'id>` | tuple of `Aff` sharing a map space |
-| `MultiVal<'id>` | tuple of `Val` over a set space |
-| `MultiId<'id>` | tuple of `Id` over a set space |
+| `Constraint` | one exact integer row over a local space |
+| `Aff` | rational affine or NaN over set-shaped domain |
+| `MultiAff` | tuple of `Aff` sharing a map space |
+| `MultiVal` | tuple of `Val` over a set space |
+| `MultiId` | tuple of `Id` over a set space |
 
 `Aff` constructors: `zero_on_domain`, `nan_on_domain`, `from_coefficients`.
 No public `Aff::constant` / `Aff::variable` helpers—build coefficients explicitly.
@@ -340,11 +333,11 @@ An inequality row is the nonnegative form `expr >= 0`.
 
 | Type | Model |
 |---|---|
-| `BasicSet<'id>` | one conjunction; explicit empty supported |
-| `BasicMap<'id>` | one conjunction over map local space |
-| `Set<'id>` | ordered disjunction of same-space basic sets |
-| `Map<'id>` | ordered disjunction of same-space basic maps |
-| `Point<'id>` | void or normalized rational coordinates |
+| `BasicSet` | one conjunction; explicit empty supported |
+| `BasicMap` | one conjunction over map local space |
+| `Set` | ordered disjunction of same-space basic sets |
+| `Map` | ordered disjunction of same-space basic maps |
+| `Point` | void or normalized rational coordinates |
 
 Shared patterns:
 
@@ -367,14 +360,14 @@ equality.
 
 | Type | Meaning |
 |---|---|
-| `PwAff<'id>` | ordered `(Set, Aff)` pieces |
-| `PwMultiAff<'id>` | piecewise `MultiAff` |
-| `MultiPwAff<'id>` | tuple of `PwAff` |
-| `UnionSet<'id>` | heterogeneous sets by tuple key |
-| `UnionMap<'id>` | heterogeneous maps |
-| `UnionPwAff<'id>` | heterogeneous `PwAff` |
-| `UnionPwMultiAff<'id>` | heterogeneous `PwMultiAff` |
-| `MultiUnionPwAff<'id>` | result tuple of union pw-affs |
+| `PwAff` | ordered `(Set, Aff)` pieces |
+| `PwMultiAff` | piecewise `MultiAff` |
+| `MultiPwAff` | tuple of `PwAff` |
+| `UnionSet` | heterogeneous sets by tuple key |
+| `UnionMap` | heterogeneous maps |
+| `UnionPwAff` | heterogeneous `PwAff` |
+| `UnionPwMultiAff` | heterogeneous `PwMultiAff` |
+| `MultiUnionPwAff` | result tuple of union pw-affs |
 
 Typical API: `empty` / `from_*` / `new`, `pieces`/`entries`/`at`/`iter`,
 dimension surgery, `plain_is_equal`, optional `explicit_domain`.
@@ -386,14 +379,14 @@ unions should be identified by `Id`, not only a display name
 
 ### Schedule — `schedule.rs`
 
-- `Schedule<'id>`: `from_domain`, `domain`, `root`
-- `ScheduleNode<'id>` is a persistent zipper cursor. Insertion and band edits
+- `Schedule`: `from_domain`, `domain`, `root`
+- `ScheduleNode` is a persistent zipper cursor. Insertion and band edits
   return a cursor at the edited node, ready for further edits or navigation.
 - `ScheduleNodeKind` identifies the node kind. `ScheduleNodeView` exposes its
   borrowed payload. Direct queries include `domain_set`, `mark_id`, and
   `band_partial_schedule`. Band edits include `band_set_permutable` and
   `band_member_set_coincident`.
-- `ScheduleConstraints<'id>` / `ScheduleConstraintsData`: bag of
+- `ScheduleConstraints` / `ScheduleConstraintsData`: bag of
   domain/context/validity/proximity/coincidence/condition/conditional_validity —
   **storage only**, no solver
 
@@ -415,7 +408,7 @@ you need both positions). Compile-fail suite covers this.
 
 ### Flow — `flow_model.rs`
 
-- `ExecutionOrder<'id>` = `Schedule` | schedule `UnionMap`
+- `ExecutionOrder` = `Schedule` | schedule `UnionMap`
 - `UnionAccessInfoData` / `UnionAccessInfo`: `from_sink`, getters,
   `set_must_source` / `set_may_source` / `set_kill` / `set_schedule` /
   `set_schedule_map`
@@ -456,28 +449,31 @@ Tarjan extraction; component member order and component order match C ISL.
 
 ## Common Usage Patterns
 
-### Owned graph inside one brand
+### Owned compiler pass
 
 ```rust
-use isl::{Context, Set, SetSpace};
+use isl::{Context, Schedule, Set, SetSpace, UnionSet};
 
-struct Model<'id> {
-    ctx: Context<'id>,
-    domain: Set<'id>,
+struct CompilerPass {
+    ctx: Context,
+    domain: Set,
+    schedule: Schedule,
 }
 
-impl<'id> Model<'id> {
-    fn new(ctx: Context<'id>) -> Self {
-        let space = SetSpace::try_from_space(ctx.set_space(0, 2)).unwrap();
-        Self {
-            domain: Set::universe(space),
-            ctx,
-        }
-    }
-}
+let pass = Context::with(|ctx| {
+    let space = SetSpace::try_from_space(ctx.set_space(0, 2)).unwrap();
+    let domain = Set::universe(space);
+    let schedule = Schedule::from_domain(
+        UnionSet::empty(ctx.params_space(0)).add_set(domain.clone()),
+    );
+    CompilerPass { ctx, domain, schedule }
+});
 
-let dims = Context::with(|ctx| Model::new(ctx).domain.space().total_dim());
-assert_eq!(dims, 2);
+fn assert_static<T: 'static>(_: &T) {}
+
+assert_static(&pass);
+assert!(pass.ctx.same_context(pass.schedule.ctx()));
+assert_eq!(pass.domain.space().total_dim(), 2);
 ```
 
 ### Named parameters for unions
@@ -560,24 +556,15 @@ Context::with(|ctx| {
 
 ## Configuration and Lifecycle Notes
 
-1. **One `Context::with` is the universe.** Build and consume the whole graph
-   inside it; return context-free results at the boundary.
-2. **No escaping constructor.** No `Context::new` / `Default` / safe brand erase /
-   runtime-checked owner wrapper in the primary API.
-3. **`'static` hosts** (GUI, plugin, service) cannot store branded graphs across
-   callbacks. Scope a context per session/callback, or keep only context-free
-   output between invocations.
-4. **Recoverable abort.** `ctx.abort()` or a current `CancelToken` stops checked
-   operations. `ctx.resume()` clears the flag and invalidates earlier tokens.
-   The operation count persists across resume. Cancellation works with both
-   `panic = "unwind"` and `panic = "abort"`.
-5. **Nested contexts** may coexist; pure comparisons of `Val`/`Id`/`Space` allow
-   cross-brand observation, but algebraic operands must share a brand.
-6. **Options are shared** by all handles to the same context. Bound and
-   Bernstein options require the `polynomial` feature.
-7. **Compile-fail coverage:**
-   [`rust-v3/tests/ui/context_brand/`](tests/ui/context_brand)
-   (including the polynomial and no-polynomial feature subsuites).
+- Create one context for objects that will be combined. Every object retains
+  its context across function calls and callbacks.
+- `ctx.abort()` or a current `CancelToken` stops checked operations.
+  `ctx.resume()` clears the flag and invalidates earlier tokens. The operation
+  count persists across resume.
+- Options are shared by all handles to the same context. Bound and Bernstein
+  options require the `polynomial` feature.
+- The [context UI suite](rust-v3/tests/ui/context) covers ownership, thread
+  confinement, borrow lifetimes, and feature gates.
 
 ---
 
@@ -585,37 +572,37 @@ Context::with(|ctx| {
 
 | Concern | Start here |
 |---|---|
-| Public export list | [`rust-v3/src/lib.rs`](src/lib.rs) |
-| Brand / cancel / options | [`rust-v3/src/context.rs`](src/context.rs) |
-| Spaces | [`rust-v3/src/space.rs`](src/space.rs) |
-| Rows & relations | [`local_space.rs`](src/local_space.rs), [`aff.rs`](src/aff.rs), [`relation.rs`](src/relation.rs) |
-| Composites | [`expression.rs`](src/expression.rs) |
-| Schedule / AST / flow | [`schedule.rs`](src/schedule.rs), [`ast_model.rs`](src/ast_model.rs), [`flow_model.rs`](src/flow_model.rs) |
-| Minimal end-to-end | [`rust-v3/examples/minimal.rs`](examples/minimal.rs) |
-| Design contracts (archive) | [`rust-v3/archive/data-model-design.md`](archive/data-model-design.md) |
+| Public export list | [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) |
+| Context identity / cancellation / options | [`rust-v3/src/context.rs`](rust-v3/src/context.rs) |
+| Spaces | [`rust-v3/src/space.rs`](rust-v3/src/space.rs) |
+| Rows & relations | [`local_space.rs`](rust-v3/src/local_space.rs), [`aff.rs`](rust-v3/src/aff.rs), [`relation.rs`](rust-v3/src/relation.rs) |
+| Composites | [`expression.rs`](rust-v3/src/expression.rs) |
+| Schedule / AST / flow | [`schedule.rs`](rust-v3/src/schedule.rs), [`ast_model.rs`](rust-v3/src/ast_model.rs), [`flow_model.rs`](rust-v3/src/flow_model.rs) |
+| Minimal end-to-end | [`rust-v3/examples/minimal.rs`](rust-v3/examples/minimal.rs) |
+| Design contracts (archive) | [`rust-v3/archive/data-model-design.md`](rust-v3/archive/data-model-design.md) |
 
 Validation:
 
 ```sh
 cargo test --manifest-path rust-v3/Cargo.toml --all-targets --all-features
-cargo test --manifest-path rust-v3/Cargo.toml --test context_brand_compile --all-features
+cargo test --manifest-path rust-v3/Cargo.toml --test context_compile --all-features
 cargo run  --manifest-path rust-v3/Cargo.toml --example minimal
 ```
 
 | Suite | Contract |
 |---|---|
 | `tests/core_model.rs` | context, ids, vals, storage, spaces, aff, relations |
+| `tests/context_isolation.rs` | runtime rejection of mixed-context operands |
 | `tests/expression_model.rs` | pw/multi/union + points |
 | `tests/subsystem_fixtures.rs` | AST, schedule, flow, derived, polynomial |
 | `tests/model_properties.rs` | property tests for surgery/empties |
 | `tests/c_structural_differential.rs` | selected C-oracle structural diffs |
-| `tests/context_brand_compile.rs` | UI pass/fail brand/escape/mix rules |
+| `tests/context_compile.rs` | UI coverage for owned handles, thread confinement, and feature gates |
 
 ---
 
 ## What Is Intentionally Absent
 
-- Escaping context constructors / brand erasure / `Send` branded graphs
 - Static tuple-spec generics (`Dyn` / `Role` / `Fixed` / `Exact` / `TupleSchema`)
 - Typed ID user payloads (`IdUser`)
 - Parse / print / ISL text `Display` / stream objects (`stream` feature empty)

@@ -27,32 +27,22 @@ fn hash<T: Hash>(value: &T) -> u64 {
     hasher.finish()
 }
 
-fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
+fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
 }
 
-fn map_space<'id>(
-    ctx: &Context<'id>,
-    parameters: usize,
-    input: usize,
-    output: usize,
-) -> MapSpace<'id> {
+fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
     MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
 }
 
-fn dimension_ids<'id>(space: &Space<'id>, dimension: SpaceDim) -> Vec<Option<Id<'id>>> {
+fn dimension_ids(space: &Space, dimension: SpaceDim) -> Vec<Option<Id>> {
     let size = space.dim(dimension).expect("applicable dimension");
     (0..size)
         .map(|position| space.dim_id(dimension, position).cloned())
         .collect()
 }
 
-fn named_map<'id>(
-    ctx: &Context<'id>,
-    parameters: usize,
-    input: usize,
-    output: usize,
-) -> Space<'id> {
+fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> Space {
     let mut space = ctx.map_space(parameters, input, output);
     for (dimension, size, prefix) in [
         (SpaceDim::Param, parameters, "p"),
@@ -66,14 +56,14 @@ fn named_map<'id>(
     space
 }
 
-fn inverse_move<'id>(
-    moved: Space<'id>,
+fn inverse_move(
+    moved: Space,
     destination: SpaceDim,
     destination_position: usize,
     source: SpaceDim,
     source_position: usize,
     count: usize,
-) -> Space<'id> {
+) -> Space {
     let moved_position = if source == destination && destination_position >= source_position + count
     {
         destination_position - count
@@ -88,14 +78,14 @@ fn inverse_move<'id>(
     moved.move_dims(source, restore_position, destination, moved_position, count)
 }
 
-fn inverse_basic_map_move<'id>(
-    moved: BasicMap<'id>,
+fn inverse_basic_map_move(
+    moved: BasicMap,
     destination: MapDim,
     destination_position: usize,
     source: MapDim,
     source_position: usize,
     count: usize,
-) -> BasicMap<'id> {
+) -> BasicMap {
     let moved_position = if source == destination && destination_position >= source_position + count
     {
         destination_position - count
@@ -123,7 +113,7 @@ fn map_dim(dimension: SpaceDim) -> MapDim {
     }
 }
 
-fn val_i64(value: &Val<'_>) -> i64 {
+fn val_i64(value: &Val) -> i64 {
     value.to_i64().expect("generated value fits i64")
 }
 

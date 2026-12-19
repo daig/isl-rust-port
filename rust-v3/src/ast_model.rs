@@ -73,34 +73,35 @@ pub enum AstExprKind {
 }
 
 #[derive(Clone, Debug)]
-enum AstExprData<'id> {
-    Integer(Val<'id>),
-    Identifier(Id<'id>),
+enum AstExprData {
+    Integer(Val),
+    Identifier(Id),
     Operation {
+        ctx: Context,
         op: AstOp,
-        arguments: Vec<AstExpr<'id>>,
+        arguments: Vec<AstExpr>,
     },
 }
 
 #[derive(Clone, Debug)]
-struct AstExprInner<'id> {
-    data: AstExprData<'id>,
+struct AstExprInner {
+    data: AstExprData,
 }
 
 /// A persistent AST expression with exhaustive, safe variants.
 #[derive(Clone)]
-pub struct AstExpr<'id>(Rc<AstExprInner<'id>>);
+pub struct AstExpr(Rc<AstExprInner>);
 
-impl<'id> AstExpr<'id> {
+impl AstExpr {
     #[must_use]
-    pub fn integer(value: Val<'id>) -> Self {
+    pub fn integer(value: Val) -> Self {
         Self(crate::cow::new(AstExprInner {
             data: AstExprData::Integer(value),
         }))
     }
 
     #[must_use]
-    pub fn identifier(id: Id<'id>) -> Self {
+    pub fn identifier(id: Id) -> Self {
         Self(crate::cow::new(AstExprInner {
             data: AstExprData::Identifier(id),
         }))
@@ -110,28 +111,31 @@ impl<'id> AstExpr<'id> {
     #[track_caller]
     /// # Panics
     ///
-    /// Panics if the argument count is invalid or no arguments are supplied.
+    /// Panics if the argument count is invalid or the arguments belong to different contexts.
     pub fn operation(op: AstOp, arguments: Vec<Self>) -> Self {
         op.validate_arity(arguments.len());
-        arguments.first().expect("AST operation requires arguments");
+        let ctx = arguments
+            .first()
+            .expect("AST operation requires arguments")
+            .ctx();
+        for argument in &arguments[1..] {
+            ctx.assert_same(argument.ctx());
+        }
         Self(crate::cow::new(AstExprInner {
-            data: AstExprData::Operation { op, arguments },
+            data: AstExprData::Operation {
+                ctx: ctx.clone(),
+                op,
+                arguments,
+            },
         }))
     }
 
     #[must_use]
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant has been violated. Safe operation construction requires
-    /// at least one argument.
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         match &self.0.data {
             AstExprData::Integer(value) => value.ctx(),
             AstExprData::Identifier(id) => id.ctx(),
-            AstExprData::Operation { arguments, .. } => arguments
-                .first()
-                .expect("AST operation requires arguments")
-                .ctx(),
+            AstExprData::Operation { ctx, .. } => ctx,
         }
     }
 
@@ -145,18 +149,18 @@ impl<'id> AstExpr<'id> {
     }
 
     #[must_use]
-    pub fn view(&self) -> AstExprView<'id, '_> {
+    pub fn view(&self) -> AstExprView<'_> {
         match &self.0.data {
             AstExprData::Integer(value) => AstExprView::Integer(value),
             AstExprData::Identifier(id) => AstExprView::Identifier(id),
-            AstExprData::Operation { op, arguments } => {
+            AstExprData::Operation { op, arguments, .. } => {
                 AstExprView::Operation { op: *op, arguments }
             }
         }
     }
 
     #[must_use]
-    pub fn integer_val(&self) -> Option<&Val<'id>> {
+    pub fn integer_val(&self) -> Option<&Val> {
         match self.view() {
             AstExprView::Integer(value) => Some(value),
             _ => None,
@@ -164,7 +168,7 @@ impl<'id> AstExpr<'id> {
     }
 
     #[must_use]
-    pub fn identifier_id(&self) -> Option<&Id<'id>> {
+    pub fn identifier_id(&self) -> Option<&Id> {
         match self.view() {
             AstExprView::Identifier(id) => Some(id),
             _ => None,
@@ -180,7 +184,7 @@ impl<'id> AstExpr<'id> {
     }
 
     #[must_use]
-    pub fn arguments(&self) -> Option<&[AstExpr<'id>]> {
+    pub fn arguments(&self) -> Option<&[AstExpr]> {
         match self.view() {
             AstExprView::Operation { arguments, .. } => Some(arguments),
             _ => None,
@@ -194,10 +198,7 @@ impl<'id> AstExpr<'id> {
     #[must_use]
     #[track_caller]
     pub fn replace_argument(mut self, position: usize, argument: Self) -> Self {
-        assert!(
-            self.ctx().same(argument.ctx()),
-            "AST argument belongs to a different context"
-        );
+        self.ctx().assert_same(argument.ctx());
         let AstExprData::Operation { arguments, .. } = &mut crate::cow::make_mut(&mut self.0).data
         else {
             panic!("replacing an AST argument requires an operation");
@@ -209,20 +210,17 @@ impl<'id> AstExpr<'id> {
     }
 }
 
-impl fmt::Debug for AstExpr<'_> {
+impl fmt::Debug for AstExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.data.fmt(f)
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum AstExprView<'id, 'a> {
-    Integer(&'a Val<'id>),
-    Identifier(&'a Id<'id>),
-    Operation {
-        op: AstOp,
-        arguments: &'a [AstExpr<'id>],
-    },
+pub enum AstExprView<'a> {
+    Integer(&'a Val),
+    Identifier(&'a Id),
+    Operation { op: AstOp, arguments: &'a [AstExpr] },
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -235,62 +233,77 @@ pub enum AstNodeKind {
 }
 
 #[derive(Clone, Debug)]
-enum AstBlockData<'id> {
-    Empty(Context<'id>),
-    Children(Vec<AstNode<'id>>),
-}
-
-#[derive(Clone, Debug)]
-enum AstNodeData<'id> {
-    Block(AstBlockData<'id>),
+enum AstNodeData {
+    Block {
+        ctx: Context,
+        children: Vec<AstNode>,
+    },
     If {
-        condition: AstExpr<'id>,
-        then_node: AstNode<'id>,
-        else_node: Option<AstNode<'id>>,
+        condition: AstExpr,
+        then_node: AstNode,
+        else_node: Option<AstNode>,
     },
     For {
-        iterator: Id<'id>,
-        init: AstExpr<'id>,
-        condition: Option<AstExpr<'id>>,
-        increment: Option<AstExpr<'id>>,
-        body: AstNode<'id>,
+        iterator: Id,
+        init: AstExpr,
+        condition: Option<AstExpr>,
+        increment: Option<AstExpr>,
+        body: AstNode,
         degenerate: bool,
     },
-    User(AstExpr<'id>),
+    User(AstExpr),
     Mark {
-        mark: Id<'id>,
-        node: AstNode<'id>,
+        mark: Id,
+        node: AstNode,
     },
 }
 
 #[derive(Clone, Debug)]
-struct AstNodeInner<'id> {
-    annotation: Option<Id<'id>>,
-    data: AstNodeData<'id>,
+struct AstNodeInner {
+    annotation: Option<Id>,
+    data: AstNodeData,
 }
 
 /// A persistent AST statement node with optional annotation.
 #[derive(Clone)]
-pub struct AstNode<'id>(Rc<AstNodeInner<'id>>);
+pub struct AstNode(Rc<AstNodeInner>);
 
-impl<'id> Context<'id> {
+impl Context {
+    /// Creates a block containing the given children.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a child belongs to a different context.
     #[must_use]
-    pub fn ast_block(&self, children: Vec<AstNode<'id>>) -> AstNode<'id> {
-        let block = if children.is_empty() {
-            AstBlockData::Empty(self.clone())
-        } else {
-            AstBlockData::Children(children)
-        };
+    #[track_caller]
+    pub fn ast_block(&self, children: Vec<AstNode>) -> AstNode {
+        for child in &children {
+            self.assert_same(child.ctx());
+        }
         AstNode(crate::cow::new(AstNodeInner {
             annotation: None,
-            data: AstNodeData::Block(block),
+            data: AstNodeData::Block {
+                ctx: self.clone(),
+                children,
+            },
         }))
     }
 }
 
-impl<'id> AstNode<'id> {
+impl AstNode {
+    /// Creates an if node with an optional else branch.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the condition and branches belong to different contexts.
     #[must_use]
-    pub fn if_node(condition: AstExpr<'id>, then_node: Self, else_node: Option<Self>) -> Self {
+    #[track_caller]
+    pub fn if_node(condition: AstExpr, then_node: Self, else_node: Option<Self>) -> Self {
+        let ctx = condition.ctx();
+        ctx.assert_same(then_node.ctx());
+        if let Some(node) = &else_node {
+            ctx.assert_same(node.ctx());
+        }
         Self(crate::cow::new(AstNodeInner {
             annotation: None,
             data: AstNodeData::If {
@@ -304,12 +317,17 @@ impl<'id> AstNode<'id> {
     #[must_use]
     #[track_caller]
     pub fn for_node(
-        iterator: Id<'id>,
-        init: AstExpr<'id>,
-        condition: AstExpr<'id>,
-        increment: AstExpr<'id>,
+        iterator: Id,
+        init: AstExpr,
+        condition: AstExpr,
+        increment: AstExpr,
         body: Self,
     ) -> Self {
+        let ctx = iterator.ctx();
+        ctx.assert_same(init.ctx());
+        ctx.assert_same(condition.ctx());
+        ctx.assert_same(increment.ctx());
+        ctx.assert_same(body.ctx());
         Self(crate::cow::new(AstNodeInner {
             annotation: None,
             data: AstNodeData::For {
@@ -325,7 +343,9 @@ impl<'id> AstNode<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn degenerate_for(iterator: Id<'id>, init: AstExpr<'id>, body: Self) -> Self {
+    pub fn degenerate_for(iterator: Id, init: AstExpr, body: Self) -> Self {
+        iterator.ctx().assert_same(init.ctx());
+        iterator.ctx().assert_same(body.ctx());
         Self(crate::cow::new(AstNodeInner {
             annotation: None,
             data: AstNodeData::For {
@@ -340,7 +360,7 @@ impl<'id> AstNode<'id> {
     }
 
     #[must_use]
-    pub fn user(expression: AstExpr<'id>) -> Self {
+    pub fn user(expression: AstExpr) -> Self {
         Self(crate::cow::new(AstNodeInner {
             annotation: None,
             data: AstNodeData::User(expression),
@@ -349,7 +369,8 @@ impl<'id> AstNode<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn mark(mark: Id<'id>, node: Self) -> Self {
+    pub fn mark(mark: Id, node: Self) -> Self {
+        mark.ctx().assert_same(node.ctx());
         Self(crate::cow::new(AstNodeInner {
             annotation: None,
             data: AstNodeData::Mark { mark, node },
@@ -357,10 +378,9 @@ impl<'id> AstNode<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         match &self.0.data {
-            AstNodeData::Block(AstBlockData::Empty(ctx)) => ctx,
-            AstNodeData::Block(AstBlockData::Children(children)) => children[0].ctx(),
+            AstNodeData::Block { ctx, .. } => ctx,
             AstNodeData::If { condition, .. } => condition.ctx(),
             AstNodeData::For { iterator, .. } => iterator.ctx(),
             AstNodeData::User(expression) => expression.ctx(),
@@ -369,12 +389,21 @@ impl<'id> AstNode<'id> {
     }
 
     #[must_use]
-    pub fn annotation(&self) -> Option<&Id<'id>> {
+    pub fn annotation(&self) -> Option<&Id> {
         self.0.annotation.as_ref()
     }
 
+    /// Sets or clears the node annotation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the annotation belongs to a different context.
     #[must_use]
-    pub fn set_annotation(mut self, annotation: Option<Id<'id>>) -> Self {
+    #[track_caller]
+    pub fn set_annotation(mut self, annotation: Option<Id>) -> Self {
+        if let Some(id) = &annotation {
+            self.ctx().assert_same(id.ctx());
+        }
         crate::cow::make_mut(&mut self.0).annotation = annotation;
         self
     }
@@ -382,7 +411,7 @@ impl<'id> AstNode<'id> {
     #[must_use]
     pub fn kind(&self) -> AstNodeKind {
         match self.0.data {
-            AstNodeData::Block(_) => AstNodeKind::Block,
+            AstNodeData::Block { .. } => AstNodeKind::Block,
             AstNodeData::If { .. } => AstNodeKind::If,
             AstNodeData::For { .. } => AstNodeKind::For,
             AstNodeData::User(_) => AstNodeKind::User,
@@ -391,10 +420,9 @@ impl<'id> AstNode<'id> {
     }
 
     #[must_use]
-    pub fn view(&self) -> AstNodeView<'id, '_> {
+    pub fn view(&self) -> AstNodeView<'_> {
         match &self.0.data {
-            AstNodeData::Block(AstBlockData::Empty(_)) => AstNodeView::Block { children: &[] },
-            AstNodeData::Block(AstBlockData::Children(children)) => AstNodeView::Block { children },
+            AstNodeData::Block { children, .. } => AstNodeView::Block { children },
             AstNodeData::If {
                 condition,
                 then_node,
@@ -426,15 +454,15 @@ impl<'id> AstNode<'id> {
 
     /// # Panics
     ///
-    /// Panics if this node is of another kind or the child position is out of bounds.
+    /// Panics if this node is of another kind, the child position is out of bounds,
+    /// or the child belongs to a different context.
     #[must_use]
     #[track_caller]
     pub fn block_replace_child(mut self, position: usize, child: Self) -> Self {
-        let AstNodeData::Block(block) = &mut crate::cow::make_mut(&mut self.0).data else {
+        self.ctx().assert_same(child.ctx());
+        let AstNodeData::Block { children, .. } = &mut crate::cow::make_mut(&mut self.0).data
+        else {
             panic!("replacing an AST child requires a block node");
-        };
-        let AstBlockData::Children(children) = block else {
-            panic!("AST block child out of bounds");
         };
         *children
             .get_mut(position)
@@ -444,10 +472,13 @@ impl<'id> AstNode<'id> {
 
     /// # Panics
     ///
-    /// Panics if this node is of another kind.
+    /// Panics if this node is of another kind or the replacement belongs to a different context.
     #[must_use]
     #[track_caller]
     pub fn if_set_else(mut self, else_node: Option<Self>) -> Self {
+        if let Some(node) = &else_node {
+            self.ctx().assert_same(node.ctx());
+        }
         let AstNodeData::If {
             else_node: current, ..
         } = &mut crate::cow::make_mut(&mut self.0).data
@@ -460,10 +491,11 @@ impl<'id> AstNode<'id> {
 
     /// # Panics
     ///
-    /// Panics if this node is of another kind.
+    /// Panics if this node is of another kind or the replacement belongs to a different context.
     #[must_use]
     #[track_caller]
     pub fn for_set_body(mut self, body: Self) -> Self {
+        self.ctx().assert_same(body.ctx());
         let AstNodeData::For { body: current, .. } = &mut crate::cow::make_mut(&mut self.0).data
         else {
             panic!("for_set_body requires an AST for node");
@@ -474,10 +506,11 @@ impl<'id> AstNode<'id> {
 
     /// # Panics
     ///
-    /// Panics if this node is of another kind.
+    /// Panics if this node is of another kind or the replacement belongs to a different context.
     #[must_use]
     #[track_caller]
     pub fn mark_set_node(mut self, node: Self) -> Self {
+        self.ctx().assert_same(node.ctx());
         let AstNodeData::Mark { node: current, .. } = &mut crate::cow::make_mut(&mut self.0).data
         else {
             panic!("mark_set_node requires an AST mark node");
@@ -487,7 +520,7 @@ impl<'id> AstNode<'id> {
     }
 }
 
-impl fmt::Debug for AstNode<'_> {
+impl fmt::Debug for AstNode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AstNode")
             .field("annotation", &self.0.annotation)
@@ -497,46 +530,46 @@ impl fmt::Debug for AstNode<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum AstNodeView<'id, 'a> {
+pub enum AstNodeView<'a> {
     Block {
-        children: &'a [AstNode<'id>],
+        children: &'a [AstNode],
     },
     If {
-        guard: &'a AstExpr<'id>,
-        then_node: &'a AstNode<'id>,
-        else_node: Option<&'a AstNode<'id>>,
+        guard: &'a AstExpr,
+        then_node: &'a AstNode,
+        else_node: Option<&'a AstNode>,
     },
     For {
-        iterator: &'a Id<'id>,
-        init: &'a AstExpr<'id>,
-        condition: Option<&'a AstExpr<'id>>,
-        increment: Option<&'a AstExpr<'id>>,
-        body: &'a AstNode<'id>,
+        iterator: &'a Id,
+        init: &'a AstExpr,
+        condition: Option<&'a AstExpr>,
+        increment: Option<&'a AstExpr>,
+        body: &'a AstNode,
         is_degenerate: bool,
     },
     User {
-        expr: &'a AstExpr<'id>,
+        expr: &'a AstExpr,
     },
     Mark {
-        id: &'a Id<'id>,
-        node: &'a AstNode<'id>,
+        id: &'a Id,
+        node: &'a AstNode,
     },
 }
 
 #[derive(Clone, Debug)]
-struct AstBuildState<'id> {
-    context: Set<'id>,
-    options: UnionMap<'id>,
-    iterators: Vec<Id<'id>>,
+struct AstBuildState {
+    context: Set,
+    options: UnionMap,
+    iterators: Vec<Id>,
     #[cfg(test)]
-    schedule_node: Option<ScheduleNode<'id>>,
+    schedule_node: Option<ScheduleNode>,
 }
 
 /// Persistent AST-build state.
 #[derive(Clone, Debug)]
-pub struct AstBuild<'id>(Rc<AstBuildState<'id>>);
+pub struct AstBuild(Rc<AstBuildState>);
 
-impl<'id> AstBuild<'id> {
+impl AstBuild {
     /// Creates build state with empty options and default outer iterators.
     ///
     /// # Panics
@@ -544,7 +577,7 @@ impl<'id> AstBuild<'id> {
     /// Panics if the context set contains an unknown local division or is of another shape.
     #[must_use]
     #[track_caller]
-    pub fn from_context(context: Set<'id>) -> Self {
+    pub fn from_context(context: Set) -> Self {
         let iterators = default_iterators(&context);
         let options = UnionMap::empty(context.space().clone().params());
         Self(crate::cow::new(AstBuildState {
@@ -557,22 +590,22 @@ impl<'id> AstBuild<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.context().ctx()
     }
 
     #[must_use]
-    pub fn context(&self) -> &Set<'id> {
+    pub fn context(&self) -> &Set {
         &self.0.context
     }
 
     #[must_use]
-    pub fn options(&self) -> &UnionMap<'id> {
+    pub fn options(&self) -> &UnionMap {
         &self.0.options
     }
 
     #[must_use]
-    pub fn iterators(&self) -> &[Id<'id>] {
+    pub fn iterators(&self) -> &[Id] {
         &self.0.iterators
     }
 
@@ -584,7 +617,8 @@ impl<'id> AstBuild<'id> {
     /// Panics if the context set contains an unknown local division or is of another shape.
     #[must_use]
     #[track_caller]
-    pub fn set_context(mut self, context: Set<'id>) -> Self {
+    pub fn set_context(mut self, context: Set) -> Self {
+        self.ctx().assert_same(context.ctx());
         let mut iterators = default_iterators(&context);
         #[cfg(test)]
         if let Some(node) = &self.0.schedule_node {
@@ -602,15 +636,25 @@ impl<'id> AstBuild<'id> {
     /// Panics if an option range is nested, has the wrong arity, or has an invalid name.
     #[must_use]
     #[track_caller]
-    pub fn set_options(mut self, options: UnionMap<'id>) -> Self {
+    pub fn set_options(mut self, options: UnionMap) -> Self {
+        self.ctx().assert_same(options.ctx());
         validate_ast_options(&options);
         crate::cow::make_mut(&mut self.0).options = options;
         self
     }
 
     /// Replaces the inner iterators while retaining the outer iterator prefix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an iterator belongs to a different context.
     #[must_use]
-    pub fn set_iterators(mut self, iterators: impl IntoIterator<Item = Id<'id>>) -> Self {
+    #[track_caller]
+    pub fn set_iterators(mut self, iterators: impl IntoIterator<Item = Id>) -> Self {
+        let iterators: Vec<_> = iterators.into_iter().collect();
+        for id in &iterators {
+            self.ctx().assert_same(id.ctx());
+        }
         let depth = self.depth();
         let inner = crate::cow::make_mut(&mut self.0);
         inner.iterators.truncate(depth);
@@ -627,7 +671,7 @@ impl<'id> AstBuild<'id> {
 
     #[cfg(test)]
     #[track_caller]
-    fn set_schedule_node(mut self, node: Option<ScheduleNode<'id>>) -> Self {
+    fn set_schedule_node(mut self, node: Option<ScheduleNode>) -> Self {
         if let Some(node) = &node {
             validate_ast_build_schedule(self.context(), node);
         }
@@ -638,7 +682,8 @@ impl<'id> AstBuild<'id> {
 
 #[cfg(test)]
 #[track_caller]
-fn validate_ast_build_schedule(context: &Set<'_>, node: &ScheduleNode<'_>) {
+fn validate_ast_build_schedule(context: &Set, node: &ScheduleNode) {
+    context.ctx().assert_same(node.ctx());
     assert_eq!(
         node.kind(),
         ScheduleNodeKind::Band,
@@ -652,7 +697,7 @@ fn validate_ast_build_schedule(context: &Set<'_>, node: &ScheduleNode<'_>) {
 }
 
 #[track_caller]
-fn default_iterators<'id>(context: &Set<'id>) -> Vec<Id<'id>> {
+fn default_iterators(context: &Set) -> Vec<Id> {
     assert!(
         context.basic_sets().all(|basic| {
             let local = basic.local_space();
@@ -674,7 +719,7 @@ fn default_iterators<'id>(context: &Set<'id>) -> Vec<Id<'id>> {
         .collect()
 }
 
-fn generated_iterator_id<'id>(space: &crate::Space<'id>, position: usize) -> Id<'id> {
+fn generated_iterator_id(space: &crate::Space, position: usize) -> Id {
     let stem = format!("c{position}");
     if !parameter_has_name(space, &stem) {
         return space.ctx().id(stem);
@@ -688,13 +733,13 @@ fn generated_iterator_id<'id>(space: &crate::Space<'id>, position: usize) -> Id<
     unreachable!("usize iterator suffix space exhausted")
 }
 
-fn parameter_has_name(space: &crate::Space<'_>, name: &str) -> bool {
+fn parameter_has_name(space: &crate::Space, name: &str) -> bool {
     (0..space.n_param())
         .any(|position| space.dim_id(SpaceDim::Param, position).and_then(Id::name) == Some(name))
 }
 
 #[track_caller]
-fn validate_ast_options(options: &UnionMap<'_>) {
+fn validate_ast_options(options: &UnionMap) {
     for option in options.entries() {
         let space = option.space();
         assert_eq!(
@@ -719,16 +764,16 @@ fn validate_ast_options(options: &UnionMap<'_>) {
 
 /// AST print configuration associated with a context.
 #[derive(Clone, Debug)]
-pub struct AstPrintOptions<'id>(Context<'id>);
+pub struct AstPrintOptions(Context);
 
-impl<'id> AstPrintOptions<'id> {
+impl AstPrintOptions {
     #[must_use]
-    pub fn new(ctx: &Context<'id>) -> Self {
+    pub fn new(ctx: &Context) -> Self {
         Self(ctx.clone())
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         &self.0
     }
 }
@@ -742,11 +787,11 @@ mod tests {
         UnionPwAff, UnionSet,
     };
 
-    fn set_space<'id>(space: Space<'id>) -> SetSpace<'id> {
+    fn set_space(space: Space) -> SetSpace {
         SetSpace::try_from_space(space).expect("set space")
     }
 
-    fn option<'id>(ctx: &Context<'id>, name: &str) -> UnionMap<'id> {
+    fn option(ctx: &Context, name: &str) -> UnionMap {
         let space = ctx
             .map_space(0, 0, 1)
             .set_tuple_id(SpaceTuple::Out, ctx.id(name));
@@ -775,7 +820,7 @@ mod tests {
             let print = AstPrintOptions::new(&ctx);
             ctx.set_ast_print_outermost_block(false);
             ctx.set_ast_print_macro_once(true);
-            assert!(print.ctx().same(&ctx));
+            assert!(print.ctx().same_context(&ctx));
             assert!(!print.ctx().ast_print_outermost_block());
             assert!(print.ctx().ast_print_macro_once());
 
@@ -845,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn for_node_retains_every_same_brand_operand() {
+    fn for_node_retains_every_same_context_operand() {
         Context::with(|ctx| {
             let iterator = ctx.id("i");
             let init = AstExpr::integer(ctx.val(0));
@@ -872,7 +917,7 @@ mod tests {
                 panic!("expected for node");
             };
             assert_eq!(actual_iterator, &iterator);
-            assert!(actual_init.ctx().same(&ctx));
+            assert!(actual_init.ctx().same_context(&ctx));
             assert_eq!(actual_condition.map(AstExpr::kind), Some(condition.kind()));
             assert_eq!(actual_increment.map(AstExpr::kind), Some(increment.kind()));
             assert_eq!(actual_body.kind(), body.kind());

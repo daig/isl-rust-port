@@ -1,0 +1,35 @@
+error[E0599]: no method named `piece` found for reference `&PwAff` in the current scope
+ --> tests/ui/context/fail/removed_positional_expression_accessors.rs:9:23
+  |
+9 |     let _ = piecewise.piece(0);
+  |                       ^^^^^
+  |
+help: there is a method `pieces` with a similar name, but with different arguments
+ --> src/expression.rs
+  |
+  |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, Aff)> + '_ {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `piece` found for reference `&PwMultiAff` in the current scope
+  --> tests/ui/context/fail/removed_positional_expression_accessors.rs:10:29
+   |
+10 |     let _ = piecewise_multi.piece(0);
+   |                             ^^^^^
+   |
+help: there is a method `pieces` with a similar name, but with different arguments
+  --> src/expression.rs
+   |
+   |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, MultiAff)> + '_ {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `entry` found for reference `&UnionPwAff` in the current scope
+  --> tests/ui/context/fail/removed_positional_expression_accessors.rs:11:19
+   |
+11 |     let _ = union.entry(0);
+   |                   ^^^^^ method not found in `&UnionPwAff`
+
+error[E0599]: no method named `entry` found for reference `&UnionPwMultiAff` in the current scope
+  --> tests/ui/context/fail/removed_positional_expression_accessors.rs:12:25
+   |
+12 |     let _ = union_multi.entry(0);
+   |                         ^^^^^ method not found in `&UnionPwMultiAff`

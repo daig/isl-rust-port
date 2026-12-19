@@ -58,32 +58,32 @@ pub(crate) enum ValOwned {
 }
 
 #[derive(Clone)]
-struct ValInner<'id> {
-    ctx: Context<'id>,
+struct ValInner {
+    ctx: Context,
     kind: ValKind,
 }
 
 /// An exact rational, infinity, or NaN value.
 #[derive(Clone)]
-pub struct Val<'id>(Rc<ValInner<'id>>);
+pub struct Val(Rc<ValInner>);
 
-impl<'id> Context<'id> {
+impl Context {
     #[must_use]
-    pub fn val(&self, value: impl IntoVal<'id>) -> Val<'id> {
+    pub fn val(&self, value: impl IntoVal) -> Val {
         value.into_val(self)
     }
     #[must_use]
-    pub fn val_nan(&self) -> Val<'id> {
+    pub fn val_nan(&self) -> Val {
         Val::nan(self)
     }
 
     #[must_use]
-    pub fn val_infty(&self) -> Val<'id> {
+    pub fn val_infty(&self) -> Val {
         Val::pos_infinity(self)
     }
 
     #[must_use]
-    pub fn val_neg_infty(&self) -> Val<'id> {
+    pub fn val_neg_infty(&self) -> Val {
         Val::neg_infinity(self)
     }
 
@@ -96,7 +96,7 @@ impl<'id> Context<'id> {
     /// Panics if `chunk_bytes` is zero or `chunks` contains a partial chunk.
     #[must_use]
     #[track_caller]
-    pub fn val_from_chunks(&self, chunk_bytes: usize, chunks: &[u8]) -> Val<'id> {
+    pub fn val_from_chunks(&self, chunk_bytes: usize, chunks: &[u8]) -> Val {
         Val::from_chunks(self, chunk_bytes, chunks)
     }
 
@@ -105,7 +105,7 @@ impl<'id> Context<'id> {
     /// # Panics
     ///
     /// Panics if `denominator` is zero.
-    pub fn val_fraction(&self, numerator: i64, denominator: i64) -> Val<'id> {
+    pub fn val_fraction(&self, numerator: i64, denominator: i64) -> Val {
         assert_ne!(
             denominator, 0,
             "finite rational denominator must be nonzero"
@@ -114,8 +114,8 @@ impl<'id> Context<'id> {
     }
 }
 
-impl<'id> Val<'id> {
-    fn from_chunks(ctx: &Context<'id>, chunk_bytes: usize, chunks: &[u8]) -> Self {
+impl Val {
+    fn from_chunks(ctx: &Context, chunk_bytes: usize, chunks: &[u8]) -> Self {
         assert_ne!(chunk_bytes, 0, "chunk width must be nonzero");
         ctx.record_op();
         if chunks.is_empty() {
@@ -136,32 +136,32 @@ impl<'id> Val<'id> {
         Self::from_integer(ctx, Int::from_abs_le_bytes(chunks))
     }
 
-    fn nan(ctx: &Context<'id>) -> Self {
+    fn nan(ctx: &Context) -> Self {
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
             kind: ValKind::NaN,
         }))
     }
 
-    fn pos_infinity(ctx: &Context<'id>) -> Self {
+    fn pos_infinity(ctx: &Context) -> Self {
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
             kind: ValKind::PosInfinity,
         }))
     }
 
-    fn neg_infinity(ctx: &Context<'id>) -> Self {
+    fn neg_infinity(ctx: &Context) -> Self {
         Self(crate::cow::new(ValInner {
             ctx: ctx.clone(),
             kind: ValKind::NegInfinity,
         }))
     }
 
-    pub(crate) fn from_integer(ctx: &Context<'id>, value: Int) -> Self {
+    pub(crate) fn from_integer(ctx: &Context, value: Int) -> Self {
         Self::from_integers(ctx, value, Int::one())
     }
 
-    pub(crate) fn from_integers(ctx: &Context<'id>, numerator: Int, denominator: Int) -> Self {
+    pub(crate) fn from_integers(ctx: &Context, numerator: Int, denominator: Int) -> Self {
         assert_ne!(
             denominator, 0,
             "finite rational denominator must be nonzero"
@@ -179,7 +179,7 @@ impl<'id> Val<'id> {
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         &self.0.ctx
     }
 
@@ -308,7 +308,7 @@ impl<'id> Val<'id> {
     }
 
     #[must_use]
-    pub fn numerator(&self) -> Option<Val<'id>> {
+    pub fn numerator(&self) -> Option<Val> {
         match &self.0.kind {
             ValKind::Finite(value) => Some(Val::from_integer(self.ctx(), value.numerator.clone())),
             _ => None,
@@ -316,7 +316,7 @@ impl<'id> Val<'id> {
     }
 
     #[must_use]
-    pub fn denominator(&self) -> Option<Val<'id>> {
+    pub fn denominator(&self) -> Option<Val> {
         match &self.0.kind {
             ValKind::Finite(value) => {
                 Some(Val::from_integer(self.ctx(), value.denominator.clone()))
@@ -342,7 +342,7 @@ impl<'id> Val<'id> {
     }
 
     #[must_use]
-    pub fn abs_eq(&self, other: &Val<'_>) -> bool {
+    pub fn abs_eq(&self, other: &Val) -> bool {
         match (&self.0.kind, &other.0.kind) {
             (ValKind::NaN, _) | (_, ValKind::NaN) => false,
             (
@@ -359,7 +359,7 @@ impl<'id> Val<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn is_divisible_by(&self, other: &Val<'_>) -> bool {
+    pub fn is_divisible_by(&self, other: &Val) -> bool {
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
                 if left.denominator == 1 && right.denominator == 1 =>
@@ -457,9 +457,10 @@ impl<'id> Val<'id> {
     ///
     /// # Panics
     ///
-    /// Panics if either operand is not an integer.
+    /// Panics if the operands belong to different contexts or either operand is non-integer.
     #[must_use]
     pub fn mod_floor(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         self.ctx().record_op();
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
@@ -479,10 +480,11 @@ impl<'id> Val<'id> {
     ///
     /// # Panics
     ///
-    /// Panics if either operand is not an integer.
+    /// Panics if the operands belong to different contexts or either operand is non-integer.
     #[must_use]
     #[track_caller]
     pub fn gcd(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         self.ctx().record_op();
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
@@ -517,10 +519,11 @@ impl<'id> Val<'id> {
     ///
     /// # Panics
     ///
-    /// Panics if either operand is not an integer.
+    /// Panics if the operands belong to different contexts or either operand is non-integer.
     #[must_use]
     #[track_caller]
     pub fn gcdext(self, other: Self) -> (Self, Self, Self) {
+        self.ctx().assert_same(other.ctx());
         self.ctx().record_op();
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
@@ -589,6 +592,7 @@ impl<'id> Val<'id> {
     }
 
     fn binary_select(self, other: Self, operation: SelectOperation) -> Self {
+        self.ctx().assert_same(other.ctx());
         self.ctx().record_op();
         if self.is_nan() {
             return self;
@@ -835,8 +839,8 @@ fn is_negative_kind(value: &ValKind) -> bool {
 
 macro_rules! impl_binary_operator {
     ($trait:ident, $method:ident, $operation:ident) => {
-        impl<'id, T: IntoVal<'id>> $trait<T> for Val<'id> {
-            type Output = Val<'id>;
+        impl<T: IntoVal> $trait<T> for Val {
+            type Output = Val;
 
             fn $method(self, other: T) -> Self::Output {
                 let other = other.into_val(self.ctx());
@@ -844,8 +848,8 @@ macro_rules! impl_binary_operator {
             }
         }
 
-        impl<'id, T: IntoVal<'id>> $trait<T> for &Val<'id> {
-            type Output = Val<'id>;
+        impl<T: IntoVal> $trait<T> for &Val {
+            type Output = Val;
 
             fn $method(self, other: T) -> Self::Output {
                 let other = other.into_val(self.ctx());
@@ -860,8 +864,8 @@ impl_binary_operator!(Add, add, Add);
 impl_binary_operator!(Mul, mul, Mul);
 impl_binary_operator!(Div, div, Div);
 
-impl<'id, T: IntoVal<'id>> Sub<T> for Val<'id> {
-    type Output = Val<'id>;
+impl<T: IntoVal> Sub<T> for Val {
+    type Output = Val;
 
     fn sub(self, other: T) -> Self::Output {
         let other = other.into_val(self.ctx());
@@ -869,8 +873,8 @@ impl<'id, T: IntoVal<'id>> Sub<T> for Val<'id> {
     }
 }
 
-impl<'id, T: IntoVal<'id>> Sub<T> for &Val<'id> {
-    type Output = Val<'id>;
+impl<T: IntoVal> Sub<T> for &Val {
+    type Output = Val;
 
     fn sub(self, other: T) -> Self::Output {
         let other = other.into_val(self.ctx());
@@ -878,27 +882,25 @@ impl<'id, T: IntoVal<'id>> Sub<T> for &Val<'id> {
     }
 }
 
-impl<'id> Neg for Val<'id> {
-    type Output = Val<'id>;
+impl Neg for Val {
+    type Output = Val;
 
     fn neg(self) -> Self::Output {
         self.negate_owned()
     }
 }
 
-impl<'id> Neg for &Val<'id> {
-    type Output = Val<'id>;
+impl Neg for &Val {
+    type Output = Val;
 
     fn neg(self) -> Self::Output {
         self.clone().negate_owned()
     }
 }
 
-impl<'left, 'right> PartialEq<Val<'right>> for Val<'left> {
-    fn eq(&self, other: &Val<'right>) -> bool {
-        if Rc::as_ptr(&self.0).cast::<()>() == Rc::as_ptr(&other.0).cast::<()>()
-            && !matches!(self.0.kind, ValKind::NaN)
-        {
+impl PartialEq for Val {
+    fn eq(&self, other: &Val) -> bool {
+        if Rc::ptr_eq(&self.0, &other.0) && !matches!(self.0.kind, ValKind::NaN) {
             return true;
         }
         match (&self.0.kind, &other.0.kind) {
@@ -911,13 +913,13 @@ impl<'left, 'right> PartialEq<Val<'right>> for Val<'left> {
         }
     }
 
-    fn ne(&self, other: &Val<'right>) -> bool {
+    fn ne(&self, other: &Val) -> bool {
         !self.is_nan() && !other.is_nan() && !self.eq(other)
     }
 }
 
-impl<'left, 'right> PartialOrd<Val<'right>> for Val<'left> {
-    fn partial_cmp(&self, other: &Val<'right>) -> Option<Ordering> {
+impl PartialOrd for Val {
+    fn partial_cmp(&self, other: &Val) -> Option<Ordering> {
         match (&self.0.kind, &other.0.kind) {
             (ValKind::NaN, _) | (_, ValKind::NaN) => None,
             (ValKind::NegInfinity, ValKind::NegInfinity)
@@ -933,7 +935,7 @@ impl<'left, 'right> PartialOrd<Val<'right>> for Val<'left> {
     }
 }
 
-impl fmt::Debug for Val<'_> {
+impl fmt::Debug for Val {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0.kind {
             ValKind::Finite(value) => f
@@ -951,8 +953,8 @@ impl fmt::Debug for Val<'_> {
 mod private {
     pub trait Sealed {}
 
-    impl<'id> Sealed for super::Val<'id> {}
-    impl<'id> Sealed for &super::Val<'id> {}
+    impl Sealed for super::Val {}
+    impl Sealed for &super::Val {}
     macro_rules! seal_int {
         ($($t:ty),+ $(,)?) => { $(impl Sealed for $t {})+ };
     }
@@ -962,18 +964,26 @@ mod private {
 }
 
 /// Converts a scalar argument into an exact value in a target context.
-pub trait IntoVal<'id>: private::Sealed {
-    fn into_val(self, ctx: &Context<'id>) -> Val<'id>;
+pub trait IntoVal: private::Sealed {
+    /// Converts this scalar in `ctx`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an existing value belongs to a different context.
+    #[track_caller]
+    fn into_val(self, ctx: &Context) -> Val;
 }
 
-impl<'id> IntoVal<'id> for Val<'id> {
-    fn into_val(self, _ctx: &Context<'id>) -> Val<'id> {
+impl IntoVal for Val {
+    fn into_val(self, ctx: &Context) -> Val {
+        self.ctx().assert_same(ctx);
         self
     }
 }
 
-impl<'id> IntoVal<'id> for &Val<'id> {
-    fn into_val(self, _ctx: &Context<'id>) -> Val<'id> {
+impl IntoVal for &Val {
+    fn into_val(self, ctx: &Context) -> Val {
+        self.ctx().assert_same(ctx);
         self.clone()
     }
 }
@@ -981,8 +991,8 @@ impl<'id> IntoVal<'id> for &Val<'id> {
 macro_rules! impl_integer_into_val {
     ($($type:ty),+ $(,)?) => {
         $(
-            impl<'id> IntoVal<'id> for $type {
-                fn into_val(self, ctx: &Context<'id>) -> Val<'id> {
+            impl IntoVal for $type {
+                fn into_val(self, ctx: &Context) -> Val {
                     Val::from_integer(ctx, Int::from(self))
                 }
             }

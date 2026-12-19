@@ -1,0 +1,71 @@
+error[E0277]: `Rc<isl::val::ValInner>` cannot be shared between threads safely
+ --> tests/ui/context/fail/sync_owned_handle.rs:6:19
+  |
+6 |     assert_sync::<Val>();
+  |                   ^^^ `Rc<isl::val::ValInner>` cannot be shared between threads safely
+  |
+  = help: within `Val`, the trait `Sync` is not implemented for `Rc<isl::val::ValInner>`
+note: required because it appears within the type `Val`
+ --> src/val.rs
+  |
+  | pub struct Val(Rc<ValInner>);
+  |            ^^^
+note: required by a bound in `assert_sync`
+ --> tests/ui/context/fail/sync_owned_handle.rs:3:19
+  |
+3 | fn assert_sync<T: Sync>() {}
+  |                   ^^^^ required by this bound in `assert_sync`
+
+error[E0277]: `Rc<isl::relation::UnionCore>` cannot be shared between threads safely
+ --> tests/ui/context/fail/sync_owned_handle.rs:7:19
+  |
+7 |     assert_sync::<Set>();
+  |                   ^^^ `Rc<isl::relation::UnionCore>` cannot be shared between threads safely
+  |
+  = help: within `isl::Set`, the trait `Sync` is not implemented for `Rc<isl::relation::UnionCore>`
+note: required because it appears within the type `isl::Set`
+ --> src/relation.rs
+  |
+  | pub struct Set {
+  |            ^^^
+note: required by a bound in `assert_sync`
+ --> tests/ui/context/fail/sync_owned_handle.rs:3:19
+  |
+3 | fn assert_sync<T: Sync>() {}
+  |                   ^^^^ required by this bound in `assert_sync`
+
+error[E0277]: `Rc<isl::schedule::ScheduleCore>` cannot be shared between threads safely
+ --> tests/ui/context/fail/sync_owned_handle.rs:8:19
+  |
+8 |     assert_sync::<Schedule>();
+  |                   ^^^^^^^^ `Rc<isl::schedule::ScheduleCore>` cannot be shared between threads safely
+  |
+  = help: within `isl::Schedule`, the trait `Sync` is not implemented for `Rc<isl::schedule::ScheduleCore>`
+note: required because it appears within the type `isl::Schedule`
+ --> src/schedule.rs
+  |
+  | pub struct Schedule(Rc<ScheduleCore>);
+  |            ^^^^^^^^
+note: required by a bound in `assert_sync`
+ --> tests/ui/context/fail/sync_owned_handle.rs:3:19
+  |
+3 | fn assert_sync<T: Sync>() {}
+  |                   ^^^^ required by this bound in `assert_sync`
+
+error[E0277]: `Rc<isl::ast_model::AstNodeInner>` cannot be shared between threads safely
+ --> tests/ui/context/fail/sync_owned_handle.rs:9:19
+  |
+9 |     assert_sync::<AstNode>();
+  |                   ^^^^^^^ `Rc<isl::ast_model::AstNodeInner>` cannot be shared between threads safely
+  |
+  = help: within `AstNode`, the trait `Sync` is not implemented for `Rc<isl::ast_model::AstNodeInner>`
+note: required because it appears within the type `AstNode`
+ --> src/ast_model.rs
+  |
+  | pub struct AstNode(Rc<AstNodeInner>);
+  |            ^^^^^^^
+note: required by a bound in `assert_sync`
+ --> tests/ui/context/fail/sync_owned_handle.rs:3:19
+  |
+3 | fn assert_sync<T: Sync>() {}
+  |                   ^^^^ required by this bound in `assert_sync`

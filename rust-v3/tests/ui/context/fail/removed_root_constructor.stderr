@@ -1,0 +1,8 @@
+error[E0599]: no associated function or constant named `from_i64` found for struct `Val` in the current scope
+ --> tests/ui/context/fail/removed_root_constructor.rs:4:18
+  |
+4 |     let _ = Val::from_i64(ctx, 1);
+  |                  ^^^^^^^^ associated function or constant not found in `Val`
+  |
+help: there is an associated function `from` with a similar name
+ --> $RUST/core/src/convert/mod.rs

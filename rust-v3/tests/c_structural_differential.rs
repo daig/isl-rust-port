@@ -138,7 +138,7 @@ fn run_oracle(arguments: &[String]) -> String {
         .to_owned()
 }
 
-fn local_div_matrix_i64(local_space: &LocalSpace<'_>) -> (usize, usize, Vec<Vec<i64>>) {
+fn local_div_matrix_i64(local_space: &LocalSpace) -> (usize, usize, Vec<Vec<i64>>) {
     let total_dim = local_space.space().total_dim();
     let columns = 2 + total_dim + local_space.n_div();
     let rows = (0..local_space.n_div())
@@ -310,7 +310,7 @@ fn same_source_scc_groups_and_callback_order_match_c() {
 
 #[test]
 fn same_source_space_unit_and_tuple_builders_match_c() {
-    fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
+    fn base(ctx: &Context, kind: &str) -> Space {
         let parameters = ctx
             .params_space(2)
             .set_dim_name(SpaceDim::Param, 0, "p")
@@ -429,12 +429,7 @@ struct SurgeryCase {
     count: usize,
 }
 
-fn named_map_space<'id>(
-    ctx: &Context<'id>,
-    parameters: usize,
-    input: usize,
-    output: usize,
-) -> Space<'id> {
+fn named_map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> Space {
     let mut space = ctx
         .map_space(parameters, input, output)
         .set_tuple_name(SpaceTuple::In, "D")
@@ -451,11 +446,11 @@ fn named_map_space<'id>(
     space
 }
 
-fn canonical_space(space: &Space<'_>) -> String {
+fn canonical_space(space: &Space) -> String {
     fn name(value: Option<&str>) -> &str {
         value.unwrap_or("-")
     }
-    fn dimensions(space: &Space<'_>, dimension: SpaceDim) -> String {
+    fn dimensions(space: &Space, dimension: SpaceDim) -> String {
         let count = space.dim(dimension).expect("applicable map dimension");
         (0..count)
             .map(|position| {
@@ -480,14 +475,14 @@ fn canonical_space(space: &Space<'_>) -> String {
     )
 }
 
-fn named_set_space<'id>(
-    ctx: &Context<'id>,
+fn named_set_space(
+    ctx: &Context,
     parameters: usize,
     dimensions: usize,
     tuple: &str,
     prefix: &str,
     parameter_style: usize,
-) -> SetSpace<'id> {
+) -> SetSpace {
     let mut space = ctx
         .set_space(parameters, dimensions)
         .set_tuple_name(SpaceTuple::Set, tuple);
@@ -855,7 +850,7 @@ fn same_source_vector_scaling_and_affine_extension_match_c() {
             arguments.extend(values.iter().map(ToString::to_string));
             let c = run_oracle(&arguments);
             Context::with(|ctx| {
-                fn render(vector: &isl::IntVec<'_>) -> String {
+                fn render(vector: &isl::IntVec) -> String {
                     let values = (0..vector.len())
                         .map(|position| {
                             vector
@@ -1074,7 +1069,7 @@ fn same_source_matrix_normalization_matches_c() {
 }
 #[test]
 fn same_source_affine_matrix_transforms_match_c() {
-    fn render(matrix: &isl::IntMat<'_>) -> String {
+    fn render(matrix: &isl::IntMat) -> String {
         let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
         for row in 0..matrix.rows() {
             for column in 0..matrix.cols() {
@@ -1383,7 +1378,7 @@ fn same_source_matrix_row_concatenation_matches_c() {
 
 #[test]
 fn same_source_row_basis_operations_match_c() {
-    fn render(matrix: &isl::IntMat<'_>) -> String {
+    fn render(matrix: &isl::IntMat) -> String {
         let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
         for row in 0..matrix.rows() {
             for column in 0..matrix.cols() {
@@ -1404,12 +1399,7 @@ fn same_source_row_basis_operations_match_c() {
         )
     }
 
-    fn matrix<'id>(
-        ctx: &Context<'id>,
-        rows: usize,
-        columns: usize,
-        data: &[i64],
-    ) -> isl::IntMat<'id> {
+    fn matrix(ctx: &Context, rows: usize, columns: usize, data: &[i64]) -> isl::IntMat {
         let mut matrix = IntMat::zero(&ctx, rows, columns);
         for row in 0..rows {
             for column in 0..columns {
@@ -1581,7 +1571,7 @@ fn same_source_row_basis_operations_match_c() {
     });
 }
 
-fn apply_space<'id>(mut space: Space<'id>, case: SurgeryCase) -> Space<'id> {
+fn apply_space(mut space: Space, case: SurgeryCase) -> Space {
     let destination = case.destination.space_dim();
     let source = case.source.space_dim();
     space = match case.operation {
@@ -1603,13 +1593,13 @@ fn apply_space<'id>(mut space: Space<'id>, case: SurgeryCase) -> Space<'id> {
     space
 }
 
-fn basic_map_with_constant<'id>(
-    ctx: &Context<'id>,
+fn basic_map_with_constant(
+    ctx: &Context,
     parameters: usize,
     input: usize,
     output: usize,
     constant: i64,
-) -> BasicMap<'id> {
+) -> BasicMap {
     let local = LocalSpace::from(named_map_space(ctx, parameters, input, output));
     let coefficients = std::iter::once(constant)
         .chain(
@@ -1627,21 +1617,16 @@ fn basic_map_with_constant<'id>(
     BasicMap::from_constraints(local, vec![constraint])
 }
 
-fn basic_map<'id>(
-    ctx: &Context<'id>,
-    parameters: usize,
-    input: usize,
-    output: usize,
-) -> BasicMap<'id> {
+fn basic_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> BasicMap {
     basic_map_with_constant(ctx, parameters, input, output, 7)
 }
 
-fn insert_basic_map<'id>(
-    basic: BasicMap<'id>,
+fn insert_basic_map(
+    basic: BasicMap,
     dimension: Dimension,
     position: usize,
     count: usize,
-) -> BasicMap<'id> {
+) -> BasicMap {
     match dimension {
         Dimension::Param => basic.insert_params(position, count),
         Dimension::Input => basic.insert_domain_dims(position, count),
@@ -1649,12 +1634,12 @@ fn insert_basic_map<'id>(
     }
 }
 
-fn remove_basic_map<'id>(
-    basic: BasicMap<'id>,
+fn remove_basic_map(
+    basic: BasicMap,
     dimension: Dimension,
     position: usize,
     count: usize,
-) -> BasicMap<'id> {
+) -> BasicMap {
     match dimension {
         Dimension::Param => basic.remove_params(position..position + count),
         Dimension::Input => basic.remove_domain_dims(position..position + count),
@@ -1662,7 +1647,7 @@ fn remove_basic_map<'id>(
     }
 }
 
-fn apply_basic_map<'id>(basic: BasicMap<'id>, case: SurgeryCase) -> BasicMap<'id> {
+fn apply_basic_map(basic: BasicMap, case: SurgeryCase) -> BasicMap {
     match case.operation {
         "N" => basic,
         "I" => insert_basic_map(
@@ -1700,7 +1685,7 @@ fn apply_basic_map<'id>(basic: BasicMap<'id>, case: SurgeryCase) -> BasicMap<'id
     }
 }
 
-fn canonical_basic_map(basic: &BasicMap<'_>) -> String {
+fn canonical_basic_map(basic: &BasicMap) -> String {
     let constraint = basic
         .constraints()
         .into_iter()
@@ -1834,22 +1819,17 @@ fn surgery_cases() -> Vec<SurgeryCase> {
 
 #[test]
 fn same_source_flatten_tuple_metadata_matches_c() {
-    fn named_map<'id>(
-        ctx: &Context<'id>,
-        parameters: usize,
-        input: usize,
-        output: usize,
-    ) -> MapSpace<'id> {
+    fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
         MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
             .expect("named map")
     }
 
-    fn rename_set<'id>(set: SetSpace<'id>, name: &str) -> SetSpace<'id> {
+    fn rename_set(set: SetSpace, name: &str) -> SetSpace {
         SetSpace::try_from_space(set.into_space().set_tuple_name(SpaceTuple::Set, name))
             .expect("renamed set")
     }
 
-    fn rename_map<'id>(map: MapSpace<'id>, domain: &str, range: &str) -> MapSpace<'id> {
+    fn rename_map(map: MapSpace, domain: &str, range: &str) -> MapSpace {
         MapSpace::try_from_space(
             map.into_space()
                 .set_tuple_name(SpaceTuple::In, domain)
@@ -1858,7 +1838,7 @@ fn same_source_flatten_tuple_metadata_matches_c() {
         .expect("renamed map")
     }
 
-    fn build<'id>(ctx: &Context<'id>, kind: usize) -> Space<'id> {
+    fn build(ctx: &Context, kind: usize) -> Space {
         match kind {
             0 => rename_set(named_map(ctx, 1, 1, 2).wrap(), "Wrapped").into_space(),
             1 => {
@@ -1906,7 +1886,7 @@ fn same_source_flatten_tuple_metadata_matches_c() {
         }
     }
 
-    fn flatten<'id>(space: Space<'id>, operation: &str) -> Space<'id> {
+    fn flatten(space: Space, operation: &str) -> Space {
         match operation {
             "set" if space.is_set() => SetSpace::try_from_space(space)
                 .expect("set")
@@ -1960,13 +1940,13 @@ fn same_source_flatten_tuple_metadata_matches_c() {
     }
 }
 
-fn transform_set<'id>(
-    ctx: &Context<'id>,
+fn transform_set(
+    ctx: &Context,
     parameters: usize,
     dimensions: usize,
     tuple: &str,
     prefix: &str,
-) -> SetSpace<'id> {
+) -> SetSpace {
     let mut space = ctx
         .set_space(parameters, dimensions)
         .set_tuple_name(SpaceTuple::Set, tuple);
@@ -1979,8 +1959,8 @@ fn transform_set<'id>(
     SetSpace::try_from_space(space).expect("set transform fixture")
 }
 
-fn transform_fixture<'id>(ctx: &Context<'id>, kind: usize) -> Space<'id> {
-    let rename_set = |set: SetSpace<'id>, name: &str| {
+fn transform_fixture(ctx: &Context, kind: usize) -> Space {
+    let rename_set = |set: SetSpace, name: &str| {
         SetSpace::try_from_space(set.into_space().set_tuple_name(SpaceTuple::Set, name))
             .expect("renamed transform set")
     };
@@ -2033,7 +2013,7 @@ fn transform_fixture<'id>(ctx: &Context<'id>, kind: usize) -> Space<'id> {
     }
 }
 
-fn transform_right_map<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+fn transform_right_map(ctx: &Context) -> MapSpace {
     MapSpace::try_from_space(
         named_map_space(ctx, 1, 2, 1)
             .set_tuple_name(SpaceTuple::In, "E")
@@ -2045,7 +2025,7 @@ fn transform_right_map<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
     .expect("right transform map")
 }
 
-fn transform_domain_product_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+fn transform_domain_product_right(ctx: &Context) -> MapSpace {
     MapSpace::try_from_space(
         named_map_space(ctx, 1, 2, 3)
             .set_tuple_name(SpaceTuple::In, "E")
@@ -2055,7 +2035,7 @@ fn transform_domain_product_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
     .expect("domain-product right map")
 }
 
-fn transform_range_product_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+fn transform_range_product_right(ctx: &Context) -> MapSpace {
     MapSpace::try_from_space(
         named_map_space(ctx, 1, 2, 1)
             .set_tuple_name(SpaceTuple::Out, "F")
@@ -2064,7 +2044,7 @@ fn transform_range_product_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
     .expect("range-product right map")
 }
 
-fn transform_join_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+fn transform_join_right(ctx: &Context) -> MapSpace {
     MapSpace::try_from_space(
         named_map_space(ctx, 1, 3, 1)
             .set_tuple_name(SpaceTuple::In, "R")
@@ -2077,7 +2057,7 @@ fn transform_join_right<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
     .expect("join transform map")
 }
 
-fn transform_range_curry_fixture<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
+fn transform_range_curry_fixture(ctx: &Context) -> MapSpace {
     let nested = MapSpace::try_from_space(transform_fixture(ctx, 1)).expect("nested map");
     let domain = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 1))
         .expect("outer source")
@@ -2095,7 +2075,7 @@ fn transform_range_curry_fixture<'id>(ctx: &Context<'id>) -> MapSpace<'id> {
     MapSpace::from_domain_and_range(domain, range)
 }
 
-fn rust_space_transform<'id>(ctx: &Context<'id>, operation: &str, kind: usize) -> Space<'id> {
+fn rust_space_transform(ctx: &Context, operation: &str, kind: usize) -> Space {
     match operation {
         "product_map" | "domain_product" | "range_product" | "factor_domain" | "factor_range" => {
             let left = MapSpace::try_from_space(named_map_space(ctx, 1, 2, 3)).expect("left map");
@@ -2729,7 +2709,7 @@ fn same_source_schedule_cursor_navigation_matches_c() {
 
 #[test]
 fn same_source_val_edge_semantics_match_c() {
-    fn render(v: &isl::Val<'_>) -> String {
+    fn render(v: &isl::Val) -> String {
         if v.is_integer() {
             v.to_i64().unwrap().to_string()
         } else {
@@ -2797,7 +2777,7 @@ fn same_source_val_edge_semantics_match_c() {
 
 #[test]
 fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
-    fn named<'id>(ctx: &Context<'id>, name: &str) -> isl::Val<'id> {
+    fn named(ctx: &Context, name: &str) -> isl::Val {
         match name {
             "nan" => ctx.val_nan(),
             "pos_inf" => ctx.val_infty(),
@@ -2815,7 +2795,7 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
         }
     }
 
-    fn token(value: &isl::Val<'_>) -> String {
+    fn token(value: &isl::Val) -> String {
         if value.is_nan() {
             "nan".to_owned()
         } else if value.is_pos_infinity() {
@@ -2993,7 +2973,7 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
 
 #[test]
 fn same_source_val_to_f64_matches_c_at_precision_and_exponent_boundaries() {
-    fn compare(value: &isl::Val<'_>, rational: String) {
+    fn compare(value: &isl::Val, rational: String) {
         let arguments = ["VAL".into(), "to_f64".into(), rational];
         let c = run_oracle(&arguments);
         assert_eq!(
@@ -3351,7 +3331,7 @@ fn same_source_local_space_tuple_extraction_matches_c() {
         (shape.0, shape.1, shape.2, shape.3, shape.4, shape.5, rows)
     }
 
-    fn rust_constraints(map: &BasicMap<'_>) -> Vec<ConstraintRow> {
+    fn rust_constraints(map: &BasicMap) -> Vec<ConstraintRow> {
         map.constraints()
             .into_iter()
             .map(|constraint| {
@@ -3541,7 +3521,7 @@ fn same_source_lifting_constraints_match_c() {
         (nparam, n_in, n_out, n_div, rows)
     }
 
-    fn rust_rows(m: &BasicMap<'_>) -> Vec<Row> {
+    fn rust_rows(m: &BasicMap) -> Vec<Row> {
         let mut out = Vec::new();
         for c in m.constraints() {
             let kind = match c.kind() {
@@ -3606,14 +3586,14 @@ fn same_source_lifting_constraints_match_c() {
     }
 }
 
-fn named_multi_val_set<'id>(
-    ctx: &Context<'id>,
+fn named_multi_val_set(
+    ctx: &Context,
     parameters: usize,
     dimensions: usize,
     tuple: &str,
     prefix: &str,
     reverse_parameters: bool,
-) -> SetSpace<'id> {
+) -> SetSpace {
     let mut space = ctx
         .set_space(parameters, dimensions)
         .set_tuple_name(SpaceTuple::Set, tuple);
@@ -3631,7 +3611,7 @@ fn named_multi_val_set<'id>(
     SetSpace::try_from_space(space).expect("set space")
 }
 
-fn anonymous_metadata_set<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
+fn anonymous_metadata_set(ctx: &Context, dimensions: usize) -> SetSpace {
     let mut space = ctx
         .set_space(0, dimensions)
         .set_tuple_id(SpaceTuple::Set, ctx.anonymous_id());
@@ -3641,7 +3621,7 @@ fn anonymous_metadata_set<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpac
     SetSpace::try_from_space(space).expect("set space")
 }
 
-fn multi_val_sequence<'id>(space: SetSpace<'id>, first: i64) -> MultiVal<'id> {
+fn multi_val_sequence(space: SetSpace, first: i64) -> MultiVal {
     let count = space.as_space().dim(SpaceDim::Set).expect("set dimension");
     let ctx = space.as_space().ctx().clone();
     MultiVal::new(
@@ -3652,8 +3632,8 @@ fn multi_val_sequence<'id>(space: SetSpace<'id>, first: i64) -> MultiVal<'id> {
     )
 }
 
-fn map_multi_val<'id>(
-    ctx: &Context<'id>,
+fn map_multi_val(
+    ctx: &Context,
     parameters: usize,
     inputs: usize,
     outputs: usize,
@@ -3661,7 +3641,7 @@ fn map_multi_val<'id>(
     range_prefix: &str,
     reverse_parameters: bool,
     first: i64,
-) -> MultiVal<'id> {
+) -> MultiVal {
     let mut multi = multi_val_sequence(
         named_multi_val_set(
             ctx,
@@ -3682,7 +3662,7 @@ fn map_multi_val<'id>(
     multi
 }
 
-fn fraction_multi_val<'id>(ctx: &Context<'id>, right: bool) -> MultiVal<'id> {
+fn fraction_multi_val(ctx: &Context, right: bool) -> MultiVal {
     let values = if right {
         vec![ctx.val_fraction(1, 2), ctx.val_fraction(4, 3), ctx.val(-2)]
     } else {
@@ -3691,7 +3671,7 @@ fn fraction_multi_val<'id>(ctx: &Context<'id>, right: bool) -> MultiVal<'id> {
     MultiVal::new(named_multi_val_set(ctx, 0, 3, "V", "v", false), values)
 }
 
-fn render_space_dimensions(space: &Space<'_>, dimension: SpaceDim) -> String {
+fn render_space_dimensions(space: &Space, dimension: SpaceDim) -> String {
     let count = space.dim(dimension).expect("applicable dimension");
     let names = (0..count)
         .map(|position| space.dim_name(dimension, position).unwrap_or("-"))
@@ -3704,7 +3684,7 @@ fn render_space_dimensions(space: &Space<'_>, dimension: SpaceDim) -> String {
     format!("{count}[{names}]I[{ids}]")
 }
 
-fn render_space_tuple(space: &Space<'_>, tuple: SpaceTuple, dimension: SpaceDim) -> String {
+fn render_space_tuple(space: &Space, tuple: SpaceTuple, dimension: SpaceDim) -> String {
     let name = space.tuple_name(tuple).unwrap_or("-");
     let nested = space
         .nested(tuple)
@@ -3716,7 +3696,7 @@ fn render_space_tuple(space: &Space<'_>, tuple: SpaceTuple, dimension: SpaceDim)
     )
 }
 
-fn render_space_tree(space: &Space<'_>) -> String {
+fn render_space_tree(space: &Space) -> String {
     let parameters = render_space_dimensions(space, SpaceDim::Param);
     if space.is_set() {
         format!(
@@ -3732,7 +3712,7 @@ fn render_space_tree(space: &Space<'_>) -> String {
     }
 }
 
-fn render_multi_val(multi: &MultiVal<'_>) -> String {
+fn render_multi_val(multi: &MultiVal) -> String {
     let values = multi
         .iter()
         .map(|value| {
@@ -3753,7 +3733,7 @@ fn render_multi_val(multi: &MultiVal<'_>) -> String {
     )
 }
 
-fn rust_multi_val_operation<'id>(ctx: &Context<'id>, operation: &str) -> MultiVal<'id> {
+fn rust_multi_val_operation(ctx: &Context, operation: &str) -> MultiVal {
     match operation {
         "base" => multi_val_sequence(named_multi_val_set(ctx, 2, 3, "R", "r", false), 1),
         "zero" => MultiVal::zero(named_multi_val_set(ctx, 1, 3, "R", "r", false)),
@@ -4113,7 +4093,7 @@ fn multi_val_equal_anonymous_parameters_do_not_require_alignment() {
     });
 }
 
-fn multi_id_sequence<'id>(space: SetSpace<'id>, prefix: &str) -> MultiId<'id> {
+fn multi_id_sequence(space: SetSpace, prefix: &str) -> MultiId {
     let count = space.as_space().dim(SpaceDim::Set).expect("set dimension");
     let ctx = space.as_space().ctx().clone();
     MultiId::new(
@@ -4124,15 +4104,15 @@ fn multi_id_sequence<'id>(space: SetSpace<'id>, prefix: &str) -> MultiId<'id> {
     )
 }
 
-fn map_multi_id<'id>(
-    ctx: &Context<'id>,
+fn map_multi_id(
+    ctx: &Context,
     parameters: usize,
     outputs: usize,
     range_tuple: &str,
     range_prefix: &str,
     reverse_parameters: bool,
     id_prefix: &str,
-) -> MultiId<'id> {
+) -> MultiId {
     multi_id_sequence(
         named_multi_val_set(
             ctx,
@@ -4147,7 +4127,7 @@ fn map_multi_id<'id>(
     .from_range()
 }
 
-fn render_multi_id(multi: &MultiId<'_>) -> String {
+fn render_multi_id(multi: &MultiId) -> String {
     let ids = multi
         .iter()
         .map(|id| id.name().expect("named test ID").to_owned())
@@ -4161,7 +4141,7 @@ fn render_multi_id(multi: &MultiId<'_>) -> String {
     )
 }
 
-fn rust_multi_val_query(ctx: &Context<'_>, query: &str) -> String {
+fn rust_multi_val_query(ctx: &Context, query: &str) -> String {
     match query {
         "access" => {
             let multi = map_multi_val(ctx, 1, 2, 3, "R", "r", false, 1);
@@ -4231,7 +4211,7 @@ fn rust_multi_val_query(ctx: &Context<'_>, query: &str) -> String {
     }
 }
 
-fn rust_multi_id_query(ctx: &Context<'_>, query: &str) -> String {
+fn rust_multi_id_query(ctx: &Context, query: &str) -> String {
     assert_eq!(query, "access", "unknown MultiId query");
     let multi = map_multi_id(ctx, 1, 3, "R", "r", false, "x");
     let copy = multi.clone();
@@ -4535,7 +4515,7 @@ fn generated_multi_operation_cases_match_c() {
     }
 }
 
-fn rust_multi_id_operation<'id>(ctx: &Context<'id>, operation: &str) -> MultiId<'id> {
+fn rust_multi_id_operation(ctx: &Context, operation: &str) -> MultiId {
     match operation {
         "base" => multi_id_sequence(named_multi_val_set(ctx, 2, 3, "R", "r", false), "x"),
         "from_range" => map_multi_id(ctx, 1, 3, "R", "r", false, "x"),
@@ -4965,7 +4945,7 @@ fn same_source_matrix_decompositions_match_c() {
                     .all(|row| (0..zero.cols()).all(|column| zero.element(row, column).is_zero()))
             );
 
-            let render = |matrix: &IntMat<'_>| {
+            let render = |matrix: &IntMat| {
                 let mut entries = Vec::with_capacity(matrix.rows() * matrix.cols());
                 for row in 0..matrix.rows() {
                     for column in 0..matrix.cols() {
@@ -5147,12 +5127,12 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
         let c = run_oracle(&arguments);
 
         Context::with(|ctx| {
-            fn build<'id>(
-                ctx: &Context<'id>,
+            fn build(
+                ctx: &Context,
                 parameters: usize,
                 set_dimensions: usize,
                 rows: &[Vec<i64>],
-            ) -> LocalSpace<'id> {
+            ) -> LocalSpace {
                 let mut local = LocalSpace::from(ctx.set_space(parameters, set_dimensions));
                 for row in rows {
                     if row[0] == 0 {
@@ -5243,22 +5223,17 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
 
 #[test]
 fn same_source_local_space_flatten_operations_match_c() {
-    fn rename_set<'id>(space: SetSpace<'id>, name: &str) -> SetSpace<'id> {
+    fn rename_set(space: SetSpace, name: &str) -> SetSpace {
         SetSpace::try_from_space(space.into_space().set_tuple_name(SpaceTuple::Set, name))
             .expect("renamed set space")
     }
 
-    fn named_map<'id>(
-        ctx: &Context<'id>,
-        parameters: usize,
-        input: usize,
-        output: usize,
-    ) -> MapSpace<'id> {
+    fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
         MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
             .expect("named map space")
     }
 
-    fn fixture<'id>(ctx: &Context<'id>, operation: &str) -> Space<'id> {
+    fn fixture(ctx: &Context, operation: &str) -> Space {
         match operation {
             "set_range" => rename_set(named_map(ctx, 1, 1, 2).wrap(), "Wrapped").into_space(),
             "set_range_zero" => rename_set(named_map(ctx, 0, 0, 0).wrap(), "ZeroWrap").into_space(),

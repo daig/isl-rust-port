@@ -1,23 +1,18 @@
 use isl::{
     Aff, BasicMap, BasicSet, Constraint, Context, ContextOptions, Id, IdToken, IntVec, IntoVal,
-    IslError, LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, MatrixError, Set, SetDim, SetSpace,
-    Space, SpaceDim, SpaceTuple, Val, try_sccs_by,
+    IslError, LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, MatrixError, Schedule, Set, SetDim,
+    SetSpace, Space, SpaceDim, SpaceTuple, UnionSet, Val, try_sccs_by,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn set_space<'id>(ctx: &Context<'id>, parameters: usize, dimensions: usize) -> SetSpace<'id> {
+fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace {
     SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
 }
 
-fn map_space<'id>(
-    ctx: &Context<'id>,
-    parameters: usize,
-    input: usize,
-    output: usize,
-) -> MapSpace<'id> {
+fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
     MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
 }
 
@@ -58,6 +53,48 @@ fn ownership_threading_and_context_lifecycle_contracts() {
         assert_eq!(clone.to_i64(), Some(7));
         assert_eq!(value, clone);
     });
+}
+
+#[test]
+fn compiler_pass_can_own_its_context_domain_and_schedule() {
+    struct CompilerPass {
+        ctx: Context,
+        domain: Set,
+        schedule: Schedule,
+    }
+
+    fn assert_static<T: 'static>(_: &T) {}
+
+    let pass = Context::with(|ctx| {
+        let domain = Set::universe(set_space(&ctx, 0, 1));
+        let schedule =
+            Schedule::from_domain(UnionSet::empty(ctx.params_space(0)).add_set(domain.clone()));
+        CompilerPass {
+            ctx,
+            domain,
+            schedule,
+        }
+    });
+    assert_static(&pass);
+    assert!(pass.ctx.same_context(pass.domain.ctx()));
+    assert!(pass.ctx.same_context(pass.schedule.ctx()));
+    assert!(pass.ctx.clone().same_context(&pass.ctx));
+    assert!(!Context::default().same_context(&pass.ctx));
+
+    let CompilerPass {
+        ctx,
+        domain,
+        schedule,
+    } = pass;
+    drop(ctx);
+    assert!(
+        schedule
+            .domain()
+            .entries()
+            .next()
+            .unwrap()
+            .plain_is_equal(&domain)
+    );
 }
 
 #[test]
@@ -707,7 +744,7 @@ fn operation_control_resume_invalidates_tokens_and_preserves_count() {
 #[test]
 fn operation_control_quota_allows_exact_limit_and_recovers_on_reset() {
     let options = ContextOptions::default().with_max_operations(2);
-    Context::with_options(options, |ctx| {
+    Context::with_configured(options, |ctx| {
         assert_eq!(ctx.operations(), 0);
         assert_eq!(ctx.max_operations(), 2);
         assert_eq!(ctx.check(), Ok(()));

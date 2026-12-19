@@ -69,7 +69,7 @@ std::thread_local! {
 
 #[cfg(test)]
 fn record_metadata_capacity(entries: usize) {
-    let bytes = entries.saturating_mul(core::mem::size_of::<(usize, Id<'_>)>());
+    let bytes = entries.saturating_mul(core::mem::size_of::<(usize, Id)>());
     METADATA_BYTES.with(|total| total.set(total.get().saturating_add(bytes)));
 }
 
@@ -86,7 +86,7 @@ pub(crate) fn metadata_bytes() -> usize {
     METADATA_BYTES.with(Cell::get)
 }
 
-fn sparse_entries_with_capacity<'id>(capacity: usize) -> Vec<(usize, Id<'id>)> {
+fn sparse_entries_with_capacity(capacity: usize) -> Vec<(usize, Id)> {
     if capacity == 0 {
         return Vec::new();
     }
@@ -95,19 +95,19 @@ fn sparse_entries_with_capacity<'id>(capacity: usize) -> Vec<(usize, Id<'id>)> {
     entries
 }
 
-fn reserve_sparse_entries(entries: &mut Vec<(usize, Id<'_>)>, additional: usize) {
+fn reserve_sparse_entries(entries: &mut Vec<(usize, Id)>, additional: usize) {
     let previous = entries.capacity();
     entries.reserve(additional);
     record_metadata_capacity(entries.capacity() - previous);
 }
 
-#[derive(Clone, Debug, Hash)]
-struct SparseIds<'id> {
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct SparseIds {
     len: usize,
-    entries: Vec<(usize, Id<'id>)>,
+    entries: Vec<(usize, Id)>,
 }
 
-impl<'id> SparseIds<'id> {
+impl SparseIds {
     fn anonymous(len: usize) -> Self {
         Self {
             len,
@@ -115,7 +115,7 @@ impl<'id> SparseIds<'id> {
         }
     }
 
-    fn from_ids(ids: Vec<Id<'id>>) -> Self {
+    fn from_ids(ids: Vec<Id>) -> Self {
         let len = ids.len();
         let mut entries = sparse_entries_with_capacity(len);
         entries.extend(ids.into_iter().enumerate());
@@ -142,7 +142,7 @@ impl<'id> SparseIds<'id> {
         self.len
     }
 
-    fn get(&self, position: usize) -> Option<&Id<'id>> {
+    fn get(&self, position: usize) -> Option<&Id> {
         if position >= self.len {
             return None;
         }
@@ -152,7 +152,7 @@ impl<'id> SparseIds<'id> {
             .map(|index| &self.entries[index].1)
     }
 
-    fn set(&mut self, position: usize, id: Option<Id<'id>>) {
+    fn set(&mut self, position: usize, id: Option<Id>) {
         assert!(position < self.len, "dimension position out of bounds");
         match (
             self.entries
@@ -245,32 +245,14 @@ impl<'id> SparseIds<'id> {
     }
 }
 
-fn sparse_ids_equal<'left, 'right>(left: &SparseIds<'left>, right: &SparseIds<'right>) -> bool {
-    left.len == right.len
-        && left.entries.len() == right.entries.len()
-        && left.entries.iter().zip(&right.entries).all(
-            |((left_position, left), (right_position, right))| {
-                left_position == right_position && left == right
-            },
-        )
-}
-
-impl PartialEq for SparseIds<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        sparse_ids_equal(self, other)
-    }
-}
-
-impl Eq for SparseIds<'_> {}
-
 #[derive(Clone)]
-struct TupleRepr<'id> {
-    id: Option<Id<'id>>,
-    dims: SparseIds<'id>,
-    nested: Option<Space<'id>>,
+struct TupleRepr {
+    id: Option<Id>,
+    dims: SparseIds,
+    nested: Option<Space>,
 }
 
-impl TupleRepr<'_> {
+impl TupleRepr {
     fn anonymous(dimensions: usize) -> Self {
         Self {
             id: None,
@@ -281,25 +263,22 @@ impl TupleRepr<'_> {
 }
 
 #[derive(Clone)]
-enum SpaceKind<'id> {
+enum SpaceKind {
     Params,
-    Set(TupleRepr<'id>),
-    Map {
-        domain: TupleRepr<'id>,
-        range: TupleRepr<'id>,
-    },
+    Set(TupleRepr),
+    Map { domain: TupleRepr, range: TupleRepr },
 }
 
 #[derive(Clone)]
-struct SpaceInner<'id> {
-    ctx: Context<'id>,
-    params: SparseIds<'id>,
-    kind: SpaceKind<'id>,
+struct SpaceInner {
+    ctx: Context,
+    params: SparseIds,
+    kind: SpaceKind,
 }
 
 /// Runtime parameter and tuple metadata for an isl value.
 #[derive(Clone)]
-pub struct Space<'id>(Rc<SpaceInner<'id>>);
+pub struct Space(Rc<SpaceInner>);
 #[derive(Clone, Copy)]
 enum TupleKeyProjection {
     Full,
@@ -307,12 +286,12 @@ enum TupleKeyProjection {
 }
 
 #[derive(Clone)]
-pub(crate) struct TupleKey<'id> {
-    space: Space<'id>,
+pub(crate) struct TupleKey {
+    space: Space,
     projection: TupleKeyProjection,
 }
 
-impl PartialEq for TupleKey<'_> {
+impl PartialEq for TupleKey {
     fn eq(&self, other: &Self) -> bool {
         tuple_key_eq(
             &self.space.0.kind,
@@ -323,9 +302,9 @@ impl PartialEq for TupleKey<'_> {
     }
 }
 
-impl Eq for TupleKey<'_> {}
+impl Eq for TupleKey {}
 
-impl Hash for TupleKey<'_> {
+impl Hash for TupleKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         #[cfg(test)]
         if FORCE_TUPLE_KEY_COLLISIONS.with(Cell::get) {
@@ -372,9 +351,9 @@ pub(crate) fn tuple_key_costs() -> (usize, usize) {
     )
 }
 
-impl<'id> Context<'id> {
+impl Context {
     #[must_use]
-    pub fn params_space(&self, parameters: usize) -> Space<'id> {
+    pub fn params_space(&self, parameters: usize) -> Space {
         self.record_op();
         Space(crate::cow::new(SpaceInner {
             ctx: self.clone(),
@@ -384,7 +363,7 @@ impl<'id> Context<'id> {
     }
 
     #[must_use]
-    pub fn set_space(&self, parameters: usize, dimensions: usize) -> Space<'id> {
+    pub fn set_space(&self, parameters: usize, dimensions: usize) -> Space {
         self.record_op();
         Space(crate::cow::new(SpaceInner {
             ctx: self.clone(),
@@ -399,7 +378,7 @@ impl<'id> Context<'id> {
         parameters: usize,
         input_dimensions: usize,
         output_dimensions: usize,
-    ) -> Space<'id> {
+    ) -> Space {
         self.record_op();
         Space(crate::cow::new(SpaceInner {
             ctx: self.clone(),
@@ -412,10 +391,10 @@ impl<'id> Context<'id> {
     }
 }
 
-impl<'id> Space<'id> {
+impl Space {
     /// Construct the canonical zero-dimensional parameter space.
     #[must_use]
-    pub fn unit(ctx: &Context<'id>) -> Self {
+    pub fn unit(ctx: &Context) -> Self {
         ctx.params_space(0)
     }
 
@@ -446,18 +425,19 @@ impl<'id> Space<'id> {
     /// Panics if this space is already map-shaped.
     #[must_use]
     #[track_caller]
-    pub fn add_named_tuple<'name>(self, id: impl IntoIdArg<'id, 'name>, arity: usize) -> Self {
+    pub fn add_named_tuple<'name>(self, id: impl IntoIdArg<'name>, arity: usize) -> Self {
+        let id = id.into_id_arg().resolve(self.ctx());
         let result = self.add_unnamed_tuple(arity);
         let tuple = if result.is_set() {
             SpaceTuple::Set
         } else {
             SpaceTuple::Out
         };
-        result.set_tuple_id(tuple, id)
+        result.set_tuple_id_option(tuple, Some(id))
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         &self.0.ctx
     }
 
@@ -476,7 +456,7 @@ impl<'id> Space<'id> {
         matches!(self.0.kind, SpaceKind::Map { .. })
     }
     #[must_use]
-    pub(crate) fn tuple_key(&self) -> TupleKey<'id> {
+    pub(crate) fn tuple_key(&self) -> TupleKey {
         assert!(!self.is_params(), "parameter spaces have no tuple key");
         TupleKey {
             space: self.clone(),
@@ -484,7 +464,7 @@ impl<'id> Space<'id> {
         }
     }
     #[must_use]
-    pub(crate) fn domain_tuple_key(&self) -> TupleKey<'id> {
+    pub(crate) fn domain_tuple_key(&self) -> TupleKey {
         assert!(self.is_map(), "only map spaces have a domain tuple key");
         TupleKey {
             space: self.clone(),
@@ -495,14 +475,14 @@ impl<'id> Space<'id> {
     /// # Errors
     ///
     /// Returns `self` when it is not set-shaped.
-    pub fn try_into_set(self) -> Result<SetSpace<'id>, Self> {
+    pub fn try_into_set(self) -> Result<SetSpace, Self> {
         SetSpace::try_from_space(self)
     }
 
     /// # Errors
     ///
     /// Returns `self` when it is not map-shaped.
-    pub fn try_into_map(self) -> Result<MapSpace<'id>, Self> {
+    pub fn try_into_map(self) -> Result<MapSpace, Self> {
         MapSpace::try_from_space(self)
     }
 
@@ -555,7 +535,7 @@ impl<'id> Space<'id> {
     }
 
     #[must_use]
-    pub fn tuple_id(&self, tuple: SpaceTuple) -> Option<&Id<'id>> {
+    pub fn tuple_id(&self, tuple: SpaceTuple) -> Option<&Id> {
         self.tuple(tuple)?.id.as_ref()
     }
     #[must_use]
@@ -569,7 +549,7 @@ impl<'id> Space<'id> {
     }
 
     #[must_use]
-    pub fn dim_id(&self, dimension: SpaceDim, position: usize) -> Option<&Id<'id>> {
+    pub fn dim_id(&self, dimension: SpaceDim, position: usize) -> Option<&Id> {
         match dimension {
             SpaceDim::Param => self.0.params.get(position),
             SpaceDim::Set => self.tuple(SpaceTuple::Set)?.dims.get(position),
@@ -579,13 +559,13 @@ impl<'id> Space<'id> {
     }
 
     #[must_use]
-    pub fn nested(&self, tuple: SpaceTuple) -> Option<&Space<'id>> {
+    pub fn nested(&self, tuple: SpaceTuple) -> Option<&Space> {
         self.tuple(tuple)?.nested.as_ref()
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_tuple_id<'name>(self, tuple: SpaceTuple, id: impl IntoIdArg<'id, 'name>) -> Self {
+    pub fn set_tuple_id<'name>(self, tuple: SpaceTuple, id: impl IntoIdArg<'name>) -> Self {
         let id = id.into_id_arg().resolve(self.ctx());
         self.set_tuple_id_option(tuple, Some(id))
     }
@@ -604,7 +584,7 @@ impl<'id> Space<'id> {
     }
 
     #[track_caller]
-    fn set_tuple_id_option(mut self, tuple: SpaceTuple, id: Option<Id<'id>>) -> Self {
+    fn set_tuple_id_option(mut self, tuple: SpaceTuple, id: Option<Id>) -> Self {
         assert!(
             self.tuple(tuple).is_some(),
             "tuple is not present in this space"
@@ -622,7 +602,7 @@ impl<'id> Space<'id> {
         self,
         dimension: SpaceDim,
         position: usize,
-        id: impl IntoIdArg<'id, 'name>,
+        id: impl IntoIdArg<'name>,
     ) -> Self {
         let id = id.into_id_arg().resolve(self.ctx());
         self.set_dim_id_option(dimension, position, Some(id))
@@ -641,17 +621,12 @@ impl<'id> Space<'id> {
     }
 
     #[track_caller]
-    fn set_dim_id_option(
-        mut self,
-        dimension: SpaceDim,
-        position: usize,
-        id: Option<Id<'id>>,
-    ) -> Self {
+    fn set_dim_id_option(mut self, dimension: SpaceDim, position: usize, id: Option<Id>) -> Self {
         self.set_dim_id_option_mut(dimension, position, id);
         self
     }
 
-    fn set_dim_id_option_mut(&mut self, dimension: SpaceDim, position: usize, id: Option<Id<'id>>) {
+    fn set_dim_id_option_mut(&mut self, dimension: SpaceDim, position: usize, id: Option<Id>) {
         let size = self
             .dim(dimension)
             .expect("dimension category is invalid for this space");
@@ -690,7 +665,8 @@ impl<'id> Space<'id> {
     /// # Panics
     ///
     /// Panics if `nested` is not map-shaped, or `tuple` is absent or incompatible.
-    pub fn set_nested(mut self, tuple: SpaceTuple, nested: Space<'id>) -> Self {
+    pub fn set_nested(mut self, tuple: SpaceTuple, nested: Space) -> Self {
+        self.ctx().assert_same(nested.ctx());
         assert!(nested.is_map(), "a nested tuple must contain a map space");
         assert!(
             parameters_equal(&self, &nested),
@@ -961,12 +937,12 @@ impl<'id> Space<'id> {
     }
 
     #[must_use]
-    pub fn domain_tuple_id(&self) -> Option<&Id<'id>> {
+    pub fn domain_tuple_id(&self) -> Option<&Id> {
         self.tuple_id(SpaceTuple::In)
     }
 
     #[must_use]
-    pub fn range_tuple_id(&self) -> Option<&Id<'id>> {
+    pub fn range_tuple_id(&self) -> Option<&Id> {
         self.tuple_id(SpaceTuple::Out)
     }
 
@@ -981,7 +957,7 @@ impl<'id> Space<'id> {
     }
 
     #[must_use]
-    pub fn find_dim_by_id(&self, dimension: SpaceDim, id: &Id<'id>) -> Option<usize> {
+    pub fn find_dim_by_id(&self, dimension: SpaceDim, id: &Id) -> Option<usize> {
         let count = self.dim(dimension)?;
         (0..count).find(|&position| self.dim_id(dimension, position) == Some(id))
     }
@@ -1102,7 +1078,7 @@ impl<'id> Space<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn add_param<'name>(self, id: impl IntoIdArg<'id, 'name>) -> Self {
+    pub fn add_param<'name>(self, id: impl IntoIdArg<'name>) -> Self {
         let id = id.into_id_arg().resolve(self.ctx());
         if self.find_dim_by_id(SpaceDim::Param, &id).is_some() {
             return self;
@@ -1116,6 +1092,7 @@ impl<'id> Space<'id> {
     #[must_use]
     #[track_caller]
     pub fn align_params(self, model: &Self) -> Self {
+        self.ctx().assert_same(model.ctx());
         assert!(
             self.has_named_params() && model.has_named_params(),
             "align_params requires named parameters on both spaces"
@@ -1137,13 +1114,13 @@ impl<'id> Space<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn set_domain_tuple_id<'name>(self, id: impl IntoIdArg<'id, 'name>) -> Self {
+    pub fn set_domain_tuple_id<'name>(self, id: impl IntoIdArg<'name>) -> Self {
         self.set_tuple_id(SpaceTuple::In, id)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_range_tuple_id<'name>(self, id: impl IntoIdArg<'id, 'name>) -> Self {
+    pub fn set_range_tuple_id<'name>(self, id: impl IntoIdArg<'name>) -> Self {
         self.set_tuple_id(SpaceTuple::Out, id)
     }
 
@@ -1224,6 +1201,7 @@ impl<'id> Space<'id> {
     #[must_use]
     #[track_caller]
     pub(crate) fn join_raw(self, right: Self) -> Self {
+        self.ctx().assert_same(right.ctx());
         assert!(
             self.has_equal_params(&right),
             "join requires equal parameter spaces"
@@ -1316,6 +1294,7 @@ impl<'id> Space<'id> {
     }
 
     pub(crate) fn align_params_to_mut(&mut self, model: &Self) -> Reordering {
+        self.ctx().assert_same(model.ctx());
         if self.0.params == model.0.params {
             return Reordering {
                 source_len: self.n_param(),
@@ -1347,7 +1326,7 @@ impl<'id> Space<'id> {
         }
     }
 
-    fn tuple(&self, tuple: SpaceTuple) -> Option<&TupleRepr<'id>> {
+    fn tuple(&self, tuple: SpaceTuple) -> Option<&TupleRepr> {
         match (&self.0.kind, tuple) {
             (SpaceKind::Set(set), SpaceTuple::Set) => Some(set),
             (SpaceKind::Map { domain, .. }, SpaceTuple::In) => Some(domain),
@@ -1366,8 +1345,8 @@ impl<'id> Space<'id> {
     }
 }
 
-impl<'id> SpaceInner<'id> {
-    fn tuple_mut(&mut self, tuple: SpaceTuple) -> Option<&mut TupleRepr<'id>> {
+impl SpaceInner {
+    fn tuple_mut(&mut self, tuple: SpaceTuple) -> Option<&mut TupleRepr> {
         match (&mut self.kind, tuple) {
             (SpaceKind::Set(set), SpaceTuple::Set) => Some(set),
             (SpaceKind::Map { domain, .. }, SpaceTuple::In) => Some(domain),
@@ -1376,7 +1355,7 @@ impl<'id> SpaceInner<'id> {
         }
     }
 
-    fn dims_mut(&mut self, dimension: SpaceDim) -> Option<&mut SparseIds<'id>> {
+    fn dims_mut(&mut self, dimension: SpaceDim) -> Option<&mut SparseIds> {
         match dimension {
             SpaceDim::Param => Some(&mut self.params),
             SpaceDim::Set => self.tuple_mut(SpaceTuple::Set).map(|tuple| &mut tuple.dims),
@@ -1386,10 +1365,10 @@ impl<'id> SpaceInner<'id> {
     }
 }
 
-fn parameters_equal<'id>(left: &Space<'id>, right: &Space<'id>) -> bool {
+fn parameters_equal(left: &Space, right: &Space) -> bool {
     left.0.params == right.0.params
 }
-fn replace_parameters_mut<'id>(space: &mut Space<'id>, parameters: &SparseIds<'id>) {
+fn replace_parameters_mut(space: &mut Space, parameters: &SparseIds) {
     let inner = crate::cow::make_mut(&mut space.0);
     inner.params = parameters.clone();
     for tuple in [SpaceTuple::Set, SpaceTuple::In, SpaceTuple::Out] {
@@ -1402,7 +1381,7 @@ fn replace_parameters_mut<'id>(space: &mut Space<'id>, parameters: &SparseIds<'i
     }
 }
 
-fn named_parameters<'id>(space: &Space<'id>) -> Vec<Id<'id>> {
+fn named_parameters(space: &Space) -> Vec<Id> {
     assert_eq!(
         space.0.params.entries.len(),
         space.0.params.len,
@@ -1424,17 +1403,16 @@ fn named_parameters<'id>(space: &Space<'id>) -> Vec<Id<'id>> {
         .collect()
 }
 
-impl<'left, 'right> PartialEq<Space<'right>> for Space<'left> {
-    fn eq(&self, other: &Space<'right>) -> bool {
-        Rc::as_ptr(&self.0).cast::<()>() == Rc::as_ptr(&other.0).cast::<()>()
-            || (sparse_ids_equal(&self.0.params, &other.0.params)
-                && space_kind_eq(&self.0.kind, &other.0.kind))
+impl PartialEq for Space {
+    fn eq(&self, other: &Space) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+            || (self.0.params == other.0.params && space_kind_eq(&self.0.kind, &other.0.kind))
     }
 }
 
-impl Eq for Space<'_> {}
+impl Eq for Space {}
 
-impl Hash for Space<'_> {
+impl Hash for Space {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.params.hash(state);
         match &self.0.kind {
@@ -1452,13 +1430,13 @@ impl Hash for Space<'_> {
     }
 }
 
-fn hash_tuple<H: Hasher>(tuple: &TupleRepr<'_>, state: &mut H) {
+fn hash_tuple<H: Hasher>(tuple: &TupleRepr, state: &mut H) {
     tuple.id.hash(state);
     tuple.dims.len().hash(state);
     tuple.nested.hash(state);
 }
 
-fn space_kind_eq<'left, 'right>(left: &SpaceKind<'left>, right: &SpaceKind<'right>) -> bool {
+fn space_kind_eq(left: &SpaceKind, right: &SpaceKind) -> bool {
     match (left, right) {
         (SpaceKind::Params, SpaceKind::Params) => true,
         (SpaceKind::Set(left), SpaceKind::Set(right)) => tuple_eq(left, right),
@@ -1476,7 +1454,7 @@ fn space_kind_eq<'left, 'right>(left: &SpaceKind<'left>, right: &SpaceKind<'righ
     }
 }
 
-fn tuple_eq<'left, 'right>(left: &TupleRepr<'left>, right: &TupleRepr<'right>) -> bool {
+fn tuple_eq(left: &TupleRepr, right: &TupleRepr) -> bool {
     let ids_equal = match (&left.id, &right.id) {
         (Some(left), Some(right)) => left == right,
         (None, None) => true,
@@ -1489,10 +1467,10 @@ fn tuple_eq<'left, 'right>(left: &TupleRepr<'left>, right: &TupleRepr<'right>) -
     };
     ids_equal && left.dims.len() == right.dims.len() && nested_equal
 }
-fn tuple_key_eq<'left, 'right>(
-    left: &SpaceKind<'left>,
+fn tuple_key_eq(
+    left: &SpaceKind,
     left_projection: TupleKeyProjection,
-    right: &SpaceKind<'right>,
+    right: &SpaceKind,
     right_projection: TupleKeyProjection,
 ) -> bool {
     #[cfg(test)]
@@ -1529,7 +1507,7 @@ fn tuple_key_eq<'left, 'right>(
     }
 }
 
-fn tuple_key_kind_eq<'left, 'right>(left: &SpaceKind<'left>, right: &SpaceKind<'right>) -> bool {
+fn tuple_key_kind_eq(left: &SpaceKind, right: &SpaceKind) -> bool {
     #[cfg(test)]
     TUPLE_KEY_EQUALITIES.with(|count| count.set(count.get() + 1));
     match (left, right) {
@@ -1551,7 +1529,7 @@ fn tuple_key_kind_eq<'left, 'right>(left: &SpaceKind<'left>, right: &SpaceKind<'
     }
 }
 
-fn tuple_key_tuple_eq<'left, 'right>(left: &TupleRepr<'left>, right: &TupleRepr<'right>) -> bool {
+fn tuple_key_tuple_eq(left: &TupleRepr, right: &TupleRepr) -> bool {
     let ids_equal = match (&left.id, &right.id) {
         (Some(left), Some(right)) => left == right,
         (None, None) => true,
@@ -1565,7 +1543,7 @@ fn tuple_key_tuple_eq<'left, 'right>(left: &TupleRepr<'left>, right: &TupleRepr<
     ids_equal && left.dims.len() == right.dims.len() && nested_equal
 }
 
-fn hash_tuple_key<H: Hasher>(kind: &SpaceKind<'_>, projection: TupleKeyProjection, state: &mut H) {
+fn hash_tuple_key<H: Hasher>(kind: &SpaceKind, projection: TupleKeyProjection, state: &mut H) {
     match (projection, kind) {
         (TupleKeyProjection::Full, kind) => hash_tuple_key_kind(kind, state),
         (TupleKeyProjection::Domain, SpaceKind::Map { domain, .. }) => {
@@ -1580,7 +1558,7 @@ fn hash_tuple_key<H: Hasher>(kind: &SpaceKind<'_>, projection: TupleKeyProjectio
     }
 }
 
-fn hash_tuple_key_kind<H: Hasher>(kind: &SpaceKind<'_>, state: &mut H) {
+fn hash_tuple_key_kind<H: Hasher>(kind: &SpaceKind, state: &mut H) {
     #[cfg(test)]
     TUPLE_KEY_HASHES.with(|count| count.set(count.get() + 1));
     match kind {
@@ -1597,7 +1575,7 @@ fn hash_tuple_key_kind<H: Hasher>(kind: &SpaceKind<'_>, state: &mut H) {
     }
 }
 
-fn hash_tuple_key_tuple<H: Hasher>(tuple: &TupleRepr<'_>, state: &mut H) {
+fn hash_tuple_key_tuple<H: Hasher>(tuple: &TupleRepr, state: &mut H) {
     tuple.id.hash(state);
     tuple.dims.len().hash(state);
     match &tuple.nested {
@@ -1609,7 +1587,7 @@ fn hash_tuple_key_tuple<H: Hasher>(tuple: &TupleRepr<'_>, state: &mut H) {
     }
 }
 
-impl fmt::Debug for Space<'_> {
+impl fmt::Debug for Space {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Space")
             .field("parameters", &self.0.params)
@@ -1618,9 +1596,9 @@ impl fmt::Debug for Space<'_> {
     }
 }
 
-struct SpaceKindDebug<'id, 'view>(&'view SpaceKind<'id>);
+struct SpaceKindDebug<'view>(&'view SpaceKind);
 
-impl fmt::Debug for SpaceKindDebug<'_, '_> {
+impl fmt::Debug for SpaceKindDebug<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             SpaceKind::Params => f.write_str("Params"),
@@ -1636,28 +1614,28 @@ impl fmt::Debug for SpaceKindDebug<'_, '_> {
 
 /// A checked set-shaped space.
 #[derive(Clone)]
-pub struct SetSpace<'id> {
-    space: Space<'id>,
+pub struct SetSpace {
+    space: Space,
 }
 
-impl<'left, 'right> PartialEq<SetSpace<'right>> for SetSpace<'left> {
-    fn eq(&self, other: &SetSpace<'right>) -> bool {
+impl PartialEq for SetSpace {
+    fn eq(&self, other: &SetSpace) -> bool {
         self.space == other.space
     }
 }
 
-impl Eq for SetSpace<'_> {}
+impl Eq for SetSpace {}
 
-impl Hash for SetSpace<'_> {
+impl Hash for SetSpace {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.space.hash(state);
     }
 }
 
-impl<'id> SetSpace<'id> {
+impl SetSpace {
     /// Anonymous set space with complete parameter and set counts.
     #[must_use]
-    pub fn anonymous(ctx: &Context<'id>, n_params: usize, n_set: usize) -> Self {
+    pub fn anonymous(ctx: &Context, n_params: usize, n_set: usize) -> Self {
         Self {
             space: ctx.set_space(n_params, n_set),
         }
@@ -1666,7 +1644,7 @@ impl<'id> SetSpace<'id> {
     /// # Errors
     ///
     /// Returns `space` when it is not set-shaped.
-    pub fn try_from_space(space: Space<'id>) -> Result<Self, Space<'id>> {
+    pub fn try_from_space(space: Space) -> Result<Self, Space> {
         if space.is_set() {
             Ok(Self { space })
         } else {
@@ -1709,17 +1687,17 @@ impl<'id> SetSpace<'id> {
     }
 
     #[must_use]
-    pub fn as_space(&self) -> &Space<'id> {
+    pub fn as_space(&self) -> &Space {
         &self.space
     }
 
     #[must_use]
-    pub fn into_space(self) -> Space<'id> {
+    pub fn into_space(self) -> Space {
         self.space
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.space.ctx()
     }
 
@@ -1735,13 +1713,13 @@ impl<'id> SetSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn params(self) -> Space<'id> {
+    pub fn params(self) -> Space {
         self.space.params()
     }
 
     #[must_use]
     #[track_caller]
-    pub fn set_from_params(space: Space<'id>) -> Self {
+    pub fn set_from_params(space: Space) -> Self {
         assert!(
             space.is_params(),
             "set_from_params requires a parameter space"
@@ -1757,7 +1735,7 @@ impl<'id> SetSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn unwrap(self) -> MapSpace<'id> {
+    pub fn unwrap(self) -> MapSpace {
         MapSpace {
             space: self.space.unwrap(),
         }
@@ -1828,6 +1806,7 @@ impl<'id> SetSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn product(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         // C set product = wrap(join(reverse(A_as_range_map), B_as_range_map)).
         let nest = self
             .space
@@ -1852,35 +1831,35 @@ impl<'id> SetSpace<'id> {
 
 /// A checked map-shaped space.
 #[derive(Clone)]
-pub struct MapSpace<'id> {
-    space: Space<'id>,
+pub struct MapSpace {
+    space: Space,
 }
 
-impl<'left, 'right> PartialEq<MapSpace<'right>> for MapSpace<'left> {
-    fn eq(&self, other: &MapSpace<'right>) -> bool {
+impl PartialEq for MapSpace {
+    fn eq(&self, other: &MapSpace) -> bool {
         self.space == other.space
     }
 }
 
-impl Eq for MapSpace<'_> {}
+impl Eq for MapSpace {}
 
-impl Hash for MapSpace<'_> {
+impl Hash for MapSpace {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.space.hash(state);
     }
 }
 
-impl<'id> MapSpace<'id> {
+impl MapSpace {
     /// Anonymous map space with complete parameter, domain, and range counts.
     #[must_use]
-    pub fn anonymous(ctx: &Context<'id>, n_params: usize, n_domain: usize, n_range: usize) -> Self {
+    pub fn anonymous(ctx: &Context, n_params: usize, n_domain: usize, n_range: usize) -> Self {
         Self {
             space: ctx.map_space(n_params, n_domain, n_range),
         }
     }
 
     /// Returns `space` when it is not map-shaped.
-    pub fn try_from_space(space: Space<'id>) -> Result<Self, Space<'id>> {
+    pub fn try_from_space(space: Space) -> Result<Self, Space> {
         if space.is_map() {
             Ok(Self { space })
         } else {
@@ -1896,7 +1875,8 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn from_domain_and_range(domain: SetSpace<'id>, range: SetSpace<'id>) -> Self {
+    pub fn from_domain_and_range(domain: SetSpace, range: SetSpace) -> Self {
+        domain.ctx().assert_same(range.ctx());
         assert!(
             domain.space.has_equal_params(&range.space),
             "from_domain_and_range requires equal parameters"
@@ -1911,7 +1891,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn from_set(space: SetSpace<'id>) -> Self {
+    pub fn from_set(space: SetSpace) -> Self {
         // C map_from_set: map with equal domain and range tuples copied from set.
         let set = space.space;
         assert!(set.is_set());
@@ -1935,7 +1915,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn from_domain(space: SetSpace<'id>) -> Self {
+    pub fn from_domain(space: SetSpace) -> Self {
         Self {
             space: space.space.from_domain_raw(),
         }
@@ -1943,7 +1923,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn from_range(space: SetSpace<'id>) -> Self {
+    pub fn from_range(space: SetSpace) -> Self {
         Self {
             space: space.space.from_range_raw(),
         }
@@ -1992,17 +1972,17 @@ impl<'id> MapSpace<'id> {
     }
 
     #[must_use]
-    pub fn as_space(&self) -> &Space<'id> {
+    pub fn as_space(&self) -> &Space {
         &self.space
     }
 
     #[must_use]
-    pub fn into_space(self) -> Space<'id> {
+    pub fn into_space(self) -> Space {
         self.space
     }
 
     #[must_use]
-    pub fn ctx(&self) -> &Context<'id> {
+    pub fn ctx(&self) -> &Context {
         self.space.ctx()
     }
 
@@ -2051,7 +2031,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn wrap(self) -> SetSpace<'id> {
+    pub fn wrap(self) -> SetSpace {
         SetSpace {
             space: self.space.wrap(),
         }
@@ -2059,7 +2039,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn domain(self) -> SetSpace<'id> {
+    pub fn domain(self) -> SetSpace {
         SetSpace {
             space: self.space.domain_raw(),
         }
@@ -2067,7 +2047,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn range(self) -> SetSpace<'id> {
+    pub fn range(self) -> SetSpace {
         SetSpace {
             space: self.space.range_raw(),
         }
@@ -2075,7 +2055,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn params(self) -> Space<'id> {
+    pub fn params(self) -> Space {
         self.space.params()
     }
 
@@ -2090,6 +2070,7 @@ impl<'id> MapSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn product(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         // C: nest1 = wrap(join(reverse(domain(left)), domain(right))); same for ranges;
         // result = join(reverse(nest1), nest2). reverse on a set is range-map then reverse.
         let left = self.space;
@@ -2122,6 +2103,7 @@ impl<'id> MapSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn domain_product(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         let left = self.space;
         let right = other.space;
         assert!(
@@ -2150,6 +2132,7 @@ impl<'id> MapSpace<'id> {
     #[must_use]
     #[track_caller]
     pub fn range_product(self, other: Self) -> Self {
+        self.ctx().assert_same(other.ctx());
         let left = self.space;
         let right = other.space;
         assert!(
@@ -2326,7 +2309,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn domain_wrapped_domain(self) -> SetSpace<'id> {
+    pub fn domain_wrapped_domain(self) -> SetSpace {
         assert!(self.domain_is_wrapping());
         SetSpace {
             space: self
@@ -2340,7 +2323,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn domain_wrapped_range(self) -> SetSpace<'id> {
+    pub fn domain_wrapped_range(self) -> SetSpace {
         assert!(self.domain_is_wrapping());
         SetSpace {
             space: self
@@ -2354,7 +2337,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn range_wrapped_domain(self) -> SetSpace<'id> {
+    pub fn range_wrapped_domain(self) -> SetSpace {
         assert!(self.range_is_wrapping());
         SetSpace {
             space: self
@@ -2368,7 +2351,7 @@ impl<'id> MapSpace<'id> {
 
     #[must_use]
     #[track_caller]
-    pub fn range_wrapped_range(self) -> SetSpace<'id> {
+    pub fn range_wrapped_range(self) -> SetSpace {
         assert!(self.range_is_wrapping());
         SetSpace {
             space: self
@@ -2484,7 +2467,7 @@ impl<'id> MapSpace<'id> {
     }
 }
 
-fn copy_wrapped_dim_ids<'id>(mut space: Space<'id>, tuple: SpaceTuple) -> Space<'id> {
+fn copy_wrapped_dim_ids(mut space: Space, tuple: SpaceTuple) -> Space {
     let Some(nested) = space.nested(tuple).cloned() else {
         return space;
     };
@@ -2506,13 +2489,13 @@ fn copy_wrapped_dim_ids<'id>(mut space: Space<'id>, tuple: SpaceTuple) -> Space<
     space
 }
 
-impl fmt::Debug for SetSpace<'_> {
+impl fmt::Debug for SetSpace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SetSpace").field(&self.space).finish()
     }
 }
 
-impl fmt::Debug for MapSpace<'_> {
+impl fmt::Debug for MapSpace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("MapSpace").field(&self.space).finish()
     }
@@ -2901,7 +2884,7 @@ mod tests {
                 .set_nested(SpaceTuple::Set, right_nested);
             assert!(left.tuple_key() == right.tuple_key());
 
-            let hash = |key: &TupleKey<'_>| {
+            let hash = |key: &TupleKey| {
                 let mut state = std::collections::hash_map::DefaultHasher::new();
                 key.hash(&mut state);
                 state.finish()
@@ -2944,7 +2927,7 @@ mod tests {
                 .set_dim_name(SpaceDim::Out, 0, "right-output");
             assert_eq!(left, right);
 
-            let hash = |space: &Space<'_>| {
+            let hash = |space: &Space| {
                 let mut state = std::collections::hash_map::DefaultHasher::new();
                 space.hash(&mut state);
                 state.finish()
