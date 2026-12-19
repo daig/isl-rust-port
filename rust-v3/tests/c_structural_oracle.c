@@ -2903,6 +2903,110 @@ static int run_relation_data(int argc) {
 	return 0;
 }
 
+static int run_empty_relation(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_basic_map *bmap, *sibling;
+	isl_constraint *constraint;
+	isl_local_space *local;
+	if (argc != 4) return 2;
+	ctx = isl_ctx_alloc();
+	if (!strcmp(argv[2], "params"))
+		space = isl_space_params_alloc(ctx, 2);
+	else if (!strcmp(argv[2], "zero"))
+		space = isl_space_set_alloc(ctx, 0, 0);
+	else if (!strcmp(argv[2], "set"))
+		space = isl_space_set_alloc(ctx, 1, 2);
+	else if (!strcmp(argv[2], "map"))
+		space = isl_space_alloc(ctx, 1, 2, 2);
+	else {
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	bmap = isl_basic_map_empty(isl_space_copy(space));
+	require_ptr(bmap, "empty basic relation");
+	sibling = isl_basic_map_copy(bmap);
+	local = isl_local_space_from_space(space);
+	if (!strcmp(argv[3], "eq"))
+		constraint = isl_constraint_alloc_equality(local);
+	else
+		constraint = isl_constraint_alloc_inequality(local);
+	constraint = isl_constraint_set_constant_si(constraint, 2);
+	bmap = isl_basic_map_add_constraint(bmap, constraint);
+	require_ptr(bmap, "empty relation after constraint insertion");
+	printf("EMPTY|%d|%d\n", isl_basic_map_plain_is_empty(bmap),
+		bmap == sibling);
+	print_bmap_constraints(bmap);
+	isl_basic_map_free(sibling);
+	isl_basic_map_free(bmap);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_relation_flags(int argc) {
+	isl_ctx *ctx;
+	isl_basic_map *bmap, *sibling;
+	isl_map *map, *dup;
+	if (argc != 2) return 2;
+	ctx = isl_ctx_alloc();
+	bmap = isl_basic_map_universe(isl_space_set_alloc(ctx, 0, 1));
+	require_ptr(bmap, "universe basic relation");
+	bmap->flags = ISL_BASIC_MAP_FINAL | ISL_BASIC_MAP_RATIONAL |
+		ISL_BASIC_MAP_SORTED;
+	bmap->sample = isl_vec_alloc(ctx, 2);
+	bmap->sample = isl_vec_set_element_si(bmap->sample, 0, 1);
+	bmap->sample = isl_vec_set_element_si(bmap->sample, 1, 0);
+	sibling = isl_basic_map_copy(bmap);
+	bmap = isl_basic_map_cow(bmap);
+	require_ptr(bmap, "basic relation COW");
+	printf("COW|%u|%u|%d|%d\n", bmap->flags, sibling->flags,
+		bmap->sample != NULL, sibling->sample != NULL);
+	isl_basic_map_free(sibling);
+	bmap->flags |= ISL_BASIC_MAP_FINAL;
+	bmap = isl_basic_map_cow(bmap);
+	require_ptr(bmap, "unique basic relation COW");
+	printf("UNIQUE|%u|%d\n", bmap->flags, bmap->sample != NULL);
+
+	map = isl_map_from_basic_map(bmap);
+	require_ptr(map, "map from basic relation");
+	map->cached_simple_hull[0] = isl_basic_map_copy(map->p[0]);
+	map->cached_simple_hull[1] = isl_basic_map_copy(map->p[0]);
+	dup = isl_map_dup(map);
+	require_ptr(dup, "duplicate map");
+	printf("HULL|%d%d|%d%d\n", dup->cached_simple_hull[0] != NULL,
+		dup->cached_simple_hull[1] != NULL, map->cached_simple_hull[0] != NULL,
+		map->cached_simple_hull[1] != NULL);
+	isl_map_free(dup);
+	map = isl_map_cow(map);
+	require_ptr(map, "unique map COW");
+	printf("UNIQUEHULL|%d%d\n", map->cached_simple_hull[0] != NULL,
+		map->cached_simple_hull[1] != NULL);
+	isl_map_free(map);
+
+	/* Dimension transforms invalidate the same coordinate-dependent facts
+	 * as a Rust coordinate permutation. */
+	bmap = isl_basic_map_universe(isl_space_set_alloc(ctx, 0, 1));
+	bmap->flags = (1u << 9) - 1;
+	bmap = isl_basic_map_transform_dims(bmap, isl_dim_out, 0,
+		isl_mat_identity(ctx, 1));
+	require_ptr(bmap, "transform basic relation");
+	printf("TRANSFORM|%u\n", bmap->flags);
+	isl_basic_map_free(bmap);
+
+	bmap = isl_basic_map_alloc_space(isl_space_set_alloc(ctx, 0, 1), 1, 1, 1);
+	require_ptr(bmap, "raw relation allocation");
+	if (isl_basic_map_alloc_inequality(bmap) != 0) exit(3);
+	bmap->flags = ((1u << 9) - 1) & ~ISL_BASIC_MAP_FINAL;
+	isl_basic_map_inequality_to_equality(bmap, 0);
+	printf("PROMOTE|%u\n", bmap->flags);
+	bmap->flags = ((1u << 9) - 1) & ~ISL_BASIC_MAP_FINAL;
+	if (isl_basic_map_alloc_div(bmap) != 0) exit(3);
+	printf("DIV|%u\n", bmap->flags);
+	isl_basic_map_free(bmap);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_lift_dump(int argc, char **argv) {
 	/* LIFTDUMP kind: 0=zero-div set(0,2); 1=one known; 2=two known with dep; 3=unknown+known */
 	isl_ctx *ctx;
@@ -5316,6 +5420,10 @@ int main(int argc, char **argv) {
 		return run_div_insert(argc, argv);
 	if (!strcmp(argv[1], "RELDATA"))
 		return run_relation_data(argc);
+	if (!strcmp(argv[1], "RELEMPTY"))
+		return run_empty_relation(argc, argv);
+	if (!strcmp(argv[1], "RELFLAGS"))
+		return run_relation_flags(argc);
 	if (!strcmp(argv[1], "LIFTDUMP"))
 		return run_lift_dump(argc, argv);
 	if (!strcmp(argv[1], "MULTIFROM"))

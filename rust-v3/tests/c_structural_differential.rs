@@ -5940,3 +5940,84 @@ fn same_source_context_free_relation_data_matches_c() {
     let c = run_oracle(&["RELDATA".into()]);
     assert_eq!(c, include_str!("fixtures/relation_data.txt").trim_end());
 }
+
+#[test]
+fn same_source_empty_relation_constraints_match_c() {
+    use std::fmt::Write;
+
+    for shape in ["params", "zero", "set", "map"] {
+        for operation in ["eq", "ineq"] {
+            let c = run_oracle(&["RELEMPTY".into(), shape.into(), operation.into()]);
+            Context::with(|ctx| {
+                let space = match shape {
+                    "params" => ctx.params_space(2),
+                    "zero" => ctx.set_space(0, 0),
+                    "set" => ctx.set_space(1, 2),
+                    "map" => ctx.map_space(1, 2, 2),
+                    _ => unreachable!(),
+                };
+                let local = LocalSpace::from(space.clone());
+                let coefficients = ctx
+                    .int_vec(std::iter::once(2).chain(std::iter::repeat_n(0, space.total_dim())));
+                let constraint = if operation == "eq" {
+                    Constraint::equality(local, coefficients)
+                } else {
+                    Constraint::inequality(local, coefficients)
+                };
+                let (empty, n_eq, n_ineq, constraints) = if space.is_set() {
+                    let basic = BasicSet::empty(SetSpace::try_from_space(space.clone()).unwrap());
+                    let sibling = basic.clone();
+                    let basic = basic.add_constraint(constraint);
+                    assert!(basic.plain_is_equal(&sibling));
+                    (
+                        basic.is_explicit_empty(),
+                        basic.n_equality(),
+                        basic.n_inequality(),
+                        basic.constraints(),
+                    )
+                } else {
+                    let basic = BasicMap::empty(MapSpace::try_from_space(space.clone()).unwrap());
+                    let sibling = basic.clone();
+                    let basic = basic.add_constraint(constraint);
+                    assert!(basic.plain_is_equal(&sibling));
+                    (
+                        basic.is_explicit_empty(),
+                        basic.n_equality(),
+                        basic.n_inequality(),
+                        basic.constraints(),
+                    )
+                };
+                let n_in = space.dim(SpaceDim::In).unwrap_or(0);
+                let n_out = space
+                    .dim(SpaceDim::Out)
+                    .or_else(|| space.dim(SpaceDim::Set))
+                    .unwrap_or(0);
+                let mut rust = format!(
+                    "EMPTY|{}|1\nBMAP|{}|{n_in}|{n_out}|0|{n_eq}|{n_ineq}",
+                    u8::from(empty),
+                    space.n_param()
+                );
+                for constraint in constraints {
+                    rust.push_str(match constraint.kind() {
+                        ConstraintKind::Equality => ";E",
+                        ConstraintKind::Inequality => ";I",
+                    });
+                    let row = constraint.coefficients();
+                    for i in 0..row.len() {
+                        write!(rust, ",{}", row.element(i).to_i64().unwrap()).unwrap();
+                    }
+                }
+                assert_eq!(rust, c, "{shape} {operation}");
+            });
+        }
+    }
+}
+
+#[test]
+fn same_source_relation_cow_flags_and_hull_cache_match_c() {
+    let c = run_oracle(&["RELFLAGS".into()]);
+    assert_eq!(
+        c,
+        "COW|48|49|1|1\nUNIQUE|48|1\nHULL|00|11\nUNIQUEHULL|00\nTRANSFORM|158\nPROMOTE|278\nDIV|446"
+    );
+}

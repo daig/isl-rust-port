@@ -12,57 +12,26 @@ use core::fmt;
 use core::ops::RangeBounds;
 use std::rc::Rc;
 
-const FLAG_RATIONAL: u8 = 1 << 0;
-const FLAG_EXPLICIT_EMPTY: u8 = 1 << 1;
-
+/// One-bit facts and semantic flags, with the layout of `isl_basic_map::flags`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TruthState {
-    Unknown,
-    KnownFalse,
-    KnownTrue,
-}
+pub(crate) struct BasicMapFlags(u16);
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "memo payload producers are excluded algorithms; tests inject states to verify COW invalidation"
-    )
-)]
-#[derive(Clone, Debug)]
-enum Memo<T> {
-    NotComputed,
-    Present(T),
-}
+impl BasicMapFlags {
+    pub(crate) const FINAL: u16 = 1 << 0;
+    pub(crate) const EMPTY: u16 = 1 << 1;
+    pub(crate) const NO_IMPLICIT: u16 = 1 << 2;
+    pub(crate) const NO_REDUNDANT: u16 = 1 << 3;
+    pub(crate) const RATIONAL: u16 = 1 << 4;
+    pub(crate) const SORTED: u16 = 1 << 5;
+    pub(crate) const NORMALIZED_DIVS: u16 = 1 << 6;
+    pub(crate) const ALL_EQUALITIES: u16 = 1 << 7;
+    pub(crate) const REDUCED_COEFFICIENTS: u16 = 1 << 8;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RelationFacts {
-    empty: TruthState,
-    finalized: TruthState,
-    sorted: TruthState,
-    normalized_divisions: TruthState,
-    implicit_equalities: TruthState,
-    redundancies_removed: TruthState,
-    all_equalities: TruthState,
-    reduced_coefficients: TruthState,
-}
+    const COORDINATE_FACTS: u16 = Self::SORTED | Self::NORMALIZED_DIVS | Self::REDUCED_COEFFICIENTS;
+    const CONSTRAINT_FACTS: u16 = Self::NO_IMPLICIT | Self::NO_REDUNDANT | Self::ALL_EQUALITIES;
 
-impl RelationFacts {
-    fn constructed(n_div: usize) -> Self {
-        Self {
-            empty: TruthState::KnownFalse,
-            finalized: TruthState::KnownTrue,
-            sorted: TruthState::Unknown,
-            normalized_divisions: if n_div == 0 {
-                TruthState::KnownTrue
-            } else {
-                TruthState::Unknown
-            },
-            implicit_equalities: TruthState::Unknown,
-            redundancies_removed: TruthState::Unknown,
-            all_equalities: TruthState::Unknown,
-            reduced_coefficients: TruthState::Unknown,
-        }
+    pub(crate) fn contains(self, mask: u16) -> bool {
+        self.0 & mask == mask
     }
 }
 
@@ -71,7 +40,9 @@ enum RelationChange {
     ConstraintInserted,
     NumericDomainWidened,
     NumericDomainNarrowed,
-    CoordinateLayoutChanged,
+    DimensionsInserted,
+    DimensionsMoved,
+    DimensionsDropped,
     ParametersRealigned,
 }
 
@@ -85,9 +56,8 @@ pub(crate) struct BasicRelationData {
     pub(crate) eq: DenseRows,
     pub(crate) ineq: DenseRows,
     pub(crate) div: DenseRows,
-    semantic_flags: u8,
-    facts: Cell<RelationFacts>,
-    sample: RefCell<Option<Vec<Int>>>,
+    pub(crate) flags: Cell<BasicMapFlags>,
+    pub(crate) sample: RefCell<Option<Vec<Int>>>,
 }
 
 impl BasicRelationData {
@@ -99,15 +69,26 @@ impl BasicRelationData {
             n_out: layout.outputs,
             eq: DenseRows::empty(columns),
             ineq: DenseRows::empty(columns),
-            facts: Cell::new(RelationFacts::constructed(div.rows())),
+            flags: Cell::new(BasicMapFlags(if div.rows() == 0 {
+                BasicMapFlags::FINAL | BasicMapFlags::NORMALIZED_DIVS
+            } else {
+                BasicMapFlags::FINAL
+            })),
             div,
-            semantic_flags: 0,
             sample: RefCell::new(None),
         }
     }
 
     pub(crate) fn layout(&self) -> RowLayout {
         RowLayout::for_map(self.n_param, self.n_in, self.n_out, self.div.rows())
+    }
+
+    pub(crate) fn set_flags(&self, mask: u16) {
+        self.flags.set(BasicMapFlags(self.flags.get().0 | mask));
+    }
+
+    pub(crate) fn clear_flags(&self, mask: u16) {
+        self.flags.set(BasicMapFlags(self.flags.get().0 & !mask));
     }
 
     fn update_layout(&mut self, layout: RowLayout) {
@@ -122,6 +103,14 @@ impl BasicRelationData {
     pub(crate) fn inequality_to_equality(&mut self, position: usize) {
         let row = self.ineq.swap_remove_row(position);
         self.eq.prepend_row(row);
+        self.clear_flags(
+            BasicMapFlags::FINAL
+                | BasicMapFlags::NO_REDUNDANT
+                | BasicMapFlags::SORTED
+                | BasicMapFlags::NORMALIZED_DIVS
+                | BasicMapFlags::ALL_EQUALITIES,
+        );
+        *self.sample.get_mut() = None;
     }
 
     /// Reserve zeroed coefficient slack and division rows in a geometrically growing
@@ -162,6 +151,8 @@ impl BasicRelationData {
         self.ineq.insert_columns(self.ineq.columns(), 1);
         self.div.insert_columns(self.div.columns(), 1);
         self.div.push_zero_row();
+        self.clear_flags(BasicMapFlags::FINAL | BasicMapFlags::NORMALIZED_DIVS);
+        *self.sample.get_mut() = None;
         position
     }
 
@@ -195,11 +186,13 @@ pub(crate) struct RelationCore<'id> {
 
 impl Clone for RelationCore<'_> {
     fn clone(&self) -> Self {
-        Self {
+        let result = Self {
             space: self.space.clone(),
             data: self.data.clone(),
             local_space: OnceCell::new(),
-        }
+        };
+        result.data.clear_flags(BasicMapFlags::FINAL);
+        result
     }
 }
 
@@ -215,12 +208,23 @@ impl<'id> RelationCore<'id> {
     }
 
     fn empty(local_space: LocalSpace<'id>) -> Self {
-        let mut result = Self::universe(local_space);
-        result.data.semantic_flags |= FLAG_EXPLICIT_EMPTY;
-        let mut facts = result.data.facts.get();
-        facts.empty = TruthState::KnownTrue;
-        result.data.facts.set(facts);
+        let (space, _) = local_space.into_parts();
+        let layout = layout_for_space(&space, 0);
+        let mut result = Self {
+            space,
+            data: BasicRelationData::new(layout, DenseRows::empty(layout.constraint_width() + 1)),
+            local_space: OnceCell::new(),
+        };
+        result.data.eq.push_zero_row();
+        result.data.eq.row_mut(0)[0] = Int::one();
+        result.data.set_flags(BasicMapFlags::EMPTY);
         result
+    }
+
+    fn make_mut(core: &mut Rc<Self>) -> &mut Self {
+        let core = crate::cow::make_mut(core);
+        core.data.clear_flags(BasicMapFlags::FINAL);
+        core
     }
 
     pub(crate) fn space(&self) -> &Space<'id> {
@@ -235,6 +239,7 @@ impl<'id> RelationCore<'id> {
     #[allow(dead_code)] // Entry point for context-free relation algorithms.
     pub(crate) fn data_mut(&mut self) -> &mut BasicRelationData {
         self.local_space.take();
+        self.data.clear_flags(BasicMapFlags::FINAL);
         &mut self.data
     }
 
@@ -244,11 +249,15 @@ impl<'id> RelationCore<'id> {
     }
 
     fn plain_is_equal(&self, other: &Self) -> bool {
-        self.space == other.space
-            && self.data.div == other.data.div
+        if self.space != other.space || self.is_rational() != other.is_rational() {
+            return false;
+        }
+        if self.is_explicit_empty() || other.is_explicit_empty() {
+            return self.is_explicit_empty() && other.is_explicit_empty();
+        }
+        self.data.div == other.data.div
             && self.data.eq == other.data.eq
             && self.data.ineq == other.data.ineq
-            && self.data.semantic_flags == other.data.semantic_flags
     }
 
     fn is_plainly_disjoint(&self, other: &Self) -> bool {
@@ -268,11 +277,19 @@ impl<'id> RelationCore<'id> {
     }
 
     fn is_rational(&self) -> bool {
-        self.data.semantic_flags & FLAG_RATIONAL != 0
+        self.data.flags.get().contains(BasicMapFlags::RATIONAL)
     }
 
     fn is_explicit_empty(&self) -> bool {
-        self.data.semantic_flags & FLAG_EXPLICIT_EMPTY != 0
+        self.data.flags.get().contains(BasicMapFlags::EMPTY)
+    }
+
+    fn has_canonical_empty_constraint(&self) -> bool {
+        self.data.eq.rows() == 1
+            && self.data.ineq.rows() == 0
+            && self.data.div.rows() == 0
+            && self.data.eq.row(0)[0].0 == 1
+            && self.data.eq.row(0)[1..].iter().all(Int::is_zero)
     }
 
     fn set_rational(&mut self, rational: bool) {
@@ -280,70 +297,71 @@ impl<'id> RelationCore<'id> {
             return;
         }
         if rational {
-            self.data.semantic_flags |= FLAG_RATIONAL;
+            self.data.set_flags(BasicMapFlags::RATIONAL);
             self.invalidate(RelationChange::NumericDomainWidened);
         } else {
-            self.data.semantic_flags &= !FLAG_RATIONAL;
+            self.data.clear_flags(BasicMapFlags::RATIONAL);
             self.invalidate(RelationChange::NumericDomainNarrowed);
         }
     }
 
     fn invalidate(&self, change: RelationChange) {
-        let mut facts = self.data.facts.get();
-        let mut sample = self.data.sample.borrow_mut();
-        match change {
-            RelationChange::ConstraintInserted => {
-                if facts.empty != TruthState::KnownTrue {
-                    facts.empty = TruthState::Unknown;
-                }
-                facts.sorted = TruthState::Unknown;
-                facts.implicit_equalities = TruthState::Unknown;
-                facts.redundancies_removed = TruthState::Unknown;
-                facts.all_equalities = TruthState::Unknown;
-                facts.reduced_coefficients = TruthState::Unknown;
-                *sample = None;
+        use BasicMapFlags as F;
+        let mask = match change {
+            RelationChange::ConstraintInserted | RelationChange::DimensionsDropped => {
+                F::CONSTRAINT_FACTS | F::COORDINATE_FACTS
             }
-            RelationChange::NumericDomainWidened => {
-                if !self.is_explicit_empty() && facts.empty == TruthState::KnownTrue {
-                    facts.empty = TruthState::Unknown;
-                }
-                facts.implicit_equalities = TruthState::Unknown;
-                facts.redundancies_removed = TruthState::Unknown;
-                facts.all_equalities = TruthState::Unknown;
-                facts.reduced_coefficients = TruthState::Unknown;
+            RelationChange::NumericDomainWidened | RelationChange::NumericDomainNarrowed => {
+                F::CONSTRAINT_FACTS | F::REDUCED_COEFFICIENTS
             }
-            RelationChange::NumericDomainNarrowed => {
-                if facts.empty == TruthState::KnownFalse {
-                    facts.empty = TruthState::Unknown;
-                }
-                facts.implicit_equalities = TruthState::Unknown;
-                facts.redundancies_removed = TruthState::Unknown;
-                facts.all_equalities = TruthState::Unknown;
-                facts.reduced_coefficients = TruthState::Unknown;
-                *sample = None;
+            RelationChange::DimensionsInserted => 0,
+            RelationChange::DimensionsMoved | RelationChange::ParametersRealigned => {
+                F::COORDINATE_FACTS
             }
-            RelationChange::CoordinateLayoutChanged => {
-                *sample = None;
-            }
-            RelationChange::ParametersRealigned => {
-                facts.sorted = TruthState::Unknown;
-                *sample = None;
-            }
+        };
+        self.data.clear_flags(F::FINAL | mask);
+
+        // Dropping coefficients can invalidate an emptiness proof. Widening
+        // the numeric domain can also restore feasibility. An explicit
+        // contradiction in canonical form remains empty in either case.
+        if matches!(
+            change,
+            RelationChange::DimensionsDropped | RelationChange::NumericDomainWidened
+        ) && !self.has_canonical_empty_constraint()
+        {
+            self.data.clear_flags(F::EMPTY);
         }
-        self.data.facts.set(facts);
+        // Samples use the positional coefficient layout. As in C's allocating
+        // dimension-map path, discard them on coordinate changes. A metadata-only
+        // operation can leave the layout and the saved sample intact.
+        let mut sample = self.data.sample.borrow_mut();
+        if !matches!(change, RelationChange::NumericDomainWidened)
+            || sample.as_ref().is_some_and(Vec::is_empty)
+        {
+            *sample = None;
+        }
     }
 
-    fn add_constraint(&mut self, constraint: Constraint<'id>) {
+    fn add_constraint(core: &mut Rc<Self>, constraint: Constraint<'id>) {
+        assert_eq!(
+            core.space(),
+            constraint.local_space().space(),
+            "constraint has a different space"
+        );
+        if core.is_explicit_empty() {
+            return;
+        }
         let (local_space, kind, coefficients) = constraint.into_parts();
         assert!(
-            self.space == *local_space.space() && self.data.div == *local_space.divisions(),
+            core.data.div == *local_space.divisions(),
             "constraint has a different local space"
         );
+        let core = Self::make_mut(core);
         match kind {
-            ConstraintKind::Equality => self.data.eq.push(coefficients),
-            ConstraintKind::Inequality => self.data.ineq.push(coefficients),
+            ConstraintKind::Equality => core.data.eq.push(coefficients),
+            ConstraintKind::Inequality => core.data.ineq.push(coefficients),
         }
-        self.invalidate(RelationChange::ConstraintInserted);
+        core.invalidate(RelationChange::ConstraintInserted);
     }
 
     fn constraints(&self) -> Vec<Constraint<'id>> {
@@ -378,7 +396,7 @@ impl<'id> RelationCore<'id> {
         self.space.insert_dims_mut(dimension, position, count);
         self.data.insert_columns(column, count);
         self.sync_layout();
-        self.invalidate(RelationChange::CoordinateLayoutChanged);
+        self.invalidate(RelationChange::DimensionsInserted);
     }
 
     fn drop_dims(&mut self, dimension: SpaceDim, position: usize, count: usize) {
@@ -391,7 +409,7 @@ impl<'id> RelationCore<'id> {
         self.space.drop_dims_mut(dimension, position, count);
         self.data.drop_columns(column, count);
         self.sync_layout();
-        self.invalidate(RelationChange::CoordinateLayoutChanged);
+        self.invalidate(RelationChange::DimensionsDropped);
     }
 
     fn drop_local_divs(&mut self, position: usize, count: usize) {
@@ -409,7 +427,7 @@ impl<'id> RelationCore<'id> {
         self.local_space.take();
         self.data.drop_columns(column, count);
         self.data.div.drop_rows(position, count);
-        self.invalidate(RelationChange::CoordinateLayoutChanged);
+        self.invalidate(RelationChange::DimensionsDropped);
     }
 
     fn move_dims(
@@ -454,7 +472,7 @@ impl<'id> RelationCore<'id> {
         self.data
             .move_columns(destination_column, source_column, count);
         self.sync_layout();
-        self.invalidate(RelationChange::CoordinateLayoutChanged);
+        self.invalidate(RelationChange::DimensionsMoved);
     }
 
     fn align_params_to_mut(&mut self, model: &Space<'id>) {
@@ -644,13 +662,15 @@ impl<'id> BasicSet<'id> {
 
     #[must_use]
     pub fn add_constraint(mut self, constraint: Constraint<'id>) -> Self {
-        crate::cow::make_mut(&mut self.core).add_constraint(constraint);
+        RelationCore::add_constraint(&mut self.core, constraint);
         self
     }
 
     #[must_use]
     pub fn set_rational(mut self, rational: bool) -> Self {
-        crate::cow::make_mut(&mut self.core).set_rational(rational);
+        if self.is_rational() != rational {
+            RelationCore::make_mut(&mut self.core).set_rational(rational);
+        }
         self
     }
 
@@ -676,13 +696,13 @@ impl<'id> BasicSet<'id> {
 
     #[must_use]
     pub fn insert_params(mut self, position: usize, count: usize) -> Self {
-        crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Param, position, count);
+        RelationCore::make_mut(&mut self.core).insert_dims(SpaceDim::Param, position, count);
         self
     }
 
     #[must_use]
     pub fn insert_set_dims(mut self, position: usize, count: usize) -> Self {
-        crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Set, position, count);
+        RelationCore::make_mut(&mut self.core).insert_dims(SpaceDim::Set, position, count);
         self
     }
 
@@ -691,7 +711,7 @@ impl<'id> BasicSet<'id> {
     pub fn remove_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::Param, position, count);
+        RelationCore::make_mut(&mut result.core).drop_dims(SpaceDim::Param, position, count);
         result
     }
 
@@ -707,7 +727,7 @@ impl<'id> BasicSet<'id> {
             .expect("basic set must have a set tuple");
         let (position, count) = normalize_range(size, range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::Set, position, count);
+        RelationCore::make_mut(&mut result.core).drop_dims(SpaceDim::Set, position, count);
         result
     }
 
@@ -716,7 +736,7 @@ impl<'id> BasicSet<'id> {
     pub fn remove_local_divs(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.core.data.div.rows(), range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_local_divs(position, count);
+        RelationCore::make_mut(&mut result.core).drop_local_divs(position, count);
         result
     }
 
@@ -728,7 +748,17 @@ impl<'id> BasicSet<'id> {
         source: (SetDim, usize),
         count: usize,
     ) -> Self {
-        crate::cow::make_mut(&mut self.core).move_dims(
+        if relation_move_is_identity(
+            self.space(),
+            set_dimension(destination.0),
+            destination.1,
+            set_dimension(source.0),
+            source.1,
+            count,
+        ) {
+            return self;
+        }
+        RelationCore::make_mut(&mut self.core).move_dims(
             set_dimension(destination.0),
             destination.1,
             set_dimension(source.0),
@@ -766,8 +796,7 @@ impl fmt::Debug for BasicSet<'_> {
             .field("local_space", self.core.local_space())
             .field("equalities", &self.core.data.eq)
             .field("inequalities", &self.core.data.ineq)
-            .field("flags", &self.core.data.semantic_flags)
-            .field("facts", &self.core.data.facts)
+            .field("flags", &self.core.data.flags)
             .finish()
     }
 }
@@ -867,13 +896,15 @@ impl<'id> BasicMap<'id> {
 
     #[must_use]
     pub fn add_constraint(mut self, constraint: Constraint<'id>) -> Self {
-        crate::cow::make_mut(&mut self.core).add_constraint(constraint);
+        RelationCore::add_constraint(&mut self.core, constraint);
         self
     }
 
     #[must_use]
     pub fn set_rational(mut self, rational: bool) -> Self {
-        crate::cow::make_mut(&mut self.core).set_rational(rational);
+        if self.is_rational() != rational {
+            RelationCore::make_mut(&mut self.core).set_rational(rational);
+        }
         self
     }
 
@@ -912,19 +943,19 @@ impl<'id> BasicMap<'id> {
 
     #[must_use]
     pub fn insert_params(mut self, position: usize, count: usize) -> Self {
-        crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Param, position, count);
+        RelationCore::make_mut(&mut self.core).insert_dims(SpaceDim::Param, position, count);
         self
     }
 
     #[must_use]
     pub fn insert_domain_dims(mut self, position: usize, count: usize) -> Self {
-        crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::In, position, count);
+        RelationCore::make_mut(&mut self.core).insert_dims(SpaceDim::In, position, count);
         self
     }
 
     #[must_use]
     pub fn insert_range_dims(mut self, position: usize, count: usize) -> Self {
-        crate::cow::make_mut(&mut self.core).insert_dims(SpaceDim::Out, position, count);
+        RelationCore::make_mut(&mut self.core).insert_dims(SpaceDim::Out, position, count);
         self
     }
 
@@ -933,7 +964,7 @@ impl<'id> BasicMap<'id> {
     pub fn remove_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.space().n_param(), range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::Param, position, count);
+        RelationCore::make_mut(&mut result.core).drop_dims(SpaceDim::Param, position, count);
         result
     }
 
@@ -949,7 +980,7 @@ impl<'id> BasicMap<'id> {
             .expect("basic map must have a domain tuple");
         let (position, count) = normalize_range(size, range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::In, position, count);
+        RelationCore::make_mut(&mut result.core).drop_dims(SpaceDim::In, position, count);
         result
     }
 
@@ -965,7 +996,7 @@ impl<'id> BasicMap<'id> {
             .expect("basic map must have a range tuple");
         let (position, count) = normalize_range(size, range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_dims(SpaceDim::Out, position, count);
+        RelationCore::make_mut(&mut result.core).drop_dims(SpaceDim::Out, position, count);
         result
     }
 
@@ -974,7 +1005,7 @@ impl<'id> BasicMap<'id> {
     pub fn remove_local_divs(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.core.data.div.rows(), range);
         let mut result = self;
-        crate::cow::make_mut(&mut result.core).drop_local_divs(position, count);
+        RelationCore::make_mut(&mut result.core).drop_local_divs(position, count);
         result
     }
 
@@ -986,7 +1017,17 @@ impl<'id> BasicMap<'id> {
         source: (MapDim, usize),
         count: usize,
     ) -> Self {
-        crate::cow::make_mut(&mut self.core).move_dims(
+        if relation_move_is_identity(
+            self.space(),
+            map_dimension(destination.0),
+            destination.1,
+            map_dimension(source.0),
+            source.1,
+            count,
+        ) {
+            return self;
+        }
+        RelationCore::make_mut(&mut self.core).move_dims(
             map_dimension(destination.0),
             destination.1,
             map_dimension(source.0),
@@ -1023,41 +1064,57 @@ impl fmt::Debug for BasicMap<'_> {
             .field("local_space", self.core.local_space())
             .field("equalities", &self.core.data.eq)
             .field("inequalities", &self.core.data.ineq)
-            .field("flags", &self.core.data.semantic_flags)
-            .field("facts", &self.core.data.facts)
+            .field("flags", &self.core.data.flags)
             .finish()
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct UnionFacts {
-    disjoint: TruthState,
-    normalized: TruthState,
+struct UnionMapFlags(u8);
+
+impl UnionMapFlags {
+    const DISJOINT: u8 = 1 << 0;
+    const NORMALIZED: u8 = 1 << 1;
+
+    fn contains(self, mask: u8) -> bool {
+        self.0 & mask == mask
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct UnionMemo<'id> {
-    simple_hulls: RefCell<[Memo<Rc<RelationCore<'id>>>; 2]>,
+    simple_hulls: RefCell<[Option<Rc<RelationCore<'id>>>; 2]>,
 }
 
 impl UnionMemo<'_> {
     fn not_computed() -> Self {
         Self {
-            simple_hulls: RefCell::new([Memo::NotComputed, Memo::NotComputed]),
+            simple_hulls: RefCell::new([None, None]),
         }
     }
 
     fn invalidate(&self) {
-        *self.simple_hulls.borrow_mut() = [Memo::NotComputed, Memo::NotComputed];
+        *self.simple_hulls.borrow_mut() = [None, None];
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct UnionCore<'id> {
     space: Space<'id>,
     disjuncts: Vec<Rc<RelationCore<'id>>>,
-    facts: Cell<UnionFacts>,
+    flags: Cell<UnionMapFlags>,
     memo: UnionMemo<'id>,
+}
+
+impl Clone for UnionCore<'_> {
+    fn clone(&self) -> Self {
+        Self {
+            space: self.space.clone(),
+            disjuncts: self.disjuncts.clone(),
+            flags: self.flags.clone(),
+            memo: UnionMemo::not_computed(),
+        }
+    }
 }
 
 impl<'id> UnionCore<'id> {
@@ -1065,10 +1122,9 @@ impl<'id> UnionCore<'id> {
         Self {
             space,
             disjuncts: Vec::new(),
-            facts: Cell::new(UnionFacts {
-                disjoint: TruthState::KnownTrue,
-                normalized: TruthState::KnownTrue,
-            }),
+            flags: Cell::new(UnionMapFlags(
+                UnionMapFlags::DISJOINT | UnionMapFlags::NORMALIZED,
+            )),
             memo: UnionMemo::not_computed(),
         }
     }
@@ -1077,42 +1133,39 @@ impl<'id> UnionCore<'id> {
         Self {
             space,
             disjuncts: vec![disjunct],
-            facts: Cell::new(UnionFacts {
-                disjoint: TruthState::KnownTrue,
-                normalized: TruthState::Unknown,
-            }),
+            flags: Cell::new(UnionMapFlags(UnionMapFlags::DISJOINT)),
             memo: UnionMemo::not_computed(),
         }
     }
 
     fn is_disjoint(&self) -> bool {
-        self.facts.get().disjoint == TruthState::KnownTrue
+        self.flags.get().contains(UnionMapFlags::DISJOINT)
+    }
+
+    fn make_mut(core: &mut Rc<Self>) -> &mut Self {
+        let core = crate::cow::make_mut(core);
+        core.memo.invalidate();
+        core
     }
 
     #[cfg(test)]
     fn mark_disjoint(&self) {
-        let mut facts = self.facts.get();
-        facts.disjoint = TruthState::KnownTrue;
-        self.facts.set(facts);
+        self.flags
+            .set(UnionMapFlags(self.flags.get().0 | UnionMapFlags::DISJOINT));
     }
 
     fn invalidate_after_disjunct_change(&self) {
-        let mut facts = self.facts.get();
-        facts.disjoint = if self.disjuncts.len() <= 1 {
-            TruthState::KnownTrue
+        self.flags.set(UnionMapFlags(if self.disjuncts.len() <= 1 {
+            UnionMapFlags::DISJOINT
         } else {
-            TruthState::Unknown
-        };
-        facts.normalized = TruthState::Unknown;
-        self.facts.set(facts);
-        self.memo.invalidate();
+            0
+        }));
     }
 
-    fn invalidate_after_parameter_alignment(&self) {
-        let mut facts = self.facts.get();
-        facts.normalized = TruthState::Unknown;
-        self.facts.set(facts);
-        self.memo.invalidate();
+    fn clear_normalized(&self) {
+        self.flags.set(UnionMapFlags(
+            self.flags.get().0 & !UnionMapFlags::NORMALIZED,
+        ));
     }
 
     fn plain_is_equal(&self, other: &Self) -> bool {
@@ -1221,7 +1274,7 @@ impl<'id> Set<'id> {
         if basic.is_explicit_empty() {
             return self;
         }
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.disjuncts.push(basic.core);
         core.invalidate_after_disjunct_change();
         self
@@ -1339,31 +1392,31 @@ impl<'id> Set<'id> {
         update_space: impl FnOnce(&mut Space<'id>),
         update_relation: impl Fn(&mut RelationCore<'id>),
     ) -> Self {
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         update_space(&mut core.space);
         for disjunct in &mut core.disjuncts {
-            update_relation(crate::cow::make_mut(disjunct));
+            update_relation(RelationCore::make_mut(disjunct));
         }
-        core.memo.invalidate();
+        core.clear_normalized();
         self
     }
 
     pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.space.insert_dims_mut(dimension, position, count);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).insert_dims(dimension, position, count);
+            RelationCore::make_mut(disjunct).insert_dims(dimension, position, count);
         }
-        core.memo.invalidate();
+        core.clear_normalized();
     }
 
     pub(crate) fn drop_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.space.drop_dims_mut(dimension, position, count);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).drop_dims(dimension, position, count);
+            RelationCore::make_mut(disjunct).drop_dims(dimension, position, count);
         }
-        core.memo.invalidate();
+        core.clear_normalized();
     }
 
     pub(crate) fn move_dims_mut(
@@ -1374,7 +1427,7 @@ impl<'id> Set<'id> {
         source_position: usize,
         count: usize,
     ) {
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.space.move_dims_mut(
             destination,
             destination_position,
@@ -1383,7 +1436,7 @@ impl<'id> Set<'id> {
             count,
         );
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).move_dims(
+            RelationCore::make_mut(disjunct).move_dims(
                 destination,
                 destination_position,
                 source,
@@ -1391,13 +1444,13 @@ impl<'id> Set<'id> {
                 count,
             );
         }
-        core.memo.invalidate();
+        core.clear_normalized();
     }
 
     #[cfg(test)]
     #[must_use]
     pub(crate) fn mark_disjoint(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).mark_disjoint();
+        UnionCore::make_mut(&mut self.core).mark_disjoint();
         self
     }
 
@@ -1423,7 +1476,7 @@ impl<'id> Set<'id> {
             return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
         core.invalidate_after_disjunct_change();
     }
@@ -1442,12 +1495,12 @@ impl<'id> Set<'id> {
         if crate::aff::parameters_match(self.space(), model) {
             return;
         }
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.space.align_params_to_mut(model);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).align_params_to_mut(model);
+            RelationCore::make_mut(disjunct).align_params_to_mut(model);
         }
-        core.invalidate_after_parameter_alignment();
+        core.clear_normalized();
     }
 }
 
@@ -1554,7 +1607,7 @@ impl<'id> Map<'id> {
         if basic.is_explicit_empty() {
             return self;
         }
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.disjuncts.push(basic.core);
         core.invalidate_after_disjunct_change();
         self
@@ -1711,19 +1764,19 @@ impl<'id> Map<'id> {
         update_space: impl FnOnce(&mut Space<'id>),
         update_relation: impl Fn(&mut RelationCore<'id>),
     ) -> Self {
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         update_space(&mut core.space);
         for disjunct in &mut core.disjuncts {
-            update_relation(crate::cow::make_mut(disjunct));
+            update_relation(RelationCore::make_mut(disjunct));
         }
-        core.memo.invalidate();
+        core.clear_normalized();
         self
     }
 
     #[cfg(test)]
     #[must_use]
     pub(crate) fn mark_disjoint(mut self) -> Self {
-        crate::cow::make_mut(&mut self.core).mark_disjoint();
+        UnionCore::make_mut(&mut self.core).mark_disjoint();
         self
     }
 
@@ -1738,7 +1791,7 @@ impl<'id> Map<'id> {
             return;
         }
         let other_core = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.disjuncts.extend(other_core.disjuncts);
         core.invalidate_after_disjunct_change();
     }
@@ -1747,12 +1800,12 @@ impl<'id> Map<'id> {
         if crate::aff::parameters_match(self.space(), model) {
             return self;
         }
-        let core = crate::cow::make_mut(&mut self.core);
+        let core = UnionCore::make_mut(&mut self.core);
         core.space.align_params_to_mut(model);
         for disjunct in &mut core.disjuncts {
-            crate::cow::make_mut(disjunct).align_params_to_mut(model);
+            RelationCore::make_mut(disjunct).align_params_to_mut(model);
         }
-        core.invalidate_after_parameter_alignment();
+        core.clear_normalized();
         self
     }
 }
@@ -2134,6 +2187,7 @@ mod tests {
         data.inequality_to_equality(1);
         assert_eq!(data.eq.row(0).as_ptr(), promoted);
         assert_eq!(data.ineq.row(1).as_ptr(), moved);
+        assert!(data.sample.borrow().is_none());
         for i in 0..5 {
             let reserved = data.eq.spare_columns() > 0
                 && data.ineq.spare_columns() > 0
@@ -2311,7 +2365,158 @@ mod tests {
             let constraint = Constraint::equality(empty.local_space().clone(), ctx.int_vec([0, 0]));
             let empty = empty.add_constraint(constraint);
             assert!(empty.core.data.sample.borrow().is_none());
-            assert_eq!(empty.core.data.facts.get().empty, TruthState::KnownTrue);
+            assert!(empty.is_explicit_empty());
+        });
+    }
+
+    #[test]
+    fn empty_relation_keeps_canonical_constraint_on_insertion() {
+        Context::with(|ctx| {
+            let empty = BasicSet::empty(one_dimensional_set_space(&ctx));
+            assert_eq!(empty.n_equality(), 1);
+            assert_eq!(empty.n_inequality(), 0);
+            let constraint = empty.constraints().pop().unwrap();
+            assert_eq!(constraint.coefficients().element(0).to_i64(), Some(1));
+            assert_eq!(constraint.coefficients().element(1).to_i64(), Some(0));
+            let sibling = empty.clone();
+            let constraint =
+                Constraint::inequality(empty.local_space().clone(), ctx.int_vec([2, 1]));
+            let changed = empty.add_constraint(constraint);
+            assert!(Rc::ptr_eq(&changed.core, &sibling.core));
+            assert_eq!(changed.n_equality(), 1);
+            assert_eq!(changed.n_inequality(), 0);
+            let local = changed
+                .local_space()
+                .clone()
+                .add_division(2, ctx.int_vec([0, 1]));
+            let constraint = Constraint::equality(local, ctx.int_vec([2, 1, 1]));
+            let changed = changed.add_constraint(constraint);
+            assert!(Rc::ptr_eq(&changed.core, &sibling.core));
+            let changed = changed.add_set_dims(1).remove_set_dims(..);
+            assert!(changed.is_explicit_empty());
+            assert!(changed.core.has_canonical_empty_constraint());
+        });
+    }
+
+    #[test]
+    fn union_core_clone_does_not_copy_hull_cache() {
+        Context::with(|ctx| {
+            let basic = BasicSet::universe(one_dimensional_set_space(&ctx));
+            let mut relation = Set::from_basic_set(basic.clone());
+            *relation.core.memo.simple_hulls.borrow_mut() =
+                [Some(Rc::clone(&basic.core)), Some(Rc::clone(&basic.core))];
+            let cloned = (*relation.core).clone();
+            assert!(
+                cloned
+                    .memo
+                    .simple_hulls
+                    .borrow()
+                    .iter()
+                    .all(Option::is_none)
+            );
+            assert!(
+                relation
+                    .core
+                    .memo
+                    .simple_hulls
+                    .borrow()
+                    .iter()
+                    .all(Option::is_some)
+            );
+            let unique = UnionCore::make_mut(&mut relation.core);
+            assert!(
+                unique
+                    .memo
+                    .simple_hulls
+                    .borrow()
+                    .iter()
+                    .all(Option::is_none)
+            );
+        });
+    }
+
+    #[test]
+    fn relation_surgery_invalidates_coordinate_dependent_facts() {
+        use BasicMapFlags as F;
+        Context::with(|ctx| {
+            let basic =
+                BasicSet::from_local_space(LocalSpace::from(ctx.set_space(1, 1)).add_unknown());
+            let known =
+                F::FINAL | F::RATIONAL | F::EMPTY | F::COORDINATE_FACTS | F::CONSTRAINT_FACTS;
+            basic.core.data.flags.set(BasicMapFlags(known));
+            *basic.core.data.sample.borrow_mut() = Some(vec![]);
+            let sibling = basic.clone();
+            let moved = basic.move_dims((SetDim::Param, 0), (SetDim::Set, 0), 1);
+            assert_eq!(
+                moved.core.data.flags.get(),
+                BasicMapFlags(F::RATIONAL | F::EMPTY | F::CONSTRAINT_FACTS)
+            );
+            assert!(moved.core.data.sample.borrow().is_none());
+            assert_eq!(sibling.core.data.flags.get(), BasicMapFlags(known));
+            assert!(sibling.core.data.sample.borrow().is_some());
+
+            for dropped in [
+                sibling.clone().remove_params(..),
+                sibling.remove_local_divs(..),
+            ] {
+                assert_eq!(dropped.core.data.flags.get(), BasicMapFlags(F::RATIONAL));
+                assert!(dropped.core.data.sample.borrow().is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn raw_relation_mutations_clear_division_facts_and_samples() {
+        use BasicMapFlags as F;
+        Context::with(|ctx| {
+            let mut core = RelationCore::universe(LocalSpace::from(ctx.set_space(0, 1)));
+            let data = core.data_mut();
+            data.ineq.push_zero_row();
+            let all = F::FINAL | F::RATIONAL | F::EMPTY | F::COORDINATE_FACTS | F::CONSTRAINT_FACTS;
+            data.flags.set(BasicMapFlags(all));
+            *data.sample.borrow_mut() = Some(vec![Int::one(), Int::zero()]);
+            data.inequality_to_equality(0);
+            assert_eq!(
+                data.flags.get(),
+                BasicMapFlags(F::RATIONAL | F::EMPTY | F::NO_IMPLICIT | F::REDUCED_COEFFICIENTS)
+            );
+            assert!(data.sample.borrow().is_none());
+
+            data.flags.set(BasicMapFlags(all));
+            *data.sample.borrow_mut() = Some(vec![Int::one(), Int::zero()]);
+            data.alloc_div();
+            assert_eq!(
+                data.flags.get(),
+                BasicMapFlags(all & !(F::FINAL | F::NORMALIZED_DIVS))
+            );
+            assert!(data.sample.borrow().is_none());
+        });
+    }
+
+    #[test]
+    fn basic_relation_cow_clears_only_final_flag_and_retains_sample() {
+        use BasicMapFlags as F;
+        Context::with(|ctx| {
+            let basic = BasicSet::universe(one_dimensional_set_space(&ctx));
+            let flags = F::FINAL | F::RATIONAL | F::SORTED;
+            basic.core.data.flags.set(BasicMapFlags(flags));
+            *basic.core.data.sample.borrow_mut() = Some(ctx.int_vec([1, 0]).into_values());
+            let mut core = basic.core.clone();
+            let cloned_core = RelationCore::make_mut(&mut core);
+            assert_eq!(
+                cloned_core.data.flags.get(),
+                BasicMapFlags(F::RATIONAL | F::SORTED)
+            );
+            assert!(cloned_core.data.sample.borrow().is_some());
+            assert_eq!(basic.core.data.flags.get(), BasicMapFlags(flags));
+            assert!(basic.core.data.sample.borrow().is_some());
+            let mut unique = basic.core;
+            let unique = RelationCore::make_mut(&mut unique);
+            assert_eq!(
+                unique.data.flags.get(),
+                BasicMapFlags(F::RATIONAL | F::SORTED)
+            );
+            assert!(unique.data.sample.borrow().is_some());
         });
     }
 
@@ -2321,21 +2526,15 @@ mod tests {
             let space = one_dimensional_set_space(&ctx);
             let basic = BasicSet::universe(space.clone());
             let relation = Set::from_basic_set(basic.clone());
-            relation.core.memo.simple_hulls.borrow_mut()[0] = Memo::Present(Rc::clone(&basic.core));
+            relation.core.memo.simple_hulls.borrow_mut()[0] = Some(Rc::clone(&basic.core));
             let sibling = relation.clone();
             let shared_core = Rc::as_ptr(&relation.core);
 
             let changed = relation.add_basic_set(basic.clone());
             assert_ne!(shared_core, Rc::as_ptr(&changed.core));
             assert!(!changed.is_disjoint());
-            assert!(matches!(
-                changed.core.memo.simple_hulls.borrow()[0],
-                Memo::NotComputed
-            ));
-            assert!(matches!(
-                sibling.core.memo.simple_hulls.borrow()[0],
-                Memo::Present(_)
-            ));
+            assert!(changed.core.memo.simple_hulls.borrow()[0].is_none());
+            assert!(sibling.core.memo.simple_hulls.borrow()[0].is_some());
             assert!(changed.clone().mark_disjoint().is_disjoint());
 
             let unique = Set::empty(space);
@@ -2354,44 +2553,38 @@ mod tests {
 
     #[test]
     fn numeric_domain_changes_preserve_only_sound_empty_facts_and_samples() {
+        use BasicMapFlags as F;
         Context::with(|ctx| {
             let local = LocalSpace::from(ctx.set_space(0, 1));
-
             let mut widened = RelationCore::universe(local.clone());
-            let mut facts = widened.data.facts.get();
-            facts.empty = TruthState::KnownTrue;
-            widened.data.facts.set(facts);
-            *widened.data.sample.borrow_mut() = None;
+            widened.data.set_flags(F::EMPTY);
+            *widened.data.sample.borrow_mut() = Some(vec![]);
             widened.set_rational(true);
-            assert_eq!(widened.data.facts.get().empty, TruthState::Unknown);
+            assert!(!widened.is_explicit_empty());
             assert!(widened.data.sample.borrow().is_none());
 
             let mut explicit_empty = RelationCore::empty(local.clone());
             explicit_empty.set_rational(true);
-            assert_eq!(explicit_empty.data.facts.get().empty, TruthState::KnownTrue);
+            assert!(explicit_empty.is_explicit_empty());
             assert!(explicit_empty.data.sample.borrow().is_none());
+            explicit_empty.drop_dims(SpaceDim::Set, 0, 1);
+            assert!(explicit_empty.is_explicit_empty());
+            assert!(explicit_empty.has_canonical_empty_constraint());
 
             let mut known_nonempty = RelationCore::universe(local.clone());
             *known_nonempty.data.sample.borrow_mut() = Some(ctx.int_vec([1, 0]).into_values());
             known_nonempty.set_rational(true);
-            assert_eq!(
-                known_nonempty.data.facts.get().empty,
-                TruthState::KnownFalse
-            );
+            assert!(!known_nonempty.is_explicit_empty());
             assert!(known_nonempty.data.sample.borrow().is_some());
-
             known_nonempty.set_rational(false);
-            assert_eq!(known_nonempty.data.facts.get().empty, TruthState::Unknown);
+            assert!(!known_nonempty.is_explicit_empty());
             assert!(known_nonempty.data.sample.borrow().is_none());
 
             let mut known_empty = RelationCore::universe(local);
-            let mut facts = known_empty.data.facts.get();
-            facts.empty = TruthState::KnownTrue;
-            known_empty.data.facts.set(facts);
-            known_empty.data.semantic_flags |= FLAG_RATIONAL;
-            *known_empty.data.sample.borrow_mut() = Some(ctx.int_vec([1, 0]).into_values());
+            known_empty.data.set_flags(F::EMPTY | F::RATIONAL);
+            *known_empty.data.sample.borrow_mut() = Some(vec![]);
             known_empty.set_rational(false);
-            assert_eq!(known_empty.data.facts.get().empty, TruthState::KnownTrue);
+            assert!(known_empty.is_explicit_empty());
             assert!(known_empty.data.sample.borrow().is_none());
         });
     }
@@ -2412,22 +2605,18 @@ mod tests {
                 )],
             );
             let relation = Set::from_basic_set(basic.clone());
-            relation.core.facts.set(UnionFacts {
-                disjoint: TruthState::KnownTrue,
-                normalized: TruthState::KnownTrue,
-            });
-            relation.core.memo.simple_hulls.borrow_mut()[0] = Memo::Present(Rc::clone(&basic.core));
+            relation.core.flags.set(UnionMapFlags(
+                UnionMapFlags::DISJOINT | UnionMapFlags::NORMALIZED,
+            ));
+            relation.core.memo.simple_hulls.borrow_mut()[0] = Some(Rc::clone(&basic.core));
             let model = ctx
                 .params_space(3)
                 .set_dim_name(SpaceDim::Param, 0, "b")
                 .set_dim_name(SpaceDim::Param, 1, "a")
                 .set_dim_name(SpaceDim::Param, 2, "c");
             let aligned = relation.align_params_to(&model);
-            assert_eq!(aligned.core.facts.get().normalized, TruthState::Unknown);
-            assert!(matches!(
-                aligned.core.memo.simple_hulls.borrow()[0],
-                Memo::NotComputed
-            ));
+            assert!(!aligned.core.flags.get().contains(UnionMapFlags::NORMALIZED));
+            assert!(aligned.core.memo.simple_hulls.borrow()[0].is_none());
             let coefficients = aligned
                 .basic_sets()
                 .next()
