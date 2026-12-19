@@ -367,3 +367,58 @@ rejects_foreign! {
         let _ = map.try_preimage_domain_pw_multi_aff(affine);
     }
 }
+
+rejects_foreign! {
+    fn stage2d_subtract_asserts_context_before_cancellation(left, right) {
+        let a = universe(left, 1);
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.try_subtract(b);
+    }
+
+    fn stage2d_partial_lexopt_asserts_context_before_quota(left, right) {
+        let a = BasicMap::universe(map_space(left));
+        let b = BasicSet::universe(set_space(right, 1));
+        left.set_max_operations(1);
+        let _ = left.check();
+        let _ = a.try_partial_lexmin(b);
+    }
+
+    fn stage2d_subset_asserts_context_before_cancellation(left, right) {
+        let a = universe(left, 1);
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.try_is_subset(&b);
+    }
+
+    fn stage2d_equality_asserts_context_before_quota(left, right) {
+        let a = Map::universe(map_space(left));
+        let b = Map::universe(map_space(right));
+        left.set_max_operations(1);
+        let _ = left.check();
+        let _ = a.try_is_equal(&b);
+    }
+
+    fn stage2d_disjoint_asserts_context_before_cancellation(left, right) {
+        let a = universe(left, 1);
+        let b = universe(right, 1);
+        left.cancel_token().cancel();
+        let _ = a.try_is_disjoint_from(&b);
+    }
+
+    fn stage2d_basic_is_disjoint_asserts_context_before_cancellation(left, right) {
+        let a = BasicSet::universe(set_space(left, 1));
+        let b = BasicSet::universe(set_space(right, 1));
+        left.cancel_token().cancel();
+        let _ = a.try_is_disjoint(&b);
+    }
+
+    fn stage2d_pw_equality_asserts_context_before_cancellation(left, right) {
+        let make = |ctx| PwMultiAff::from_multi_aff(MultiAff::new(map_space(ctx),
+            vec![Aff::zero_on_domain(local_space(ctx))]));
+        let a = make(left);
+        let b = make(right);
+        left.cancel_token().cancel();
+        let _ = a.try_is_equal(&b);
+    }
+}

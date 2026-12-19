@@ -9527,3 +9527,814 @@ fn stage2c_map_hulls_make_joint_strides_explicit() {
         assert_eq!(stage2_map_result(&map.affine_hull()), run_oracle(&args));
     });
 }
+
+fn stage2d_args(op: &str, ctx: &Context, is_set: bool, input: &[Stage2Basic<'_>]) -> Vec<String> {
+    let mut args = vec![
+        "STAGE2D".into(),
+        op.into(),
+        (ctx.pip_context() as u8).to_string(),
+        u8::from(ctx.pip_symmetry()).to_string(),
+        u8::from(is_set).to_string(),
+        input.len().to_string(),
+    ];
+    for part in input {
+        part.args(&mut args);
+    }
+    args
+}
+
+fn stage2d_part(
+    args: &mut Vec<String>,
+    local: &LocalSpace,
+    constraints: &[Constraint],
+    rational: bool,
+) {
+    let space = local.space();
+    let (divs, _, definitions) = local_div_matrix_i64(local);
+    let eq = constraints
+        .iter()
+        .filter(|c| c.kind() == ConstraintKind::Equality)
+        .count();
+    args.extend(
+        [
+            space.n_param(),
+            space.dim(SpaceDim::In).unwrap_or(0),
+            space
+                .dim(if space.is_map() {
+                    SpaceDim::Out
+                } else {
+                    SpaceDim::Set
+                })
+                .unwrap_or(0),
+            divs,
+            eq,
+            constraints.len() - eq,
+            usize::from(rational),
+        ]
+        .map(|n| n.to_string()),
+    );
+    args.extend(definitions.into_iter().flatten().map(|n| n.to_string()));
+    for kind in [ConstraintKind::Equality, ConstraintKind::Inequality] {
+        for row in constraints.iter().filter(|c| c.kind() == kind) {
+            let coeff = row.coefficients();
+            args.extend((0..coeff.len()).map(|i| coeff.element(i).to_i64().unwrap().to_string()));
+        }
+    }
+}
+
+fn stage2d_map(args: &mut Vec<String>, result: &Map) {
+    args.push(result.n_basic_map().to_string());
+    for part in result.basic_maps() {
+        stage2d_part(
+            args,
+            part.local_space(),
+            &part.constraints(),
+            part.is_rational(),
+        );
+    }
+}
+
+fn stage2d_set(args: &mut Vec<String>, result: &Set) {
+    args.push(result.n_basic_set().to_string());
+    for part in result.basic_sets() {
+        stage2d_part(
+            args,
+            part.local_space(),
+            &part.constraints(),
+            part.is_rational(),
+        );
+    }
+}
+
+fn stage2d_pip_maps() -> [Stage2Basic<'static>; 8] {
+    let split = Stage2Basic {
+        ineq: &[
+            &[0, -1, 2, 3],
+            &[0, 0, 1, 0],
+            &[0, 0, 0, 1],
+            &[5, 0, -1, 0],
+            &[4, 0, 0, -1],
+        ],
+        ..Stage2Basic::map(1, 2)
+    };
+    let parallel = Stage2Basic {
+        ineq: &[&[0, -1, 1], &[0, 1, 1], &[6, 0, -1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let modulo = Stage2Basic {
+        div: &[&[0, 0, 0, 0, 0]],
+        eq: &[&[0, -1, 1, 5]],
+        ineq: &[&[0, 0, 1, 0], &[4, 0, -1, 0]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let rational = Stage2Basic {
+        rational: true,
+        ineq: &[&[0, -1, 2], &[2, 1, -2]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let symmetric = Stage2Basic {
+        ineq: &[&[0, -1, 0, 1], &[0, 0, -1, 1], &[6, 0, 0, -1]],
+        ..Stage2Basic::map(2, 1)
+    };
+    let output_div = Stage2Basic {
+        ineq: &[
+            &[0, 1, -2, 0],
+            &[1, -1, 2, 0],
+            &[0, 0, 0, 1],
+            &[2, 0, 0, -1],
+        ],
+        ..Stage2Basic::map(1, 2)
+    };
+    let output_mod_eq = Stage2Basic {
+        eq: &[&[0, -1, 1, 5]],
+        ineq: &[&[0, 0, 1, 0], &[4, 0, -1, 0]],
+        ..Stage2Basic::map(1, 2)
+    };
+    let output_mod_ineq = Stage2Basic {
+        div: &[&[6, 0, 1, 2, 0, 0]],
+        ineq: &[
+            &[-4, 1, 2, 0, -6],
+            &[5, -1, -2, 0, 6],
+            &[0, 0, 1, 0, 0],
+            &[2, 0, -1, 0, 0],
+            &[0, 0, 0, 1, 0],
+            &[2, 0, 0, -1, 0],
+        ],
+        ..Stage2Basic::map(1, 2)
+    };
+    [
+        split,
+        parallel,
+        modulo,
+        rational,
+        symmetric,
+        output_div,
+        output_mod_eq,
+        output_mod_ineq,
+    ]
+}
+
+#[test]
+fn stage2d_parametric_lexopt_matches_c() {
+    use isl::PipContext;
+
+    let fixtures = stage2d_pip_maps();
+    let split = fixtures[0];
+    let domain = Stage2Basic {
+        ineq: &[&[7, 1], &[25, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    for strategy in [PipContext::Gbr, PipContext::Lexmin] {
+        for symmetry in [false, true] {
+            let ctx = Context::with_options(
+                isl::ContextOptions::default()
+                    .with_pip_context(strategy)
+                    .with_pip_symmetry(symmetry),
+            );
+            for fixture in fixtures {
+                let basic = fixture.basic_map(&ctx);
+                for maximize in [false, true] {
+                    let (op, graph, pw) = if maximize {
+                        (
+                            "lexmax",
+                            basic.clone().lexmax(),
+                            basic.clone().lexmax_pw_multi_aff(),
+                        )
+                    } else {
+                        (
+                            "lexmin",
+                            basic.clone().lexmin(),
+                            basic.clone().lexmin_pw_multi_aff(),
+                        )
+                    };
+                    let mut args = stage2d_args(op, &ctx, false, &[fixture]);
+                    stage2d_map(&mut args, &graph);
+                    assert_eq!(run_oracle(&args), "1", "{op}, {strategy:?}, {symmetry}");
+                    let mut args = stage2d_args(&format!("{op}-pw"), &ctx, false, &[fixture]);
+                    stage2d_map(&mut args, &Map::from_pw_multi_aff(pw));
+                    assert_eq!(run_oracle(&args), "1", "{op}-pw, {strategy:?}, {symmetry}");
+                }
+            }
+            for maximize in [false, true] {
+                let basic = split.basic_map(&ctx);
+                let dom = domain.basic_set(&ctx);
+                let (graph, empty) = if maximize {
+                    basic.partial_lexmax(dom)
+                } else {
+                    basic.partial_lexmin(dom)
+                };
+                let op = if maximize {
+                    "partial-max"
+                } else {
+                    "partial-min"
+                };
+                let mut args = stage2d_args(op, &ctx, false, &[split]);
+                args.push("1".into());
+                domain.args(&mut args);
+                stage2d_map(&mut args, &graph);
+                stage2d_set(&mut args, &empty);
+                assert_eq!(run_oracle(&args), "1\n1", "{op}, {strategy:?}, {symmetry}");
+                let (pw, empty) = if maximize {
+                    split
+                        .basic_map(&ctx)
+                        .partial_lexmax_pw_multi_aff(domain.basic_set(&ctx))
+                } else {
+                    split
+                        .basic_map(&ctx)
+                        .partial_lexmin_pw_multi_aff(domain.basic_set(&ctx))
+                };
+                let mut args = stage2d_args(&format!("{op}-pw"), &ctx, false, &[split]);
+                args.push("1".into());
+                domain.args(&mut args);
+                stage2d_map(&mut args, &Map::from_pw_multi_aff(pw));
+                stage2d_set(&mut args, &empty);
+                assert_eq!(
+                    run_oracle(&args),
+                    "1\n1",
+                    "{op}-pw, {strategy:?}, {symmetry}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stage2d_difference_and_quantifiers_match_c() {
+    let even = Stage2Basic {
+        eq: &[&[0, -1, 2]],
+        div: &[&[0, 0, 0, 0]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let lower = Stage2Basic {
+        ineq: &[&[3, 1], &[1, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let upper = Stage2Basic {
+        ineq: &[&[1, 1], &[3, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let multiple_unknowns = Stage2Basic {
+        params: 2,
+        div: &[&[0, 0, 0, 0, 0, 0, 0], &[0, 0, 0, 0, 0, 0, 0]],
+        eq: &[&[0, 1, -1, 0, 0, 0]],
+        ineq: &[
+            &[0, 1, 0, 0, -2, -3],
+            &[1, -1, 0, 0, 2, 3],
+            &[0, 0, 0, 0, 1, 0],
+            &[0, 0, 0, 0, 0, 1],
+            &[0, 0, 0, 1, -1, -1],
+        ],
+        ..Stage2Basic::map(0, 1)
+    };
+    for strategy in [isl::PipContext::Gbr, isl::PipContext::Lexmin] {
+        let ctx = Context::with_options(isl::ContextOptions::default().with_pip_context(strategy));
+        let evens = Set::from_basic_set(even.basic_set(&ctx));
+        let odd = evens.clone().complement();
+        let mut args = stage2d_args("complement", &ctx, true, &[even]);
+        stage2d_set(&mut args, &odd);
+        assert_eq!(run_oracle(&args), "1");
+        assert!(evens.clone().union(odd).is_universe());
+
+        let overlapped = Set::from_basic_set(lower.basic_set(&ctx))
+            .union(Set::from_basic_set(upper.basic_set(&ctx)));
+        let difference = overlapped.clone().subtract(evens);
+        let mut args = stage2d_args("subtract", &ctx, true, &[lower, upper]);
+        args.push("1".into());
+        even.args(&mut args);
+        stage2d_set(&mut args, &difference);
+        assert_eq!(run_oracle(&args), "1");
+
+        let disjoint = overlapped.make_disjoint();
+        assert!(disjoint.is_disjoint());
+        let parts = disjoint.basic_sets().collect::<Vec<_>>();
+        for (i, part) in parts.iter().enumerate() {
+            assert!(parts[..i].iter().all(|other| part.is_disjoint_from(other)));
+        }
+        let mut args = stage2d_args("make-disjoint", &ctx, true, &[lower, upper]);
+        stage2d_set(&mut args, &disjoint);
+        assert_eq!(run_oracle(&args), "1");
+
+        for input in [even, multiple_unknowns] {
+            let basic = input.basic_set(&ctx);
+            let computed = basic.clone().compute_divs();
+            assert!(computed.divs_known());
+            for (op, output) in [
+                ("compute", computed),
+                ("align", Set::from_basic_set(basic.clone()).align_divs()),
+                ("lift", Set::from_basic_set(basic).lift()),
+            ] {
+                let mut args = stage2d_args(op, &ctx, true, &[input]);
+                stage2d_set(&mut args, &output);
+                assert_eq!(run_oracle(&args), "1", "{op}, {strategy:?}");
+            }
+        }
+    }
+}
+
+fn stage2d_bools<const N: usize>(values: [bool; N]) -> String {
+    values.map(|b| u8::from(b).to_string()).join("|")
+}
+
+#[test]
+fn stage2d_semantic_predicates_and_deltas_match_c() {
+    let ctx = Context::new();
+    let translate = Stage2Basic {
+        eq: &[&[-2, -1, 1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let reflect = Stage2Basic {
+        eq: &[&[0, 1, 1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let diagonal = Stage2Basic {
+        eq: &[&[0, -1, 1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    let band = Stage2Basic {
+        ineq: &[&[0, -1, 1], &[3, 1, -1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    for inputs in [
+        &[translate][..],
+        &[translate, reflect][..],
+        &[diagonal][..],
+        &[band][..],
+    ] {
+        let a = inputs
+            .iter()
+            .map(|case| Map::from_basic_map(case.basic_map(&ctx)))
+            .reduce(Map::union)
+            .unwrap();
+        let b = Map::from_basic_map(band.basic_map(&ctx));
+        let mut args = stage2d_args("predicates", &ctx, false, inputs);
+        args.push("1".into());
+        band.args(&mut args);
+        let rust = stage2d_bools([
+            a.is_subset(&b),
+            a.is_strict_subset(&b),
+            a.is_equal(&b),
+            a.is_disjoint_from(&b),
+            a.is_universe(),
+            a.is_single_valued(),
+            a.is_injective(),
+            a.is_bijective(),
+            a.is_identity(),
+            a.is_translation(),
+        ]);
+        assert_eq!(rust, run_oracle(&args));
+        let mut args = stage2d_args("deltas", &ctx, false, inputs);
+        stage2d_set(&mut args, &a.clone().deltas());
+        assert_eq!(run_oracle(&args), "1");
+        let mut args = stage2d_args("deltas-map", &ctx, false, inputs);
+        stage2d_map(&mut args, &a.deltas_map());
+        assert_eq!(run_oracle(&args), "1");
+    }
+}
+
+#[test]
+fn stage2d_set_predicates_and_point_membership_match_c() {
+    let ctx = Context::new();
+    let even = Stage2Basic {
+        eq: &[&[0, -1, 2]],
+        div: &[&[0, 0, 0, 0]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let odd = Stage2Basic {
+        eq: &[&[1, -1, 2]],
+        ..even
+    };
+    let interval = Stage2Basic {
+        ineq: &[&[0, 1], &[4, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let singleton = Stage2Basic {
+        eq: &[&[-2, 1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    for inputs in [
+        &[even][..],
+        &[even, odd][..],
+        &[interval][..],
+        &[singleton][..],
+    ] {
+        let a = inputs
+            .iter()
+            .map(|case| Set::from_basic_set(case.basic_set(&ctx)))
+            .reduce(Set::union)
+            .unwrap();
+        let b = Set::from_basic_set(interval.basic_set(&ctx));
+        let mut args = stage2d_args("predicates", &ctx, true, inputs);
+        args.push("1".into());
+        interval.args(&mut args);
+        let rust = stage2d_bools([
+            a.is_subset(&b),
+            a.is_strict_subset(&b),
+            a.is_equal(&b),
+            a.is_disjoint_from(&b),
+            a.is_universe(),
+            a.is_singleton(),
+            a.is_box(),
+        ]);
+        assert_eq!(rust, run_oracle(&args));
+        for x in [-3_i64, 0, 2, 5] {
+            let mut args = stage2d_args("contains", &ctx, true, inputs);
+            args.push(x.to_string());
+            let point = Point::new(SetSpace::anonymous(&ctx, 0, 1), 1, ctx.int_vec([x]));
+            assert_eq!(
+                u8::from(a.contains_point(&point)).to_string(),
+                run_oracle(&args)
+            );
+        }
+    }
+}
+
+fn stage2d_union_fixtures() -> [Stage2Basic<'static>; 2] {
+    let first = Stage2Basic {
+        params: 1,
+        ineq: &[
+            &[0, 1, 0, 0],
+            &[0, -1, 2, 0],
+            &[4, 0, -1, 0],
+            &[0, 0, 0, 1],
+            &[5, 0, 0, -1],
+        ],
+        ..Stage2Basic::map(0, 2)
+    };
+    let second = Stage2Basic {
+        ineq: &[
+            &[3, 1, 0, 0],
+            &[1, -1, 0, 2],
+            &[4, 0, 0, -1],
+            &[0, 0, 1, 0],
+            &[6, 0, -1, 0],
+        ],
+        ..first
+    };
+    [first, second]
+}
+
+#[test]
+fn stage2d_set_union_optima_match_c() {
+    let ctx = Context::new();
+    let [first, second] = stage2d_union_fixtures();
+    let domain = Stage2Basic {
+        params: 1,
+        ineq: &[&[5, 1], &[14, -1]],
+        ..Stage2Basic::map(0, 0)
+    };
+    let set = Set::from_basic_set(first.basic_set(&ctx))
+        .union(Set::from_basic_set(second.basic_set(&ctx)));
+    let dom = Set::from_basic_set(domain.basic_set(&ctx)).params();
+    for (op, graph) in [
+        ("lexmin", set.clone().lexmin()),
+        ("lexmax", set.clone().lexmax()),
+        (
+            "lexmin-pw",
+            Set::from_pw_multi_aff(set.clone().lexmin_pw_multi_aff()),
+        ),
+        (
+            "lexmax-pw",
+            Set::from_pw_multi_aff(set.clone().lexmax_pw_multi_aff()),
+        ),
+    ] {
+        let mut args = stage2d_args(op, &ctx, true, &[first, second]);
+        stage2d_set(&mut args, &graph);
+        assert_eq!(run_oracle(&args), "1");
+    }
+    for (op, (graph, empty)) in [
+        ("partial-min", set.clone().partial_lexmin(dom.clone())),
+        ("partial-max", set.clone().partial_lexmax(dom.clone())),
+    ] {
+        let mut args = stage2d_args(op, &ctx, true, &[first, second]);
+        args.push("1".into());
+        domain.args(&mut args);
+        stage2d_set(&mut args, &graph);
+        stage2d_set(&mut args, &empty);
+        assert_eq!(run_oracle(&args), "1\n1");
+    }
+    for (op, graph) in [
+        ("dim-min", Set::from_pw_aff(set.clone().dim_min(1))),
+        ("dim-max", Set::from_pw_aff(set.dim_max(1))),
+    ] {
+        let mut args = stage2d_args(op, &ctx, true, &[first, second]);
+        args.push("1".into());
+        stage2d_set(&mut args, &graph);
+        assert_eq!(run_oracle(&args), "1");
+    }
+}
+
+#[test]
+fn stage2d_map_side_differences_and_dimension_optima_match_c() {
+    let ctx = Context::new();
+    let [first, second] = stage2d_union_fixtures();
+    let map_a = Stage2Basic {
+        inputs: 1,
+        params: 0,
+        ..first
+    };
+    let map_b = Stage2Basic {
+        inputs: 1,
+        params: 0,
+        ..second
+    };
+    let map = Map::from_basic_map(map_a.basic_map(&ctx))
+        .union(Map::from_basic_map(map_b.basic_map(&ctx)));
+    let domain = Stage2Basic {
+        ineq: &[&[5, 1], &[14, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let dom = Set::from_basic_set(domain.basic_set(&ctx));
+    let range = Stage2Basic {
+        ineq: &[&[-1, 1, 0], &[3, -1, 0]],
+        ..Stage2Basic::map(0, 2)
+    };
+    for (op, excluded, graph) in [
+        (
+            "subtract-domain",
+            domain,
+            map.clone().subtract_domain(dom.clone()),
+        ),
+        (
+            "subtract-range",
+            range,
+            map.clone()
+                .subtract_range(Set::from_basic_set(range.basic_set(&ctx))),
+        ),
+    ] {
+        let mut args = stage2d_args(op, &ctx, false, &[map_a, map_b]);
+        args.push("1".into());
+        excluded.args(&mut args);
+        stage2d_map(&mut args, &graph);
+        assert_eq!(run_oracle(&args), "1");
+    }
+    for (op, graph) in [
+        ("dim-min", Map::from_pw_aff(map.clone().dim_min(1))),
+        ("dim-max", Map::from_pw_aff(map.dim_max(1))),
+    ] {
+        let mut args = stage2d_args(op, &ctx, false, &[map_a, map_b]);
+        args.push("1".into());
+        stage2d_map(&mut args, &graph);
+        assert_eq!(run_oracle(&args), "1");
+    }
+}
+
+#[test]
+fn stage2d_piecewise_equality_matches_c() {
+    use isl::MultiPwAff;
+
+    let ctx = Context::new();
+    let space = MapSpace::anonymous(&ctx, 0, 1, 1);
+    let local = LocalSpace::from(space.clone().domain().into_space());
+    let linear = Aff::from_coefficients(local.clone(), 1, ctx.int_vec([1, 1]));
+    let positive = Stage2Basic {
+        ineq: &[&[0, 1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let negative = Stage2Basic {
+        ineq: &[&[-1, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let left = PwMultiAff::from_multi_aff(MultiAff::new(space.clone(), vec![linear.clone()]));
+    let split = left
+        .clone()
+        .intersect_domain(Set::from_basic_set(positive.basic_set(&ctx)))
+        .add_disjoint(
+            left.clone()
+                .intersect_domain(Set::from_basic_set(negative.basic_set(&ctx))),
+        );
+    let unsplit_scalar = PwAff::from_aff(linear);
+    let split_scalar = Map::from_pw_multi_aff(split.clone()).dim_min(0);
+
+    let c_left = "{ [x] -> [(1+x)] }";
+    let c_right = "{ [x] -> [(1+x)] : x >= 0; [x] -> [(1+x)] : x < 0 }";
+    for (kind, actual) in [
+        ("scalar", unsplit_scalar.is_equal(&split_scalar)),
+        ("piecewise-multi", left.is_equal(&split)),
+    ] {
+        let args = ["STAGE2D-AFF-EQUAL", kind, c_left, c_right].map(str::to_owned);
+        assert_eq!(u8::from(actual).to_string(), run_oracle(&args));
+        assert!(actual);
+    }
+    let a = MultiPwAff::new(space.clone(), vec![unsplit_scalar], None);
+    let b = MultiPwAff::new(space.clone(), vec![split_scalar], None);
+    let args = [
+        "STAGE2D-AFF-EQUAL",
+        "multi",
+        "{ [x] -> [1+x] }",
+        "{ [x] -> [(1+x : x >= 0; 1+x : x < 0)] }",
+    ]
+    .map(str::to_owned);
+    assert_eq!(u8::from(a.is_equal(&b)).to_string(), run_oracle(&args));
+
+    let nan = Aff::nan_on_domain(local);
+    let scalar_nan = PwAff::from_aff(nan.clone());
+    let multi_nan = PwMultiAff::from_multi_aff(MultiAff::new(space.clone(), vec![nan.clone()]));
+    for (kind, actual) in [
+        ("scalar", scalar_nan.is_equal(&scalar_nan)),
+        ("piecewise-multi", multi_nan.is_equal(&multi_nan)),
+    ] {
+        let c_nan = "{ [x] -> [(NaN)] }";
+        let args = ["STAGE2D-AFF-EQUAL", kind, c_nan, c_nan].map(str::to_owned);
+        assert_eq!(u8::from(actual).to_string(), run_oracle(&args));
+        assert!(!actual);
+    }
+    let nan = MultiPwAff::new(space.clone(), vec![scalar_nan], None);
+    let args = [
+        "STAGE2D-AFF-EQUAL",
+        "multi",
+        "{ [x] -> [NaN] }",
+        "{ [x] -> [NaN] }",
+    ]
+    .map(str::to_owned);
+    assert_eq!(u8::from(nan.is_equal(&nan)).to_string(), run_oracle(&args));
+    assert!(matches!(
+        Map::try_from_pw_multi_aff(multi_nan),
+        Err(isl::IslError::Invalid(_))
+    ));
+}
+
+#[test]
+fn stage2d_affine_composition_and_projection() {
+    let ctx = Context::new();
+    let input = MapSpace::anonymous(&ctx, 0, 1, 1);
+    let local = LocalSpace::from(input.clone().domain().into_space());
+    let div_local = local.clone().add_division(2, ctx.int_vec([0, 1]));
+    let floor = Aff::from_coefficients(div_local, 1, ctx.int_vec([0, 0, 1]));
+    let function = PwMultiAff::from_multi_aff(MultiAff::new(input.clone(), vec![floor]));
+    let addition = Aff::from_coefficients(local.clone(), 1, ctx.int_vec([1, 2]));
+    let inner = MultiAff::new(input.clone(), vec![addition.clone()]);
+    let single = Aff::from_coefficients(local, 1, ctx.int_vec([0, 1]));
+    let desired = PwMultiAff::from_multi_aff(MultiAff::new(input, vec![single]));
+    assert!(
+        function
+            .clone()
+            .pullback_multi_aff(inner)
+            .is_equal(&desired)
+    );
+    assert!(
+        function
+            .substitute(0, &PwAff::from_aff(addition))
+            .is_equal(&desired)
+    );
+
+    let limited = Stage2Basic {
+        ineq: &[&[0, 0, 1], &[3, 0, -1]],
+        eq: &[&[0, -1, 0]],
+        ..Stage2Basic::map(0, 2)
+    };
+    let map = MapSpace::anonymous(&ctx, 0, 2, 1);
+    let local = LocalSpace::from(map.clone().domain().into_space());
+    let zero = Aff::zero_on_domain(local);
+    let expression = PwMultiAff::from_multi_aff(MultiAff::new(map, vec![zero]))
+        .intersect_domain(Set::from_basic_set(limited.basic_set(&ctx)));
+    let reduced = expression.project_out(MapDim::In, 1, 1);
+    let expected = Stage2Basic {
+        eq: &[&[0, 1, 0], &[0, 0, 1]],
+        ..Stage2Basic::map(1, 1)
+    };
+    assert!(
+        Map::from_pw_multi_aff(reduced).is_equal(&Map::from_basic_map(expected.basic_map(&ctx)))
+    );
+}
+
+#[test]
+fn stage2d_projected_divisions_and_parameter_compression_match_c() {
+    let original = Stage2Basic {
+        params: 2,
+        eq: &[&[0, 1, -1, 0, 0, 0], &[0, 0, 0, -1, 2, 3]],
+        ineq: &[
+            &[0, 0, 0, 0, 1, 0],
+            &[0, 0, 0, 0, 0, 1],
+            &[0, 1, 0, 0, -1, -1],
+        ],
+        ..Stage2Basic::map(0, 3)
+    };
+    for strategy in [isl::PipContext::Gbr, isl::PipContext::Lexmin] {
+        let ctx = Context::with_options(isl::ContextOptions::default().with_pip_context(strategy));
+        let projected = original.basic_set(&ctx).project_out(SetDim::Set, 1, 2);
+        let known = projected.compute_divs();
+        assert!(known.divs_known());
+        let mut args = stage2d_args("project-compute", &ctx, true, &[original]);
+        args.extend(["1".to_owned(), "2".to_owned()]);
+        stage2d_set(&mut args, &known);
+        assert_eq!(run_oracle(&args), "1", "{strategy:?}");
+        let lifted = known.lift();
+        assert_eq!(lifted.space().tuple_name(SpaceTuple::Set), Some("lifted"));
+        assert!(
+            lifted
+                .basic_sets()
+                .all(|part| part.local_space().n_div() == 0)
+        );
+    }
+}
+
+#[test]
+fn stage2d_small_parametric_integer_programs_match_c() {
+    let mut state: u64 = 0x4031_ada1_db52_5270;
+    let mut coefficient = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        i64::try_from((state >> 33) % 13).unwrap() - 6
+    };
+    for strategy in [isl::PipContext::Gbr, isl::PipContext::Lexmin] {
+        let ctx = Context::with_options(isl::ContextOptions::default().with_pip_context(strategy));
+        for _ in 0..24 {
+            let mut rows = vec![
+                [4, 1, 0, 0],
+                [5, -1, 0, 0],
+                [0, 0, 1, 0],
+                [4, 0, -1, 0],
+                [0, 0, 0, 1],
+                [6, 0, 0, -1],
+            ];
+            for _ in 0..3 {
+                rows.push([coefficient(), coefficient(), coefficient(), coefficient()]);
+            }
+            let bounds = rows.iter().map(<[i64; 4]>::as_slice).collect::<Vec<_>>();
+            let fixture = Stage2Basic {
+                ineq: &bounds,
+                ..Stage2Basic::map(1, 2)
+            };
+            let map = fixture.basic_map(&ctx);
+            for (op, optimum) in [("lexmin", map.clone().lexmin()), ("lexmax", map.lexmax())] {
+                let mut args = stage2d_args(op, &ctx, false, &[fixture]);
+                stage2d_map(&mut args, &optimum);
+                assert_eq!(run_oracle(&args), "1", "{op}, {strategy:?}, {rows:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stage2d_basic_set_partial_optima_match_c() {
+    let fixture = Stage2Basic {
+        params: 2,
+        ineq: &[&[0, -1, 0, 1], &[0, 0, -1, 1], &[6, 0, 0, -1]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let context = Stage2Basic {
+        params: 2,
+        ineq: &[&[3, 1, 0], &[12, -1, 0], &[3, 0, 1], &[12, 0, -1]],
+        ..Stage2Basic::map(0, 0)
+    };
+    let ctx = Context::new();
+    let basic = fixture.basic_set(&ctx);
+    for (op, optimum) in [
+        ("lexmin", basic.clone().lexmin()),
+        ("lexmax", basic.clone().lexmax()),
+    ] {
+        let mut args = stage2d_args(op, &ctx, true, &[fixture]);
+        stage2d_set(&mut args, &optimum);
+        assert_eq!(run_oracle(&args), "1");
+    }
+    let parameters = context.basic_set(&ctx).params();
+    for (op, (pma, remainder)) in [
+        (
+            "partial-min-pw",
+            basic
+                .clone()
+                .partial_lexmin_pw_multi_aff(parameters.clone()),
+        ),
+        (
+            "partial-max-pw",
+            basic.partial_lexmax_pw_multi_aff(parameters),
+        ),
+    ] {
+        let mut args = stage2d_args(op, &ctx, true, &[fixture]);
+        args.push("1".into());
+        context.args(&mut args);
+        stage2d_set(&mut args, &Set::from_pw_multi_aff(pma));
+        stage2d_set(&mut args, &remainder);
+        assert_eq!(run_oracle(&args), "1\n1");
+        assert!(!remainder.try_is_empty().unwrap());
+    }
+}
+
+#[test]
+fn stage2d_nonparametric_optimum_rows_match_c() {
+    let ctx = Context::new();
+    let fixture = Stage2Basic {
+        ineq: &[&[4, 3], &[16, -3]],
+        ..Stage2Basic::map(0, 1)
+    };
+    let basic = fixture.basic_set(&ctx);
+    for (op, optimum) in [
+        ("lexmin", basic.clone().lexmin()),
+        ("lexmax", basic.lexmax()),
+    ] {
+        let mut args = stage2d_args(op, &ctx, true, &[fixture]);
+        args.push("structure".into());
+        assert_eq!(stage2c_set_render(&optimum), run_oracle(&args));
+    }
+}
+
+#[test]
+fn stage2d_parametric_split_rows_match_c() {
+    let ctx = Context::with_options(isl::ContextOptions::default().with_pip_symmetry(false));
+    let fixture = stage2d_pip_maps()[0];
+    let result = fixture.basic_map(&ctx).lexmin();
+    let mut args = stage2d_args("lexmin", &ctx, false, &[fixture]);
+    args.push("structure".into());
+    assert_eq!(stage2c_map_render(&result), run_oracle(&args));
+}

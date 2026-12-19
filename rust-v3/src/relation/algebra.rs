@@ -2682,6 +2682,13 @@ fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<()>
 }
 
 impl Map {
+    pub(crate) fn try_reverse_for_predicate(mut self) -> IslResult<Self> {
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        reverse_union(&mut self.core, &mut || ctx.check_tick())?;
+        Ok(self)
+    }
+
     map_side_intersection!(intersect_domain, try_intersect_domain, SpaceTuple::In);
     map_side_intersection!(intersect_range, try_intersect_range, SpaceTuple::Out);
 
@@ -3820,4 +3827,63 @@ pub(crate) fn apply_union_morph(
     reset_union_space(&mut preimage, range.space.clone(), tick)?;
     let union = Set::from_basic_set(BasicSet::from_core(range.clone())).into_core();
     intersect_union(preimage, union, false, tick)
+}
+
+pub(crate) fn pullback_aff(value: &Aff, affine: &MultiAff, tick: &mut Tick<'_>) -> IslResult<Aff> {
+    use crate::aff::expression_domain_space;
+
+    tick()?;
+    let domain = expression_domain_space(affine.space());
+    let Some((denominator, coefficients)) = value.finite_parts() else {
+        return Ok(Aff::nan_on_domain(LocalSpace::from(domain)));
+    };
+    let components = affine
+        .iter()
+        .map(|a| {
+            a.finite_parts().ok_or_else(|| {
+                IslError::Invalid("pullback requires a finite affine mapping".into())
+            })
+        })
+        .collect::<IslResult<Vec<_>>>()?;
+    let ma_div = affine.iter().next().map(|a| a.local_space().divisions());
+    let extra = ma_div.map_or(0, DenseRows::rows);
+    let n_old = value.local_space().n_div();
+    let first = 1 + domain.n_param();
+    let visible = 1 + domain.total_dim();
+    let width = 1 + visible + extra + n_old;
+    let preimage = Preimage {
+        old_first: first,
+        old_last: 1 + value.local_space().space().total_dim(),
+        after: 0,
+        new_last: visible,
+        new_locals: visible + extra,
+        mapping: (0..visible + extra - 1).collect(),
+        components,
+    };
+    let mut divisions = DenseRows::empty(width);
+    if let Some(ma_div) = ma_div {
+        for i in 0..extra {
+            tick()?;
+            let mut row = ma_div.row(i).to_vec();
+            row.resize(width, Int::zero());
+            divisions.push(row);
+        }
+    }
+    for i in 0..n_old {
+        tick()?;
+        let row = preimage.row(value.local_space().divisions().row(i), width, true);
+        divisions.push(row);
+    }
+    let line: Vec<_> = core::iter::once(denominator)
+        .chain(coefficients)
+        .cloned()
+        .collect();
+    let mut row = preimage.row(&line, width, true);
+    let denom = row.remove(0);
+    let ctx = value.ctx();
+    Ok(Aff::from_coefficients(
+        LocalSpace::from_parts(domain, divisions),
+        crate::Val::from_integer(ctx, denom),
+        IntVec::from_ints(ctx, row),
+    ))
 }

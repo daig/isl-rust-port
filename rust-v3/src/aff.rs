@@ -732,6 +732,11 @@ impl MultiAff {
         self.core.iter_ref()
     }
 
+    pub(crate) fn into_elements(self) -> (crate::Space, Vec<Aff>) {
+        let (space, elements, ()) = self.core.into_parts();
+        (space, elements)
+    }
+
     fn align_aff_divisions(target: &mut Aff, source: &Aff) {
         let source_divs = source.local_space().divisions();
         let target_divs = target.local_space().divisions();

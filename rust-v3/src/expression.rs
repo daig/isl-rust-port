@@ -1,7 +1,12 @@
+use crate::math::subtract::{operation, predicate, pw_aff_graph, pw_multi_graph};
+use crate::relation::check_named_alignment;
+use crate::{IslError, LocalSpace, MapDim, SetDim};
+
 use crate::aff::{
     domains_match, expression_domain_space, multi_result_dim, multi_result_tuple, parameters_match,
     scalar_expression_space,
 };
+use crate::relation::integer::val_opt;
 use crate::space::{TupleKey, normalize_range};
 use crate::template::multi::{
     MultiCore, MultiDomainElement, MultiElement, MultiExplicitDomain, MultiLocalExplicitDomain,
@@ -14,8 +19,10 @@ use crate::template::union::{
     UnionGroupEntry, UnionMergeEntry, UnionMultiCore, UnionSingleCore, impl_union_entry,
     union_methods,
 };
-use crate::relation::integer::val_opt;
-use crate::{Aff, IslResult, Map, MapSpace, MultiAff, MultiVal, Set, SetSpace, Space, SpaceDim, SpaceTuple, Val};
+use crate::{
+    Aff, IslResult, Map, MapSpace, MultiAff, MultiVal, Set, SetSpace, Space, SpaceDim, SpaceTuple,
+    Val,
+};
 use core::fmt;
 use core::ops::RangeBounds;
 
@@ -83,6 +90,10 @@ impl PwAff {
 
     pub(crate) fn involves_nan(&self) -> bool {
         self.core.involves_nan()
+    }
+
+    pub(crate) fn into_pieces(self) -> impl Iterator<Item = (Set, Aff)> {
+        self.core.into_pieces().into_iter().map(|piece| (piece.domain, piece.value))
     }
 
     fn reset_domain_space(&mut self, space: &Space) {
@@ -164,6 +175,10 @@ impl PwMultiAff {
 
     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, MultiAff)> + '_ {
         self.core.pieces()
+    }
+
+    pub(crate) fn into_pieces(self) -> impl Iterator<Item = (Set, MultiAff)> {
+        self.core.into_pieces().into_iter().map(|piece| (piece.domain, piece.value))
     }
 
     #[must_use]
@@ -914,6 +929,305 @@ fn map_tuple_key_matches(left: &Space, right: &Space) -> bool {
         && right.is_map()
         && crate::aff::tuples_match(left, SpaceTuple::In, right, SpaceTuple::In)
         && crate::aff::tuples_match(left, SpaceTuple::Out, right, SpaceTuple::Out)
+}
+
+macro_rules! semantic_pw_methods {
+    ($graph:ident, $empty:expr) => {
+        predicate!(is_equal, try_is_equal, other: &Self);
+        operation!(add_disjoint, try_add_disjoint, Self, other: Self);
+
+        /// Test semantic equality of the piecewise expressions.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for incompatible spaces or interruption.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the operands belong to different contexts.
+        pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+            self.ctx().assert_same(other.ctx());
+            let tick = &mut || self.ctx().check_tick();
+            tick()?;
+            if self.core.involves_nan() || other.core.involves_nan() {
+                return Ok(false);
+            }
+            if self.plain_is_equal(other) {
+                return Ok(true);
+            }
+            $graph(self.clone(), tick)?.try_is_equal(&$graph(other.clone(), tick)?)
+        }
+
+        /// Combine the pieces of two expressions on disjoint domains.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error for incompatible spaces or interruption.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the operands belong to different contexts.
+        pub fn try_add_disjoint(self, other: Self) -> IslResult<Self> {
+            self.ctx().assert_same(other.ctx());
+            let ctx = self.ctx().clone();
+            ctx.check_tick()?;
+            check_named_alignment(self.space(), other.space())?;
+            let left = self.align_params(other.space());
+            let right = other.align_params(left.space());
+            if left.space() != right.space() {
+                return Err(IslError::Invalid("piecewise expression spaces differ".into()));
+            }
+            let mut result = $empty(left.space().clone());
+            for (domain, value) in left.into_pieces().chain(right.into_pieces()) {
+                ctx.check_tick()?;
+                result = result.add_piece(domain, value);
+            }
+            Ok(result)
+        }
+    };
+}
+
+impl PwAff {
+    semantic_pw_methods!(pw_aff_graph, Self::empty_in_space);
+}
+
+impl PwMultiAff {
+    semantic_pw_methods!(pw_multi_graph, |space| Self::empty_in_space(space, None));
+    operation!(intersect_domain, try_intersect_domain, Self, domain: Set);
+    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, affine: MultiAff);
+    operation!(substitute, try_substitute, Self, pos: usize, subs: &PwAff; subs);
+
+    /// Restrict each piece to the intersection with the given domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incompatible spaces or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_intersect_domain(self, domain: Set) -> IslResult<Self> {
+        self.ctx().assert_same(domain.ctx());
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        check_named_alignment(self.space(), domain.space())?;
+        let value = self.align_params(domain.space());
+        let domain = domain.align_params_to(value.space());
+        if !domains_match(value.space(), domain.space()) && !domain.space().is_params() {
+            return Err(IslError::Invalid(
+                "piecewise expression domain space differs".into(),
+            ));
+        }
+        let mut result = Self::empty_in_space(value.space().clone(), None);
+        for (set, item) in value.pieces() {
+            ctx.check_tick()?;
+            let restricted = if domain.space().is_params() {
+                set.try_intersect_params(domain.clone())?
+            } else {
+                set.try_intersect(domain.clone())?
+            };
+            if !restricted.try_is_empty()? {
+                result = result.add_piece(restricted, item);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Project parameters or domain coordinates out of each piece.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an invalid dimension range or if the operation fails.
+    #[must_use]
+    #[track_caller]
+    pub fn project_out(self, dim: MapDim, first: usize, count: usize) -> Self {
+        self.try_project_out(dim, first, count)
+            .expect("piecewise projection failed")
+    }
+
+    /// Project parameters or domain coordinates out of each piece.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid dimension range or interruption.
+    pub fn try_project_out(self, dim: MapDim, first: usize, count: usize) -> IslResult<Self> {
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        let (map_dim, set_dim) = match dim {
+            MapDim::Param => (SpaceDim::Param, SetDim::Param),
+            MapDim::In => (SpaceDim::In, SetDim::Set),
+            MapDim::Out => {
+                return Err(IslError::Invalid(
+                    "piecewise projection requires parameters or input dimensions".into(),
+                ));
+            }
+        };
+        let n = self.space().dim(map_dim).unwrap_or(0);
+        if first > n || count > n - first {
+            return Err(IslError::Invalid(
+                "projection dimensions out of bounds".into(),
+            ));
+        }
+        if count == 0 && !self.space().is_named_or_nested(map_dim) {
+            return Ok(self);
+        }
+        let space = self.space().clone().drop_dims(map_dim, first, count);
+        let mut result = Self::empty_in_space(space, None);
+        for (domain, item) in self.pieces() {
+            ctx.check_tick()?;
+            let domain = domain.try_project_out(set_dim, first, count)?;
+            let item = if dim == MapDim::Param {
+                item.drop_params(first..first + count)
+            } else {
+                item.drop_domain_dims(first..first + count)
+            };
+            result = result.add_piece(domain, item);
+        }
+        Ok(result)
+    }
+
+    /// Compose the piecewise function with a multi-affine mapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid affine arguments or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_pullback_multi_aff(self, affine: MultiAff) -> IslResult<Self> {
+        self.ctx().assert_same(affine.ctx());
+        let ctx = self.ctx().clone();
+        let tick = &mut || ctx.check_tick();
+        tick()?;
+        check_named_alignment(self.space(), affine.space())?;
+        let value = self.align_params(affine.space());
+        let affine = affine.align_params(value.space()).align_divs();
+        let space = expression_domain_space(value.space());
+        if !space.tuple_is_equal(
+            SpaceTuple::Set,
+            affine.space(),
+            multi_result_tuple(affine.space()),
+        ) {
+            return Err(IslError::Invalid("pullback tuples differ".into()));
+        }
+        let result_space = if affine.space().is_map() {
+            affine.space().clone().join_raw(value.space().clone())
+        } else {
+            value.space().clone().range_raw()
+        };
+        let mut result = Self::empty_in_space(result_space.clone(), None);
+        let mapping = Self::from_multi_aff(affine.clone());
+        for (set, item) in value.pieces() {
+            tick()?;
+            let domain = set.try_preimage_pw_multi_aff(mapping.clone())?;
+            let values = item
+                .iter()
+                .map(|item| crate::relation::algebra::pullback_aff(item, &affine, tick))
+                .collect::<IslResult<_>>()?;
+            result = result.add_piece(domain, MultiAff::new_in_space(result_space.clone(), values));
+        }
+        Ok(result)
+    }
+
+    /// Substitute a scalar piecewise affine expression for one input coordinate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid affine arguments or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_substitute(self, pos: usize, subs: &PwAff) -> IslResult<Self> {
+        self.ctx().assert_same(subs.ctx());
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        let space = expression_domain_space(self.space());
+        let count = space.dim(SpaceDim::Set).unwrap_or(0);
+        if space != *subs.domain_space() || pos >= count {
+            return Err(IslError::Invalid(
+                "substitution domain or input position differs".into(),
+            ));
+        }
+        let checked = SetSpace::try_from_space(space.clone()).expect("substitution domain");
+        let mut result = Self::empty_in_space(self.space().clone(), None);
+        for (cell, item) in self.pieces() {
+            ctx.check_tick()?;
+            for (sub_domain, sub) in subs.pieces() {
+                ctx.check_tick()?;
+                let common = cell.clone().try_intersect(sub_domain)?;
+                if common.plain_is_empty() {
+                    continue;
+                }
+                if sub.local_space().n_div() != 0 && !item.is_empty() {
+                    return Err(IslError::Unsupported(
+                        "substitution with local divisions".into(),
+                    ));
+                }
+                let mut values = Vec::with_capacity(count);
+                for i in 0..count {
+                    ctx.check_tick()?;
+                    let value = if i == pos {
+                        sub.clone()
+                    } else {
+                        let mut row = vec![crate::int::Int::zero(); 1 + space.total_dim()];
+                        row[1 + space.n_param() + i] = crate::int::Int::one();
+                        Aff::from_coefficients(
+                            LocalSpace::from(space.clone()),
+                            1,
+                            crate::IntVec::from_ints(&ctx, row),
+                        )
+                    };
+                    values.push(value);
+                }
+                let mapping = MultiAff::new(MapSpace::from_set(checked.clone()), values);
+                let piece = Self::empty_in_space(self.space().clone(), None)
+                    .add_piece(common, item.clone());
+                result = result.try_add_disjoint(piece.try_pullback_multi_aff(mapping)?)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl MultiPwAff {
+    predicate!(is_equal, try_is_equal, other: &Self);
+
+    /// Test semantic equality of the component piecewise functions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incompatible spaces or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+        self.ctx().assert_same(other.ctx());
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        if self.involves_nan() || other.involves_nan() {
+            return Ok(false);
+        }
+        if !(self.space().has_equal_params(other.space())
+            || self.space().has_named_params() && other.space().has_named_params())
+        {
+            return Ok(false);
+        }
+        let left = self.clone().align_params(other.space());
+        let right = other.clone().align_params(left.space());
+        if left.space() != right.space() {
+            return Ok(false);
+        }
+        for (a, b) in left.iter().zip(right.iter()) {
+            ctx.check_tick()?;
+            if !a.try_is_equal(&b)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 #[cfg(test)]

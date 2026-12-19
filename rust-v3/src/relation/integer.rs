@@ -61,7 +61,7 @@ impl BasicSet {
 }
 
 impl RelationCore {
-    pub(super) fn semantic_is_empty(core: &Rc<Self>, tick: &mut Tick<'_>) -> IslResult<bool> {
+    pub(crate) fn semantic_is_empty(core: &Rc<Self>, tick: &mut Tick<'_>) -> IslResult<bool> {
         if core.is_explicit_empty() {
             return Ok(true);
         }

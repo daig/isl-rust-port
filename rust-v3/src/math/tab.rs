@@ -48,7 +48,7 @@ impl TabVar {
         }
     }
 
-    fn pos(self) -> usize {
+    pub(crate) fn pos(self) -> usize {
         usize::try_from(self.index).expect("tableau variable was dropped")
     }
 }
@@ -219,16 +219,16 @@ impl Tab {
         self.off() + self.col_var.len()
     }
 
-    fn row(&self, row: usize) -> &[Int] {
+    pub(crate) fn row(&self, row: usize) -> &[Int] {
         &self.mat.row(row)[..self.width()]
     }
 
-    fn row_mut(&mut self, row: usize) -> &mut [Int] {
+    pub(crate) fn row_mut(&mut self, row: usize) -> &mut [Int] {
         let width = self.width();
         &mut self.mat.row_mut(row)[..width]
     }
 
-    fn variable(&self, id: i32) -> TabVar {
+    pub(crate) fn variable(&self, id: i32) -> TabVar {
         if id >= 0 {
             self.var[unsigned_index(id)]
         } else {
@@ -401,6 +401,9 @@ impl Tab {
         } else {
             self.swap_rows(row, self.row_var.len() - 1);
             self.row_var.pop();
+            if let Some(signs) = &mut self.row_sign {
+                signs.pop();
+            }
             self.variable_mut(id).index = -1;
             true
         }
@@ -720,7 +723,7 @@ impl Tab {
         Ok(())
     }
 
-    fn allocate_con(&mut self, track: bool) -> i32 {
+    pub(crate) fn allocate_con(&mut self, track: bool) -> i32 {
         self.extend_cons(1);
         let id = Self::constraint_id(self.con.len());
         self.con.push(TabVar::new(self.row_var.len(), true));

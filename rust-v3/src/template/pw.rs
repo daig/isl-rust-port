@@ -166,6 +166,10 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
         })
     }
 
+    pub(crate) fn into_pieces(self) -> Vec<PwPiece<V>> {
+        Rc::unwrap_or_clone(self.0).pieces
+    }
+
     pub(crate) fn is_disjoint(&self) -> bool {
         domains_are_disjoint(self.0.pieces.iter().map(|piece| &piece.domain))
     }

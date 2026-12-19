@@ -159,7 +159,7 @@ impl BasicRelationData {
         position
     }
 
-    fn insert_columns(&mut self, column: usize, count: usize) {
+    pub(crate) fn insert_columns(&mut self, column: usize, count: usize) {
         self.eq.insert_columns(column, count);
         self.ineq.insert_columns(column, count);
         self.div.insert_columns(column + 1, count);
@@ -200,6 +200,15 @@ impl Clone for RelationCore {
 }
 
 impl RelationCore {
+    pub(crate) fn from_data(space: Space, data: BasicRelationData) -> Rc<Self> {
+        debug_assert_eq!(layout_for_space(&space, data.div.rows()), data.layout());
+        crate::cow::new(Self {
+            space,
+            data,
+            local_space: OnceCell::new(),
+        })
+    }
+
     fn universe(local_space: LocalSpace) -> Self {
         let layout = local_space.layout();
         let (space, div) = local_space.into_parts();
@@ -674,11 +683,6 @@ impl BasicSet {
     }
 
     #[must_use]
-    pub fn is_universe(&self) -> bool {
-        !self.is_explicit_empty() && self.n_equality() == 0 && self.n_inequality() == 0
-    }
-
-    #[must_use]
     pub fn add_constraint(mut self, constraint: Constraint) -> Self {
         self.ctx().assert_same(constraint.ctx());
         RelationCore::add_constraint(&mut self.core, constraint);
@@ -914,11 +918,6 @@ impl BasicMap {
     }
 
     #[must_use]
-    pub fn is_universe(&self) -> bool {
-        !self.is_explicit_empty() && self.n_equality() == 0 && self.n_inequality() == 0
-    }
-
-    #[must_use]
     pub fn add_constraint(mut self, constraint: Constraint) -> Self {
         self.ctx().assert_same(constraint.ctx());
         RelationCore::add_constraint(&mut self.core, constraint);
@@ -1148,7 +1147,7 @@ impl Clone for UnionCore {
 }
 
 impl UnionCore {
-    fn empty(space: Space) -> Self {
+    pub(crate) fn empty(space: Space) -> Self {
         Self {
             space,
             disjuncts: Vec::new(),
@@ -1178,7 +1177,6 @@ impl UnionCore {
         core
     }
 
-    #[cfg(test)]
     fn mark_disjoint(&self) {
         self.flags
             .set(UnionMapFlags(self.flags.get().0 | UnionMapFlags::DISJOINT));
@@ -1847,7 +1845,6 @@ impl Map {
         self
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn mark_disjoint(mut self) -> Self {
         UnionCore::make_mut(&mut self.core).mark_disjoint();
@@ -1924,6 +1921,16 @@ pub struct Point {
 }
 
 impl Point {
+    pub(crate) fn rational_coordinates(&self) -> Option<(&Int, &[Int])> {
+        match &self.core.repr {
+            PointRepr::Void => None,
+            PointRepr::Coordinates {
+                denominator,
+                numerators,
+            } => Some((denominator, numerators)),
+        }
+    }
+
     #[must_use]
     pub fn void(space: SetSpace) -> Self {
         Self {
@@ -2857,7 +2864,7 @@ macro_rules! lp_val_methods {
 lp_val_methods!(BasicSet);
 lp_val_methods!(Set);
 
-fn check_named_alignment(space: &Space, model: &Space) -> IslResult<()> {
+pub(crate) fn check_named_alignment(space: &Space, model: &Space) -> IslResult<()> {
     if !(space.has_equal_params(model) || space.has_named_params() && model.has_named_params()) {
         return Err(IslError::Invalid(
             "parameter alignment requires named parameters".into(),
