@@ -5468,6 +5468,20 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
     compare(0, 1, &[vec![2, 0, 1]], &[]);
     compare(0, 1, &[vec![2, 0, 1]], &[vec![2, 0, 1]]);
     compare(0, 1, &[vec![2, 0, 1]], &[vec![3, 1, 1]]);
+    compare(0, 1, &[vec![0, 0, 0]], &[vec![2, 0, 1]]);
+    compare(0, 1, &[vec![0, 0, 0]], &[vec![0, 0, 0]]);
+    compare(
+        0,
+        1,
+        &[vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+        &[vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+    );
+    compare(
+        0,
+        1,
+        &[vec![0, 0, 0], vec![3, 0, 0, 1]],
+        &[vec![2, 0, 1], vec![3, 0, 0, 1]],
+    );
     compare(
         0,
         1,
@@ -5516,6 +5530,34 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
         let left = rows(left_count);
         let right = rows(right_count);
         compare(parameters, set_dimensions, &left, &right);
+    }
+}
+
+#[test]
+fn same_source_local_space_merge_expansion_maps_match_c() {
+    // Same fixtures as local_space::tests::merge_divisions_returns_expansion_maps.
+    // The Rust merge is crate-private; assert the expansion maps independently.
+    for (left, right, expected) in [
+        (
+            vec![vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+            vec![vec![2, 0, 1], vec![0, 0, 0, 0], vec![3, 0, 0, 0, 1]],
+            "LSMERGE|0,1,2|0,3,4",
+        ),
+        (
+            vec![vec![0, 0, 0], vec![3, 0, 0, 1]],
+            vec![vec![2, 0, 1], vec![3, 0, 0, 1]],
+            "LSMERGE|0,2|1,3",
+        ),
+    ] {
+        let mut args = vec![
+            "LSMERGE".to_owned(),
+            "0".to_owned(),
+            "1".to_owned(),
+            left.len().to_string(),
+            right.len().to_string(),
+        ];
+        args.extend(left.iter().chain(&right).flatten().map(ToString::to_string));
+        assert_eq!(run_oracle(&args), expected);
     }
 }
 

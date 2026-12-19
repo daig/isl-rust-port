@@ -670,11 +670,11 @@ impl<'id> LocalSpace<'id> {
         if self.n_div() == 0 {
             return other;
         }
-        if self.plain_is_equal(&other) {
+        if self.is_equal(&other) {
             return self;
         }
         self.ctx().checkpoint();
-        let divisions = merge_divisions(&self.0.divisions, &other.0.divisions);
+        let (divisions, _, _) = merge_divisions(&self.0.divisions, &other.0.divisions);
         let mut this = self;
         crate::cow::make_mut(&mut this.0).divisions = divisions;
         this
@@ -1002,7 +1002,12 @@ fn compare_division_rows(
     })
 }
 
-fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
+/// Merge two division tables, returning both mappings from old to merged division positions.
+/// Each mapping is strictly increasing, even when a division is shared between the inputs.
+pub(crate) fn merge_divisions(
+    left: &DenseRows,
+    right: &DenseRows,
+) -> (DenseRows, Vec<usize>, Vec<usize>) {
     let left_count = left.rows();
     let right_count = right.rows();
     let non_local = left
@@ -1020,6 +1025,9 @@ fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
     let result_columns = non_local
         .checked_add(capacity)
         .expect("local division matrix width overflow");
+    // isl_merge_divs allocates one extra scratch row for the second candidate.
+    // Its cmp_row therefore sees n_col - n_row = non_local - 1, while the
+    // actual coefficient expansion starts at non_local.
     let comparison_offset = non_local
         .checked_sub(1)
         .expect("local division matrix is missing a denominator");
@@ -1103,7 +1111,7 @@ fn merge_divisions(left: &DenseRows, right: &DenseRows) -> DenseRows {
         row.truncate(final_columns);
         result.push(row);
     }
-    result
+    (result, left_expansion, right_expansion)
 }
 
 pub(crate) fn move_coefficients(
@@ -1854,6 +1862,77 @@ mod tests {
             let i = a.clone().intersect(b.clone());
             assert!(i.n_div() >= 2);
             assert!(a.space() == i.space());
+        });
+    }
+
+    #[test]
+    fn intersect_preserves_independent_unknown_divisions() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2, ctx.int_vec([0, 1]))
+                .add_unknown()
+                .add_division(3, ctx.int_vec([0, 0, 0, 1]));
+            let merged = local.clone().intersect(local);
+            let (rows, columns, values) = merged.div_matrix_i64();
+            assert_eq!((rows, columns), (5, 8));
+            assert_eq!(
+                values,
+                [
+                    vec![2, 0, 1, 0, 0, 0, 0, 0],
+                    vec![0, 0, 0, 0, 0, 0, 0, 0],
+                    vec![3, 0, 0, 0, 1, 0, 0, 0],
+                    vec![0, 0, 0, 0, 0, 0, 0, 0],
+                    vec![3, 0, 0, 0, 0, 0, 1, 0],
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn merge_divisions_returns_expansion_maps() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2, ctx.int_vec([0, 1]))
+                .add_unknown()
+                .add_division(3, ctx.int_vec([0, 0, 0, 1]));
+            let (merged, left, right) = merge_divisions(&local.0.divisions, &local.0.divisions);
+            assert_eq!(left, [0, 1, 2]);
+            assert_eq!(right, [0, 3, 4]);
+            assert_eq!(merged, local.clone().intersect(local).0.divisions);
+
+            // The C comparison uses the scratch-row offset, so the unknown
+            // precedes the known division involving the last regular variable.
+            let left = LocalSpace::from(ctx.set_space(0, 1))
+                .add_unknown()
+                .add_division(3, ctx.int_vec([0, 0, 1]));
+            let right = LocalSpace::from(ctx.set_space(0, 1))
+                .add_division(2, ctx.int_vec([0, 1]))
+                .add_division(3, ctx.int_vec([0, 0, 1]));
+            let (merged, left_expansion, right_expansion) =
+                merge_divisions(&left.0.divisions, &right.0.divisions);
+            assert_eq!(left_expansion, [0, 2]);
+            assert_eq!(right_expansion, [1, 3]);
+            let intersection = left.intersect(right);
+            assert_eq!(merged, intersection.0.divisions);
+            assert_eq!(
+                intersection.div_matrix_i64().2,
+                [
+                    vec![0, 0, 0, 0, 0, 0, 0],
+                    vec![2, 0, 1, 0, 0, 0, 0],
+                    vec![3, 0, 0, 1, 0, 0, 0],
+                    vec![3, 0, 0, 0, 1, 0, 0],
+                ]
+            );
+
+            let empty = DenseRows::empty(3);
+            let (copy, left, right) = merge_divisions(&empty, &merged);
+            assert_eq!(copy, merged);
+            assert!(left.is_empty());
+            assert_eq!(right, [0, 1, 2, 3]);
+            let (copy, left, right) = merge_divisions(&merged, &empty);
+            assert_eq!(copy, merged);
+            assert_eq!(left, [0, 1, 2, 3]);
+            assert!(right.is_empty());
         });
     }
 

@@ -2388,6 +2388,29 @@ static int run_local_space_intersect(int argc, char **argv)
 	index = 6;
 	left = read_set_local_space(ctx, nparam, nset, nleft, argv, &index);
 	right = read_set_local_space(ctx, nparam, nset, nright, argv, &index);
+	if (!strcmp(argv[1], "LSMERGE")) {
+		int *exp1 = calloc(nleft ? nleft : 1, sizeof(*exp1));
+		int *exp2 = calloc(nright ? nright : 1, sizeof(*exp2));
+		isl_mat *divs;
+		require_ptr(exp1, "left expansion allocation");
+		require_ptr(exp2, "right expansion allocation");
+		divs = isl_merge_divs(left->div, right->div, exp1, exp2);
+		require_ptr(divs, "isl_merge_divs");
+		fputs("LSMERGE|", stdout);
+		for (div = 0; div < nleft; ++div)
+			printf("%s%d", div ? "," : "", exp1[div]);
+		putchar('|');
+		for (div = 0; div < nright; ++div)
+			printf("%s%d", div ? "," : "", exp2[div]);
+		putchar('\n');
+		free(exp1);
+		free(exp2);
+		isl_mat_free(divs);
+		isl_local_space_free(left);
+		isl_local_space_free(right);
+		isl_ctx_free(ctx);
+		return 0;
+	}
 	result = isl_local_space_intersect(left, right);
 	require_ptr(result, "isl_local_space_intersect");
 	print_ls_divs(result);
@@ -5006,7 +5029,7 @@ int main(int argc, char **argv) {
 		return run_local_space_extract(argc, argv);
 	if (!strcmp(argv[1], "LSEQUAL"))
 		return run_local_space_equal(argc);
-	if (!strcmp(argv[1], "LSINTERSECT"))
+	if (!strcmp(argv[1], "LSINTERSECT") || !strcmp(argv[1], "LSMERGE"))
 		return run_local_space_intersect(argc, argv);
 	if (!strcmp(argv[1], "LSFLAT"))
 		return run_local_space_flatten_range(argc, argv);
