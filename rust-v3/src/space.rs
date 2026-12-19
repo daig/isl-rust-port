@@ -1,6 +1,7 @@
 use crate::{Context, Id, IntoIdArg, IntoName};
 #[cfg(test)]
 use core::cell::Cell;
+use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::ops::{Bound, RangeBounds};
@@ -1016,6 +1017,57 @@ impl<'id> Space<'id> {
         }
     }
 
+    /// Whether the tuples and their individual variable identifiers match.
+    /// Parameter identifiers and nested parameter metadata do not participate.
+    #[allow(dead_code)] // Internal seam for relation algorithms.
+    pub(crate) fn has_equal_ids(&self, other: &Self) -> bool {
+        self.c_tuples()
+            .into_iter()
+            .zip(other.c_tuples())
+            .all(|(left, right)| match (left, right) {
+                (Some(left), Some(right)) => tuple_eq(left, right) && left.dims == right.dims,
+                (None, None) => true,
+                _ => false,
+            })
+    }
+
+    /// The ordering of `isl_space_cmp`, which ignores tuple variable identifiers.
+    #[allow(dead_code)] // Internal seam for relation algorithms.
+    pub(crate) fn cmp(&self, other: &Self) -> Ordering {
+        let [left_in, left_out] = self.c_tuples();
+        let [right_in, right_out] = other.c_tuples();
+        self.n_param()
+            .cmp(&other.n_param())
+            .then_with(|| cmp_tuple(left_in, right_in))
+            .then_with(|| cmp_tuple(left_out, right_out))
+            .then_with(|| cmp_sparse_ids(&self.0.params, &other.0.params))
+    }
+
+    /// Flatten parameters, tuples and local divisions into an anonymous set tuple.
+    #[allow(dead_code)] // Internal seam for relation algorithms.
+    pub(crate) fn underlying(self, n_div: usize) -> Self {
+        let dimensions = self
+            .c_tuples()
+            .into_iter()
+            .flatten()
+            .try_fold(self.n_param(), |total, tuple| {
+                total.checked_add(tuple.dims.len())
+            })
+            .and_then(|total| total.checked_add(n_div))
+            .expect("dimension count overflow");
+        self.ctx().set_space(0, dimensions)
+    }
+
+    // C represents absent input/output tuples using the static isl_id_none.
+    // A present tuple with no identifier is distinct from an absent tuple.
+    fn c_tuples(&self) -> [Option<&TupleRepr<'id>>; 2] {
+        match &self.0.kind {
+            SpaceKind::Params => [None, None],
+            SpaceKind::Set(set) => [None, Some(set)],
+            SpaceKind::Map { domain, range } => [Some(domain), Some(range)],
+        }
+    }
+
     #[must_use]
     pub fn tuple_is_equal(&self, tuple: SpaceTuple, other: &Self, other_tuple: SpaceTuple) -> bool {
         match (self.tuple(tuple), other.tuple(other_tuple)) {
@@ -1437,17 +1489,21 @@ impl Eq for Space<'_> {}
 impl Hash for Space<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.params.hash(state);
-        match &self.0.kind {
-            SpaceKind::Params => 0_u8.hash(state),
-            SpaceKind::Set(tuple) => {
-                1_u8.hash(state);
-                hash_tuple(tuple, state);
-            }
-            SpaceKind::Map { domain, range } => {
-                2_u8.hash(state);
-                hash_tuple(domain, state);
-                hash_tuple(range, state);
-            }
+        hash_space_kind(&self.0.kind, state);
+    }
+}
+
+fn hash_space_kind<H: Hasher>(kind: &SpaceKind<'_>, state: &mut H) {
+    match kind {
+        SpaceKind::Params => 0_u8.hash(state),
+        SpaceKind::Set(tuple) => {
+            1_u8.hash(state);
+            hash_tuple(tuple, state);
+        }
+        SpaceKind::Map { domain, range } => {
+            2_u8.hash(state);
+            hash_tuple(domain, state);
+            hash_tuple(range, state);
         }
     }
 }
@@ -1455,7 +1511,64 @@ impl Hash for Space<'_> {
 fn hash_tuple<H: Hasher>(tuple: &TupleRepr<'_>, state: &mut H) {
     tuple.id.hash(state);
     tuple.dims.len().hash(state);
-    tuple.nested.hash(state);
+    match &tuple.nested {
+        Some(nested) => {
+            true.hash(state);
+            hash_space_kind(&nested.0.kind, state);
+        }
+        None => false.hash(state),
+    }
+}
+
+fn cmp_sparse_ids(left: &SparseIds<'_>, right: &SparseIds<'_>) -> Ordering {
+    for ((left_pos, left_id), (right_pos, right_id)) in left.entries.iter().zip(&right.entries) {
+        // A present ID sorts after a missing ID. If their positions differ,
+        // the earlier entry is compared with a missing ID on the other side.
+        let cmp = right_pos
+            .cmp(left_pos)
+            .then_with(|| left_id.cmp_c(right_id));
+        if cmp != Ordering::Equal {
+            return cmp;
+        }
+    }
+    left.entries.len().cmp(&right.entries.len())
+}
+
+fn cmp_tuple<'id>(left: Option<&TupleRepr<'id>>, right: Option<&TupleRepr<'id>>) -> Ordering {
+    left.map_or(0, |tuple| tuple.dims.len())
+        .cmp(&right.map_or(0, |tuple| tuple.dims.len()))
+        .then_with(|| match (left, right) {
+            (Some(left), Some(right)) => {
+                let by_id = match (&left.id, &right.id) {
+                    (Some(left), Some(right)) => left.cmp_c(right),
+                    (Some(_), None) => Ordering::Greater,
+                    (None, Some(_)) => Ordering::Less,
+                    (None, None) => Ordering::Equal,
+                };
+                by_id.then_with(|| match (&left.nested, &right.nested) {
+                    (Some(left), Some(right)) => left.cmp(right),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                })
+            }
+            (None, Some(right)) => cmp_absent_tuple_id(right.id.as_ref()),
+            (Some(left), None) => cmp_absent_tuple_id(left.id.as_ref()).reverse(),
+            (None, None) => Ordering::Equal,
+        })
+}
+
+fn cmp_absent_tuple_id(id: Option<&Id<'_>>) -> Ordering {
+    match id {
+        None => Ordering::Greater,
+        Some(id) => {
+            // The C marker isl_id_none is named "#none" with a null user pointer.
+            // Keep it distinct from any user-provided identifier with that name.
+            id.name().map_or(Ordering::Less, |name| {
+                "#none".cmp(name).then(Ordering::Less)
+            })
+        }
+    }
 }
 
 fn space_kind_eq<'left, 'right>(left: &SpaceKind<'left>, right: &SpaceKind<'right>) -> bool {
@@ -2954,6 +3067,133 @@ mod tests {
             let mut spaces = std::collections::HashSet::new();
             spaces.insert(left);
             assert!(spaces.contains(&right));
+        });
+    }
+
+    #[test]
+    fn structural_space_hash_ignores_nested_parameters_like_equality() {
+        Context::with(|ctx| {
+            let left = ctx
+                .map_space(1, 1, 1)
+                .set_dim_name(SpaceDim::Param, 0, "p")
+                .wrap();
+            let mut right = left.clone();
+            // Simulate a nested space whose parameters have not yet been synchronized
+            // with its outer space. Tuple identity deliberately ignores these parameters.
+            let nested = crate::cow::make_mut(&mut right.0)
+                .tuple_mut(SpaceTuple::Set)
+                .unwrap()
+                .nested
+                .as_mut()
+                .unwrap();
+            *nested = nested.clone().set_dim_name(SpaceDim::Param, 0, "q");
+            assert_eq!(left, right);
+            let hash = |space: &Space<'_>| {
+                let mut state = std::collections::hash_map::DefaultHasher::new();
+                space.hash(&mut state);
+                state.finish()
+            };
+            assert_eq!(hash(&left), hash(&right));
+            // Context state does not affect Space equality or hashing.
+            #[allow(clippy::mutable_key_type)]
+            let mut spaces = std::collections::HashSet::new();
+            spaces.insert(left);
+            assert!(spaces.contains(&right));
+        });
+    }
+
+    #[test]
+    fn space_helpers_match_c_fixture() {
+        use std::fmt::Write;
+
+        Context::with(|ctx| {
+            let base = ctx
+                .map_space(1, 1, 1)
+                .set_dim_name(SpaceDim::Param, 0, "p")
+                .set_tuple_name(SpaceTuple::In, "D")
+                .set_tuple_name(SpaceTuple::Out, "R")
+                .set_dim_name(SpaceDim::In, 0, "x")
+                .set_dim_name(SpaceDim::Out, 0, "y");
+            let wrapped = base.clone().wrap();
+            let mut drifted = wrapped.clone();
+            let nested = crate::cow::make_mut(&mut drifted.0)
+                .tuple_mut(SpaceTuple::Set)
+                .unwrap()
+                .nested
+                .as_mut()
+                .unwrap();
+            *nested = nested.clone().set_dim_name(SpaceDim::Param, 0, "q");
+            // Same order as run_space_helpers in c_structural_oracle.c.
+            let spaces = [
+                ctx.params_space(0),
+                ctx.set_space(0, 0),
+                ctx.map_space(0, 0, 0),
+                ctx.map_space(0, 0, 0).set_tuple_name(SpaceTuple::In, "Z"),
+                base.clone(),
+                base.clone().insert_dims(SpaceDim::Param, 1, 1),
+                base.clone().set_dim_name(SpaceDim::In, 0, "z"),
+                wrapped.clone(),
+                ctx.set_space(1, 2)
+                    .set_dim_name(SpaceDim::Param, 0, "p")
+                    .set_dim_name(SpaceDim::Set, 0, "x")
+                    .set_dim_name(SpaceDim::Set, 1, "y"),
+                drifted.clone(),
+                ctx.params_space(2).set_dim_name(SpaceDim::Param, 0, "p"),
+                ctx.params_space(2).set_dim_name(SpaceDim::Param, 1, "p"),
+                base.set_tuple_name(SpaceTuple::Out, "S").wrap(),
+                ctx.set_space(0, 0).set_tuple_name(SpaceTuple::Set, "Z"),
+            ];
+
+            let mut result = String::from("CMP\n");
+            for left in &spaces {
+                for right in &spaces {
+                    result.push(match left.cmp(right) {
+                        Ordering::Less => '-',
+                        Ordering::Equal => '=',
+                        Ordering::Greater => '+',
+                    });
+                }
+                result.push('\n');
+            }
+            result.push_str("IDS\n");
+            for left in &spaces {
+                for right in &spaces {
+                    write!(result, "{}", u8::from(left.has_equal_ids(right))).unwrap();
+                }
+                result.push('\n');
+            }
+            result.push_str("UNDERLYING\n");
+            for n_div in [0, 2] {
+                for (index, space) in spaces.iter().enumerate() {
+                    let flattened = space.clone().underlying(n_div);
+                    let dimensions = flattened.dim(SpaceDim::Set).unwrap();
+                    let anonymous = ctx.set_space(0, dimensions);
+                    write!(
+                        result,
+                        "{}{dimensions}:{}",
+                        if index == 0 { "" } else { " " },
+                        u8::from(flattened == anonymous && flattened.has_equal_ids(&anonymous))
+                    )
+                    .unwrap();
+                }
+                result.push('\n');
+            }
+            let hash = |space: &Space<'_>| {
+                let mut state = std::collections::hash_map::DefaultHasher::new();
+                space.hash(&mut state);
+                state.finish()
+            };
+            writeln!(
+                result,
+                "HASH|{}{}",
+                u8::from(wrapped == drifted),
+                u8::from(hash(&wrapped) == hash(&drifted))
+            )
+            .unwrap();
+            assert_eq!(
+                result.trim_end(),
+                include_str!("../tests/fixtures/space_helpers.txt").trim_end()
+            );
         });
     }
 

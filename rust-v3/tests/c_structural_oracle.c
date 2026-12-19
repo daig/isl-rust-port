@@ -4523,6 +4523,100 @@ static int run_option_defaults(int argc) {
 	isl_ctx_free(ctx);
 	return 0;
 }
+static int run_space_helpers(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *base = isl_space_alloc(ctx, 1, 1, 1);
+	isl_space *wrapped, *drifted, *flat, *changed;
+	size_t i, j;
+	unsigned n_div;
+
+	base = isl_space_set_dim_name(base, isl_dim_param, 0, "p");
+	base = isl_space_set_tuple_name(base, isl_dim_in, "D");
+	base = isl_space_set_tuple_name(base, isl_dim_out, "R");
+	base = isl_space_set_dim_name(base, isl_dim_in, 0, "x");
+	base = isl_space_set_dim_name(base, isl_dim_out, 0, "y");
+	require_ptr(base, "named map for space helpers");
+	wrapped = isl_space_wrap(isl_space_copy(base));
+	drifted = isl_space_wrap(isl_space_copy(base));
+	require_ptr(wrapped, "wrap map for space helpers");
+	require_ptr(drifted, "wrap map for nested parameter drift");
+	/* Simulate a nested space before parameter synchronization. */
+	drifted->nested[1] = isl_space_set_dim_name(drifted->nested[1],
+		isl_dim_param, 0, "q");
+	require_ptr(drifted->nested[1], "drifted nested space");
+	flat = isl_space_set_alloc(ctx, 1, 2);
+	flat = isl_space_set_dim_name(flat, isl_dim_param, 0, "p");
+	flat = isl_space_set_dim_name(flat, isl_dim_set, 0, "x");
+	flat = isl_space_set_dim_name(flat, isl_dim_set, 1, "y");
+	changed = isl_space_wrap(isl_space_set_tuple_name(
+		isl_space_copy(base), isl_dim_out, "S"));
+
+	/* Same order as space_helpers_match_c_fixture in space.rs. */
+	isl_space *spaces[] = {
+		isl_space_params_alloc(ctx, 0),
+		isl_space_set_alloc(ctx, 0, 0),
+		isl_space_alloc(ctx, 0, 0, 0),
+		isl_space_set_tuple_name(isl_space_alloc(ctx, 0, 0, 0),
+			isl_dim_in, "Z"),
+		base,
+		isl_space_insert_dims(isl_space_copy(base), isl_dim_param, 1, 1),
+		isl_space_set_dim_name(isl_space_copy(base), isl_dim_in, 0, "z"),
+		wrapped,
+		flat,
+		drifted,
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 0, "p"),
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 1, "p"),
+		changed,
+		isl_space_set_tuple_name(isl_space_set_alloc(ctx, 0, 0),
+			isl_dim_set, "Z"),
+	};
+	size_t count = sizeof(spaces) / sizeof(spaces[0]);
+
+	for (i = 0; i < count; ++i)
+		require_ptr(spaces[i], "space helper fixture");
+
+	puts("CMP");
+	for (i = 0; i < count; ++i) {
+		for (j = 0; j < count; ++j) {
+			int cmp = isl_space_cmp(spaces[i], spaces[j]);
+			putchar(cmp < 0 ? '-' : cmp > 0 ? '+' : '=');
+		}
+		putchar('\n');
+	}
+	puts("IDS");
+	for (i = 0; i < count; ++i) {
+		for (j = 0; j < count; ++j)
+			printf("%d", isl_space_has_equal_ids(spaces[i], spaces[j]));
+		putchar('\n');
+	}
+	puts("UNDERLYING");
+	for (n_div = 0; n_div <= 2; n_div += 2) {
+		for (i = 0; i < count; ++i) {
+			isl_space *underlying = isl_space_underlying(
+				isl_space_copy(spaces[i]), n_div);
+			require_ptr(underlying, "space underlying");
+			isl_size dims = isl_space_dim(underlying, isl_dim_set);
+			isl_space *anonymous = isl_space_set_alloc(ctx, 0,
+				(unsigned)dims);
+			printf("%s%ld:%d", i ? " " : "", (long)dims,
+				isl_space_is_equal(underlying, anonymous) &&
+				isl_space_has_equal_ids(underlying, anonymous));
+			isl_space_free(anonymous);
+			isl_space_free(underlying);
+		}
+		putchar('\n');
+	}
+	printf("HASH|%d%d\n", isl_space_is_equal(wrapped, drifted),
+		isl_space_get_full_hash(wrapped) ==
+		isl_space_get_full_hash(drifted));
+	for (i = 0; i < count; ++i)
+		isl_space_free(spaces[i]);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -4530,6 +4624,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "SCC"))
 		return run_scc(argc, argv);
+	if (!strcmp(argv[1], "SPACEHELPERS"))
+		return run_space_helpers();
 	if (!strcmp(argv[1], "OPTIONS"))
 		return run_option_defaults(argc);
 	if (!strcmp(argv[1], "MIDGEN"))

@@ -293,6 +293,16 @@ fn same_source_scc_groups_and_callback_order_match_c() {
 }
 
 #[test]
+fn same_source_space_helpers_match_rust_fixture() {
+    // The crate-private Rust helpers are checked against this same fixture in
+    // space::tests::space_helpers_match_c_fixture.
+    assert_eq!(
+        run_oracle(&["SPACEHELPERS".into()]),
+        include_str!("fixtures/space_helpers.txt").trim_end()
+    );
+}
+
+#[test]
 fn same_source_space_unit_and_tuple_builders_match_c() {
     fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
         let parameters = ctx
