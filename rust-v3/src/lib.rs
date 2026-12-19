@@ -73,6 +73,7 @@ mod relation;
 mod schedule;
 mod space;
 mod storage;
+mod template;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;

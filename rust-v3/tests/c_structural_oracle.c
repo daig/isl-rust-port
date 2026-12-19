@@ -828,11 +828,17 @@ static int run_union_drop_params(isl_ctx *ctx) {
 	isl_union_pw_aff *a2 = isl_union_pw_aff_read_from_str(ctx, "{ A[i] -> [(0)] }");
 	isl_union_pw_multi_aff *ma1 = isl_union_pw_multi_aff_read_from_str(ctx, "[unused] -> { A[i] -> X[(0)] }");
 	isl_union_pw_multi_aff *ma2 = isl_union_pw_multi_aff_read_from_str(ctx, "{ A[i] -> X[(0)] }");
+	isl_union_map *m1 = isl_union_map_read_from_str(ctx, "[unused] -> { A[i] -> X[j] }");
+	isl_union_map *m2 = isl_union_map_read_from_str(ctx, "{ A[i] -> X[j] }");
+	m1 = isl_union_map_project_out(m1, isl_dim_param, 0, 1);
 	s1 = isl_union_set_project_out(s1, isl_dim_param, 0, 1);
 	a1 = isl_union_pw_aff_drop_dims(a1, isl_dim_param, 0, 1);
 	ma1 = isl_union_pw_multi_aff_drop_dims(ma1, isl_dim_param, 0, 1);
-	printf("UNIONDROP|%d,%d,%d\n", isl_union_set_is_equal(s1, s2),
+	printf("UNIONDROP|%d,%d,%d,%d\n", isl_union_set_is_equal(s1, s2),
+		isl_union_map_is_equal(m1, m2),
 		isl_union_pw_aff_plain_is_equal(a1, a2), isl_union_pw_multi_aff_plain_is_equal(ma1, ma2));
+	isl_union_map_free(m1);
+	isl_union_map_free(m2);
 	isl_union_set_free(s1);
 	isl_union_set_free(s2);
 	isl_union_pw_aff_free(a1);
@@ -1057,6 +1063,112 @@ static int run_piecewise_spaces(void) {
 	return 0;
 }
 
+/* These template-generated functions are exported by libisl but are not
+ * declared in the installed headers. */
+extern isl_pw_multi_aff *isl_pw_multi_aff_insert_dims(isl_pw_multi_aff *,
+	enum isl_dim_type, unsigned, unsigned);
+extern isl_multi_union_pw_aff *isl_multi_union_pw_aff_align_params(
+	isl_multi_union_pw_aff *, isl_space *);
+
+static int pw_multi_matches(isl_ctx *ctx, isl_pw_multi_aff *value,
+	const char *text, int unnamed_parameter) {
+	isl_pw_multi_aff *expected = isl_pw_multi_aff_read_from_str(ctx, text);
+	int unnamed = 1;
+	if (unnamed_parameter >= 0) {
+		isl_space *space = isl_pw_multi_aff_get_space(value);
+		unnamed = isl_space_has_dim_id(space, isl_dim_param, unnamed_parameter) == isl_bool_false;
+		isl_space_free(space);
+		value = isl_pw_multi_aff_set_dim_id(value, isl_dim_param, unnamed_parameter,
+			isl_id_alloc(ctx, "d", NULL));
+	}
+	int equal = isl_pw_multi_aff_plain_is_equal(value, expected);
+	isl_pw_multi_aff_free(expected);
+	isl_pw_multi_aff_free(value);
+	return equal == isl_bool_true && unnamed;
+}
+
+static int run_pw_multi_surgery(isl_ctx *ctx) {
+	isl_pw_multi_aff *value = isl_pw_multi_aff_read_from_str(ctx,
+		"[p, q] -> { [i] -> [(1 + 2*p + 3*q + 5*i)] }");
+	isl_pw_multi_aff *moved = isl_pw_multi_aff_move_dims(
+		isl_pw_multi_aff_copy(value), isl_dim_in, 0, isl_dim_param, 1, 1);
+	isl_space *model = isl_space_set_dim_name(
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2), isl_dim_param, 0, "q"),
+		isl_dim_param, 1, "p");
+
+	printf("PWSURGERY|%d,%d,%d,%d,%d\n",
+		pw_multi_matches(ctx, isl_pw_multi_aff_insert_dims(isl_pw_multi_aff_copy(value),
+			isl_dim_param, 1, 1), "[p, d, q] -> { [i] -> [(1 + 2*p + 3*q + 5*i)] }", 1),
+		pw_multi_matches(ctx, isl_pw_multi_aff_insert_dims(isl_pw_multi_aff_copy(value),
+			isl_dim_in, 0, 1), "[p, q] -> { [j, i] -> [(1 + 2*p + 3*q + 5*i)] }", -1),
+		pw_multi_matches(ctx, isl_pw_multi_aff_copy(moved),
+			"[p] -> { [q, i] -> [(1 + 2*p + 3*q + 5*i)] }", -1),
+		pw_multi_matches(ctx, isl_pw_multi_aff_move_dims(moved, isl_dim_param, 1,
+			isl_dim_in, 0, 1), "[p, q] -> { [i] -> [(1 + 2*p + 3*q + 5*i)] }", -1),
+		pw_multi_matches(ctx, isl_pw_multi_aff_align_params(isl_pw_multi_aff_copy(value), model),
+			"[q, p] -> { [i] -> [(1 + 2*p + 3*q + 5*i)] }", -1));
+	isl_pw_multi_aff_free(value);
+	return 0;
+}
+
+static int run_multi_union_template(isl_ctx *ctx) {
+	isl_multi_union_pw_aff *left = isl_multi_union_pw_aff_read_from_str(ctx,
+		"[p, q] -> [{ A[i] -> [(i + 2*p)]; B[i] -> [(i + 2*p)] }]");
+	isl_multi_union_pw_aff *right = isl_multi_union_pw_aff_read_from_str(ctx,
+		"[p, q] -> [{ B[i] -> [(i + 2*p)]; A[i] -> [(i + 2*p)] }]");
+	isl_multi_union_pw_aff *reordered = isl_multi_union_pw_aff_read_from_str(ctx,
+		"[q, p] -> [{ B[i] -> [(i + 2*p)]; A[i] -> [(i + 2*p)] }]");
+	isl_space *model = isl_multi_union_pw_aff_get_space(reordered);
+	isl_multi_union_pw_aff *aligned = isl_multi_union_pw_aff_align_params(
+		isl_multi_union_pw_aff_copy(left), model);
+
+	isl_multi_union_pw_aff *zero = isl_multi_union_pw_aff_drop_dims(
+		isl_multi_union_pw_aff_copy(left), isl_dim_out, 0, 1);
+	isl_multi_union_pw_aff *zero_reordered = isl_multi_union_pw_aff_drop_dims(
+		isl_multi_union_pw_aff_copy(reordered), isl_dim_out, 0, 1);
+	isl_multi_union_pw_aff *zero_aligned = isl_multi_union_pw_aff_align_params(
+		isl_multi_union_pw_aff_copy(zero), isl_multi_union_pw_aff_get_space(zero_reordered));
+	isl_union_set *empty = isl_union_set_empty(isl_multi_union_pw_aff_get_space(zero));
+	isl_multi_union_pw_aff *zero_empty = isl_multi_union_pw_aff_intersect_domain(
+		isl_multi_union_pw_aff_copy(zero), empty);
+
+	printf("MULTIUNION|%d,%d,%d,%d\n", isl_multi_union_pw_aff_plain_is_equal(left, right),
+		isl_multi_union_pw_aff_plain_is_equal(aligned, reordered),
+		isl_multi_union_pw_aff_plain_is_equal(zero_aligned, zero_reordered),
+		isl_multi_union_pw_aff_plain_is_equal(zero, zero_empty));
+	isl_multi_union_pw_aff_free(zero);
+	isl_multi_union_pw_aff_free(zero_reordered);
+	isl_multi_union_pw_aff_free(zero_aligned);
+	isl_multi_union_pw_aff_free(zero_empty);
+	isl_multi_union_pw_aff_free(left);
+	isl_multi_union_pw_aff_free(right);
+	isl_multi_union_pw_aff_free(reordered);
+	isl_multi_union_pw_aff_free(aligned);
+	return 0;
+}
+
+static int run_union_polynomial_drop(isl_ctx *ctx) {
+	isl_space *params = isl_space_set_dim_name(
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2), isl_dim_param, 0, "q"),
+		isl_dim_param, 1, "p");
+	isl_union_pw_qpolynomial *value = isl_union_pw_qpolynomial_zero(isl_space_copy(params));
+	isl_union_pw_qpolynomial_fold *fold = isl_union_pw_qpolynomial_fold_zero(params, isl_fold_max);
+	isl_space *expected = isl_space_set_dim_name(isl_space_params_alloc(ctx, 1),
+		isl_dim_param, 0, "q");
+	value = isl_union_pw_qpolynomial_drop_dims(value, isl_dim_param, 1, 1);
+	fold = isl_union_pw_qpolynomial_fold_drop_dims(fold, isl_dim_param, 1, 1);
+	isl_space *value_space = isl_union_pw_qpolynomial_get_space(value);
+	isl_space *fold_space = isl_union_pw_qpolynomial_fold_get_space(fold);
+	printf("UNIONPOLYDROP|%d,%d\n", isl_space_is_equal(value_space, expected),
+		isl_space_is_equal(fold_space, expected));
+	isl_union_pw_qpolynomial_free(value);
+	isl_union_pw_qpolynomial_fold_free(fold);
+	isl_space_free(value_space);
+	isl_space_free(fold_space);
+	isl_space_free(expected);
+	return 0;
+}
+
 static int run_union_semantics(int argc, char **argv) {
 	isl_ctx *ctx;
 	int result;
@@ -1072,6 +1184,12 @@ static int run_union_semantics(int argc, char **argv) {
 		result = run_union_drop_params(ctx);
 	else if (!strcmp(argv[2], "nan"))
 		result = run_union_nan(ctx);
+	else if (!strcmp(argv[2], "pw_surgery"))
+		result = run_pw_multi_surgery(ctx);
+	else if (!strcmp(argv[2], "multi_template"))
+		result = run_multi_union_template(ctx);
+	else if (!strcmp(argv[2], "poly_drop"))
+		result = run_union_polynomial_drop(ctx);
 	else
 		result = 2;
 	isl_ctx_free(ctx);

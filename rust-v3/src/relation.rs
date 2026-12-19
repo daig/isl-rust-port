@@ -1431,6 +1431,16 @@ impl Set {
         self
     }
 
+    pub(crate) fn reset_equal_dim_space(&mut self, space: Space) {
+        let core = UnionCore::make_mut(&mut self.core);
+        for disjunct in &mut core.disjuncts {
+            let disjunct = crate::cow::make_mut(disjunct);
+            disjunct.local_space.take();
+            disjunct.space = space.clone();
+        }
+        core.space = space;
+    }
+
     pub(crate) fn insert_dims_mut(&mut self, dimension: SpaceDim, position: usize, count: usize) {
         let core = UnionCore::make_mut(&mut self.core);
         core.space.insert_dims_mut(dimension, position, count);

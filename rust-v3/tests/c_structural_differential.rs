@@ -3365,22 +3365,165 @@ fn same_source_union_dropped_params_matches_c() {
                 map = map.set_dim_name(SpaceDim::Param, 0, "unused");
             }
             let params = set.clone().params();
+            let sets = UnionSet::empty(params.clone()).add_set(Set::universe(
+                SetSpace::try_from_space(set.clone()).unwrap(),
+            ));
+            let maps = UnionMap::empty(params.clone()).add_map(Map::universe(
+                MapSpace::try_from_space(map.clone()).unwrap(),
+            ));
             let affine = Aff::zero_on_domain(LocalSpace::from(set));
             (
+                sets,
+                maps,
                 UnionPwAff::empty(params.clone()).add_pw_aff(PwAff::from_aff(affine.clone())),
                 UnionPwMultiAff::empty(params).add_pw_multi_aff(PwMultiAff::from_multi_aff(
                     MultiAff::new(MapSpace::try_from_space(map).unwrap(), vec![affine]),
                 )),
             )
         };
-        let (a1, ma1) = build(true);
-        let (a2, ma2) = build(false);
-        // UnionSet's parameter-drop helper is covered by the companion unit test.
+        let (s1, m1, a1, ma1) = build(true);
+        let (s2, m2, a2, ma2) = build(false);
         assert_eq!(
             format!(
-                "UNIONDROP|1,{},{}",
+                "UNIONDROP|{},{},{},{}",
+                u8::from(s1.drop_params(..).plain_is_equal(&s2)),
+                u8::from(m1.drop_params(..).plain_is_equal(&m2)),
                 u8::from(a1.drop_params(..).plain_is_equal(&a2)),
                 u8::from(ma1.drop_params(..).plain_is_equal(&ma2))
+            ),
+            c
+        );
+    });
+}
+
+#[test]
+fn same_source_pw_multi_aff_dimension_surgery_matches_c() {
+    let c = run_oracle(&["UNIONSEM".into(), "pw_surgery".into()]);
+    Context::with(|ctx| {
+        let make = |names: &[Option<&str>], input, coefficients: &[i64]| {
+            let mut domain = ctx.set_space(names.len(), input);
+            let mut space = ctx.map_space(names.len(), input, 1);
+            for (position, name) in names.iter().enumerate() {
+                if let Some(name) = name {
+                    let id = ctx.id(*name);
+                    domain = domain.set_dim_id(SpaceDim::Param, position, id.clone());
+                    space = space.set_dim_id(SpaceDim::Param, position, id);
+                }
+            }
+            let aff = Aff::from_coefficients(
+                LocalSpace::from(domain),
+                1_i64,
+                ctx.int_vec(coefficients.iter().copied()),
+            );
+            PwMultiAff::from_multi_aff(MultiAff::new(
+                MapSpace::try_from_space(space).unwrap(),
+                vec![aff],
+            ))
+        };
+        let p = Some("p");
+        let q = Some("q");
+        let value = make(&[p, q], 1, &[1, 2, 3, 5]);
+        let model = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "q")
+            .set_dim_name(SpaceDim::Param, 1, "p");
+        let moved = value.clone().move_params_to_domain(0, 1..);
+        let restored = moved.clone().move_domain_to_params(1, ..1);
+        assert_eq!(
+            format!(
+                "PWSURGERY|{},{},{},{},{}",
+                u8::from(value.clone().insert_params(1, 1).plain_is_equal(&make(
+                    &[p, None, q],
+                    1,
+                    &[1, 2, 0, 3, 5]
+                ))),
+                u8::from(value.clone().insert_domain_dims(0, 1).plain_is_equal(&make(
+                    &[p, q],
+                    2,
+                    &[1, 2, 3, 0, 5]
+                ))),
+                u8::from(moved.plain_is_equal(&make(&[p], 2, &[1, 2, 3, 5]))),
+                u8::from(restored.plain_is_equal(&value)),
+                u8::from(value.align_params(&model).plain_is_equal(&make(
+                    &[q, p],
+                    1,
+                    &[1, 3, 2, 5]
+                ))),
+            ),
+            c
+        );
+    });
+}
+
+#[test]
+fn same_source_multi_union_affine_alignment_and_equality_match_c() {
+    use isl::MultiUnionPwAff;
+
+    let c = run_oracle(&["UNIONSEM".into(), "multi_template".into()]);
+    Context::with(|ctx| {
+        let make = |[first, second]: [&str; 2], names: [&str; 2], coefficients| {
+            let named = |space: Space| {
+                space.set_dim_name(SpaceDim::Param, 0, first).set_dim_name(
+                    SpaceDim::Param,
+                    1,
+                    second,
+                )
+            };
+            let domain = |name| {
+                LocalSpace::from(named(ctx.set_space(2, 1)).set_tuple_name(SpaceTuple::Set, name))
+            };
+            let mut union = UnionPwAff::empty(named(ctx.params_space(2)));
+            for name in names {
+                let aff = Aff::from_coefficients(domain(name), 1_i64, ctx.int_vec(coefficients));
+                union = union.add_pw_aff(PwAff::from_aff(aff));
+            }
+            let result = SetSpace::try_from_space(named(ctx.set_space(2, 1))).unwrap();
+            MultiUnionPwAff::new(result, vec![union], None)
+        };
+        let left = make(["p", "q"], ["A", "B"], [0, 2, 0, 1]);
+        let right = make(["p", "q"], ["B", "A"], [0, 2, 0, 1]);
+        let reordered = make(["q", "p"], ["B", "A"], [0, 0, 2, 1]);
+        let aligned = left.clone().align_params(reordered.space());
+        let zero = left.clone().drop_range_dims(..);
+        let zero_reordered = reordered.clone().drop_range_dims(..);
+        let zero_aligned = zero.clone().align_params(zero_reordered.space());
+        let zero_empty = MultiUnionPwAff::new(
+            SetSpace::try_from_space(zero.space().clone()).unwrap(),
+            Vec::new(),
+            Some(UnionSet::empty(zero.space().clone().params())),
+        );
+        assert_eq!(
+            format!(
+                "MULTIUNION|{},{},{},{}",
+                u8::from(left.plain_is_equal(&right)),
+                u8::from(aligned.plain_is_equal(&reordered)),
+                u8::from(zero_aligned.plain_is_equal(&zero_reordered)),
+                u8::from(zero.plain_is_equal(&zero_empty)),
+            ),
+            c
+        );
+    });
+}
+
+#[cfg(feature = "polynomial")]
+#[test]
+fn same_source_polynomial_union_dropped_params_match_c() {
+    use isl::{FoldKind, UnionPwQPolynomial, UnionPwQPolynomialFold};
+
+    let c = run_oracle(&["UNIONSEM".into(), "poly_drop".into()]);
+    Context::with(|ctx| {
+        let expected = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "q");
+        let params = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "q")
+            .set_dim_name(SpaceDim::Param, 1, "p");
+        let value = UnionPwQPolynomial::empty(params.clone()).drop_params(1..);
+        let fold = UnionPwQPolynomialFold::empty(FoldKind::Max, params).drop_params(1..);
+        assert_eq!(
+            format!(
+                "UNIONPOLYDROP|{},{}",
+                u8::from(value.parameter_space() == &expected),
+                u8::from(fold.parameter_space() == &expected),
             ),
             c
         );

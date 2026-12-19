@@ -1364,6 +1364,22 @@ impl Space {
         nested
     }
 
+    pub(crate) fn replace_param_ids(&mut self, model: &Self) {
+        replace_parameters_mut(self, &model.0.params);
+    }
+
+    /// Replace the domain metadata while preserving the expression's result tuple.
+    pub(crate) fn replace_expression_domain(mut self, domain: &Self) -> Self {
+        self.replace_param_ids(domain);
+        if let SpaceKind::Set(tuple) = &domain.0.kind {
+            let SpaceKind::Map { domain, .. } = &mut crate::cow::make_mut(&mut self.0).kind else {
+                unreachable!("a set domain requires a map-shaped expression");
+            };
+            *domain = tuple.clone();
+        }
+        self
+    }
+
     #[must_use]
     pub(crate) fn align_params_to(&self, model: &Self) -> (Self, Reordering) {
         self.clone().align_params_to_owned(model)

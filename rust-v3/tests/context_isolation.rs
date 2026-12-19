@@ -258,3 +258,77 @@ rejects_foreign! {
             .add_piece(isl::PwQPolynomial::empty(set_space(right, 1)));
     }
 }
+
+rejects_foreign! {
+    fn piecewise_alignment_rejects_foreign_model(left, right) {
+        let _ = PwAff::from_aff(Aff::zero_on_domain(local_space(left)))
+            .align_params(&right.params_space(0));
+    }
+
+    fn piecewise_multi_alignment_rejects_foreign_model(left, right) {
+        let _ = PwMultiAff::empty(map_space(left), None).align_params(&right.params_space(0));
+    }
+
+    fn multi_aff_alignment_rejects_foreign_model(left, right) {
+        let _ = MultiAff::new(map_space(left), vec![Aff::zero_on_domain(local_space(left))])
+            .align_params(&right.params_space(0));
+    }
+
+    fn multi_pw_aff_alignment_rejects_foreign_model(left, right) {
+        let value = PwAff::from_aff(Aff::zero_on_domain(local_space(left)));
+        let _ = MultiPwAff::new(map_space(left), vec![value], None)
+            .align_params(&right.params_space(0));
+    }
+
+    fn multi_union_alignment_rejects_foreign_model(left, right) {
+        let part = UnionPwAff::empty(left.params_space(0));
+        let _ = MultiUnionPwAff::new(set_space(left, 1), vec![part], None)
+            .align_params(&right.params_space(0));
+    }
+
+    fn multi_union_equality_rejects_foreign_multi(left, right) {
+        let build = |ctx: &Context| {
+            MultiUnionPwAff::new(set_space(ctx, 1), vec![UnionPwAff::empty(ctx.params_space(0))], None)
+        };
+        let _ = build(left).plain_is_equal(&build(right));
+    }
+
+    fn union_set_alignment_rejects_foreign_model(left, right) {
+        let _ = union_set(left).align_params(&right.params_space(0));
+    }
+
+    fn union_map_alignment_rejects_foreign_model(left, right) {
+        let _ = union_map(left).align_params(&right.params_space(0));
+    }
+
+    fn union_pw_aff_alignment_rejects_foreign_model(left, right) {
+        let _ = UnionPwAff::empty(left.params_space(0)).align_params(&right.params_space(0));
+    }
+
+    fn grouped_union_alignment_rejects_foreign_model(left, right) {
+        let _ = UnionPwMultiAff::empty(left.params_space(0)).align_params(&right.params_space(0));
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn pw_polynomial_alignment_rejects_foreign_model(left, right) {
+        let _ = isl::PwQPolynomial::empty(set_space(left, 1)).align_params(&right.params_space(0));
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn pw_fold_alignment_rejects_foreign_model(left, right) {
+        let _ = isl::PwQPolynomialFold::empty(isl::FoldKind::Max, set_space(left, 1))
+            .align_params(&right.params_space(0));
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn union_polynomial_alignment_rejects_foreign_model(left, right) {
+        let _ = isl::UnionPwQPolynomial::empty(left.params_space(0))
+            .align_params(&right.params_space(0));
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn union_fold_alignment_rejects_foreign_model(left, right) {
+        let _ = isl::UnionPwQPolynomialFold::empty(isl::FoldKind::Max, left.params_space(0))
+            .align_params(&right.params_space(0));
+    }
+}

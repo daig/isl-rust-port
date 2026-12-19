@@ -379,6 +379,17 @@ the full expression space, including its result tuple ID. Use
 an ordinary piece. `PwMultiAff::explicit_domain()` returns an owned
 `Option<Set>` computed from the pieces.
 
+Piecewise, multi, and union containers expose `align_params(&model)`.
+`PwMultiAff` supports parameter and domain dimension surgery alongside
+`PwAff`. Use `domain()` to collect the stored piece domains, including
+those of the polynomial and fold types with the `polynomial` feature.
+`MultiUnionPwAff::plain_is_equal` compares the union-valued coordinates
+and the explicit domain for a zero-output tuple.
+
+Use `drop_params(range)` on union sets, maps, and piecewise expressions
+to remove parameter dimensions from each entry. For union sets and maps,
+this drops the corresponding coefficient columns.
+
 Union containers key members by tuple identity; parameters that participate in
 unions should be identified by `Id`, not only a display name
 (see `examples/minimal.rs`).

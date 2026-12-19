@@ -62,6 +62,10 @@ impl LocalSpace {
         (space, divisions)
     }
 
+    pub(crate) fn reset_equal_dim_space(&mut self, space: Space) {
+        crate::cow::make_mut(&mut self.0).space = space;
+    }
+
     pub(crate) fn divisions(&self) -> &DenseRows {
         &self.0.divisions
     }
