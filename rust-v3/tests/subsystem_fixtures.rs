@@ -1,7 +1,7 @@
 use isl::{
-    AstExpr, AstExprKind, AstExprOwned, AstExprView, AstNode, AstNodeKind, AstNodeOwned,
-    AstNodeView, AstOp, Context, ExecutionOrder, Id, IdToken, Map, MapSpace, Schedule,
-    ScheduleNodeView, Set, SetSpace, UnionAccessInfo, UnionMap, UnionSet,
+    AstExpr, AstExprKind, AstExprView, AstNode, AstNodeKind, AstNodeView, AstOp, Context,
+    ExecutionOrder, Id, IdToken, Map, MapSpace, Schedule, ScheduleNodeView, Set, SetSpace,
+    UnionAccessInfo, UnionMap, UnionSet,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -60,7 +60,7 @@ fn integer_value(expression: &AstExpr<'_>) -> i64 {
     let AstExprView::Integer(value) = expression.view() else {
         panic!("expected integer expression");
     };
-    value.value().to_i64().expect("integer AST value")
+    value.to_i64().expect("integer AST value")
 }
 
 #[test]
@@ -77,49 +77,31 @@ fn ast_operation_matrix_covers_every_kind_arity_and_persistent_edit() {
                 .collect::<Vec<_>>();
             let expression = AstExpr::operation(op, arguments);
             assert_eq!(expression.kind(), AstExprKind::Operation);
-            let AstExprView::Operation(view) = expression.view() else {
-                panic!("operation did not borrow as an operation");
+            let AstExprView::Operation {
+                op: viewed_op,
+                arguments,
+            } = expression.view()
+            else {
+                panic!("expected operation");
             };
-            assert_eq!(view.op(), op);
-            assert_eq!(view.arguments().len(), valid_arity(op));
-            assert_eq!(view.as_expr().kind(), AstExprKind::Operation);
+            assert_eq!(viewed_op, op);
+            assert_eq!(expression.op(), Some(op));
+            assert_eq!(arguments.len(), valid_arity(op));
+            assert!(std::ptr::eq(arguments, expression.arguments().unwrap()));
+            assert!(expression.integer_val().is_none());
+            assert!(expression.identifier_id().is_none());
 
-            let AstExprOwned::Operation(owned) = expression.clone().into_owned() else {
-                panic!("operation did not own as an operation");
-            };
-            assert_eq!(owned.as_expr().kind(), AstExprKind::Operation);
-            assert_eq!(owned.into_expr().kind(), AstExprKind::Operation);
-            assert_eq!(
-                expression
-                    .clone()
-                    .try_into_operation()
-                    .expect("successful operation downcast")
-                    .as_expr()
-                    .kind(),
-                AstExprKind::Operation
+            let changed = expression.clone().replace_argument(0, integer(&ctx, 99));
+            assert_eq!(integer_value(&arguments[0]), 0);
+            assert_eq!(integer_value(&changed.arguments().unwrap()[0]), 99);
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    let _ = changed
+                        .clone()
+                        .replace_argument(arguments.len(), integer(&ctx, 99));
+                }))
+                .is_err()
             );
-
-            let changed = expression
-                .clone()
-                .try_into_operation()
-                .expect("operation downcast")
-                .replace_argument(0, integer(&ctx, 99))
-                .into_expr();
-            let AstExprView::Operation(original) = expression.view() else {
-                unreachable!();
-            };
-            let AstExprView::Operation(changed) = changed.view() else {
-                unreachable!();
-            };
-            assert_eq!(integer_value(&original.arguments()[0]), 0);
-            assert_eq!(integer_value(&changed.arguments()[0]), 99);
-
-            let Err(failure) = expression.clone().try_into_integer() else {
-                panic!("operation unexpectedly downcast as integer")
-            };
-            assert_eq!(*failure.expected(), AstExprKind::Integer);
-            assert_eq!(*failure.actual(), AstExprKind::Operation);
-            assert_eq!(failure.into_value().kind(), AstExprKind::Operation);
 
             let invalid = (0..invalid_arity(op))
                 .map(|position| {
@@ -141,81 +123,52 @@ fn ast_operation_matrix_covers_every_kind_arity_and_persistent_edit() {
         let AstExprView::Integer(value) = integer_expression.view() else {
             panic!("integer did not borrow as integer");
         };
-        assert_eq!(value.value().to_i64(), Some(7));
-        assert_eq!(value.as_expr().kind(), AstExprKind::Integer);
-        let AstExprOwned::Integer(owned) = integer_expression.clone().into_owned() else {
-            panic!("integer did not own as integer");
-        };
-        assert_eq!(owned.as_expr().kind(), AstExprKind::Integer);
-        assert_eq!(owned.into_expr().kind(), AstExprKind::Integer);
-        assert!(integer_expression.clone().try_into_integer().is_ok());
+        assert_eq!(value.to_i64(), Some(7));
+        assert_eq!(integer_expression.kind(), AstExprKind::Integer);
+        assert!(std::ptr::eq(
+            value,
+            integer_expression.integer_val().unwrap()
+        ));
+        assert!(integer_expression.op().is_none());
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = integer_expression.replace_argument(0, integer(&ctx, 99));
+            }))
+            .is_err()
+        );
 
         let id = ctx.id("name");
         let identifier = AstExpr::identifier(id.clone());
         let AstExprView::Identifier(value) = identifier.view() else {
-            panic!("identifier did not borrow as identifier");
+            panic!("expected identifier");
         };
-        assert_eq!(value.id(), &id);
-        assert_eq!(value.as_expr().kind(), AstExprKind::Identifier);
-        let AstExprOwned::Identifier(owned) = identifier.clone().into_owned() else {
-            panic!("identifier did not own as identifier");
-        };
-        assert_eq!(owned.as_expr().kind(), AstExprKind::Identifier);
-        assert_eq!(owned.into_expr().kind(), AstExprKind::Identifier);
-        assert!(identifier.clone().try_into_identifier().is_ok());
+        assert_eq!(value, &id);
+        assert_eq!(identifier.kind(), AstExprKind::Identifier);
+        assert_eq!(identifier.identifier_id(), Some(&id));
+        assert!(identifier.arguments().is_none());
     });
 }
 
 fn user_value(node: &AstNode<'_>) -> i64 {
-    let AstNodeView::User(user) = node.view() else {
+    let AstNodeView::User { expr } = node.view() else {
         panic!("expected user node");
     };
-    integer_value(user.expression())
+    integer_value(expr)
 }
 
 fn assert_node_kind_contracts<'id>(ctx: &Context<'id>, nodes: &[AstNode<'id>]) {
     for node in nodes {
-        let borrowed_kind = match node.view() {
-            AstNodeView::Block(view) => view.as_node().kind(),
-            AstNodeView::If(view) => view.as_node().kind(),
-            AstNodeView::For(view) => view.as_node().kind(),
-            AstNodeView::User(view) => view.as_node().kind(),
-            AstNodeView::Mark(view) => view.as_node().kind(),
+        let kind = match node.view() {
+            AstNodeView::Block { .. } => AstNodeKind::Block,
+            AstNodeView::If { .. } => AstNodeKind::If,
+            AstNodeView::For { .. } => AstNodeKind::For,
+            AstNodeView::User { .. } => AstNodeKind::User,
+            AstNodeView::Mark { .. } => AstNodeKind::Mark,
         };
-        assert_eq!(borrowed_kind, node.kind());
-
-        let owned_kind = match node.clone().into_owned() {
-            AstNodeOwned::Block(value) => value.as_node().kind(),
-            AstNodeOwned::If(value) => value.as_node().kind(),
-            AstNodeOwned::For(value) => value.as_node().kind(),
-            AstNodeOwned::User(value) => value.as_node().kind(),
-            AstNodeOwned::Mark(value) => value.as_node().kind(),
-        };
-        assert_eq!(owned_kind, node.kind());
-
-        match node.kind() {
-            AstNodeKind::Block => assert!(node.clone().try_into_block().is_ok()),
-            AstNodeKind::If => assert!(node.clone().try_into_if().is_ok()),
-            AstNodeKind::For => assert!(node.clone().try_into_for().is_ok()),
-            AstNodeKind::User => assert!(node.clone().try_into_user().is_ok()),
-            AstNodeKind::Mark => assert!(node.clone().try_into_mark().is_ok()),
-        }
-
-        let failure = if node.kind() == AstNodeKind::Block {
-            let Err(failure) = node.clone().try_into_user() else {
-                panic!("block unexpectedly downcast as user")
-            };
-            failure
-        } else {
-            let Err(failure) = node.clone().try_into_block() else {
-                panic!("non-block unexpectedly downcast as block")
-            };
-            failure
-        };
-        assert_eq!(failure.into_value().kind(), node.kind());
+        assert_eq!(kind, node.kind());
 
         let annotation = ctx.id(format!("annotation_{:?}", node.kind()));
-        let changed = node.clone().with_annotation(Some(annotation.clone()));
+        let changed = node.clone().set_annotation(Some(annotation.clone()));
         assert!(node.annotation().is_none());
         assert_eq!(changed.annotation(), Some(&annotation));
         assert_eq!(changed.kind(), node.kind());
@@ -227,37 +180,46 @@ fn assert_block_and_if_cow<'id>(
     if_node: &AstNode<'id>,
     replacement: &AstNode<'id>,
 ) {
-    let AstNodeView::Block(original_block) = block.view() else {
+    let AstNodeView::Block {
+        children: original_children,
+    } = block.view()
+    else {
         unreachable!();
     };
-    assert_eq!(user_value(&original_block.children()[0]), 0);
-    let changed_block = block
-        .clone()
-        .try_into_block()
-        .expect("block downcast")
-        .replace_child(0, replacement.clone())
-        .into_node();
-    let AstNodeView::Block(changed) = changed_block.view() else {
+    let changed_block = block.clone().block_replace_child(0, replacement.clone());
+    let AstNodeView::Block { children } = changed_block.view() else {
         unreachable!();
     };
-    assert_eq!(user_value(&changed.children()[0]), 9);
-    assert_eq!(user_value(&original_block.children()[0]), 0);
+    assert_eq!(user_value(&children[0]), 9);
+    assert_eq!(user_value(&original_children[0]), 0);
 
-    let AstNodeView::If(original_if) = if_node.view() else {
+    let AstNodeView::If {
+        guard,
+        then_node,
+        else_node: original_else,
+    } = if_node.view()
+    else {
         unreachable!();
     };
-    assert!(original_if.else_node().is_none());
-    let changed_if = if_node
-        .clone()
-        .try_into_if()
-        .expect("if downcast")
-        .set_else(Some(replacement.clone()))
-        .into_node();
-    let AstNodeView::If(changed) = changed_if.view() else {
+    assert_eq!(integer_value(guard), 1);
+    assert_eq!(user_value(then_node), 0);
+    let changed_if = if_node.clone().if_set_else(Some(replacement.clone()));
+    let AstNodeView::If {
+        else_node: Some(else_node),
+        ..
+    } = changed_if.view()
+    else {
         unreachable!();
     };
-    assert_eq!(user_value(changed.else_node().expect("installed else")), 9);
-    assert!(original_if.else_node().is_none());
+    assert_eq!(user_value(else_node), 9);
+    assert!(original_else.is_none());
+    assert!(matches!(
+        changed_if.if_set_else(None).view(),
+        AstNodeView::If {
+            else_node: None,
+            ..
+        }
+    ));
 }
 
 fn assert_for_and_mark_cow<'id>(
@@ -267,50 +229,50 @@ fn assert_for_and_mark_cow<'id>(
     mark_id: &Id<'id>,
     replacement: &AstNode<'id>,
 ) {
-    let AstNodeView::For(normal) = normal_for.view() else {
+    let AstNodeView::For {
+        body: original_body,
+        condition: Some(_),
+        increment: Some(_),
+        is_degenerate: false,
+        ..
+    } = normal_for.view()
+    else {
+        panic!("expected a nondegenerate for node");
+    };
+    let changed_for = normal_for.clone().for_set_body(replacement.clone());
+    let AstNodeView::For { body, .. } = changed_for.view() else {
         unreachable!();
     };
-    assert!(!normal.is_degenerate());
-    assert!(normal.condition().is_some());
-    assert!(normal.increment().is_some());
-    let changed_for = normal_for
-        .clone()
-        .try_into_for()
-        .expect("for downcast")
-        .set_body(replacement.clone())
-        .into_node();
-    let AstNodeView::For(changed) = changed_for.view() else {
-        unreachable!();
-    };
-    assert_eq!(user_value(changed.body()), 9);
-    assert_eq!(user_value(normal.body()), 0);
+    assert_eq!(user_value(body), 9);
+    assert_eq!(user_value(original_body), 0);
+    assert!(matches!(
+        degenerate_for.view(),
+        AstNodeView::For {
+            condition: None,
+            increment: None,
+            is_degenerate: true,
+            ..
+        }
+    ));
 
-    let AstNodeView::For(degenerate) = degenerate_for.view() else {
+    let AstNodeView::Mark {
+        id,
+        node: original_child,
+    } = mark.view()
+    else {
         unreachable!();
     };
-    assert!(degenerate.is_degenerate());
-    assert!(degenerate.condition().is_none());
-    assert!(degenerate.increment().is_none());
-
-    let AstNodeView::Mark(original_mark) = mark.view() else {
+    assert_eq!(id, mark_id);
+    let changed_mark = mark.clone().mark_set_node(replacement.clone());
+    let AstNodeView::Mark { node, .. } = changed_mark.view() else {
         unreachable!();
     };
-    assert_eq!(original_mark.mark(), mark_id);
-    let changed_mark = mark
-        .clone()
-        .try_into_mark()
-        .expect("mark downcast")
-        .set_node(replacement.clone())
-        .into_node();
-    let AstNodeView::Mark(changed) = changed_mark.view() else {
-        unreachable!();
-    };
-    assert_eq!(user_value(changed.node()), 9);
-    assert_eq!(user_value(original_mark.node()), 0);
+    assert_eq!(user_value(node), 9);
+    assert_eq!(user_value(original_child), 0);
 }
 
 #[test]
-fn ast_node_matrix_covers_views_downcasts_optional_states_and_cow() {
+fn ast_node_matrix_covers_views_optional_states_and_cow() {
     Context::with(|ctx| {
         let user = AstNode::user(integer(&ctx, 0));
         let replacement = AstNode::user(integer(&ctx, 9));
@@ -348,7 +310,7 @@ fn ast_node_matrix_covers_views_downcasts_optional_states_and_cow() {
         ]);
         let annotated = user
             .clone()
-            .with_annotation(Some(ctx.id_with_token("AST metadata", ast_token)));
+            .set_annotation(Some(ctx.id_with_token("AST metadata", ast_token)));
         assert_eq!(
             annotated
                 .annotation()
@@ -362,16 +324,12 @@ fn ast_node_matrix_covers_views_downcasts_optional_states_and_cow() {
         let schedule_mark = statement_schedule(&ctx)
             .root()
             .child_at(0)
-            .insert_mark(schedule_id)
-            .into_node();
+            .insert_mark(schedule_id);
         let ScheduleNodeView::Mark(mark) = schedule_mark.view() else {
             panic!("expected schedule mark")
         };
         assert_eq!(
-            mark.mark()
-                .token()
-                .and_then(|token| payloads.get(&token))
-                .copied(),
+            mark.token().and_then(|token| payloads.get(&token)).copied(),
             Some("borrowed schedule owner")
         );
     });

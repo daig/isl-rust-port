@@ -8,7 +8,7 @@ error[E0382]: borrow of moved value: `root`
 8 |         let _ = root.kind();
   |                 ^^^^ value borrowed here after move
   |
-note: `ScheduleNode::<'id>::child` takes ownership of the receiver `self`, which moves `root`
+note: `isl::ScheduleNode::<'id>::child` takes ownership of the receiver `self`, which moves `root`
  --> src/schedule.rs
   |
   |     pub fn child(mut self, index: usize) -> Self {

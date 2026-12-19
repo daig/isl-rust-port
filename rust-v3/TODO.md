@@ -38,35 +38,24 @@ Schedule + ScheduleNode zipper  foundation (algorithms keep this)
 
 ### Related “keep thin init + setters” cases (not bag ctors)
 
-- `BandNode`: insert partial schedule, then tweak flags.
+- `ScheduleNode`: use `insert_partial_schedule` and chain `band_set_permutable` or other band setters.
 - AST nodes: structural `if_node` / `for_node` / `mark` / `ast_block`.
 - Relations / unions / pw: `from_constraints`, `empty` + `add_*`.
-- `Space`: arity ctor + label chain or `*SpaceDecl`.
+- `Space`: use `ctx.params_space`, `ctx.set_space`, or `ctx.map_space` and chain `set_dim_name` and `set_tuple_name` as needed.
 
 ---
 
-## Simpler viable full constructors (field bags)
+## Direct constructors
 
-These mirror a fixed Inner and today use witness ctor + immediate setters. Prefer public `new(full logical state)` (+ keep minimal sugar), not Decl-as-init:
-
-1. **`UnionAccessInfo::new(sink, must, may, kill, order)`**  
-   - `order: ExecutionOrder` (not separate schedule + schedule_map slots).  
-   - `from_sink` ≡ defaults (empty sources/kill, `ScheduleMap(empty)`).  
-   - `set_schedule` / `set_schedule_map` stay as convenience that assign `order`.
-
-2. **`ScheduleConstraints::new(domain, context, validity, …)`**  
-   - Keep `on_domain` as defaulting sugar.
-
-3. **`AstBuild::new(context, options, iterators, …)`**  
-   - Keep `from_context` as defaulting sugar.
-
-4. Optional symmetry: **`AstPrintOptions` / `ContextOptions`** (already small).
-
-Decl/`.apply` for these is optional batch-update sugar only; not required once `new` exists.
-
-### Explicitly out of scope for bag `new`
-
-Tree/cursor types, growing collections, spaces (already have declare path), values with complete `new`/`from_*` already.
+- `UnionAccessInfo::from_sink` supplies the defaults. Use `UnionAccessInfo::new`
+  with `UnionAccessInfoData` to supply the full state, including `ExecutionOrder`.
+- `ScheduleConstraints::on_domain` supplies the defaults. Use
+  `ScheduleConstraints::new` with `ScheduleConstraintsData` to supply the full state.
+- Create `AstBuild` with `from_context`, then chain `set_context`, `set_options`,
+  or `set_iterators`.
+- Create `AstPrintOptions` with `new(&ctx)`. Set AST printing flags on the
+  context. Use `ContextOptions::default().with_*` for initial configuration and
+  `Context::set_*` to update a live context.
 
 ---
 

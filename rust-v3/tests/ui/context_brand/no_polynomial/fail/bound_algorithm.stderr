@@ -1,16 +1,25 @@
-error[E0432]: unresolved import `isl::BoundAlgorithm`
+error[E0432]: unresolved imports `isl::BernsteinRecurse`, `isl::BoundAlgorithm`
  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:1:11
   |
-1 | use isl::{BoundAlgorithm, Context, ContextOptions};
-  |           ^^^^^^^^^^^^^^ no `BoundAlgorithm` in the root
+1 | use isl::{BernsteinRecurse, BoundAlgorithm, Context, ContextOptions};
+  |           ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^ no `BoundAlgorithm` in the root
+  |           |
+  |           no `BernsteinRecurse` in the root
   |
 note: found an item that was configured out
  --> src/lib.rs
   |
   | #[cfg(feature = "polynomial")]
   |       ---------------------- the item is gated behind the `polynomial` feature
-  | pub use context::BoundAlgorithm;
-  |                  ^^^^^^^^^^^^^^
+  | pub use context::{BernsteinRecurse, BoundAlgorithm};
+  |                   ^^^^^^^^^^^^^^^^
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(feature = "polynomial")]
+  |       ---------------------- the item is gated behind the `polynomial` feature
+  | pub use context::{BernsteinRecurse, BoundAlgorithm};
+  |                                     ^^^^^^^^^^^^^^
 
 error[E0599]: no method named `with_bound_algorithm` found for struct `ContextOptions` in the current scope
  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:5:39
@@ -24,20 +33,56 @@ help: there is a method `with_schedule_algorithm` with a similar name
 5 +     let _ = ContextOptions::default().with_schedule_algorithm(BoundAlgorithm::Range);
   |
 
-error[E0599]: no method named `bound_algorithm` found for struct `isl::Context<'id>` in the current scope
- --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:7:21
+error[E0599]: no method named `with_bernstein_recurse` found for struct `ContextOptions` in the current scope
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:6:39
   |
-7 |         let _ = ctx.bound_algorithm();
+6 |     let _ = ContextOptions::default().with_bernstein_recurse(BernsteinRecurse::Full);
+  |                                       ^^^^^^^^^^^^^^^^^^^^^^ method not found in `ContextOptions`
+
+error[E0599]: no method named `with_bernstein_triangulate` found for struct `ContextOptions` in the current scope
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:7:39
+  |
+7 |     let _ = ContextOptions::default().with_bernstein_triangulate(false);
+  |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `ContextOptions`
+
+error[E0599]: no method named `bound_algorithm` found for struct `isl::Context<'id>` in the current scope
+ --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:9:21
+  |
+9 |         let _ = ctx.bound_algorithm();
   |                     ^^^^^^^^^^^^^^^ method not found in `isl::Context<'_>`
 
 error[E0599]: no method named `set_bound_algorithm` found for struct `isl::Context<'id>` in the current scope
- --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:8:21
-  |
-8 |         let _ = ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
-  |                     ^^^^^^^^^^^^^^^^^^^
-  |
+  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:10:13
+   |
+10 |         ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
 help: there is a method `set_schedule_algorithm` with a similar name
-  |
-8 -         let _ = ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
-8 +         let _ = ctx.set_schedule_algorithm(BoundAlgorithm::Bernstein);
-  |
+   |
+10 -         ctx.set_bound_algorithm(BoundAlgorithm::Bernstein);
+10 +         ctx.set_schedule_algorithm(BoundAlgorithm::Bernstein);
+   |
+
+error[E0599]: no method named `bernstein_recurse` found for struct `isl::Context<'id>` in the current scope
+  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:11:21
+   |
+11 |         let _ = ctx.bernstein_recurse();
+   |                     ^^^^^^^^^^^^^^^^^ method not found in `isl::Context<'_>`
+
+error[E0599]: no method named `set_bernstein_recurse` found for struct `isl::Context<'id>` in the current scope
+  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:12:13
+   |
+12 |         ctx.set_bernstein_recurse(BernsteinRecurse::Factors);
+   |             ^^^^^^^^^^^^^^^^^^^^^ method not found in `isl::Context<'_>`
+
+error[E0599]: no method named `bernstein_triangulate` found for struct `isl::Context<'id>` in the current scope
+  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:13:21
+   |
+13 |         let _ = ctx.bernstein_triangulate();
+   |                     ^^^^^^^^^^^^^^^^^^^^^ method not found in `isl::Context<'_>`
+
+error[E0599]: no method named `set_bernstein_triangulate` found for struct `isl::Context<'id>` in the current scope
+  --> tests/ui/context_brand/no_polynomial/fail/bound_algorithm.rs:14:13
+   |
+14 |         ctx.set_bernstein_triangulate(true);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `isl::Context<'_>`

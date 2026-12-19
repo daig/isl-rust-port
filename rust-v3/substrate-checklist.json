@@ -20,9 +20,9 @@
   {
     "packet": 0,
     "c_symbol": "on_error/max_operations",
-    "rust_item": "error slot",
+    "rust_item": "error handling and operation budget",
     "disposition": "excluded_plan",
-    "notes": "not options",
+    "notes": "Context exposes both settings. Error handling and operation-budget enforcement are deferred.",
     "proof": "substrate-completion-plan.md \u00a7 explicit exclusions",
     "status": "done"
   },
@@ -518,7 +518,7 @@
     "rust_item": "ast_always_print_block",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -527,7 +527,7 @@
     "rust_item": "ast_build_allow_else",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -536,7 +536,7 @@
     "rust_item": "ast_build_allow_or",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -545,7 +545,7 @@
     "rust_item": "ast_build_atomic_upper_bound",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -554,7 +554,7 @@
     "rust_item": "ast_build_detect_min_max",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -563,7 +563,7 @@
     "rust_item": "ast_build_exploit_nested_bounds",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -572,7 +572,7 @@
     "rust_item": "ast_build_group_coscheduled",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -581,7 +581,7 @@
     "rust_item": "ast_build_prefer_pdiv",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -590,7 +590,7 @@
     "rust_item": "ast_build_scale_strides",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -599,7 +599,7 @@
     "rust_item": "ast_build_separation_bounds",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -608,7 +608,7 @@
     "rust_item": "ast_iterator_type",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -617,7 +617,7 @@
     "rust_item": "ast_print_macro_once",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -626,7 +626,7 @@
     "rust_item": "ast_print_outermost_block",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -635,7 +635,7 @@
     "rust_item": "bound_algorithm",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -644,7 +644,7 @@
     "rust_item": "coalesce_bounded_wrapping",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -653,7 +653,7 @@
     "rust_item": "coalesce_preserve_locals",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -662,7 +662,7 @@
     "rust_item": "gbr_only_first",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -671,7 +671,7 @@
     "rust_item": "pip_symmetry",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -680,7 +680,7 @@
     "rust_item": "schedule_algorithm",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -689,7 +689,7 @@
     "rust_item": "schedule_carry_self_first",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -698,7 +698,7 @@
     "rust_item": "schedule_max_coefficient",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -707,7 +707,7 @@
     "rust_item": "schedule_max_constant_term",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -716,7 +716,7 @@
     "rust_item": "schedule_maximize_band_depth",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -725,7 +725,7 @@
     "rust_item": "schedule_maximize_coincidence",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -734,7 +734,7 @@
     "rust_item": "schedule_outer_coincidence",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -743,7 +743,7 @@
     "rust_item": "schedule_separate_components",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -752,7 +752,7 @@
     "rust_item": "schedule_serialize_sccs",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -761,7 +761,7 @@
     "rust_item": "schedule_split_scaled",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -770,7 +770,7 @@
     "rust_item": "schedule_treat_coalescing",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -779,7 +779,7 @@
     "rust_item": "schedule_whole_component",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -788,7 +788,7 @@
     "rust_item": "tile_scale_tile_loops",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -797,7 +797,7 @@
     "rust_item": "tile_shift_point_loops",
     "disposition": "implement",
     "notes": "",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -805,8 +805,8 @@
     "c_symbol": "isl_options_set_ast_always_print_block",
     "rust_item": "set_ast_always_print_block/with_ast_always_print_block",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -814,8 +814,8 @@
     "c_symbol": "isl_options_set_ast_build_allow_else",
     "rust_item": "set_ast_build_allow_else/with_ast_build_allow_else",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -823,8 +823,8 @@
     "c_symbol": "isl_options_set_ast_build_allow_or",
     "rust_item": "set_ast_build_allow_or/with_ast_build_allow_or",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -832,8 +832,8 @@
     "c_symbol": "isl_options_set_ast_build_atomic_upper_bound",
     "rust_item": "set_ast_build_atomic_upper_bound/with_ast_build_atomic_upper_bound",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -841,8 +841,8 @@
     "c_symbol": "isl_options_set_ast_build_detect_min_max",
     "rust_item": "set_ast_build_detect_min_max/with_ast_build_detect_min_max",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -850,8 +850,8 @@
     "c_symbol": "isl_options_set_ast_build_exploit_nested_bounds",
     "rust_item": "set_ast_build_exploit_nested_bounds/with_ast_build_exploit_nested_bounds",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -859,8 +859,8 @@
     "c_symbol": "isl_options_set_ast_build_group_coscheduled",
     "rust_item": "set_ast_build_group_coscheduled/with_ast_build_group_coscheduled",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -868,8 +868,8 @@
     "c_symbol": "isl_options_set_ast_build_prefer_pdiv",
     "rust_item": "set_ast_build_prefer_pdiv/with_ast_build_prefer_pdiv",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -877,8 +877,8 @@
     "c_symbol": "isl_options_set_ast_build_scale_strides",
     "rust_item": "set_ast_build_scale_strides/with_ast_build_scale_strides",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -886,8 +886,8 @@
     "c_symbol": "isl_options_set_ast_build_separation_bounds",
     "rust_item": "set_ast_build_separation_bounds/with_ast_build_separation_bounds",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -895,8 +895,8 @@
     "c_symbol": "isl_options_set_ast_iterator_type",
     "rust_item": "set_ast_iterator_type/with_ast_iterator_type",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -904,8 +904,8 @@
     "c_symbol": "isl_options_set_ast_print_macro_once",
     "rust_item": "set_ast_print_macro_once/with_ast_print_macro_once",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -913,8 +913,8 @@
     "c_symbol": "isl_options_set_ast_print_outermost_block",
     "rust_item": "set_ast_print_outermost_block/with_ast_print_outermost_block",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -922,8 +922,8 @@
     "c_symbol": "isl_options_set_bound",
     "rust_item": "set_bound_algorithm/with_bound_algorithm",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -931,8 +931,8 @@
     "c_symbol": "isl_options_set_coalesce_bounded_wrapping",
     "rust_item": "set_coalesce_bounded_wrapping/with_coalesce_bounded_wrapping",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -940,8 +940,8 @@
     "c_symbol": "isl_options_set_coalesce_preserve_locals",
     "rust_item": "set_coalesce_preserve_locals/with_coalesce_preserve_locals",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -949,8 +949,8 @@
     "c_symbol": "isl_options_set_gbr_only_first",
     "rust_item": "set_gbr_only_first/with_gbr_only_first",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -958,8 +958,8 @@
     "c_symbol": "isl_options_set_pip_symmetry",
     "rust_item": "set_pip_symmetry/with_pip_symmetry",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -967,8 +967,8 @@
     "c_symbol": "isl_options_set_schedule_algorithm",
     "rust_item": "set_schedule_algorithm/with_schedule_algorithm",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -976,8 +976,8 @@
     "c_symbol": "isl_options_set_schedule_carry_self_first",
     "rust_item": "set_schedule_carry_self_first/with_schedule_carry_self_first",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -985,8 +985,8 @@
     "c_symbol": "isl_options_set_schedule_max_coefficient",
     "rust_item": "set_schedule_max_coefficient/with_schedule_max_coefficient",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -994,8 +994,8 @@
     "c_symbol": "isl_options_set_schedule_max_constant_term",
     "rust_item": "set_schedule_max_constant_term/with_schedule_max_constant_term",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1003,8 +1003,8 @@
     "c_symbol": "isl_options_set_schedule_maximize_band_depth",
     "rust_item": "set_schedule_maximize_band_depth/with_schedule_maximize_band_depth",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1012,8 +1012,8 @@
     "c_symbol": "isl_options_set_schedule_maximize_coincidence",
     "rust_item": "set_schedule_maximize_coincidence/with_schedule_maximize_coincidence",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1021,8 +1021,8 @@
     "c_symbol": "isl_options_set_schedule_outer_coincidence",
     "rust_item": "set_schedule_outer_coincidence/with_schedule_outer_coincidence",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1030,8 +1030,8 @@
     "c_symbol": "isl_options_set_schedule_separate_components",
     "rust_item": "set_schedule_separate_components/with_schedule_separate_components",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1039,8 +1039,8 @@
     "c_symbol": "isl_options_set_schedule_serialize_sccs",
     "rust_item": "set_schedule_serialize_sccs/with_schedule_serialize_sccs",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1048,8 +1048,8 @@
     "c_symbol": "isl_options_set_schedule_split_scaled",
     "rust_item": "set_schedule_split_scaled/with_schedule_split_scaled",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1057,8 +1057,8 @@
     "c_symbol": "isl_options_set_schedule_treat_coalescing",
     "rust_item": "set_schedule_treat_coalescing/with_schedule_treat_coalescing",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1066,8 +1066,8 @@
     "c_symbol": "isl_options_set_schedule_whole_component",
     "rust_item": "set_schedule_whole_component/with_schedule_whole_component",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1075,8 +1075,8 @@
     "c_symbol": "isl_options_set_tile_scale_tile_loops",
     "rust_item": "set_tile_scale_tile_loops/with_tile_scale_tile_loops",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {
@@ -1084,8 +1084,8 @@
     "c_symbol": "isl_options_set_tile_shift_point_loops",
     "rust_item": "set_tile_shift_point_loops/with_tile_shift_point_loops",
     "disposition": "implement",
-    "notes": "inactive until its consuming algorithm is implemented; returns InactiveOptionError without mutation",
-    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::c_defaults_and_inactive_mutations_are_exhaustive",
+    "notes": "updates the live context option",
+    "proof": "rust-v3/tests/c_structural_differential.rs::context_option_defaults_match_c; rust-v3/src/context.rs::options_tests::builders_and_setters_update_the_same_options",
     "status": "done"
   },
   {

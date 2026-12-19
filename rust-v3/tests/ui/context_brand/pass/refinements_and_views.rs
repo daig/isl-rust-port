@@ -1,10 +1,11 @@
 use isl::{
-    AstExpr, AstExprView, AstNode, Context, Schedule, ScheduleNode, Set, SetSpace,
-    UnionSet };
+    AstExpr, AstExprView, AstNode, AstNodeView, Context, Schedule, ScheduleNode, Set, SetSpace,
+    UnionSet,
+};
 
 fn inspect<'id>(expression: &AstExpr<'id>) {
     let _: AstExprView<'id, '_> = expression.view();
-    let _ = expression.clone().into_owned();
+    assert!(expression.integer_val().is_some());
 }
 
 fn navigate<'id>(root: ScheduleNode<'id>) {
@@ -20,8 +21,7 @@ fn main() {
         let expression = AstExpr::integer(ctx.val(1));
         inspect(&expression);
         let node = AstNode::user(expression);
-        let _ = node.view();
-        let _ = node.clone().into_owned();
+        assert!(matches!(node.view(), AstNodeView::User { .. }));
 
         let set = Set::universe(
             SetSpace::try_from_space(ctx.set_space(0, 0)).unwrap(),
@@ -29,7 +29,7 @@ fn main() {
         let schedule = Schedule::from_domain(UnionSet::empty(ctx.params_space(0)).add_set(set));
         let root = schedule.root();
         let _ = root.view();
-        navigate(root.clone());
-        let _ = root.into_owned();
+        assert_eq!(root.domain_set().len(), 1);
+        navigate(root);
     });
 }

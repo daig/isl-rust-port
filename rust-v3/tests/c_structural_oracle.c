@@ -19,6 +19,7 @@
 #include <isl/union_map.h>
 #include <isl/space.h>
 #include <isl/options.h>
+#include <isl_options_private.h>
 #include <isl/val.h>
 #include <isl_seq.h>
 #include <isl_mat_private.h>
@@ -4414,15 +4415,17 @@ static int run_scc(int argc, char **argv) {
 	return 0;
 }
 
-static int run_option_defaults(int argc) {
+static int run_option_defaults(int argc, char **argv) {
 	isl_ctx *ctx;
-	int values[31];
+	const struct isl_options *options;
+	int values[37];
 	size_t i;
 
-	if (argc != 2)
+	if (argc != 2 && (argc != 3 || strcmp(argv[2], "polynomial")))
 		return 2;
 	ctx = isl_ctx_alloc();
 	require_ptr(ctx, "ctx");
+	options = isl_ctx_options(ctx);
 	values[0] = isl_options_get_ast_always_print_block(ctx);
 	values[1] = isl_options_get_ast_build_allow_else(ctx);
 	values[2] = isl_options_get_ast_build_allow_or(ctx);
@@ -4450,18 +4453,27 @@ static int run_option_defaults(int argc) {
 	values[24] = isl_options_get_tile_scale_tile_loops(ctx);
 	values[25] = isl_options_get_tile_shift_point_loops(ctx);
 	values[26] = isl_options_get_ast_build_separation_bounds(ctx);
-	values[27] = isl_options_get_bound(ctx);
-	values[28] = isl_options_get_schedule_algorithm(ctx);
-	values[29] = isl_options_get_schedule_max_coefficient(ctx);
-	values[30] = isl_options_get_schedule_max_constant_term(ctx);
+	values[27] = isl_options_get_schedule_algorithm(ctx);
+	values[28] = isl_options_get_schedule_max_coefficient(ctx);
+	values[29] = isl_options_get_schedule_max_constant_term(ctx);
+	values[30] = options->context;
+	values[31] = options->gbr;
+	values[32] = options->closure;
+	values[33] = options->convex;
+	values[34] = options->schedule_parametric;
+	values[35] = options->on_error;
+	values[36] = options->print_stats;
 	fputs("OPTIONS|", stdout);
 	for (i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
 		if (i)
 			putchar(',');
 		printf("%d", values[i]);
 	}
-	putchar('|');
-	fputs(isl_options_get_ast_iterator_type(ctx), stdout);
+	if (argc == 3)
+		printf(",%d,%d,%d", isl_options_get_bound(ctx),
+			options->bernstein_recurse, options->bernstein_triangulate);
+	printf("|%lu|%s", isl_ctx_get_max_operations(ctx),
+		isl_options_get_ast_iterator_type(ctx));
 	putchar('\n');
 	isl_ctx_free(ctx);
 	return 0;
@@ -4474,7 +4486,7 @@ int main(int argc, char **argv) {
 	if (!strcmp(argv[1], "SCC"))
 		return run_scc(argc, argv);
 	if (!strcmp(argv[1], "OPTIONS"))
-		return run_option_defaults(argc);
+		return run_option_defaults(argc, argv);
 	if (!strcmp(argv[1], "MIDGEN"))
 		return run_multi_id_generated(argc, argv);
 	if (!strcmp(argv[1], "MVALGEN"))

@@ -4,7 +4,7 @@ error[E0521]: borrowed data escapes outside of closure
 5 |         let local = LocalSpace::from(left.set_space(0, 1));
   |             ----- `local` declared here, outside of the closure body
 6 |         Context::with(|right| {
-  |                        ----- `right` is a reference that is only valid in the closure body
+  |                        ----- `right` is only valid in the closure body
 7 |             let _ = QPolynomial::constant(local, right.val(1));
   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `right` escapes the closure body here
   |
@@ -18,7 +18,7 @@ error[E0521]: borrowed data escapes outside of closure
 4 |     Context::with(|left| {
   |                    ----
   |                    |
-  |                    `left` is a reference that is only valid in the closure body
+  |                    `left` is only valid in the closure body
   |                    has type `isl::Context<'1>`
 ...
 7 |             let _ = QPolynomial::constant(local, right.val(1));

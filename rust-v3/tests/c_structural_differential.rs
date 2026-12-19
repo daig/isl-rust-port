@@ -167,12 +167,12 @@ fn local_div_matrix_i64(local_space: &LocalSpace<'_>) -> (usize, usize, Vec<Vec<
 
 #[test]
 fn context_option_defaults_match_c() {
-    let c = run_oracle(&["OPTIONS".to_owned()]);
+    let mut arguments = vec!["OPTIONS".to_owned()];
+    if cfg!(feature = "polynomial") {
+        arguments.push("polynomial".to_owned());
+    }
+    let c = run_oracle(&arguments);
     Context::with(|ctx| {
-        #[cfg(feature = "polynomial")]
-        let bound_algorithm = ctx.bound_algorithm() as i32;
-        #[cfg(not(feature = "polynomial"))]
-        let bound_algorithm = 0_i32;
         let values = [
             ctx.ast_always_print_block() as i32,
             ctx.ast_build_allow_else() as i32,
@@ -201,18 +201,34 @@ fn context_option_defaults_match_c() {
             ctx.tile_scale_tile_loops() as i32,
             ctx.tile_shift_point_loops() as i32,
             ctx.ast_build_separation_bounds() as i32,
-            bound_algorithm,
             ctx.schedule_algorithm() as i32,
             ctx.schedule_max_coefficient(),
             ctx.schedule_max_constant_term(),
+            ctx.pip_context() as i32,
+            ctx.gbr() as i32,
+            ctx.closure() as i32,
+            ctx.convex_hull() as i32,
+            i32::from(ctx.schedule_parametric()),
+            ctx.on_error() as i32,
+            i32::from(ctx.print_stats()),
         ];
+        #[cfg(feature = "polynomial")]
+        let polynomial = [
+            ctx.bound_algorithm() as i32,
+            ctx.bernstein_recurse() as i32,
+            i32::from(ctx.bernstein_triangulate()),
+        ];
+        #[cfg(not(feature = "polynomial"))]
+        let polynomial = [];
         let rust = format!(
-            "OPTIONS|{}|{}",
+            "OPTIONS|{}|{}|{}",
             values
                 .into_iter()
+                .chain(polynomial)
                 .map(|value| value.to_string())
                 .collect::<Vec<_>>()
                 .join(","),
+            ctx.max_operations(),
             ctx.ast_iterator_type()
         );
         assert_eq!(rust, c);

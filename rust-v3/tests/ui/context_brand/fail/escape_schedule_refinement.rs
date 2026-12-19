@@ -7,6 +7,6 @@ fn main() {
         );
         let schedule =
             Schedule::from_domain(UnionSet::empty(ctx.params_space(0)).add_set(set));
-        schedule.root().into_owned()
+        schedule.root().child(0).insert_mark(ctx.id("mark"))
     });
 }

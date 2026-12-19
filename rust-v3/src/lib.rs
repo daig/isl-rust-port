@@ -91,7 +91,6 @@ mod aff;
 mod ast_model;
 mod context;
 mod cow;
-mod decl;
 
 mod derived;
 mod error;
@@ -110,26 +109,18 @@ mod val;
 
 pub use aff::{Aff, Constraint, ConstraintKind, MultiAff, MultiId, MultiVal};
 pub use ast_model::{
-    AstBlockOwned, AstBlockRef, AstBuild, AstBuildData, AstExpr, AstExprKind, AstExprOwned,
-    AstExprView, AstForOwned, AstForRef, AstIdentifierOwned, AstIdentifierRef, AstIfOwned,
-    AstIfRef, AstIntegerOwned, AstIntegerRef, AstMarkOwned, AstMarkRef, AstNode, AstNodeKind,
-    AstNodeOwned, AstNodeView, AstOp, AstOperationOwned, AstOperationRef, AstPrintOptions,
-    AstPrintOptionsData, AstUserOwned, AstUserRef,
+    AstBuild, AstExpr, AstExprKind, AstExprView, AstNode, AstNodeKind, AstNodeView, AstOp,
+    AstPrintOptions,
 };
 #[cfg(feature = "polynomial")]
-pub use context::BoundAlgorithm;
+pub use context::{BernsteinRecurse, BoundAlgorithm};
 pub use context::{
-    CancelKind, CancelScope, CancelToken, Cancelled, Context, ContextOptions, InactiveOptionError,
-    ScheduleAlgorithm, ScopeError, SeparationBounds,
-};
-pub use decl::{
-    AstBuildDecl, AstForDecl, AstIfDecl, AstMarkDecl, AstNodeDecl, AstPrintOptionsDecl,
-    BandMemberDecl, BandNodeDecl, BasicRelationDecl, ContextOptionsDecl, Declare, IntMatDecl,
-    IntVecDecl, LabelDecl, MapSpaceDecl, ParamsSpaceDecl, PointCoordDecl, PointDecl,
-    ScheduleConstraintsDecl, SetSpaceDecl, SpaceLabelsDecl, UnionAccessInfoDecl,
+    CancelKind, CancelScope, CancelToken, Cancelled, ClosureAlgorithm, Context, ContextOptions,
+    ConvexHullAlgorithm, GbrMode, OnError, PipContext, ScheduleAlgorithm, ScopeError,
+    SeparationBounds,
 };
 pub use derived::{Cell, ExternalVertex, FixedBox, StrideInfo, Vertex, Vertices};
-pub use error::{KindDowncastError, MatrixError};
+pub use error::MatrixError;
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
@@ -144,11 +135,8 @@ pub use polynomial::{
 };
 pub use relation::{BasicMap, BasicSet, Map, Point, Set};
 pub use schedule::{
-    AstLoopType, BandNode, BandNodeRef, ContextNode, ContextNodeRef, DomainNode, DomainNodeRef,
-    ExpansionNode, ExpansionNodeRef, ExtensionNode, ExtensionNodeRef, FilterNode, FilterNodeRef,
-    GuardNode, GuardNodeRef, LeafNode, LeafNodeRef, MarkNode, MarkNodeRef, Schedule,
-    ScheduleConstraints, ScheduleConstraintsData, ScheduleNode, ScheduleNodeKind,
-    ScheduleNodeOwned, ScheduleNodeView, SequenceNode, SequenceNodeRef, SetNode, SetNodeRef,
+    AstLoopType, Schedule, ScheduleConstraints, ScheduleConstraintsData, ScheduleNode,
+    ScheduleNodeKind, ScheduleNodeView,
 };
 pub use space::{AffCoeffDim, MapDim, MapSpace, SetDim, SetSpace, Space, SpaceDim, SpaceTuple};
 pub use storage::{IntMat, IntVec};

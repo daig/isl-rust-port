@@ -1,6 +1,7 @@
 use isl::{
-    Aff, AstBuild, AstExpr, AstNode, BasicSet, Context, LocalSpace, PwAff, Schedule, Set,
-    SetSpace, UnionAccessInfo, UnionMap, UnionSet };
+    Aff, AstBuild, AstExpr, AstNode, AstPrintOptions, BasicSet, Context, LocalSpace, PwAff,
+    Schedule, Set, SetSpace, UnionAccessInfo, UnionMap, UnionSet,
+};
 
 fn main() {
     Context::with(|ctx| {
@@ -21,7 +22,7 @@ fn main() {
         let user = AstNode::user(expression);
         let block = ctx.ast_block(vec![user]);
         let build = AstBuild::from_context(set);
-        let print_options = ctx.ast_print_options();
+        let print_options = AstPrintOptions::new(&ctx);
         let access: UnionAccessInfo<'_> =
             UnionAccessInfo::from_sink(UnionMap::empty(ctx.params_space(0)));
 

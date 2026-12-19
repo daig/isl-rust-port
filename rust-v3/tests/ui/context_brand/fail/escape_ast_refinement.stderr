@@ -1,12 +1,14 @@
 error: lifetime may not live long enough
- --> tests/ui/context_brand/fail/escape_ast_refinement.rs:4:40
+ --> tests/ui/context_brand/fail/escape_ast_refinement.rs:6:9
   |
-4 |     let _escaped = Context::with(|ctx| AstExpr::integer(ctx.val(1)).into_owned());
-  |                                   ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
-  |                                   |  |
-  |                                   |  return type of closure is AstExprOwned<'2>
+4 |     let _escaped = Context::with(|ctx| {
+  |                                   ---- return type of closure is AstExpr<'2>
+  |                                   |
   |                                   has type `isl::Context<'1>`
+5 |         let expr = AstExpr::integer(ctx.val(1));
+6 |         AstExpr::operation(AstOp::Minus, vec![expr.clone()]).replace_argument(0, expr)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
   |
-  = note: requirement occurs because of the type `AstExprOwned<'_>`, which makes the generic argument `'_` invariant
-  = note: the enum `AstExprOwned<'id>` is invariant over the parameter `'id`
+  = note: requirement occurs because of the type `AstExpr<'_>`, which makes the generic argument `'_` invariant
+  = note: the struct `AstExpr<'id>` is invariant over the parameter `'id`
   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

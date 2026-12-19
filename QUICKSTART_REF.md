@@ -1,7 +1,7 @@
 # QUICKSTART_REF
 
 Native Rust data model for Integer Set Library (ISL) objects, crate path
-[`rust-v3/`](rust-v3), package name `isl`.
+[`rust-v3/`](.), package name `isl`.
 
 **Scope of this file:** the implemented public API in `rust-v3`, not the older
 ports (`rust/`, `rust-v2/`), the C headers under `include/isl/`, or the broader
@@ -9,8 +9,8 @@ future surface in `rust-port-api-design.md`.
 
 **Status:** persistent object graph only. Context branding, exact coefficient
 storage, copy-on-write handles, relations, piecewise/union expressions, schedule
-trees, AST values, flow inputs/results, derived geometry shapes, declare-style
-construction sugar, dense matrix algebra helpers, and optional quasi-polynomials
+trees, AST values, flow inputs/results, derived geometry shapes, mutable context
+options, dense matrix algebra helpers, and optional quasi-polynomials
 are present. Parsing, printing, set/map algebra, scheduling solvers, AST
 generation, dependence computation, and most polynomial algorithms are **not**
 in this milestone.
@@ -54,28 +54,27 @@ isl = { path = "rust-v3" }
 
 | Path | Role |
 |---|---|
-| [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) | crate root, sole public re-export list |
-| [`rust-v3/src/context.rs`](rust-v3/src/context.rs) | `Context`, options, cancel tokens/scopes |
-| [`rust-v3/src/val.rs`](rust-v3/src/val.rs) | exact extended rationals |
-| [`rust-v3/src/id.rs`](rust-v3/src/id.rs) | interned IDs + owner tokens |
-| [`rust-v3/src/storage.rs`](rust-v3/src/storage.rs) | `IntVec` / `IntMat` (+ dense linear algebra) |
-| [`rust-v3/src/space.rs`](rust-v3/src/space.rs) | runtime spaces + `SetSpace` / `MapSpace` |
-| [`rust-v3/src/local_space.rs`](rust-v3/src/local_space.rs) | space + local divisions |
-| [`rust-v3/src/aff.rs`](rust-v3/src/aff.rs) | constraints, affine, multi containers |
-| [`rust-v3/src/relation.rs`](rust-v3/src/relation.rs) | basic/disjunctive sets & maps, points |
-| [`rust-v3/src/expression.rs`](rust-v3/src/expression.rs) | pw/multi/union expression families |
-| [`rust-v3/src/schedule.rs`](rust-v3/src/schedule.rs) | schedule trees + constraints bag |
-| [`rust-v3/src/ast_model.rs`](rust-v3/src/ast_model.rs) | AST expr/node/build/print-options |
-| [`rust-v3/src/flow_model.rs`](rust-v3/src/flow_model.rs) | access-info + flow result shapes |
-| [`rust-v3/src/derived.rs`](rust-v3/src/derived.rs) | fixed box / stride / vertices views |
-| [`rust-v3/src/decl.rs`](rust-v3/src/decl.rs) | declare-style construction / batch `apply` |
-| [`rust-v3/src/graph.rs`](rust-v3/src/graph.rs) | Tarjan SCC helpers (`sccs_by`) |
-| [`rust-v3/src/polynomial.rs`](rust-v3/src/polynomial.rs) | feature-gated quasi-polynomials |
-| [`rust-v3/src/error.rs`](rust-v3/src/error.rs) | `KindDowncastError`, `MatrixError` |
-| [`rust-v3/src/cow.rs`](rust-v3/src/cow.rs) | internal COW helpers (private) |
-| [`rust-v3/examples/minimal.rs`](rust-v3/examples/minimal.rs) | end-to-end construction walkthrough |
-| [`rust-v3/tests/`](rust-v3/tests) | model + compile-fail UI suites |
-| [`rust-v3/archive/`](rust-v3/archive) | historical data-model design notes |
+| [`rust-v3/src/lib.rs`](src/lib.rs) | crate root, sole public re-export list |
+| [`rust-v3/src/context.rs`](src/context.rs) | `Context`, options, cancel tokens/scopes |
+| [`rust-v3/src/val.rs`](src/val.rs) | exact extended rationals |
+| [`rust-v3/src/id.rs`](src/id.rs) | interned IDs + owner tokens |
+| [`rust-v3/src/storage.rs`](src/storage.rs) | `IntVec` / `IntMat` (+ dense linear algebra) |
+| [`rust-v3/src/space.rs`](src/space.rs) | runtime spaces + `SetSpace` / `MapSpace` |
+| [`rust-v3/src/local_space.rs`](src/local_space.rs) | space + local divisions |
+| [`rust-v3/src/aff.rs`](src/aff.rs) | constraints, affine, multi containers |
+| [`rust-v3/src/relation.rs`](src/relation.rs) | basic/disjunctive sets & maps, points |
+| [`rust-v3/src/expression.rs`](src/expression.rs) | pw/multi/union expression families |
+| [`rust-v3/src/schedule.rs`](src/schedule.rs) | schedule trees + constraints bag |
+| [`rust-v3/src/ast_model.rs`](src/ast_model.rs) | AST expr/node/build/print-options |
+| [`rust-v3/src/flow_model.rs`](src/flow_model.rs) | access-info + flow result shapes |
+| [`rust-v3/src/derived.rs`](src/derived.rs) | fixed box / stride / vertices views |
+| [`rust-v3/src/graph.rs`](src/graph.rs) | Tarjan SCC helpers (`sccs_by`) |
+| [`rust-v3/src/polynomial.rs`](src/polynomial.rs) | feature-gated quasi-polynomials |
+| [`rust-v3/src/error.rs`](src/error.rs) | `MatrixError` |
+| [`rust-v3/src/cow.rs`](src/cow.rs) | internal COW helpers (private) |
+| [`rust-v3/examples/minimal.rs`](examples/minimal.rs) | end-to-end construction walkthrough |
+| [`rust-v3/tests/`](tests) | model + compile-fail UI suites |
+| [`rust-v3/archive/`](archive) | historical data-model design notes |
 
 Implementation modules are **private**. Consumers only see the flat `isl::*`
 re-exports from `lib.rs`.
@@ -102,9 +101,8 @@ context-free data; `Context` and branded objects cannot escape.
 | IDs | `id`, `anonymous_id`, `id_with_token`, `anonymous_id_with_token` |
 | Spaces | `params_space`, `set_space`, `map_space` |
 | Dense storage | `int_vec`, `int_mat` |
-| AST roots | `ast_block`, `ast_print_options` |
-| Declare sugar | `declare(D)` where `D: Declare` |
-| Options | getters always work; setters currently return `InactiveOptionError` |
+| AST roots | `ast_block` |
+| Options | Option getters and live `set_*` methods |
 | Control | `abort`, `is_aborted`, `cancel_token`; unwind-only `with_cancellation` / `try_with_cancellation` |
 
 There is **no** `val_zero` / `val_one`; use `ctx.val(0)` / `ctx.val(1)`.
@@ -203,9 +201,7 @@ Most relation/expression types intentionally omit `PartialEq`.
 `Result` for genuine checks/refinements/cancellation/matrix failure:
 
 - `SetSpace::try_from_space`, `MapSpace::try_from_space`, `Space::try_into_*`
-- schedule/AST `try_into_*` → `KindDowncastError<T, K>`
 - `IntMat::{right_inverse,solve_*,unimodular_complete}` → `MatrixError`
-- inactive option builders/setters → `InactiveOptionError`; `bound_algorithm` is available with `polynomial`
 - `with_cancellation` / `try_with_cancellation` → `Cancelled` / `ScopeError<E>`
 
 Everything else (bad index, width mismatch, wrong space, aborted context, …)
@@ -215,26 +211,43 @@ Everything else (bad index, width mismatch, wrong space, aborted context, …)
 
 ## Public API Surface (crate root)
 
-Authoritative list: [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) re-exports.
+Authoritative list: [`rust-v3/src/lib.rs`](src/lib.rs) re-exports.
 
 ### Context & control — `context.rs`
 
 - `Context<'id>`, `ContextOptions`
 - `CancelToken`, `CancelScope<'id, 'scope>`, `CancelKind`, `Cancelled`, `ScopeError<E>`
-- `InactiveOptionError`, `SeparationBounds`, `ScheduleAlgorithm`
-- `BoundAlgorithm` (also re-exported under `feature = "polynomial"`)
+- `PipContext`, `GbrMode`, `ClosureAlgorithm`, `ConvexHullAlgorithm`, `OnError`,
+  `SeparationBounds`, and `ScheduleAlgorithm`
+- `BoundAlgorithm` and `BernsteinRecurse` with `feature = "polynomial"`
 
-`ContextOptions` stores the full ISL-shaped option bag and exposes
-`with_*` builders plus matching `Context` getters/setters. **Every setter /
-builder currently returns `InactiveOptionError`** — options are readable at
-defaults only. Algorithms that would consume them are not implemented yet.
+`ContextOptions::default()` uses the C isl defaults. Configure an initial
+value with fluent `with_*` builders and pass it to `Context::with_options`.
+Read and update options through the matching getter and `set_*` method on any
+handle to that context. Algorithm implementations can read the live settings
+as they are ported.
 
-Defaults of note (from `ContextOptions::default`):
+```rust
+use isl::{Context, ContextOptions, GbrMode};
 
-- `ast_build_atomic_upper_bound = true`
-- `schedule_serialize_sccs = false`
-- `schedule_algorithm = Isl`, `bound_algorithm = Bernstein`
-- `ast_iterator_type = "int"`
+let options = ContextOptions::default()
+    .with_gbr(GbrMode::Once)
+    .with_schedule_serialize_sccs(true);
+Context::with_options(options, |ctx| {
+    assert!(ctx.schedule_serialize_sccs());
+    assert_eq!(ctx.gbr(), GbrMode::Once);
+    let other = ctx.clone();
+    ctx.set_schedule_serialize_sccs(false);
+    assert!(!other.schedule_serialize_sccs());
+});
+```
+
+Defaults include `PipContext::Gbr`, `GbrMode::Always`, `ClosureAlgorithm::Isl`,
+`ConvexHullAlgorithm::Wrap`, `OnError::Warn`, `schedule_parametric = true`,
+`ast_iterator_type = "int"`, and `max_operations = 0` (unlimited).
+With `polynomial`, `bound_algorithm` defaults to `BoundAlgorithm::Bernstein`,
+`bernstein_recurse` to `BernsteinRecurse::Factors`, and `bernstein_triangulate`
+to `true`.
 
 ### Scalars — `val.rs`
 
@@ -370,15 +383,12 @@ unions should be identified by `Id`, not only a display name
 ### Schedule — `schedule.rs`
 
 - `Schedule<'id>`: `from_domain`, `domain`, `root`
-- `ScheduleNode<'id>`: immutable zipper cursor (`parent`/`child`/siblings/
-  ancestors, `kind`, `view`, `into_owned`, `try_into_*`, insert band/context/
-  filter/guard/mark/sequence/set, `replace_with`)
-- Kind enums/views: `ScheduleNodeKind`, `ScheduleNodeView`, `ScheduleNodeOwned`
-- Per-kind owned/ref pairs: `BandNode`/`BandNodeRef`, `ContextNode`/`…`,
-  `DomainNode`, `ExpansionNode`, `ExtensionNode`, `FilterNode`, `GuardNode`,
-  `LeafNode`, `MarkNode`, `SequenceNode`, `SetNode`
-- Band payload: partial schedule, coincidence, permutability, AST loop types
-  (`AstLoopType`), build options
+- `ScheduleNode<'id>` is a persistent zipper cursor. Insertion and band edits
+  return a cursor at the edited node, ready for further edits or navigation.
+- `ScheduleNodeKind` identifies the node kind. `ScheduleNodeView` exposes its
+  borrowed payload. Direct queries include `domain_set`, `mark_id`, and
+  `band_partial_schedule`. Band edits include `band_set_permutable` and
+  `band_member_set_coincident`.
 - `ScheduleConstraints<'id>` / `ScheduleConstraintsData`: bag of
   domain/context/validity/proximity/coincidence/condition/conditional_validity —
   **storage only**, no solver
@@ -388,15 +398,16 @@ you need both positions). Compile-fail suite covers this.
 
 ### AST — `ast_model.rs`
 
-- Expr: `AstExpr`, `AstExprKind`, `AstOp`, `AstExprView`, `AstExprOwned`,
-  `AstInteger{Ref,Owned}`, `AstIdentifier{Ref,Owned}`, `AstOperation{Ref,Owned}`
-- Node: `AstNode`, `AstNodeKind`, `AstNodeView`, `AstNodeOwned`,
-  block/if/for/user/mark ref+owned pairs
-- Build/print state: `AstBuild` / `AstBuildData` (`from_context`, `set_options`,
-  `set_iterators`), `AstPrintOptions` / `AstPrintOptionsData` (two boolean flags;
-  not a printer)
-- Pattern: `view()` borrow, `into_owned` / `try_into_*` consume with
-  `KindDowncastError`
+- `AstExprView` borrows integer values, identifiers, or operation arguments
+  from an `AstExpr`. Use `integer_val`, `identifier_id`, `op`, and `arguments`
+  for individual queries, and `replace_argument` to edit an operation.
+- `AstNodeView` borrows block, if, for, user, and mark payloads from an
+  `AstNode`. Edit nodes with `block_replace_child`, `if_set_else`,
+  `for_set_body`, `mark_set_node`, and `set_annotation`.
+- Create `AstBuild` with `from_context`. Its `context`, `options`, and
+  `iterators` getters each have a matching copy-on-write setter.
+- Create `AstPrintOptions` with `new(&ctx)`. Configure
+  `ast_print_outermost_block` and `ast_print_macro_once` on the context.
 
 ### Flow — `flow_model.rs`
 
@@ -415,18 +426,6 @@ you need both positions). Compile-fail suite covers this.
 - `Vertices` / `Vertex` / `Cell` / `ExternalVertex`
   Mostly accessors; production constructors are `pub(crate)`.
 
-### Declare sugar — `decl.rs`
-
-Thin façades over existing constructors/setters. Observationally equivalent to
-the imperative chain they expand to.
-
-- Trait: `Declare<'id>` + `Context::declare`
-- Batch updates: `value.apply(decl)` on many types
-- Decls: `ContextOptionsDecl`, `LabelDecl`, `ParamsSpaceDecl`, `SetSpaceDecl`,
-  `MapSpaceDecl`, `SpaceLabelsDecl`, `IntVecDecl`, `IntMatDecl`,
-  `BasicRelationDecl`, `PointCoordDecl`, `PointDecl`, `UnionAccessInfoDecl`,
-  `ScheduleConstraintsDecl`, `BandMemberDecl`, `BandNodeDecl`, `AstBuildDecl`,
-  `AstPrintOptionsDecl`, `AstNodeDecl`, `AstIfDecl`, `AstForDecl`, `AstMarkDecl`
 
 ### Graph helpers — `graph.rs`
 
@@ -447,9 +446,7 @@ Tarjan extraction; component member order and component order match C ISL.
 
 ### Errors — `error.rs`
 
-- `KindDowncastError<T, K>`: `value`, `expected`, `actual`, `into_value`, `into_parts`
 - `MatrixError`: `Singular` | `RankDeficient` | `NonPrimitive`
-- `InactiveOptionError`: `setter()` names the inactive option API
 
 ---
 
@@ -493,11 +490,21 @@ Context::with(|ctx| {
 
 ### Schedule cursor edit
 
-```text
-Schedule::from_domain(union_set)
-  .root()                          // ScheduleNode cursor
-  .insert_filter(...) / insert_partial_schedule(...) / ...
-  .into_owned() / view() / try_into_band() ...
+```rust
+use isl::{Context, MultiUnionPwAff, Schedule, SetSpace, UnionPwAff, UnionSet};
+Context::with(|ctx| {
+    let params = ctx.params_space(0);
+    let union_set = UnionSet::empty(params.clone());
+    let range = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+    let partial_schedule = MultiUnionPwAff::new(range, vec![UnionPwAff::empty(params)], None);
+    let child = Schedule::from_domain(union_set)
+        .root()
+        .child(0)
+        .insert_partial_schedule(partial_schedule)
+        .band_set_permutable(true)
+        .child(0);
+    let _ = child;
+});
 ```
 
 ### Cancellation (unwind panics only)
@@ -511,18 +518,18 @@ ctx.with_cancellation(&token, |scope| {
 })?;
 ```
 
-### Declare-style space construction
+### Named space construction
 
 ```rust
-use isl::{Context, Declare, LabelDecl, SetSpaceDecl};
+use isl::{Context, SpaceDim, SpaceTuple};
 
 Context::with(|ctx| {
-    let space = ctx.declare(SetSpaceDecl {
-        params: &[LabelDecl::Name("n")],
-        tuple: LabelDecl::Name("S"),
-        dims: &[LabelDecl::Name("i"), LabelDecl::Name("j")],
-    });
-    let _ = space;
+    let space = ctx.set_space(1, 2)
+        .set_dim_name(SpaceDim::Param, 0, "n")
+        .set_tuple_name(SpaceTuple::Set, "S")
+        .set_dim_name(SpaceDim::Set, 0, "i")
+        .set_dim_name(SpaceDim::Set, 1, "j");
+    assert_eq!(space.tuple_dim(SpaceTuple::Set), Some(2));
 });
 ```
 
@@ -540,10 +547,10 @@ Context::with(|ctx| {
 4. **Sticky abort:** `ctx.abort()` makes later checkpointed ops panic.
 5. **Nested contexts** may coexist; pure comparisons of `Val`/`Id`/`Space` allow
    cross-brand observation, but algebraic operands must share a brand.
-6. **Most options are currently inert.** Their builders/setters return
-   `InactiveOptionError`; `bound_algorithm` is available with `polynomial`.
+6. **Options are shared** by all handles to the same context. Bound and
+   Bernstein options require the `polynomial` feature.
 7. **Compile-fail coverage:**
-   [`rust-v3/tests/ui/context_brand/`](rust-v3/tests/ui/context_brand)
+   [`rust-v3/tests/ui/context_brand/`](tests/ui/context_brand)
    (including the polynomial and no-polynomial feature subsuites).
 
 ---
@@ -552,15 +559,14 @@ Context::with(|ctx| {
 
 | Concern | Start here |
 |---|---|
-| Public export list | [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs) |
-| Brand / cancel / options | [`rust-v3/src/context.rs`](rust-v3/src/context.rs) |
-| Spaces | [`rust-v3/src/space.rs`](rust-v3/src/space.rs) |
-| Rows & relations | [`local_space.rs`](rust-v3/src/local_space.rs), [`aff.rs`](rust-v3/src/aff.rs), [`relation.rs`](rust-v3/src/relation.rs) |
-| Composites | [`expression.rs`](rust-v3/src/expression.rs) |
-| Schedule / AST / flow | [`schedule.rs`](rust-v3/src/schedule.rs), [`ast_model.rs`](rust-v3/src/ast_model.rs), [`flow_model.rs`](rust-v3/src/flow_model.rs) |
-| Declare sugar | [`rust-v3/src/decl.rs`](rust-v3/src/decl.rs) |
-| Minimal end-to-end | [`rust-v3/examples/minimal.rs`](rust-v3/examples/minimal.rs) |
-| Design contracts (archive) | [`rust-v3/archive/data-model-design.md`](rust-v3/archive/data-model-design.md) |
+| Public export list | [`rust-v3/src/lib.rs`](src/lib.rs) |
+| Brand / cancel / options | [`rust-v3/src/context.rs`](src/context.rs) |
+| Spaces | [`rust-v3/src/space.rs`](src/space.rs) |
+| Rows & relations | [`local_space.rs`](src/local_space.rs), [`aff.rs`](src/aff.rs), [`relation.rs`](src/relation.rs) |
+| Composites | [`expression.rs`](src/expression.rs) |
+| Schedule / AST / flow | [`schedule.rs`](src/schedule.rs), [`ast_model.rs`](src/ast_model.rs), [`flow_model.rs`](src/flow_model.rs) |
+| Minimal end-to-end | [`rust-v3/examples/minimal.rs`](examples/minimal.rs) |
+| Design contracts (archive) | [`rust-v3/archive/data-model-design.md`](archive/data-model-design.md) |
 
 Validation:
 
@@ -589,7 +595,6 @@ cargo run  --manifest-path rust-v3/Cargo.toml --example minimal
 - Parse / print / ISL text `Display` / stream objects (`stream` feature empty)
 - Set/map algebra, projection, image, hulls, lexopt, sampling solvers
 - Schedule generation, AST codegen, dependence/flow computation
-- Live context option mutation (all setters inactive)
 - Polynomial evaluation/optimization beyond structural model ops
 - Universal `Eq`/`Ord` or solver-backed semantic equality
 - Fully fallible mirrors of panic contracts
@@ -601,9 +606,6 @@ cargo run  --manifest-path rust-v3/Cargo.toml --example minimal
 
 - `[INFERENCE]` `QPolynomialNodeKind` not crate-exported is an API defect, not an
   intentional omission.
-- `[INFERENCE]` Option getters/setters exist so a future activation pass can flip
-  individual knobs without reshaping the type; current `InactiveOptionError` on
-  every setter is deliberate scaffolding, not unfinished wiring left half-done.
 - `[INFERENCE]` `UnionFlow` and most `derived` types exist so future algorithms
   have stable result shapes; they are not evidence those algorithms exist.
 - Method-level authority is source / rustdoc. This file tracks the stable shape
