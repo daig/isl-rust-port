@@ -425,10 +425,17 @@ impl<'id> LocalSpace<'id> {
     /// - equalities `in_i = out_i` for each original set dimension
     /// - floor inequalities for each known division, with original set vars on the
     ///   domain and local vars on the trailing range block (zeros on the range copy of `D`)
+    ///
+    /// # Panics
+    ///
+    /// Requires a proper set with a tuple to construct the lifted map.
     #[must_use]
     #[track_caller]
     pub fn lifting(self) -> BasicMap<'id> {
-        assert!(self.is_set(), "lifting only defined on set spaces");
+        assert!(
+            self.space().is_proper_set(),
+            "lifting requires a proper set space"
+        );
         let n_div = self.n_div();
         let set_space = self.space().clone();
         let n_param = set_space.n_param();

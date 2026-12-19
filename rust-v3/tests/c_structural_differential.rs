@@ -334,6 +334,72 @@ fn same_source_space_helpers_match_rust_fixture() {
 }
 
 #[test]
+fn same_source_parameter_space_set_shape_matches_c() {
+    let c = run_oracle(&["PARAMSPACE".into()]);
+    Context::with(|ctx| {
+        use std::fmt::Write;
+
+        let params = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_dim_name(SpaceDim::Param, 1, "q");
+        let other = ctx.params_space(1);
+        let proper = SetSpace::set_from_params(params.clone()).into_space();
+        // The parameter-independent tuple key hash law is also checked by the
+        // private Space unit regression test.
+        let equal_tuples = [
+            params.has_equal_tuples(&other),
+            params.has_equal_tuples(&proper),
+            params.tuple_is_equal(SpaceTuple::Set, &other, SpaceTuple::Set),
+            params.tuple_is_equal(SpaceTuple::Set, &proper, SpaceTuple::Set),
+        ];
+        let mut rust = String::from("TUPLES|");
+        for equal in equal_tuples {
+            write!(rust, "{}", u8::from(equal)).unwrap();
+        }
+        rust.push_str("1\n");
+        let spaces = [
+            Space::unit(&ctx),
+            params.clone(),
+            proper,
+            params.clone().insert_dims(SpaceDim::Param, 1, 1),
+            params.clone().insert_dims(SpaceDim::Set, 0, 2),
+            params.clone().insert_dims(SpaceDim::Set, 0, 0),
+            params.clone().drop_dims(SpaceDim::Set, 0, 0),
+            params
+                .clone()
+                .move_dims(SpaceDim::Set, 0, SpaceDim::Param, 0, 1),
+            params.clone().set_tuple_name(SpaceTuple::Set, "Z"),
+            params.clone().set_tuple_id(SpaceTuple::Set, ctx.id("ID")),
+            params.clone().reset_tuple_id(SpaceTuple::Set),
+            LocalSpace::from(params).from_domain().space().clone(),
+        ];
+        for space in spaces {
+            let checked = SetSpace::try_from_space(space.clone()).unwrap();
+            assert_eq!(checked.is_params(), space.is_params());
+            assert_eq!(checked.is_proper_set(), !space.is_params());
+            assert!(MapSpace::try_from_space(space.clone()).is_err());
+            write!(
+                rust,
+                "{}{}{}|{}|{}|",
+                u8::from(space.is_set()),
+                u8::from(space.is_params()),
+                u8::from(space.is_map()),
+                space.n_param(),
+                space.dim(SpaceDim::Set).unwrap(),
+            )
+            .unwrap();
+            if space.is_params() {
+                rust.push_str("-\n");
+            } else {
+                writeln!(rust, "{}", render_space_tree(&space)).unwrap();
+            }
+        }
+        assert_eq!(rust.trim_end(), c);
+    });
+}
+
+#[test]
 fn same_source_space_unit_and_tuple_builders_match_c() {
     fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
         let parameters = ctx

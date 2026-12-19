@@ -1007,9 +1007,7 @@ pub(crate) fn tuples_match<'id>(
     right: &crate::Space<'id>,
     right_tuple: SpaceTuple,
 ) -> bool {
-    left.tuple_dim(left_tuple) == right.tuple_dim(right_tuple)
-        && left.tuple_id(left_tuple) == right.tuple_id(right_tuple)
-        && left.nested(left_tuple) == right.nested(right_tuple)
+    left.tuple_is_equal(left_tuple, right, right_tuple)
 }
 
 impl fmt::Debug for MultiAff<'_> {

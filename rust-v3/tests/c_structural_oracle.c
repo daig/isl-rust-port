@@ -3016,6 +3016,57 @@ static int run_local_space_move(int argc, char **argv) {
 	return 0;
 }
 
+static int run_params_space(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_set_dim_name(
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 0, "p"), isl_dim_param, 1, "q");
+	isl_space *other = isl_space_params_alloc(ctx, 1);
+	isl_space *proper = isl_space_set_from_params(isl_space_copy(params));
+	isl_space *spaces[] = {
+		isl_space_unit(ctx),
+		isl_space_copy(params),
+		isl_space_copy(proper),
+		isl_space_insert_dims(isl_space_copy(params), isl_dim_param, 1, 1),
+		isl_space_insert_dims(isl_space_copy(params), isl_dim_set, 0, 2),
+		isl_space_insert_dims(isl_space_copy(params), isl_dim_set, 0, 0),
+		isl_space_drop_dims(isl_space_copy(params), isl_dim_set, 0, 0),
+		isl_space_move_dims(isl_space_copy(params), isl_dim_set, 0,
+			isl_dim_param, 0, 1),
+		isl_space_set_tuple_name(isl_space_copy(params), isl_dim_set, "Z"),
+		isl_space_set_tuple_id(isl_space_copy(params), isl_dim_set,
+			isl_id_alloc(ctx, "ID", NULL)),
+		isl_space_reset_tuple_id(isl_space_copy(params), isl_dim_set),
+		isl_space_from_domain(isl_space_copy(params)),
+	};
+	size_t i;
+	printf("TUPLES|%d%d%d%d%d\n", isl_space_has_equal_tuples(params, other),
+		isl_space_has_equal_tuples(params, proper),
+		isl_space_tuple_is_equal(params, isl_dim_set, other, isl_dim_set),
+		isl_space_tuple_is_equal(params, isl_dim_set, proper, isl_dim_set),
+		isl_space_get_tuple_hash(params) == isl_space_get_tuple_hash(other));
+	for (i = 0; i < sizeof(spaces) / sizeof(spaces[0]); ++i) {
+		isl_space *space = spaces[i];
+		require_ptr(space, "parameter space operation");
+		printf("%d%d%d|%ld|%ld|", isl_space_is_set(space),
+			isl_space_is_params(space), isl_space_is_map(space),
+			(long)isl_space_dim(space, isl_dim_param),
+			(long)isl_space_dim(space, isl_dim_set));
+		if (isl_space_is_params(space))
+			puts("-");
+		else {
+			print_space_tree(space);
+			putchar('\n');
+		}
+		isl_space_free(space);
+	}
+	isl_space_free(params);
+	isl_space_free(other);
+	isl_space_free(proper);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_space_tuple_builder(int argc, char **argv) {
 	isl_ctx *ctx;
 	isl_space *space;
@@ -4652,6 +4703,8 @@ int main(int argc, char **argv) {
 		return run_multi_val_operation(argc, argv);
 	if (!strcmp(argv[1], "SPACETUPLE"))
 		return run_space_tuple_builder(argc, argv);
+	if (!strcmp(argv[1], "PARAMSPACE"))
+		return run_params_space();
 	if (!strcmp(argv[1], "SPACEXFORM"))
 		return run_space_transform(argc, argv);
 	if (!strcmp(argv[1], "SPACEFLAT"))
