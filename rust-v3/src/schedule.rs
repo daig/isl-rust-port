@@ -1,7 +1,7 @@
 use crate::aff::parameters_match;
 use crate::{
-    Context, Id, KindDowncastError, MultiUnionPwAff, Set, SetSpace, Space, SpaceDim, SpaceTuple,
-    UnionMap, UnionPwMultiAff, UnionSet,
+    Context, Id, KindDowncastError, MultiUnionPwAff, Set, SetSpace, Space, SpaceTuple, UnionMap,
+    UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -1571,13 +1571,7 @@ impl fmt::Debug for ScheduleConstraints<'_> {
 }
 
 fn parameter_context_space<'id>(parameters: &Space<'id>) -> Space<'id> {
-    let mut context = parameters.ctx().set_space(parameters.n_param(), 0);
-    for position in 0..parameters.n_param() {
-        if let Some(id) = parameters.dim_id(SpaceDim::Param, position) {
-            context = context.set_dim_id(SpaceDim::Param, position, id);
-        }
-    }
-    context
+    parameters.clone().params()
 }
 
 fn validate_constraint_context<'id>(parameters: &Space<'id>, context: &Set<'id>) {

@@ -27,6 +27,8 @@
 #include <isl/vec.h>
 #include <isl/ast.h>
 #include <isl/ast_build.h>
+#include <isl_ast_build_private.h>
+#include <isl/vertices.h>
 #include <isl_tarjan.h>
 
 #include <limits.h>
@@ -3067,6 +3069,170 @@ static int run_params_space(void) {
 	return 0;
 }
 
+static int run_parameter_domains(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_set_dim_name(
+		isl_space_set_dim_name(isl_space_params_alloc(ctx, 2),
+			isl_dim_param, 0, "p"), isl_dim_param, 1, "q");
+	isl_basic_set *basic = isl_basic_set_universe(isl_space_copy(params));
+	isl_set *set = isl_set_from_basic_set(isl_basic_set_copy(basic));
+	isl_union_set *uset = isl_union_set_from_set(isl_set_copy(set));
+	isl_set *proper = isl_set_universe(isl_space_set_from_params(isl_space_copy(params)));
+	isl_union_set *mixed = isl_union_set_add_set(isl_union_set_copy(uset), proper);
+	isl_space *basic_space = isl_basic_set_get_space(basic);
+	isl_point *point = isl_point_zero(isl_space_copy(params));
+	isl_aff *aff = isl_aff_var_on_domain(isl_local_space_from_space(isl_space_copy(params)),
+		isl_dim_param, 1);
+	isl_space *point_space;
+	isl_space *aff_space;
+	isl_union_pw_aff *upa;
+	isl_multi_union_pw_aff *mupa;
+	isl_union_set *explicit_domain;
+	isl_schedule_constraints *sc;
+	isl_set *context;
+	isl_ast_build *build;
+	isl_set *ast_domain;
+
+	require_ptr(params, "parameter space");
+	require_ptr(basic, "parameter basic set");
+	require_ptr(set, "parameter set");
+	require_ptr(uset, "parameter union set");
+	require_ptr(mixed, "mixed parameter and proper set union");
+	printf("SET|%d|%d|%d|%ld|%d|%ld|%ld\n",
+		isl_space_is_equal(params, basic_space), isl_basic_set_is_universe(basic),
+		isl_set_is_params(set), (long)isl_set_n_basic_set(set),
+		isl_union_set_is_params(uset), (long)isl_union_set_n_set(uset),
+		(long)isl_union_set_n_set(mixed));
+	point = isl_point_set_coordinate_val(point, isl_dim_param, 0, isl_val_int_from_si(ctx, 2));
+	point = isl_point_set_coordinate_val(point, isl_dim_param, 1, isl_val_int_from_si(ctx, -3));
+	require_ptr(point, "point in parameter space");
+	point_space = isl_point_get_space(point);
+	printf("POINT|%d|", isl_space_is_equal(params, point_space));
+	print_val(isl_point_get_coordinate_val(point, isl_dim_param, 0));
+	putchar('|');
+	print_val(isl_point_get_coordinate_val(point, isl_dim_param, 1));
+	putchar('\n');
+	aff = isl_aff_set_constant_si(aff, 5);
+	require_ptr(aff, "affine on parameter space");
+	aff_space = isl_aff_get_domain_space(aff);
+	printf("AFF|%d|", isl_space_is_equal(params, aff_space));
+	print_val(isl_aff_get_constant_val(aff));
+	putchar('|');
+	print_val(isl_aff_get_coefficient_val(aff, isl_dim_param, 0));
+	putchar('|');
+	print_val(isl_aff_get_coefficient_val(aff, isl_dim_param, 1));
+	putchar('\n');
+
+	upa = isl_union_pw_aff_read_from_str(ctx, "[p, q] -> { S[i] -> [(i + p)] }");
+	mupa = isl_multi_union_pw_aff_from_union_pw_aff(upa);
+	mupa = isl_multi_union_pw_aff_drop_dims(mupa, isl_dim_set, 0, 1);
+	require_ptr(mupa, "multi union affine drop output dimensions");
+	printf("MULTI|%ld|", (long)isl_multi_union_pw_aff_size(mupa));
+	explicit_domain = isl_multi_union_pw_aff_domain(mupa);
+	require_ptr(explicit_domain, "explicit domain");
+	printf("%d|%d\n", isl_union_set_is_params(explicit_domain),
+		isl_union_set_is_equal(explicit_domain, uset));
+
+	sc = isl_schedule_constraints_on_domain(isl_union_set_copy(mixed));
+	require_ptr(sc, "schedule constraints");
+	context = isl_schedule_constraints_get_context(sc);
+	require_ptr(context, "schedule parameter context");
+	printf("SCHEDULE|%d|%d\n", isl_set_is_params(context), isl_set_is_equal(context, set));
+	build = isl_ast_build_from_context(isl_set_copy(set));
+	require_ptr(build, "AST build from parameter context");
+	ast_domain = isl_ast_build_get_domain(build);
+	require_ptr(ast_domain, "AST build domain");
+	printf("AST|%ld|%d\n", (long)isl_ast_build_get_depth(build), isl_set_is_equal(ast_domain, set));
+
+	isl_set_free(ast_domain);
+	isl_ast_build_free(build);
+	isl_set_free(context);
+	isl_schedule_constraints_free(sc);
+	isl_union_set_free(explicit_domain);
+	isl_space_free(aff_space);
+	isl_aff_free(aff);
+	isl_space_free(point_space);
+	isl_point_free(point);
+	isl_space_free(basic_space);
+	isl_union_set_free(mixed);
+	isl_union_set_free(uset);
+	isl_set_free(set);
+	isl_basic_set_free(basic);
+	isl_space_free(params);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static isl_stat print_parameter_term(isl_term *term, void *user) {
+	(void)user;
+	printf("TERM|%ld|%ld|%ld|%ld|", (long)isl_term_dim(term, isl_dim_param),
+		(long)isl_term_dim(term, isl_dim_set), (long)isl_term_get_exp(term, isl_dim_param, 0),
+		(long)isl_term_get_exp(term, isl_dim_param, 1));
+	print_val(isl_term_get_coefficient_val(term));
+	putchar('\n');
+	isl_term_free(term);
+	return isl_stat_ok;
+}
+
+static int run_parameter_polynomial(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *params = isl_space_params_alloc(ctx, 2);
+	isl_qpolynomial *constant = isl_qpolynomial_val_on_domain(isl_space_copy(params), isl_val_int_from_si(ctx, 3));
+	isl_qpolynomial *variable = isl_qpolynomial_var_on_domain(isl_space_copy(params), isl_dim_param, 1);
+	isl_space *constant_space = isl_qpolynomial_get_domain_space(constant);
+	isl_space *variable_space = isl_qpolynomial_get_domain_space(variable);
+	isl_stat result;
+	printf("POLY|%d|%d|", isl_space_is_equal(constant_space, params),
+		isl_space_is_equal(variable_space, params));
+	print_val(isl_qpolynomial_get_constant_val(constant));
+	putchar('\n');
+	result = isl_qpolynomial_foreach_term(variable, &print_parameter_term, NULL);
+	isl_space_free(constant_space);
+	isl_space_free(variable_space);
+	isl_qpolynomial_free(constant);
+	isl_qpolynomial_free(variable);
+	isl_space_free(params);
+	isl_ctx_free(ctx);
+	return result < 0 ? 3 : 0;
+}
+
+static isl_stat print_vertex_activity_domain(isl_vertex *vertex, void *user) {
+	isl_basic_set *domain = isl_vertex_get_domain(vertex);
+	isl_space *space = isl_basic_set_get_space(domain);
+	printf("VERTEX|%d\n", isl_space_is_equal(space, user));
+	isl_space_free(space);
+	isl_basic_set_free(domain);
+	isl_vertex_free(vertex);
+	return isl_stat_ok;
+}
+
+static isl_stat print_cell_activity_domain(isl_cell *cell, void *user) {
+	isl_basic_set *domain = isl_cell_get_domain(cell);
+	isl_space *space = isl_basic_set_get_space(domain);
+	printf("CELL|%d\n", isl_space_is_equal(space, user));
+	isl_space_free(space);
+	isl_basic_set_free(domain);
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static int run_parameter_vertex_domains(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_basic_set *source = isl_basic_set_read_from_str(ctx, "[p] -> { [x] : x = p }");
+	isl_space *params = isl_space_params(isl_basic_set_get_space(source));
+	isl_vertices *vertices = isl_basic_set_compute_vertices(source);
+	isl_stat result;
+	require_ptr(vertices, "vertices on parametric singleton");
+	result = isl_vertices_foreach_vertex(vertices, &print_vertex_activity_domain, params);
+	if (result >= 0)
+		result = isl_vertices_foreach_cell(vertices, &print_cell_activity_domain, params);
+	isl_vertices_free(vertices);
+	isl_space_free(params);
+	isl_basic_set_free(source);
+	isl_ctx_free(ctx);
+	return result < 0 ? 3 : 0;
+}
+
 static int run_space_tuple_builder(int argc, char **argv) {
 	isl_ctx *ctx;
 	isl_space *space;
@@ -4705,6 +4871,12 @@ int main(int argc, char **argv) {
 		return run_space_tuple_builder(argc, argv);
 	if (!strcmp(argv[1], "PARAMSPACE"))
 		return run_params_space();
+	if (!strcmp(argv[1], "PARAMDOMAINS"))
+		return run_parameter_domains();
+	if (!strcmp(argv[1], "PARAMPOLY"))
+		return run_parameter_polynomial();
+	if (!strcmp(argv[1], "PARAMVERTEX"))
+		return run_parameter_vertex_domains();
 	if (!strcmp(argv[1], "SPACEXFORM"))
 		return run_space_transform(argc, argv);
 	if (!strcmp(argv[1], "SPACEFLAT"))

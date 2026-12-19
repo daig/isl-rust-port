@@ -400,6 +400,113 @@ fn same_source_parameter_space_set_shape_matches_c() {
 }
 
 #[test]
+fn same_source_parameter_domain_objects_match_c() {
+    let c = run_oracle(&["PARAMDOMAINS".into()]);
+    Context::with(|ctx| {
+        use isl::{AstBuild, AstBuildData, MultiUnionPwAff, ScheduleConstraints};
+
+        let params = ctx
+            .params_space(2)
+            .set_dim_name(SpaceDim::Param, 0, "p")
+            .set_dim_name(SpaceDim::Param, 1, "q");
+        let checked = SetSpace::try_from_space(params.clone()).unwrap();
+        let basic = BasicSet::universe(checked.clone());
+        let set = Set::from_basic_set(basic.clone());
+        let union = UnionSet::empty(params.clone()).add_set(set.clone());
+        let proper = Set::universe(SetSpace::set_from_params(params.clone()));
+        let mixed = union.clone().add_set(proper);
+        let point = Point::new(checked, 1, ctx.int_vec([2, -3]));
+        let aff =
+            Aff::from_coefficients(LocalSpace::from(params.clone()), 1, ctx.int_vec([5, 0, 1]));
+
+        let domain = params
+            .clone()
+            .insert_dims(SpaceDim::Set, 0, 1)
+            .set_tuple_name(SpaceTuple::Set, "S");
+        let value = Aff::from_coefficients(LocalSpace::from(domain), 1, ctx.int_vec([0, 1, 0, 1]));
+        let union_aff = UnionPwAff::empty(params.clone()).add_pw_aff(PwAff::from_aff(value));
+        let result_space = params.clone().insert_dims(SpaceDim::Set, 0, 1);
+        let multi = MultiUnionPwAff::new(
+            SetSpace::try_from_space(result_space).unwrap(),
+            vec![union_aff],
+            None,
+        )
+        .drop_range_dims(..);
+        let explicit = multi.explicit_domain().unwrap();
+        let constraints = ScheduleConstraints::on_domain(mixed.clone());
+        let build_data = AstBuildData::from_context(set.clone());
+        let _build = AstBuild::new(build_data.clone());
+        let _build_from_context = AstBuild::from_context(set.clone());
+
+        let aff_coeffs = aff.coefficients().unwrap();
+        let rust = format!(
+            "SET|{}|{}|{}|{}|{}|{}|{}\nPOINT|{}|{}/1|{}/1\nAFF|{}|{}/1|{}/1|{}/1\nMULTI|{}|{}|{}\nSCHEDULE|{}|{}\nAST|{}|{}",
+            u8::from(basic.space() == &params),
+            u8::from(basic.is_universe()),
+            u8::from(set.space().is_params()),
+            set.n_basic_set(),
+            u8::from(union.len() == 1 && union.entries().all(|entry| entry.space().is_params())),
+            union.len(),
+            mixed.len(),
+            u8::from(point.space() == &params),
+            point.coordinate(SetDim::Param, 0).to_i64().unwrap(),
+            point.coordinate(SetDim::Param, 1).to_i64().unwrap(),
+            u8::from(aff.local_space().space() == &params),
+            aff_coeffs.element(0).to_i64().unwrap(),
+            aff_coeffs.element(1).to_i64().unwrap(),
+            aff_coeffs.element(2).to_i64().unwrap(),
+            multi.len(),
+            u8::from(
+                explicit.len() == 1 && explicit.entries().all(|entry| entry.space().is_params())
+            ),
+            u8::from(explicit.plain_is_equal(&union)),
+            u8::from(constraints.context().space().is_params()),
+            u8::from(constraints.context().plain_is_equal(&set)),
+            build_data.iterators.len(),
+            u8::from(build_data.context.plain_is_equal(&set)),
+        );
+        assert_eq!(rust, c);
+    });
+}
+
+#[cfg(feature = "polynomial")]
+#[test]
+fn same_source_parameter_polynomial_and_term_match_c() {
+    let c = run_oracle(&["PARAMPOLY".into()]);
+    Context::with(|ctx| {
+        use isl::Term;
+
+        let params = ctx.params_space(2);
+        let local = LocalSpace::from(params.clone());
+        let constant = QPolynomial::constant(local.clone(), ctx.val(3));
+        let variable = QPolynomial::variable(local.clone(), 1);
+        assert_eq!(variable.variable_position(), Some(1));
+        assert!(variable.coefficient(0).is_zero());
+        let coefficient = variable.coefficient(1).constant_value().unwrap();
+        let term = Term::new(local, coefficient, vec![0, 1]);
+        let rust = format!(
+            "POLY|{}|{}|{}/1\nTERM|{}|{}|{}|{}|{}/1",
+            u8::from(constant.local_space().space() == &params),
+            u8::from(variable.local_space().space() == &params),
+            constant.constant_value().unwrap().to_i64().unwrap(),
+            term.local_space().space().n_param(),
+            term.local_space().space().dim(SpaceDim::Set).unwrap(),
+            term.exponents()[0],
+            term.exponents()[1],
+            term.coefficient().to_i64().unwrap(),
+        );
+        assert_eq!(rust, c);
+    });
+}
+
+#[test]
+fn same_source_parameter_vertex_activity_domain_matches_fixture() {
+    // The corresponding Rust fixture is checked by
+    // derived::tests::vertex_and_cell_activity_domains_require_parameter_space.
+    assert_eq!(run_oracle(&["PARAMVERTEX".into()]), "VERTEX|1\nCELL|1");
+}
+
+#[test]
 fn same_source_space_unit_and_tuple_builders_match_c() {
     fn base<'id>(ctx: &Context<'id>, kind: &str) -> Space<'id> {
         let parameters = ctx
