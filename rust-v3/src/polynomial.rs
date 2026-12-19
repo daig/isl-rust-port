@@ -3,10 +3,12 @@ use crate::aff::{
 };
 use crate::expression::{domains_are_disjoint, pieces_plain_is_equal};
 use crate::expression::{indexed_entries_equal, remove_indexed_entry};
+use crate::math::seq;
 use crate::space::TupleKey;
 use crate::storage::Int;
 use crate::val::ValOwned;
 use crate::{Context, LocalSpace, Set, SetSpace, Space, Val};
+use core::cmp::Ordering;
 use core::fmt;
 use std::collections::HashMap;
 
@@ -66,9 +68,37 @@ impl PolynomialCoeff {
         matches!(self, Self::Finite(value) if value.numerator.is_zero())
     }
 
-    #[cfg(test)]
     fn is_finite(&self) -> bool {
         matches!(self, Self::Finite(_))
+    }
+
+    // The C representation compares the numerator and denominator, in that
+    // order, using -1/0, 1/0 and 0/0 for non-finite constants.
+    fn plain_cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Finite(left), Self::Finite(right)) => left
+                .numerator
+                .0
+                .cmp(&right.numerator.0)
+                .then_with(|| left.denominator.0.cmp(&right.denominator.0)),
+            (Self::Finite(left), right) => left
+                .numerator
+                .0
+                .partial_cmp(&right.special_numerator())
+                .expect("integer comparison")
+                .then(Ordering::Greater),
+            (_, Self::Finite(_)) => other.plain_cmp(self).reverse(),
+            (left, right) => left.special_numerator().cmp(&right.special_numerator()),
+        }
+    }
+
+    fn special_numerator(&self) -> i32 {
+        match self {
+            Self::PosInfinity => 1,
+            Self::NegInfinity => -1,
+            Self::NaN => 0,
+            Self::Finite(_) => unreachable!("finite constant"),
+        }
     }
 }
 
@@ -77,8 +107,57 @@ enum PolynomialNode {
     Constant(PolynomialCoeff),
     Polynomial {
         variable: usize,
-        coefficients: Vec<PolynomialNode>,
+        coefficients: Vec<Rc<PolynomialNode>>,
     },
+}
+
+impl PolynomialNode {
+    fn polynomial(variable: usize, coefficients: Vec<Rc<Self>>) -> Rc<Self> {
+        // Non-finite values are always entire polynomial expressions.
+        assert!(
+            coefficients.iter().all(|node| node_is_finite(node)),
+            "recursive polynomial coefficients must be finite"
+        );
+        Rc::new(Self::Polynomial {
+            variable,
+            coefficients,
+        })
+    }
+
+    fn plain_cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Constant(left), Self::Constant(right)) => left.plain_cmp(right),
+            (Self::Constant(_), Self::Polynomial { .. }) => Ordering::Less,
+            (Self::Polynomial { .. }, Self::Constant(_)) => Ordering::Greater,
+            (
+                Self::Polynomial {
+                    variable: left_variable,
+                    coefficients: left,
+                },
+                Self::Polynomial {
+                    variable: right_variable,
+                    coefficients: right,
+                },
+            ) => left_variable
+                .cmp(right_variable)
+                .then_with(|| left.len().cmp(&right.len()))
+                .then_with(|| {
+                    left.iter()
+                        .zip(right)
+                        .map(|(left, right)| compare_nodes(left, right))
+                        .find(|order| !order.is_eq())
+                        .unwrap_or(Ordering::Equal)
+                }),
+        }
+    }
+}
+
+fn compare_nodes(left: &Rc<PolynomialNode>, right: &Rc<PolynomialNode>) -> Ordering {
+    if Rc::ptr_eq(left, right) {
+        Ordering::Equal
+    } else {
+        left.plain_cmp(right)
+    }
 }
 
 /// The recursive node kind of a quasi-polynomial.
@@ -91,7 +170,7 @@ pub enum QPolynomialNodeKind {
 #[derive(Clone, Debug)]
 struct QPolynomialInner<'id> {
     local_space: LocalSpace<'id>,
-    node: PolynomialNode,
+    node: Rc<PolynomialNode>,
 }
 
 /// An exact recursive quasi-polynomial over a set-shaped local space.
@@ -115,7 +194,7 @@ impl<'id> QPolynomial<'id> {
         Self {
             core: crate::cow::new(QPolynomialInner {
                 local_space,
-                node: PolynomialNode::Constant(PolynomialCoeff::from_val(value)),
+                node: Rc::new(PolynomialNode::Constant(PolynomialCoeff::from_val(value))),
             }),
         }
     }
@@ -140,13 +219,13 @@ impl<'id> QPolynomial<'id> {
         Self {
             core: crate::cow::new(QPolynomialInner {
                 local_space,
-                node: PolynomialNode::Polynomial {
-                    variable: position,
-                    coefficients: vec![
-                        PolynomialNode::Constant(zero),
-                        PolynomialNode::Constant(one),
+                node: PolynomialNode::polynomial(
+                    position,
+                    vec![
+                        Rc::new(PolynomialNode::Constant(zero)),
+                        Rc::new(PolynomialNode::Constant(one)),
                     ],
-                },
+                ),
             }),
         }
     }
@@ -173,12 +252,6 @@ impl<'id> QPolynomial<'id> {
             );
         }
         assert!(
-            coefficients
-                .iter()
-                .all(|coefficient| node_is_finite(&coefficient.core.node)),
-            "recursive polynomial coefficients must be finite"
-        );
-        assert!(
             coefficients.iter().all(|coefficient| {
                 max_variable(&coefficient.core.node).is_none_or(|inner| inner < variable)
             }),
@@ -193,13 +266,13 @@ impl<'id> QPolynomial<'id> {
         Self {
             core: crate::cow::new(QPolynomialInner {
                 local_space,
-                node: PolynomialNode::Polynomial {
+                node: PolynomialNode::polynomial(
                     variable,
-                    coefficients: coefficients
+                    coefficients
                         .into_iter()
-                        .map(|coefficient| coefficient.core.node.clone())
+                        .map(|coefficient| Rc::clone(&coefficient.core.node))
                         .collect(),
-                },
+                ),
             }),
         }
     }
@@ -216,7 +289,7 @@ impl<'id> QPolynomial<'id> {
 
     #[must_use]
     pub fn node_kind(&self) -> QPolynomialNodeKind {
-        match &self.core.node {
+        match self.core.node.as_ref() {
             PolynomialNode::Constant(_) => QPolynomialNodeKind::Constant,
             PolynomialNode::Polynomial { .. } => QPolynomialNodeKind::Polynomial,
         }
@@ -224,7 +297,7 @@ impl<'id> QPolynomial<'id> {
 
     #[must_use]
     pub fn constant_value(&self) -> Option<Val<'id>> {
-        let PolynomialNode::Constant(value) = &self.core.node else {
+        let PolynomialNode::Constant(value) = self.core.node.as_ref() else {
             return None;
         };
         Some(value.to_val(self.ctx()))
@@ -237,13 +310,16 @@ impl<'id> QPolynomial<'id> {
 
     #[must_use]
     pub fn is_nan(&self) -> bool {
-        node_involves_nan(&self.core.node)
+        matches!(
+            self.core.node.as_ref(),
+            PolynomialNode::Constant(PolynomialCoeff::NaN)
+        )
     }
 
     #[must_use]
     pub fn is_infinite(&self) -> bool {
         matches!(
-            self.core.node,
+            self.core.node.as_ref(),
             PolynomialNode::Constant(PolynomialCoeff::PosInfinity)
         )
     }
@@ -251,14 +327,14 @@ impl<'id> QPolynomial<'id> {
     #[must_use]
     pub fn is_negative_infinite(&self) -> bool {
         matches!(
-            self.core.node,
+            self.core.node.as_ref(),
             PolynomialNode::Constant(PolynomialCoeff::NegInfinity)
         )
     }
 
     #[must_use]
     pub fn variable_position(&self) -> Option<usize> {
-        match &self.core.node {
+        match self.core.node.as_ref() {
             PolynomialNode::Constant(_) => None,
             PolynomialNode::Polynomial { variable, .. } => Some(*variable),
         }
@@ -266,7 +342,7 @@ impl<'id> QPolynomial<'id> {
 
     #[must_use]
     pub fn coefficient_count(&self) -> usize {
-        match &self.core.node {
+        match self.core.node.as_ref() {
             PolynomialNode::Constant(_) => 0,
             PolynomialNode::Polynomial { coefficients, .. } => coefficients.len(),
         }
@@ -278,7 +354,7 @@ impl<'id> QPolynomial<'id> {
     ///
     /// Panics if this value is constant or `position` is outside its coefficient list.
     pub fn coefficient(&self, position: usize) -> Self {
-        let PolynomialNode::Polynomial { coefficients, .. } = &self.core.node else {
+        let PolynomialNode::Polynomial { coefficients, .. } = self.core.node.as_ref() else {
             panic!("constant quasi-polynomial has no polynomial coefficients");
         };
         let node = coefficients
@@ -310,21 +386,58 @@ impl<'id> QPolynomial<'id> {
         }
         Rc::ptr_eq(&self.core, &other.core)
             || (self.local_space().plain_is_equal(other.local_space())
-                && self.core.node == other.core.node)
+                && compare_nodes(&self.core.node, &other.core.node).is_eq())
     }
+
+    // isl_qpolynomial_plain_cmp orders by domain, division rows, then the
+    // recursive polynomial expression.
+    fn plain_cmp(&self, other: &Self) -> Ordering {
+        self.local_space()
+            .space()
+            .cmp(other.local_space().space())
+            .then_with(|| compare_divisions(self.local_space(), other.local_space()))
+            .then_with(|| compare_nodes(&self.core.node, &other.core.node))
+    }
+}
+
+fn compare_divisions(left: &LocalSpace<'_>, right: &LocalSpace<'_>) -> Ordering {
+    left.n_div().cmp(&right.n_div()).then_with(|| {
+        // isl_local_cmp orders known definitions by the last nonzero
+        // coefficient, then the integer row; unknown definitions follow.
+        for index in 0..left.n_div() {
+            let left = left.divisions().row(index);
+            let right = right.divisions().row(index);
+            match (left[0].is_zero(), right[0].is_zero()) {
+                (true, true) => continue,
+                (true, false) => return Ordering::Greater,
+                (false, true) => return Ordering::Less,
+                (false, false) => {}
+            }
+            let order = seq::last_non_zero(&left[1..])
+                .cmp(&seq::last_non_zero(&right[1..]))
+                .then_with(|| seq::cmp(left, right));
+            if !order.is_eq() {
+                return order;
+            }
+        }
+        Ordering::Equal
+    })
 }
 
 #[derive(Clone)]
 struct PolynomialMonomial {
     powers: Vec<(usize, u32)>,
-    coefficient: PolynomialCoeff,
+    coefficient: RationalCoeff,
 }
 
 fn realign_polynomial_node(
-    node: &PolynomialNode,
+    node: &Rc<PolynomialNode>,
     source_parameters: usize,
     reordering: &crate::space::Reordering,
-) -> PolynomialNode {
+) -> Rc<PolynomialNode> {
+    if matches!(node.as_ref(), PolynomialNode::Constant(_)) {
+        return Rc::clone(node);
+    }
     let mut monomials = Vec::new();
     collect_monomials(node, &mut Vec::new(), &mut monomials);
     for monomial in &mut monomials {
@@ -348,14 +461,15 @@ fn collect_monomials(
     monomials: &mut Vec<PolynomialMonomial>,
 ) {
     match node {
-        PolynomialNode::Constant(coefficient) => {
-            if !coefficient.is_zero() {
+        PolynomialNode::Constant(PolynomialCoeff::Finite(coefficient)) => {
+            if !coefficient.numerator.is_zero() {
                 monomials.push(PolynomialMonomial {
                     powers: powers.clone(),
                     coefficient: coefficient.clone(),
                 });
             }
         }
+        PolynomialNode::Constant(_) => unreachable!("non-finite recursive coefficient"),
         PolynomialNode::Polynomial {
             variable,
             coefficients,
@@ -376,7 +490,7 @@ fn collect_monomials(
     }
 }
 
-fn build_polynomial_node(monomials: Vec<PolynomialMonomial>) -> PolynomialNode {
+fn build_polynomial_node(monomials: Vec<PolynomialMonomial>) -> Rc<PolynomialNode> {
     if monomials.is_empty() {
         return zero_polynomial_node();
     }
@@ -390,13 +504,13 @@ fn build_polynomial_node(monomials: Vec<PolynomialMonomial>) -> PolynomialNode {
             1,
             "parameter reordering produced duplicate polynomial constants"
         );
-        return PolynomialNode::Constant(
+        return Rc::new(PolynomialNode::Constant(PolynomialCoeff::Finite(
             monomials
                 .into_iter()
                 .next()
                 .expect("nonempty monomial list")
                 .coefficient,
-        );
+        )));
     };
     let max_degree = monomials
         .iter()
@@ -418,38 +532,29 @@ fn build_polynomial_node(monomials: Vec<PolynomialMonomial>) -> PolynomialNode {
             .map_or(0, |position| monomial.powers.remove(position).1);
         groups[usize::try_from(degree).expect("u32 fits usize")].push(monomial);
     }
-    PolynomialNode::Polynomial {
+    PolynomialNode::polynomial(
         variable,
-        coefficients: groups.into_iter().map(build_polynomial_node).collect(),
-    }
+        groups.into_iter().map(build_polynomial_node).collect(),
+    )
 }
 
-fn zero_polynomial_node() -> PolynomialNode {
-    PolynomialNode::Constant(PolynomialCoeff::Finite(RationalCoeff {
-        numerator: Int::zero(),
-        denominator: Int::one(),
-    }))
+fn zero_polynomial_node() -> Rc<PolynomialNode> {
+    Rc::new(PolynomialNode::Constant(PolynomialCoeff::Finite(
+        RationalCoeff {
+            numerator: Int::zero(),
+            denominator: Int::one(),
+        },
+    )))
 }
 
 fn node_is_zero(node: &PolynomialNode) -> bool {
     matches!(node, PolynomialNode::Constant(value) if value.is_zero())
 }
 
-#[cfg(test)]
 fn node_is_finite(node: &PolynomialNode) -> bool {
     match node {
         PolynomialNode::Constant(value) => value.is_finite(),
-        PolynomialNode::Polynomial { coefficients, .. } => coefficients.iter().all(node_is_finite),
-    }
-}
-
-fn node_involves_nan(node: &PolynomialNode) -> bool {
-    match node {
-        PolynomialNode::Constant(PolynomialCoeff::NaN) => true,
-        PolynomialNode::Constant(_) => false,
-        PolynomialNode::Polynomial { coefficients, .. } => {
-            coefficients.iter().any(node_involves_nan)
-        }
+        PolynomialNode::Polynomial { .. } => true,
     }
 }
 
@@ -462,7 +567,7 @@ fn max_variable(node: &PolynomialNode) -> Option<usize> {
             coefficients,
         } => coefficients
             .iter()
-            .filter_map(max_variable)
+            .filter_map(|coefficient| max_variable(coefficient))
             .max()
             .map_or(Some(*variable), |inner| Some((*variable).max(inner))),
     }
@@ -556,6 +661,7 @@ impl<'id> Term<'id> {
 pub enum FoldKind {
     Min,
     Max,
+    List,
 }
 
 struct QPolynomialFoldInner<'id> {
@@ -574,7 +680,7 @@ impl<'id> Clone for QPolynomialFoldInner<'id> {
     }
 }
 
-/// A finite min/max fold of quasi-polynomials on one domain space.
+/// A finite min/max/list fold of quasi-polynomials on one domain space.
 pub struct QPolynomialFold<'id> {
     core: Rc<QPolynomialFoldInner<'id>>,
 }
@@ -644,7 +750,16 @@ impl<'id> QPolynomialFold<'id> {
             value.local_space().space(),
             "fold element has a different domain"
         );
-        crate::cow::make_mut(&mut self.core).elements.push(value);
+        // Like folding on a common domain in C, NaN absorbs every other
+        // element. The other elements have no effect on the reduction.
+        if !value.is_nan() && self.involves_nan() {
+            return self;
+        }
+        let elements = &mut crate::cow::make_mut(&mut self.core).elements;
+        if value.is_nan() {
+            elements.clear();
+        }
+        elements.push(value);
         self
     }
 
@@ -666,6 +781,15 @@ impl<'id> QPolynomialFold<'id> {
             other.domain_space(),
             "fold domain spaces do not match"
         );
+        // isl_qpolynomial_fold_fold_on_domain propagates a singleton NaN.
+        // The raw C fold-fold operation only concatenates the two lists.
+        if self.is_empty() || other.involves_nan() {
+            *self = other;
+            return;
+        }
+        if other.is_empty() || self.involves_nan() {
+            return;
+        }
         let other = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
         crate::cow::make_mut(&mut self.core)
             .elements
@@ -673,9 +797,14 @@ impl<'id> QPolynomialFold<'id> {
     }
 
     fn involves_nan(&self) -> bool {
-        self.core.elements.iter().any(QPolynomial::is_nan)
+        self.core.elements.len() == 1 && self.core.elements[0].is_nan()
     }
 
+    /// Compare the stored quasi-polynomial lists independent of their order.
+    ///
+    /// Like `isl_qpolynomial_fold_plain_is_equal`, this compares element
+    /// multiplicity and ignores the reduction kind. Empty lists compare
+    /// equal even when their domain spaces differ.
     #[must_use]
     pub fn plain_is_equal(&self, other: &Self) -> bool {
         if self.involves_nan() || other.involves_nan() {
@@ -684,23 +813,19 @@ impl<'id> QPolynomialFold<'id> {
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
         }
-        self.core.kind == other.core.kind
-            && self.core.domain_space == other.core.domain_space
-            && self.core.elements.len() == other.core.elements.len()
-            && self
-                .core
-                .elements
-                .iter()
-                .zip(&other.core.elements)
-                .all(|(left, right)| left.plain_is_equal(right))
-    }
-}
-
-impl<'id> std::ops::Add<QPolynomial<'id>> for QPolynomialFold<'id> {
-    type Output = Self;
-
-    fn add(self, rhs: QPolynomial<'id>) -> Self::Output {
-        Self::add_piece(self, rhs)
+        if self.len() != other.len() {
+            return false;
+        }
+        if self.is_empty() {
+            return true;
+        }
+        let mut left: Vec<_> = self.core.elements.iter().collect();
+        let mut right: Vec<_> = other.core.elements.iter().collect();
+        left.sort_by(|left, right| left.plain_cmp(right));
+        right.sort_by(|left, right| left.plain_cmp(right));
+        left.into_iter()
+            .zip(right)
+            .all(|(left, right)| left.plain_is_equal(right))
     }
 }
 
@@ -1554,6 +1679,135 @@ mod tests {
                 }))
                 .is_err()
             );
+        });
+    }
+
+    #[test]
+    fn polynomial_coefficient_extraction_shares_subtrees() {
+        Context::with(|ctx| {
+            let local = LocalSpace::from(ctx.set_space(0, 3));
+            let coefficient = QPolynomial::from_coefficients(
+                local.clone(),
+                1,
+                vec![
+                    QPolynomial::constant(local.clone(), ctx.val_fraction(7, 3)),
+                    QPolynomial::variable(local.clone(), 0),
+                ],
+            );
+            let parent = QPolynomial::from_coefficients(
+                local,
+                2,
+                vec![coefficient.clone(), coefficient.clone()],
+            );
+            crate::storage::reset_int_clones();
+            let extracted = parent.coefficient(1);
+            assert_eq!(crate::storage::int_clones(), 0);
+            assert!(Rc::ptr_eq(&extracted.core.node, &coefficient.core.node));
+            assert!(Rc::ptr_eq(
+                &parent.coefficient(0).core.node,
+                &extracted.core.node
+            ));
+            assert!(extracted.plain_is_equal(&coefficient));
+        });
+    }
+
+    #[test]
+    fn nonfinite_polynomial_constants_remain_root_constants_after_alignment() {
+        Context::with(|ctx| {
+            let original = ctx
+                .set_space(2, 1)
+                .set_dim_name(crate::SpaceDim::Param, 0, "a")
+                .set_dim_name(crate::SpaceDim::Param, 1, "b");
+            let model = ctx
+                .params_space(2)
+                .set_dim_name(crate::SpaceDim::Param, 0, "b")
+                .set_dim_name(crate::SpaceDim::Param, 1, "a");
+            let local = LocalSpace::from(original);
+            let finite = QPolynomial::constant(local.clone(), ctx.val(1));
+            for value in [ctx.val_nan(), ctx.val_infty(), ctx.val_neg_infty()] {
+                let root = QPolynomial::constant(local.clone(), value.clone());
+                for coefficients in [
+                    vec![root.clone(), finite.clone()],
+                    vec![finite.clone(), root.clone()],
+                ] {
+                    assert!(
+                        catch_unwind(AssertUnwindSafe(|| QPolynomial::from_coefficients(
+                            local.clone(),
+                            2,
+                            coefficients
+                        )))
+                        .is_err()
+                    );
+                }
+                let mut aligned = root.clone();
+                aligned.align_params_to_mut(&model);
+                assert!(Rc::ptr_eq(&root.core.node, &aligned.core.node));
+                assert_eq!(aligned.node_kind(), QPolynomialNodeKind::Constant);
+                assert_eq!(aligned.coefficient_count(), 0);
+                assert_eq!(aligned.is_nan(), value.is_nan());
+                assert_eq!(aligned.is_infinite(), value.is_pos_infinity());
+                assert_eq!(aligned.is_negative_infinite(), value.is_neg_infinity());
+                assert_eq!(
+                    aligned
+                        .local_space()
+                        .space()
+                        .dim_name(crate::SpaceDim::Param, 0),
+                    Some("b")
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn fold_equality_sorts_elements_and_preserves_duplicates() {
+        Context::with(|ctx| {
+            let space = set_space(&ctx, 1);
+            let local = LocalSpace::from(space.as_space().clone());
+            let one = QPolynomial::constant(local.clone(), ctx.val(1));
+            let variable = QPolynomial::variable(local.clone(), 0);
+            let div_two =
+                QPolynomial::variable(local.clone().add_division(2, ctx.int_vec([0, 1])), 1);
+            let div_three = QPolynomial::variable(local.add_division(3, ctx.int_vec([0, 1])), 1);
+            let left = QPolynomialFold::empty(FoldKind::Max, space.clone())
+                .add_piece(one.clone())
+                .add_piece(variable.clone())
+                .add_piece(div_two.clone())
+                .add_piece(div_three.clone())
+                .add_piece(one.clone());
+            let right = QPolynomialFold::empty(FoldKind::Max, space.clone())
+                .add_piece(div_three)
+                .add_piece(one.clone())
+                .add_piece(div_two.clone())
+                .add_piece(one)
+                .add_piece(variable);
+            assert!(left.plain_is_equal(&right));
+            let changed = right.clone().add_piece(div_two);
+            assert!(!left.plain_is_equal(&changed));
+        });
+    }
+
+    #[test]
+    fn nan_fold_is_a_single_absorbing_element() {
+        Context::with(|ctx| {
+            let space = set_space(&ctx, 1);
+            let local = LocalSpace::from(space.as_space().clone());
+            let finite = QPolynomial::variable(local.clone(), 0);
+            let nan = QPolynomial::constant(local, ctx.val_nan());
+            let finite_fold =
+                QPolynomialFold::empty(FoldKind::Max, space.clone()).add_piece(finite.clone());
+            let nan_fold = finite_fold.clone().add_piece(nan.clone()).add_piece(finite);
+            assert_eq!(finite_fold.len(), 1);
+            assert!(!finite_fold.involves_nan());
+            assert_eq!(nan_fold.len(), 1);
+            assert!(nan_fold.iter().next().unwrap().is_nan());
+            assert!(!nan_fold.plain_is_equal(&nan_fold));
+            let mut merged = finite_fold.clone();
+            merged.fold_same_space_mut(nan_fold.clone());
+            assert_eq!(merged.len(), 1);
+            assert!(merged.involves_nan());
+            merged.fold_same_space_mut(finite_fold);
+            assert_eq!(merged.len(), 1);
+            assert!(merged.iter().next().unwrap().is_nan());
         });
     }
 

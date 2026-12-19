@@ -15,6 +15,7 @@
 #include <isl/schedule.h>
 #include <isl/schedule_node.h>
 #include <isl/polynomial.h>
+#include <isl_polynomial_private.h>
 #include <isl/set.h>
 #include <isl/union_set.h>
 #include <isl/union_map.h>
@@ -1090,6 +1091,111 @@ static int run_unions(int argc, char **argv) {
 	isl_union_pw_multi_aff_free(grouped_upma);
 	isl_union_pw_qpolynomial_free(upwqp);
 	isl_union_pw_qpolynomial_fold_free(upwf);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static isl_qpolynomial_fold *fold_elements(enum isl_fold kind,
+	isl_space *space, isl_qpolynomial **elements, size_t n) {
+	isl_qpolynomial_fold *fold = isl_qpolynomial_fold_empty(kind,
+		isl_space_copy(space));
+	for (size_t i = 0; i < n; ++i)
+		fold = isl_qpolynomial_fold_fold(fold,
+			isl_qpolynomial_fold_alloc(kind,
+				isl_qpolynomial_copy(elements[i])));
+	require_ptr(fold, "qpolynomial fold");
+	return fold;
+}
+
+static int run_qpolynomial_folds(void) {
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_space *space = isl_space_set_alloc(ctx, 0, 1);
+	isl_qpolynomial *one = isl_qpolynomial_one_on_domain(isl_space_copy(space));
+	isl_qpolynomial *variable = isl_qpolynomial_var_on_domain(
+		isl_space_copy(space), isl_dim_set, 0);
+	isl_qpolynomial *div_two = isl_qpolynomial_from_aff(
+		isl_aff_read_from_str(ctx, "{ [x] -> [(floor(x/2))] }"));
+	isl_qpolynomial *div_three = isl_qpolynomial_from_aff(
+		isl_aff_read_from_str(ctx, "{ [x] -> [(floor(x/3))] }"));
+	isl_qpolynomial *fraction = isl_qpolynomial_val_on_domain(
+		isl_space_copy(space), isl_val_read_from_str(ctx, "-1/3"));
+	isl_qpolynomial *positive = isl_qpolynomial_infty_on_domain(isl_space_copy(space));
+	isl_qpolynomial *negative = isl_qpolynomial_neginfty_on_domain(isl_space_copy(space));
+	isl_qpolynomial *nan = isl_qpolynomial_nan_on_domain(isl_space_copy(space));
+	require_ptr(variable, "polynomial variable");
+	require_ptr(div_two, "floor(x/2)");
+	require_ptr(div_three, "floor(x/3)");
+	isl_qpolynomial *coefficient = isl_qpolynomial_coeff(variable, isl_dim_in, 0, 1);
+	isl_poly_rec *rec = isl_poly_as_rec(variable->poly);
+	require_ptr(coefficient, "polynomial coefficient");
+	require_ptr(rec, "recursive polynomial");
+	if (coefficient->poly != rec->p[1]) {
+		fprintf(stderr, "C coefficient did not share the original node\n");
+		return 3;
+	}
+	printf("COEFFICIENT|%d\n", isl_qpolynomial_plain_is_equal(coefficient, one));
+	printf("SPECIAL|%d,%d,%d,%d,%d,%d\n",
+		isl_poly_is_cst(nan->poly), isl_qpolynomial_is_nan(nan),
+		isl_poly_is_cst(positive->poly), isl_qpolynomial_is_infty(positive),
+		isl_poly_is_cst(negative->poly), isl_qpolynomial_is_neginfty(negative));
+
+	isl_qpolynomial *elements[] = {
+		one, variable, div_two, div_three, one, fraction, positive, negative
+	};
+	isl_qpolynomial *reordered[] = {
+		negative, div_three, fraction, one, positive, variable, div_two, one
+	};
+	isl_qpolynomial *different[] = {
+		negative, div_three, fraction, variable, positive, variable, div_two, one
+	};
+	isl_qpolynomial_fold *left = fold_elements(isl_fold_max, space, elements, 8);
+	isl_qpolynomial_fold *right = fold_elements(isl_fold_max, space, reordered, 8);
+	isl_qpolynomial_fold *changed = fold_elements(isl_fold_max, space, different, 8);
+	isl_qpolynomial_fold *list = fold_elements(isl_fold_list, space, reordered, 8);
+	isl_qpolynomial_fold *empty1 = isl_qpolynomial_fold_empty(isl_fold_min,
+		isl_space_copy(space));
+	isl_qpolynomial_fold *empty2 = isl_qpolynomial_fold_empty(isl_fold_max,
+		isl_space_set_alloc(ctx, 0, 2));
+	printf("FOLD|%d,%d,%d,%d,%d,%d\n",
+		isl_qpolynomial_fold_plain_is_equal(left, right),
+		isl_qpolynomial_fold_plain_is_equal(left, changed),
+		isl_qpolynomial_fold_plain_is_equal(left, list),
+		isl_qpolynomial_fold_get_type(list) == isl_fold_list,
+		isl_qpolynomial_fold_plain_is_equal(empty1, empty2),
+		isl_qpolynomial_fold_plain_is_equal(left, empty1));
+
+	isl_qpolynomial_fold *nan_fold = isl_qpolynomial_fold_alloc(
+		isl_fold_max, isl_qpolynomial_copy(nan));
+	isl_set *domain = isl_set_universe(isl_space_copy(space));
+	isl_qpolynomial_fold *collapsed = isl_qpolynomial_fold_fold_on_domain(
+		domain, isl_qpolynomial_fold_copy(left), isl_qpolynomial_fold_copy(nan_fold));
+	collapsed = isl_qpolynomial_fold_fold_on_domain(domain, collapsed,
+		isl_qpolynomial_fold_copy(right));
+	printf("NANFOLD|%ld,%d,%d,%ld\n",
+		(long)isl_qpolynomial_list_size(collapsed->list),
+		isl_qpolynomial_fold_is_nan(collapsed),
+		isl_qpolynomial_fold_plain_is_equal(collapsed, collapsed),
+		(long)isl_qpolynomial_list_size(left->list));
+
+	isl_qpolynomial_fold_free(collapsed);
+	isl_qpolynomial_fold_free(nan_fold);
+	isl_set_free(domain);
+	isl_qpolynomial_fold_free(left);
+	isl_qpolynomial_fold_free(right);
+	isl_qpolynomial_fold_free(changed);
+	isl_qpolynomial_fold_free(list);
+	isl_qpolynomial_fold_free(empty1);
+	isl_qpolynomial_fold_free(empty2);
+	isl_qpolynomial_free(coefficient);
+	isl_qpolynomial_free(one);
+	isl_qpolynomial_free(variable);
+	isl_qpolynomial_free(div_two);
+	isl_qpolynomial_free(div_three);
+	isl_qpolynomial_free(fraction);
+	isl_qpolynomial_free(positive);
+	isl_qpolynomial_free(negative);
+	isl_qpolynomial_free(nan);
+	isl_space_free(space);
 	isl_ctx_free(ctx);
 	return 0;
 }
@@ -5692,6 +5798,8 @@ int main(int argc, char **argv) {
 		return run_parameter_domains();
 	if (!strcmp(argv[1], "PARAMPOLY"))
 		return run_parameter_polynomial();
+	if (!strcmp(argv[1], "QPFOLD"))
+		return run_qpolynomial_folds();
 	if (!strcmp(argv[1], "PARAMVERTEX"))
 		return run_parameter_vertex_domains();
 	if (!strcmp(argv[1], "SPACEXFORM"))

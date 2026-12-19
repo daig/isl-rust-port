@@ -129,7 +129,7 @@ examine_re = [
 
     # Polynomial coefficient conversion and recursive semantic predicates.
     "node_is_zero",
-    "node_involves_nan",
+    "QPolynomial::is_nan",
     "PolynomialCoeff::from_val",
     "PolynomialCoeff::to_val",
     "RationalCoeff::from_val",

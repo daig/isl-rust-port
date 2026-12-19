@@ -499,6 +499,82 @@ fn same_source_parameter_polynomial_and_term_match_c() {
     });
 }
 
+#[cfg(feature = "polynomial")]
+#[test]
+fn same_source_qpolynomial_folds_and_coefficient_match_c() {
+    use isl::{FoldKind, QPolynomialFold};
+
+    fn make_fold<'id>(
+        kind: FoldKind,
+        space: &SetSpace<'id>,
+        items: &[&QPolynomial<'id>],
+    ) -> QPolynomialFold<'id> {
+        items
+            .iter()
+            .fold(QPolynomialFold::empty(kind, space.clone()), |fold, qp| {
+                fold.add_piece((*qp).clone())
+            })
+    }
+
+    let c = run_oracle(&["QPFOLD".into()]);
+    Context::with(|ctx| {
+        let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+        let local = LocalSpace::from(space.as_space().clone());
+        let one = QPolynomial::constant(local.clone(), ctx.val(1));
+        let variable = QPolynomial::variable(local.clone(), 0);
+        let div_two = QPolynomial::variable(local.clone().add_division(2, ctx.int_vec([0, 1])), 1);
+        let div_three =
+            QPolynomial::variable(local.clone().add_division(3, ctx.int_vec([0, 1])), 1);
+        let fraction = QPolynomial::constant(local.clone(), ctx.val_fraction(-1, 3));
+        let positive = QPolynomial::constant(local.clone(), ctx.val_infty());
+        let negative = QPolynomial::constant(local.clone(), ctx.val_neg_infty());
+        let nan = QPolynomial::constant(local, ctx.val_nan());
+        let elements = [
+            &one, &variable, &div_two, &div_three, &one, &fraction, &positive, &negative,
+        ];
+        let reordered = [
+            &negative, &div_three, &fraction, &one, &positive, &variable, &div_two, &one,
+        ];
+        let different = [
+            &negative, &div_three, &fraction, &variable, &positive, &variable, &div_two, &one,
+        ];
+        let left = make_fold(FoldKind::Max, &space, &elements);
+        let right = make_fold(FoldKind::Max, &space, &reordered);
+        let changed = make_fold(FoldKind::Max, &space, &different);
+        let list = make_fold(FoldKind::List, &space, &reordered);
+        let empty1 = QPolynomialFold::empty(FoldKind::Min, space);
+        let empty2 = QPolynomialFold::empty(
+            FoldKind::Max,
+            SetSpace::try_from_space(ctx.set_space(0, 2)).unwrap(),
+        );
+        let collapsed = left
+            .clone()
+            .add_piece(nan.clone())
+            .add_piece(variable.clone());
+        let rust = format!(
+            "COEFFICIENT|{}\nSPECIAL|{},{},{},{},{},{}\nFOLD|{},{},{},{},{},{}\nNANFOLD|{},{},{},{}",
+            u8::from(variable.coefficient(1).plain_is_equal(&one)),
+            u8::from(nan.constant_value().is_some()),
+            u8::from(nan.is_nan()),
+            u8::from(positive.constant_value().is_some()),
+            u8::from(positive.is_infinite()),
+            u8::from(negative.constant_value().is_some()),
+            u8::from(negative.is_negative_infinite()),
+            u8::from(left.plain_is_equal(&right)),
+            u8::from(left.plain_is_equal(&changed)),
+            u8::from(left.plain_is_equal(&list)),
+            u8::from(list.kind() == FoldKind::List),
+            u8::from(empty1.plain_is_equal(&empty2)),
+            u8::from(left.plain_is_equal(&empty1)),
+            collapsed.len(),
+            u8::from(collapsed.iter().next().unwrap().is_nan()),
+            u8::from(collapsed.plain_is_equal(&collapsed)),
+            left.len(),
+        );
+        assert_eq!(rust, c);
+    });
+}
+
 #[test]
 fn same_source_parameter_vertex_activity_domain_matches_fixture() {
     // The corresponding Rust fixture is checked by
