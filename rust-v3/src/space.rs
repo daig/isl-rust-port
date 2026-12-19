@@ -375,7 +375,7 @@ pub(crate) fn tuple_key_costs() -> (usize, usize) {
 impl<'id> Context<'id> {
     #[must_use]
     pub fn params_space(&self, parameters: usize) -> Space<'id> {
-        self.checkpoint();
+        self.record_op();
         Space(crate::cow::new(SpaceInner {
             ctx: self.clone(),
             params: SparseIds::anonymous(parameters),
@@ -385,7 +385,7 @@ impl<'id> Context<'id> {
 
     #[must_use]
     pub fn set_space(&self, parameters: usize, dimensions: usize) -> Space<'id> {
-        self.checkpoint();
+        self.record_op();
         Space(crate::cow::new(SpaceInner {
             ctx: self.clone(),
             params: SparseIds::anonymous(parameters),
@@ -400,7 +400,7 @@ impl<'id> Context<'id> {
         input_dimensions: usize,
         output_dimensions: usize,
     ) -> Space<'id> {
-        self.checkpoint();
+        self.record_op();
         Space(crate::cow::new(SpaceInner {
             ctx: self.clone(),
             params: SparseIds::anonymous(parameters),
@@ -768,7 +768,7 @@ impl<'id> Space<'id> {
             return;
         }
         assert!(position <= size, "dimension position out of bounds");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let inner = crate::cow::make_mut(&mut self.0);
         if let Some(tuple) = affected_tuple {
             let tuple = inner.tuple_mut(tuple).expect("validated tuple");
@@ -2528,6 +2528,7 @@ pub(crate) struct Reordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_panics;
     fn dimension_name(space: &Space, dimension: SpaceDim, position: usize) -> Option<String> {
         space
             .dim_id(dimension, position)
@@ -2863,11 +2864,10 @@ mod tests {
                 );
             }
 
-            let same_category = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_panics(|| {
                 ctx.set_space(0, 5)
                     .move_dims(SpaceDim::Set, 3, SpaceDim::Set, 1, 2)
-            }));
-            assert!(same_category.is_err());
+            });
         });
     }
     #[test]

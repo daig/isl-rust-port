@@ -1,15 +1,16 @@
 use crate::id::IdTable;
+use crate::{IslError, IslResult};
 use core::fmt;
 use core::marker::PhantomData;
 use std::cell::{Cell, RefCell};
-use std::panic::panic_any;
-#[cfg(panic = "unwind")]
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+// The lower bits identify the active generation even before cancellation.
+const ABORTED_BIT: u64 = 1 << 63;
 
 #[cfg(test)]
 std::thread_local! {
@@ -119,6 +120,7 @@ macro_rules! define_context_options {
                 $field: $type,
             )*
             ast_iterator_type: String,
+            max_operations: u64,
         }
 
         impl Default for ContextOptions {
@@ -129,6 +131,7 @@ macro_rules! define_context_options {
                         $field: $default,
                     )*
                     ast_iterator_type: String::from("int"),
+                    max_operations: 0,
                 }
             }
         }
@@ -211,8 +214,6 @@ define_context_options! {
     #[cfg(feature = "polynomial")]
     bernstein_triangulate: bool = true, with_bernstein_triangulate, set_bernstein_triangulate;
     print_stats: bool = false, with_print_stats, set_print_stats;
-    // A zero operation limit means unlimited.
-    max_operations: u64 = 0, with_max_operations, set_max_operations;
 }
 
 impl ContextOptions {
@@ -224,6 +225,19 @@ impl ContextOptions {
     #[must_use]
     pub fn with_ast_iterator_type(mut self, value: impl Into<String>) -> Self {
         self.ast_iterator_type = value.into();
+        self
+    }
+
+    /// Returns the initial operation limit. Zero means unlimited.
+    #[must_use]
+    pub fn max_operations(&self) -> u64 {
+        self.max_operations
+    }
+
+    /// Sets the initial operation limit. Zero means unlimited.
+    #[must_use]
+    pub fn with_max_operations(mut self, limit: u64) -> Self {
+        self.max_operations = limit;
         self
     }
 }
@@ -314,10 +328,10 @@ pub(crate) type Invariant<'id> = PhantomData<Cell<&'id ()>>;
 pub(crate) struct CtxInner {
     identity: u64,
     options: RefCell<ContextOptions>,
-    aborted: Cell<bool>,
-    frames: RefCell<Vec<OperationFrame>>,
-    #[cfg(panic = "unwind")]
-    next_scope: Cell<u64>,
+    operations: Cell<u64>,
+    max_operations: Cell<u64>,
+    current_gen: Cell<u64>,
+    abort_state: Arc<AtomicU64>,
 }
 
 pub(crate) struct ContextState<'id> {
@@ -331,13 +345,6 @@ impl Drop for ContextState<'_> {
     fn drop(&mut self) {
         CONTEXT_DROPS.with(|drops| drops.set(drops.get() + 1));
     }
-}
-
-#[derive(Clone)]
-struct OperationFrame {
-    id: u64,
-    operations: u64,
-    token: Option<Arc<AtomicBool>>,
 }
 
 /// Shared state and options for one independent isl object universe.
@@ -390,11 +397,11 @@ impl<'id> Context<'id> {
         let state = ContextState {
             inner: CtxInner {
                 identity: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
+                operations: Cell::new(0),
+                max_operations: Cell::new(options.max_operations),
+                current_gen: Cell::new(1),
+                abort_state: Arc::new(AtomicU64::new(1)),
                 options: RefCell::new(options),
-                aborted: Cell::new(false),
-                frames: RefCell::new(Vec::new()),
-                #[cfg(panic = "unwind")]
-                next_scope: Cell::new(1),
             },
             ids: RefCell::new(IdTable::default()),
             brand: PhantomData,
@@ -420,142 +427,122 @@ impl<'id> Context<'id> {
         self.0.inner.options.borrow_mut().ast_iterator_type = value;
     }
 
+    /// Aborts checked operations until this context is resumed.
     pub fn abort(&self) {
-        self.0.inner.aborted.set(true);
+        let inner = &self.0.inner;
+        inner
+            .abort_state
+            .store(inner.current_gen.get() | ABORTED_BIT, Ordering::Release);
     }
 
+    /// Returns whether checked operations are currently aborted.
     #[must_use]
     pub fn is_aborted(&self) -> bool {
-        self.0.inner.aborted.get()
+        self.0.inner.abort_state.load(Ordering::Acquire) & ABORTED_BIT != 0
     }
 
+    /// Clears the abort flag and invalidates tokens issued before this call.
+    ///
+    /// To start with a fresh operation count, call [`Self::reset_operations`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the generation counter is exhausted.
+    pub fn resume(&self) {
+        let inner = &self.0.inner;
+        let next = inner.current_gen.get() + 1;
+        assert!(next < ABORTED_BIT, "generation overflow");
+        inner.current_gen.set(next);
+        inner.abort_state.store(next, Ordering::Release);
+    }
+
+    /// Creates a token that can abort this context until the next [`Self::resume`].
     #[must_use]
     pub fn cancel_token(&self) -> CancelToken {
         CancelToken {
-            #[cfg(panic = "unwind")]
             context_id: self.0.inner.identity,
-            cancelled: Arc::new(AtomicBool::new(false)),
+            target_gen: self.0.inner.current_gen.get(),
+            abort_state: Arc::clone(&self.0.inner.abort_state),
         }
     }
 
-    #[cfg(panic = "unwind")]
-    #[track_caller]
-    /// # Panics
+    /// Returns the operation limit. Zero means unlimited.
+    #[must_use]
+    pub fn max_operations(&self) -> u64 {
+        self.0.inner.max_operations.get()
+    }
+
+    /// Sets the operation limit. Zero means unlimited.
+    pub fn set_max_operations(&self, limit: u64) {
+        self.0.inner.max_operations.set(limit);
+        self.0.inner.options.borrow_mut().max_operations = limit;
+    }
+
+    /// Returns the number of operations recorded since the last reset.
+    #[must_use]
+    pub fn operations(&self) -> u64 {
+        self.0.inner.operations.get()
+    }
+
+    /// Resets the operation count to zero.
+    pub fn reset_operations(&self) {
+        self.0.inner.operations.set(0);
+    }
+
+    /// Runs `f` with a fresh operation count and a temporary limit.
     ///
-    /// Panics if `token` was created by another context.
+    /// A limit of zero means unlimited. When the scope exits, the previous limit is
+    /// restored and the scoped count is added to the previous count with saturation.
+    /// Nested scopes each get their own limit and contribute their count to the caller.
     ///
     /// # Errors
     ///
-    /// Returns [`Cancelled`] when `token` is cancelled.
-    pub fn with_cancellation<T>(
+    /// Returns any error from `f`.
+    pub fn with_max_operations<T>(
         &self,
-        token: &CancelToken,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'id, 'scope>) -> T,
-    ) -> Result<T, Cancelled> {
-        assert_eq!(
-            self.0.inner.identity, token.context_id,
-            "cancellation token belongs to a different context"
-        );
-        self.run_scope(Some(Arc::clone(&token.cancelled)), f)
-    }
-
-    #[cfg(panic = "unwind")]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `token` was created by another context.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScopeError::Cancelled`] when `token` is cancelled, or
-    /// [`ScopeError::User`] when `f` returns an error.
-    pub fn try_with_cancellation<T, E>(
-        &self,
-        token: &CancelToken,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'id, 'scope>) -> Result<T, E>,
-    ) -> Result<T, ScopeError<E>> {
-        assert_eq!(
-            self.0.inner.identity, token.context_id,
-            "cancellation token belongs to a different context"
-        );
-        match self.run_scope(Some(Arc::clone(&token.cancelled)), f) {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(ScopeError::User(error)),
-            Err(cancelled) => Err(ScopeError::Cancelled(cancelled)),
-        }
-    }
-
-    #[cfg(panic = "unwind")]
-    fn run_scope<T>(
-        &self,
-        token: Option<Arc<AtomicBool>>,
-        f: impl for<'scope> FnOnce(&'scope CancelScope<'id, 'scope>) -> T,
-    ) -> Result<T, Cancelled> {
-        let id = self.0.inner.next_scope.get();
-        self.0
-            .inner
-            .next_scope
-            .set(id.checked_add(1).expect("scope id overflow"));
-        self.0.inner.frames.borrow_mut().push(OperationFrame {
-            id,
-            operations: 0,
-            token,
-        });
-
-        let guard = FrameGuard { ctx: self, id };
-        let scope = CancelScope {
+        max_operations: u64,
+        f: impl FnOnce(&Self) -> IslResult<T>,
+    ) -> IslResult<T> {
+        let _budget = OperationBudget {
             ctx: self,
-            id,
-            invariant: PhantomData,
+            max_operations: self.max_operations(),
+            operations: self.operations(),
         };
-        let outcome = catch_unwind(AssertUnwindSafe(|| f(&scope)));
-        drop(guard);
-
-        match outcome {
-            Ok(value) => Ok(value),
-            Err(payload) => match payload.downcast::<CancelPanic>() {
-                Ok(cancel) if cancel.scope_id == id => Err(cancel.cancelled.clone()),
-                Ok(cancel) => resume_unwind(cancel),
-                Err(other) => resume_unwind(other),
-            },
-        }
+        self.reset_operations();
+        self.set_max_operations(max_operations);
+        f(self)
     }
 
-    pub(crate) fn checkpoint(&self) {
-        assert!(!self.0.inner.aborted.get(), "context is aborted");
-        let cancelled = {
-            let mut frames = self.0.inner.frames.borrow_mut();
-            for frame in frames.iter_mut() {
-                frame.operations = frame
-                    .operations
-                    .checked_add(1)
-                    .expect("operation count overflow");
-            }
-            frames.iter().find_map(|frame| {
-                frame
-                    .token
-                    .as_ref()
-                    .is_some_and(|token| token.load(Ordering::Acquire))
-                    .then_some((
-                        frame.id,
-                        Cancelled {
-                            kind: CancelKind::TokenCancelled,
-                        },
-                    ))
-            })
-        };
-        if let Some((scope_id, cancelled)) = cancelled {
-            #[cfg(panic = "unwind")]
-            panic_any(CancelPanic {
-                scope_id,
-                cancelled,
-            });
-            #[cfg(panic = "abort")]
-            {
-                let _ = scope_id;
-                panic_any(cancelled);
-            }
+    /// Records one operation if the context is active and its quota allows it.
+    ///
+    /// Exactly `max_operations` operations are allowed per reset when the limit is nonzero.
+    /// A failed check leaves the count unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IslError::Aborted`] if the context is aborted or
+    /// [`IslError::QuotaExceeded`] if the current count is at or above the limit.
+    pub fn check(&self) -> IslResult<()> {
+        self.check_tick()
+    }
+
+    #[inline]
+    pub(crate) fn record_op(&self) {
+        let operations = &self.0.inner.operations;
+        operations.set(operations.get().saturating_add(1));
+    }
+
+    #[inline]
+    pub(crate) fn check_tick(&self) -> IslResult<()> {
+        if self.is_aborted() {
+            return Err(IslError::Aborted);
         }
+        let max_operations = self.max_operations();
+        if max_operations != 0 && self.operations() >= max_operations {
+            return Err(IslError::QuotaExceeded { max_operations });
+        }
+        self.record_op();
+        Ok(())
     }
 
     #[cfg(test)]
@@ -572,125 +559,52 @@ impl fmt::Debug for Context<'_> {
     }
 }
 
-#[cfg(panic = "unwind")]
-struct FrameGuard<'ctx, 'id> {
+struct OperationBudget<'ctx, 'id> {
     ctx: &'ctx Context<'id>,
-    id: u64,
+    max_operations: u64,
+    operations: u64,
 }
 
-#[cfg(panic = "unwind")]
-impl Drop for FrameGuard<'_, '_> {
+impl Drop for OperationBudget<'_, '_> {
     fn drop(&mut self) {
-        let popped = self.ctx.0.inner.frames.borrow_mut().pop();
-        assert_eq!(
-            popped.as_ref().map(|frame| frame.id),
-            Some(self.id),
-            "operation scopes must unwind in stack order"
-        );
+        self.ctx.set_max_operations(self.max_operations);
+        let total = self.operations.saturating_add(self.ctx.operations());
+        self.ctx.0.inner.operations.set(total);
     }
 }
 
-#[cfg(panic = "unwind")]
-#[derive(Debug)]
-struct CancelPanic {
-    scope_id: u64,
-    cancelled: Cancelled,
-}
-
-/// The reason a context-scoped computation was cancelled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CancelKind {
-    TokenCancelled,
-}
-
-/// A recoverable cancellation result.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Cancelled {
-    pub kind: CancelKind,
-}
-
-impl fmt::Display for Cancelled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.kind {
-            CancelKind::TokenCancelled => f.write_str("cancelled by token"),
-        }
-    }
-}
-
-impl std::error::Error for Cancelled {}
-
-/// User error or library cancellation from a fallible scoped computation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ScopeError<E> {
-    Cancelled(Cancelled),
-    User(E),
-}
-
-impl<E: fmt::Display> fmt::Display for ScopeError<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cancelled(error) => error.fmt(f),
-            Self::User(error) => error.fmt(f),
-        }
-    }
-}
-
-impl<E: std::error::Error + 'static> std::error::Error for ScopeError<E> {}
-
-/// A cloneable, cross-thread cancellation signal for one context.
-#[derive(Clone, Debug)]
+/// A cloneable, cross-thread cancellation signal for one context generation.
+#[derive(Clone)]
 pub struct CancelToken {
-    #[cfg(panic = "unwind")]
     context_id: u64,
-    cancelled: Arc<AtomicBool>,
+    target_gen: u64,
+    abort_state: Arc<AtomicU64>,
 }
 
 impl CancelToken {
+    /// Aborts the context if this token still targets its active generation.
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        let _ = self.abort_state.compare_exchange(
+            self.target_gen,
+            self.target_gen | ABORTED_BIT,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
+    /// Returns whether the generation targeted by this token is currently aborted.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.abort_state.load(Ordering::Acquire) == (self.target_gen | ABORTED_BIT)
     }
 }
 
-/// Lexically binds lazy work to an active operation/cancellation scope.
-pub struct CancelScope<'id, 'scope> {
-    ctx: &'scope Context<'id>,
-    id: u64,
-    invariant: PhantomData<&'scope mut &'scope ()>,
-}
-
-impl<'id> CancelScope<'id, '_> {
-    #[must_use]
-    pub fn context(&self) -> &Context<'id> {
-        self.ctx
-    }
-
-    /// # Panics
-    ///
-    /// Panics if this scope is no longer active.
-    pub fn checkpoint(&self) {
-        let active = self
-            .ctx
-            .0
-            .inner
-            .frames
-            .borrow()
-            .iter()
-            .any(|frame| frame.id == self.id);
-        assert!(active, "cancellation scope is no longer active");
-        self.ctx.checkpoint();
-    }
-}
-
-impl fmt::Debug for CancelScope<'_, '_> {
+impl fmt::Debug for CancelToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CancelScope")
-            .field("context", &self.ctx)
-            .field("id", &self.id)
+        f.debug_struct("CancelToken")
+            .field("context_id", &self.context_id)
+            .field("target_gen", &self.target_gen)
+            .field("is_cancelled", &self.is_cancelled())
             .finish_non_exhaustive()
     }
 }
@@ -701,6 +615,23 @@ mod tests {
     use crate::{AstNode, Schedule, Set, SetSpace, UnionSet};
     #[cfg(feature = "polynomial")]
     use crate::{LocalSpace, QPolynomial};
+
+    #[test]
+    fn operation_accounting_does_not_borrow_options() {
+        Context::with(|ctx| {
+            ctx.set_max_operations(2);
+            let options = ctx.0.inner.options.borrow_mut();
+            assert_eq!(options.max_operations(), 2);
+            assert_eq!(ctx.max_operations(), 2);
+            assert_eq!(ctx.val(1).to_i64(), Some(1));
+            assert_eq!(ctx.check(), Ok(()));
+            assert_eq!(
+                ctx.check(),
+                Err(IslError::QuotaExceeded { max_operations: 2 })
+            );
+            assert_eq!(ctx.operations(), 2);
+        });
+    }
 
     fn assert_single_context_path<'id, T>(
         ctx: Context<'id>,

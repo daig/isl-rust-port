@@ -1,5 +1,5 @@
 use crate::int::Int;
-use crate::{Context, IntoVal, MatrixError, Val};
+use crate::{Context, IntoVal, IslResult, MatrixError, Val};
 use core::cmp::Ordering;
 use core::fmt;
 use std::ops::{Add, Neg, Range};
@@ -21,7 +21,7 @@ pub struct IntVec<'id>(Rc<IntVecInner<'id>>);
 impl<'id> Context<'id> {
     #[must_use]
     pub fn int_vec(&self, values: impl IntoIterator<Item = i64>) -> IntVec<'id> {
-        self.checkpoint();
+        self.record_op();
         IntVec(crate::cow::new(IntVecInner {
             ctx: self.clone(),
             values: values.into_iter().map(Int::from_i64).collect(),
@@ -33,7 +33,7 @@ impl<'id> IntVec<'id> {
     /// Construct a zero-filled vector.
     #[must_use]
     pub fn zero(ctx: &Context<'id>, len: usize) -> Self {
-        ctx.checkpoint();
+        ctx.record_op();
         Self(crate::cow::new(IntVecInner {
             ctx: ctx.clone(),
             values: vec![Int::zero(); len],
@@ -121,7 +121,7 @@ impl<'id> IntVec<'id> {
 
     #[must_use]
     pub fn clear(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         for value in &mut crate::cow::make_mut(&mut self.0).values {
             *value = Int::zero();
         }
@@ -131,7 +131,7 @@ impl<'id> IntVec<'id> {
     #[must_use]
     #[track_caller]
     pub fn fill(mut self, value: impl IntoVal<'id>) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let value = value.into_val(self.ctx());
         assert!(value.is_integer(), "vector fill requires an integer");
         let integer = value.into_integer();
@@ -148,7 +148,7 @@ impl<'id> IntVec<'id> {
         if factor == 1 {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         for element in &mut crate::cow::make_mut(&mut self.0).values {
             *element *= &factor;
         }
@@ -170,7 +170,7 @@ impl<'id> IntVec<'id> {
         if divisor == 1 {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         for element in &mut crate::cow::make_mut(&mut self.0).values {
             element.div_exact_assign(&divisor);
         }
@@ -205,7 +205,7 @@ impl<'id> IntVec<'id> {
         if count == 0 || dst == start {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let values = &mut crate::cow::make_mut(&mut self.0).values;
         if dst < start {
             values[dst..end].rotate_right(count);
@@ -224,7 +224,7 @@ impl<'id> IntVec<'id> {
         if self.is_empty() {
             return other;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let mut values = other.into_values();
         crate::cow::make_mut(&mut self.0).values.append(&mut values);
         self
@@ -236,7 +236,7 @@ impl<'id> IntVec<'id> {
         if len <= self.len() {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let extra = len - self.len();
         crate::cow::make_mut(&mut self.0)
             .values
@@ -249,7 +249,7 @@ impl<'id> IntVec<'id> {
         self.len()
             .checked_add(1)
             .expect("affine vector length overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         crate::cow::make_mut(&mut self.0)
             .values
             .insert(0, Int::zero());
@@ -258,14 +258,14 @@ impl<'id> IntVec<'id> {
 
     #[must_use]
     pub fn sort(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         crate::cow::make_mut(&mut self.0).values.sort_unstable();
         self
     }
 
     #[must_use]
     pub fn normalize(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let values = &mut crate::cow::make_mut(&mut self.0).values;
         let mut g = Int::zero();
         for value in values.iter() {
@@ -292,7 +292,7 @@ impl<'id> IntVec<'id> {
             self.len() == 1 || !self.0.values[0].is_zero(),
             "rational vector denominator must be nonzero"
         );
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let values = &mut crate::cow::make_mut(&mut self.0).values;
         let denominator = core::mem::replace(&mut values[0], Int::one());
         for value in &mut values[1..] {
@@ -305,7 +305,7 @@ impl<'id> IntVec<'id> {
     #[track_caller]
     pub fn mul_matrix(self, matrix: IntMat<'id>) -> Self {
         assert_eq!(self.len(), matrix.rows(), "vector-matrix shape mismatch");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let rows = matrix.rows();
         let columns = matrix.columns();
         let ctx = self.ctx().clone();
@@ -340,7 +340,7 @@ impl<'id> IntVec<'id> {
         if count == 0 {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         crate::cow::make_mut(&mut self.0)
             .values
             .splice(
@@ -386,7 +386,7 @@ impl<'id> Add for IntVec<'id> {
     #[track_caller]
     fn add(mut self, other: Self) -> Self::Output {
         assert_eq!(self.len(), other.len(), "vector length mismatch");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let right = other.into_values();
         let left = &mut crate::cow::make_mut(&mut self.0).values;
         for (dst, src) in left.iter_mut().zip(right) {
@@ -400,7 +400,7 @@ impl<'id> Neg for IntVec<'id> {
     type Output = Self;
 
     fn neg(mut self) -> Self::Output {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         for value in &mut crate::cow::make_mut(&mut self.0).values {
             value.neg_assign();
         }
@@ -448,7 +448,7 @@ impl<'id> Context<'id> {
             rows.iter().all(|row| row.len() == columns),
             "matrix rows have different widths"
         );
-        self.checkpoint();
+        self.record_op();
         let row_count = rows.len();
         IntMat(crate::cow::new(IntMatInner {
             ctx: self.clone(),
@@ -468,8 +468,13 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn zero(ctx: &Context<'id>, rows: usize, columns: usize) -> Self {
+        ctx.record_op();
+        Self::zeroed(ctx, rows, columns)
+    }
+
+    #[track_caller]
+    fn zeroed(ctx: &Context<'id>, rows: usize, columns: usize) -> Self {
         let len = rows.checked_mul(columns).expect("matrix size overflow");
-        ctx.checkpoint();
         Self(crate::cow::new(IntMatInner {
             ctx: ctx.clone(),
             rows,
@@ -566,9 +571,15 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     pub fn identity(ctx: &Context<'id>, size: usize) -> Self {
-        let mut mat = IntMat::zero(&ctx, size, size);
+        ctx.record_op();
+        Self::identity_matrix(ctx, size)
+    }
+
+    fn identity_matrix(ctx: &Context<'id>, size: usize) -> Self {
+        let mut mat = Self::zeroed(ctx, size, size);
+        let inner = crate::cow::make_mut(&mut mat.0);
         for i in 0..size {
-            mat = mat.set(i, i, 1_i64);
+            inner.values[i * size + i] = Int::from_i64(1);
         }
         mat
     }
@@ -598,7 +609,7 @@ impl<'id> IntMat<'id> {
             .expect("matrix row count overflow");
         let cols = self.columns();
         let added = n.checked_mul(cols).expect("matrix size overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let inner = crate::cow::make_mut(&mut self.0);
         inner.rows = rows;
         inner
@@ -619,7 +630,7 @@ impl<'id> IntMat<'id> {
             .checked_add(n)
             .expect("matrix column count overflow");
         let capacity = rows.checked_mul(columns).expect("matrix size overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let inner = crate::cow::make_mut(&mut self.0);
         let source = core::mem::take(&mut inner.values);
         let mut source = source.into_iter();
@@ -646,7 +657,7 @@ impl<'id> IntMat<'id> {
             .expect("matrix row count overflow");
         let cols = self.columns();
         let added = n.checked_mul(cols).expect("matrix size overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let inner = crate::cow::make_mut(&mut self.0);
         let idx = pos * cols;
         inner
@@ -669,7 +680,7 @@ impl<'id> IntMat<'id> {
             .checked_add(n)
             .expect("matrix column count overflow");
         let capacity = rows.checked_mul(columns).expect("matrix size overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let inner = crate::cow::make_mut(&mut self.0);
         let source = core::mem::take(&mut inner.values);
         let mut source = source.into_iter();
@@ -691,7 +702,7 @@ impl<'id> IntMat<'id> {
         if start == end {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
         inner.values.drain(start * cols..end * cols);
@@ -706,7 +717,7 @@ impl<'id> IntMat<'id> {
         if start == end {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let rows = self.rows();
         let old_cols = self.columns();
         let n = end - start;
@@ -739,7 +750,7 @@ impl<'id> IntMat<'id> {
         if self.rows() == 0 {
             return bottom;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let mut values = match Rc::try_unwrap(bottom.0) {
             Ok(inner) => inner.values,
             Err(shared) => shared.values.clone(),
@@ -764,7 +775,7 @@ impl<'id> IntMat<'id> {
             return self;
         }
         assert!(a < self.rows() && b < self.rows(), "row out of bounds");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
         for c in 0..cols {
@@ -784,7 +795,7 @@ impl<'id> IntMat<'id> {
         {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         for value in
             &mut crate::cow::make_mut(&mut self.0).values[row * columns..(row + 1) * columns]
         {
@@ -803,7 +814,7 @@ impl<'id> IntMat<'id> {
             a < self.columns() && b < self.columns(),
             "column out of bounds"
         );
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let rows = self.rows();
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
@@ -828,7 +839,7 @@ impl<'id> IntMat<'id> {
             destination_end <= self.columns(),
             "matrix destination range out of bounds"
         );
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let rows = self.rows();
         let columns = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
@@ -844,7 +855,7 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     pub fn transpose(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let rows = self.rows();
         let columns = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
@@ -868,7 +879,7 @@ impl<'id> IntMat<'id> {
     #[must_use]
     pub fn normalize_row(mut self, row: usize) -> Self {
         assert!(row < self.rows(), "row out of bounds");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
         let start = row * cols;
@@ -889,7 +900,7 @@ impl<'id> IntMat<'id> {
 
     #[must_use]
     pub fn normalize(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let mut gcd = Int::zero();
         for value in &self.0.values {
             gcd = gcd.gcd(value);
@@ -918,7 +929,7 @@ impl<'id> IntMat<'id> {
             other.rows(),
             "matrix product shape mismatch"
         );
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let m = self.rows();
         let n = self.columns();
         let p = other.columns();
@@ -954,7 +965,7 @@ impl<'id> IntMat<'id> {
     #[track_caller]
     pub fn mul_vector(self, vector: IntVec<'id>) -> IntVec<'id> {
         assert_eq!(self.columns(), vector.len(), "matrix-vector shape mismatch");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let rows = self.rows();
         let cols = self.columns();
         let ctx = self.ctx().clone();
@@ -1034,7 +1045,7 @@ impl<'id> IntMat<'id> {
             .checked_add(right_columns)
             .and_then(|sum| sum.checked_sub(1))
             .expect("affine direct sum column count overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let ctx = self.ctx().clone();
         let denominator = lcm_int(&self.0.values[0], &other.0.values[0]);
         let left_scale = denominator.div_exact(&self.0.values[0]);
@@ -1084,7 +1095,7 @@ impl<'id> IntMat<'id> {
         let affine_columns = columns
             .checked_add(1)
             .expect("affine column count overflow");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let ctx = self.ctx().clone();
         let source = match Rc::try_unwrap(self.0) {
             Ok(inner) => inner.values,
@@ -1126,7 +1137,7 @@ impl<'id> IntMat<'id> {
         let columns = self.columns();
         let linear_rows = rows - 1;
         let linear_columns = columns - 1;
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let ctx = self.ctx().clone();
         let source = match Rc::try_unwrap(self.0) {
             Ok(inner) => inner.values,
@@ -1191,7 +1202,21 @@ impl<'id> IntMat<'id> {
     #[must_use]
     #[track_caller]
     pub fn right_inverse(self) -> Result<Self, MatrixError> {
-        hermite_right_inverse(self)
+        hermite_right_inverse(self, |ctx| {
+            ctx.record_op();
+            Ok(())
+        })
+    }
+
+    /// Computes the same integer right inverse as [`Self::right_inverse`], checking the
+    /// context's abort flag and operation quota during Hermite reduction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context is aborted, the quota is exhausted, or the
+    /// matrix lacks full row rank.
+    pub fn try_right_inverse(&self) -> IslResult<Self> {
+        hermite_right_inverse(self.clone(), Context::check_tick)
     }
 
     fn square_right_inverse(self) -> Result<Self, MatrixError> {
@@ -1369,11 +1394,11 @@ fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
     if rows == 0 {
         return matrix;
     }
-    matrix.ctx().checkpoint();
+    matrix.ctx().record_op();
     let mut remaining_rows = rows;
     let mut remaining_columns = columns;
     while remaining_rows > 0 {
-        matrix.ctx().checkpoint();
+        matrix.ctx().record_op();
         let row = remaining_rows - 1;
         let (pivot_row, pivot_column) = loop {
             if remaining_columns == 0 {
@@ -1411,7 +1436,7 @@ fn reverse_gauss<'id>(mut matrix: IntMat<'id>) -> IntMat<'id> {
             {
                 continue;
             }
-            matrix.ctx().checkpoint();
+            matrix.ctx().record_op();
             eliminate_integer_row(
                 crate::cow::make_mut(&mut matrix.0),
                 destination,
@@ -1452,7 +1477,6 @@ fn mat_swap_cols_from<'id>(mut mat: IntMat<'id>, row0: usize, i: usize, j: usize
     if i == j {
         return mat;
     }
-    mat.ctx().checkpoint();
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in row0..inner.rows {
         let start = row * inner.columns;
@@ -1466,7 +1490,6 @@ fn mat_swap_cols_all<'id>(mat: IntMat<'id>, i: usize, j: usize) -> IntMat<'id> {
 }
 
 fn mat_neg_col_from<'id>(mut mat: IntMat<'id>, row0: usize, col: usize) -> IntMat<'id> {
-    mat.ctx().checkpoint();
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in row0..inner.rows {
         inner.values[row * inner.columns + col].neg_assign();
@@ -1481,7 +1504,6 @@ fn mat_col_submul<'id>(
     i: usize,
     m: &Int,
 ) -> IntMat<'id> {
-    mat.ctx().checkpoint();
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in row0..inner.rows {
         let start = row * inner.columns;
@@ -1495,7 +1517,7 @@ fn mat_col_submul<'id>(
 }
 
 fn mat_row_addmul<'id>(mut mat: IntMat<'id>, i: usize, j: usize, m: &Int) -> IntMat<'id> {
-    mat.ctx().checkpoint();
+    mat.ctx().record_op();
     let inner = crate::cow::make_mut(&mut mat.0);
     let columns = inner.columns;
     let [destination, source] = inner
@@ -1519,7 +1541,6 @@ fn mat_col_combine<'id>(
     b: &Int,
     src_j: usize,
 ) -> IntMat<'id> {
-    mat.ctx().checkpoint();
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in 0..inner.rows {
         let start = row * inner.columns;
@@ -1534,7 +1555,6 @@ fn mat_col_combine<'id>(
 }
 
 fn mat_col_scale<'id>(mut mat: IntMat<'id>, col: usize, s: &Int) -> IntMat<'id> {
-    mat.ctx().checkpoint();
     let inner = crate::cow::make_mut(&mut mat.0);
     for row in 0..inner.rows {
         inner.values[row * inner.columns + col] *= s;
@@ -1579,6 +1599,7 @@ fn hermite_left<'id>(
             continue;
         };
         if first != col {
+            ctx.record_op();
             matrix = mat_swap_cols_from(matrix, row, first, col);
             if want_u {
                 u = mat_swap_cols_all(u, first, col);
@@ -1588,6 +1609,7 @@ fn hermite_left<'id>(
             }
         }
         if *matrix.integer(row, col) < 0 {
+            ctx.record_op();
             matrix = mat_neg_col_from(matrix, row, col);
             if want_u {
                 u = mat_neg_col_from(u, 0, col);
@@ -1603,6 +1625,7 @@ fn hermite_left<'id>(
             let piv = matrix.integer(row, col);
             let val = matrix.integer(row, j);
             let quotient = val.div_floor(piv);
+            ctx.record_op();
             if quotient != 0 {
                 matrix = mat_col_submul(matrix, row, j, col, &quotient);
                 if want_u {
@@ -1639,6 +1662,7 @@ fn hermite_left<'id>(
             if quotient == 0 {
                 continue;
             }
+            ctx.record_op();
             matrix = mat_col_submul(matrix, row, i, col, &quotient);
             if want_u {
                 u = mat_col_submul(u, 0, i, col, &quotient);
@@ -1652,21 +1676,26 @@ fn hermite_left<'id>(
     (matrix, u, q)
 }
 
-fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixError> {
+fn hermite_right_inverse<'id, E: From<MatrixError>>(
+    mat: IntMat<'id>,
+    tick: impl Fn(&Context<'id>) -> Result<(), E>,
+) -> Result<IntMat<'id>, E> {
     let rows = mat.rows();
     let columns = mat.columns();
     let ctx = mat.ctx().clone();
+    tick(&ctx)?;
     if rows == 0 {
-        return Ok(IntMat::identity(&ctx, columns));
+        return Ok(IntMat::identity_matrix(&ctx, columns));
     }
     if rows > columns {
-        return Err(MatrixError::RankDeficient);
+        return Err(MatrixError::RankDeficient.into());
     }
     let mut mat = mat;
-    let mut inv = IntMat::identity(&ctx, columns);
+    let mut inv = IntMat::identity_matrix(&ctx, columns);
     for row in 0..rows {
+        tick(&ctx)?;
         let Some(pivot) = smallest_nonzero_column(&mat, row, row) else {
-            return Err(MatrixError::RankDeficient);
+            return Err(MatrixError::RankDeficient.into());
         };
         if pivot != row {
             mat = mat_swap_cols_from(mat, row, pivot, row);
@@ -1680,6 +1709,7 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
         while first < columns {
             let off = (first..columns).find(|&j| !mat.integer(row, j).is_zero());
             let Some(j) = off else { break };
+            tick(&ctx)?;
             let piv = mat.integer(row, row);
             let val = mat.integer(row, j);
             let a = val.div_floor(piv);
@@ -1699,6 +1729,7 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
             if mat.integer(row, i).is_zero() {
                 continue;
             }
+            tick(&ctx)?;
             let piv = mat.integer(row, row);
             let val = mat.integer(row, i);
             let g = piv.gcd(val);
@@ -1714,16 +1745,18 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
     }
     let mut lcmv = mat.integer(0, 0).abs();
     if lcmv == 0 {
-        return Err(MatrixError::Singular);
+        return Err(MatrixError::Singular.into());
     }
     for row in 1..rows {
+        tick(&ctx)?;
         let d = mat.integer(row, row).abs();
         if d == 0 {
-            return Err(MatrixError::Singular);
+            return Err(MatrixError::Singular.into());
         }
         lcmv = lcm_int(&lcmv, &d);
     }
     for row in 0..rows {
+        tick(&ctx)?;
         let d = mat.integer(row, row);
         let scale = lcmv.div_exact(d);
         if scale != 1 {
@@ -1736,7 +1769,7 @@ fn hermite_right_inverse<'id>(mat: IntMat<'id>) -> Result<IntMat<'id>, MatrixErr
 impl<'id> Neg for IntMat<'id> {
     type Output = Self;
     fn neg(mut self) -> Self::Output {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         for value in &mut crate::cow::make_mut(&mut self.0).values {
             value.neg_assign();
         }
@@ -2045,6 +2078,7 @@ impl DenseRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_panics;
 
     fn values(row: &[Int]) -> Vec<i64> {
         row.iter()
@@ -2377,39 +2411,12 @@ mod tests {
             let _ = candidates.row_basis_extension(basis);
             assert_eq!(values(&retained_candidates.0.values), [0, 1]);
             assert_eq!(values(&retained_basis.0.values), [1, 0]);
-
-            #[cfg(panic = "unwind")]
-            {
-                let size = 192_usize;
-                let dense = (0..size)
-                    .map(|row| {
-                        (0..size)
-                            .map(|column| if row == column { 2_i64 } else { 1_i64 })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-                let matrix = ctx.int_mat(dense);
-                let retained = matrix.clone();
-                let token = ctx.cancel_token();
-                let cancel = token.clone();
-                let canceler = std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_micros(100));
-                    cancel.cancel();
-                });
-                let result = ctx.with_cancellation(&token, |_| matrix.row_basis());
-                canceler.join().expect("cancellation thread");
-                assert!(result.is_err());
-                assert_eq!((retained.rows(), retained.columns()), (size, size));
-                assert_eq!(retained.get(0, 0).to_i64(), Some(2));
-                assert_eq!(retained.get(0, 1).to_i64(), Some(1));
-            }
         });
     }
 
     #[test]
     fn row_concatenation_preserves_independent_zero_width_row_counts() {
         use crate::cow::{outer_allocations, reset_outer_allocations};
-        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         crate::Context::with(|ctx| {
             let reviewed = IntMat::zero(&ctx, 2, 0).concat_rows(IntMat::zero(&ctx, 3, 0));
@@ -2460,7 +2467,7 @@ mod tests {
             let bottom = IntMat::zero(&ctx, 3, 1);
             let retained_top = top.clone();
             let retained_bottom = bottom.clone();
-            assert!(catch_unwind(AssertUnwindSafe(|| top.concat_rows(bottom))).is_err());
+            assert_panics(|| top.concat_rows(bottom));
             assert_eq!((retained_top.rows(), retained_top.columns()), (2, 0));
             assert_eq!((retained_bottom.rows(), retained_bottom.columns()), (3, 1));
         });
@@ -2468,8 +2475,6 @@ mod tests {
 
     #[test]
     fn affine_matrix_transforms_use_distinct_c_layouts() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         crate::Context::with(|ctx| {
             let left = ctx.int_mat(vec![vec![2, 0], vec![3, 4]]);
             let right = ctx.int_mat(vec![vec![3, 0, 0], vec![5, 6, 7]]);
@@ -2543,34 +2548,24 @@ mod tests {
 
             let invalid = ctx.int_mat(vec![vec![2, 1], vec![3, 4]]);
             let retained_invalid = invalid.clone();
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = invalid.affine_direct_sum(ctx.int_mat(vec![vec![3, 0], vec![5, 6]]));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = invalid.affine_direct_sum(ctx.int_mat(vec![vec![3, 0], vec![5, 6]]));
+            });
             assert_eq!(values(&retained_invalid.0.values), [2, 1, 3, 4]);
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = IntMat::zero(&ctx, 0, 1).affine_direct_sum(IntMat::zero(&ctx, 0, 1));
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = ctx
-                        .int_mat(vec![vec![2, 0], vec![3, 4]])
-                        .affine_direct_sum(ctx.int_mat(vec![vec![3, 0], vec![5, 6], vec![7, 8]]));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = IntMat::zero(&ctx, 0, 1).affine_direct_sum(IntMat::zero(&ctx, 0, 1));
+            });
+            assert_panics(|| {
+                let _ = ctx
+                    .int_mat(vec![vec![2, 0], vec![3, 4]])
+                    .affine_direct_sum(ctx.int_mat(vec![vec![3, 0], vec![5, 6], vec![7, 8]]));
+            });
         });
     }
 
     #[test]
     fn matrix_normalization_uses_row_or_global_gcd_without_sign_changes() {
         use crate::cow::{outer_allocations, reset_outer_allocations};
-        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         crate::Context::with(|ctx| {
             let reviewed = ctx.int_mat(vec![vec![-2, -4], vec![3, 6]]);
@@ -2645,7 +2640,7 @@ mod tests {
 
             let all_zero = IntMat::zero(&ctx, 2, 2);
             let retained_zero = all_zero.clone();
-            assert!(catch_unwind(AssertUnwindSafe(|| all_zero.normalize())).is_err());
+            assert_panics(|| all_zero.normalize());
             assert_eq!(values(&retained_zero.0.values), [0, 0, 0, 0]);
         });
     }
@@ -2653,7 +2648,6 @@ mod tests {
     #[test]
     fn rational_vector_ceiling_uses_first_element_as_denominator() {
         use crate::cow::{outer_allocations, reset_outer_allocations};
-        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         crate::Context::with(|ctx| {
             assert_eq!(values(&ctx.int_vec([2, 3, -3]).ceil().0.values), [1, 2, -1]);
@@ -2695,18 +2689,16 @@ mod tests {
             assert_eq!(values(&shared.0.values), [1, 2, -1]);
             assert_eq!(values(&retained.0.values), [2, 3, -3]);
 
-            assert!(catch_unwind(AssertUnwindSafe(|| IntVec::zero(&ctx, 0).ceil())).is_err());
+            assert_panics(|| IntVec::zero(&ctx, 0).ceil());
             let invalid = ctx.int_vec([0, 1]);
             let retained = invalid.clone();
-            assert!(catch_unwind(AssertUnwindSafe(|| invalid.ceil())).is_err());
+            assert_panics(|| invalid.ceil());
             assert_eq!(values(&retained.0.values), [0, 1]);
         });
     }
 
     #[test]
     fn row_vector_matrix_product_matches_rectangular_contract() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         crate::Context::with(|ctx| {
             let product = ctx
                 .int_vec([1, 2])
@@ -2742,30 +2734,11 @@ mod tests {
             let invalid_matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
             let retained_vector = invalid_vector.clone();
             let retained_matrix = invalid_matrix.clone();
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = invalid_vector.mul_matrix(invalid_matrix);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = invalid_vector.mul_matrix(invalid_matrix);
+            });
             assert!(retained_vector.is_equal(&ctx.int_vec([1, 2, 3])));
             assert!(retained_matrix.is_equal(&ctx.int_mat(vec![vec![1, 2], vec![3, 4]])));
-
-            #[cfg(panic = "unwind")]
-            {
-                let token = ctx.cancel_token();
-                token.cancel();
-                let vector = ctx.int_vec([1, 2]);
-                let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
-                let retained_vector = vector.clone();
-                let retained_matrix = matrix.clone();
-                assert!(
-                    ctx.with_cancellation(&token, |_| vector.mul_matrix(matrix))
-                        .is_err()
-                );
-                assert!(retained_vector.is_equal(&ctx.int_vec([1, 2])));
-                assert!(retained_matrix.is_equal(&ctx.int_mat(vec![vec![1, 2], vec![3, 4]])));
-            }
         });
     }
 
@@ -2873,54 +2846,17 @@ mod tests {
     }
     #[test]
     fn zero_extent_matrix_shape_arithmetic_rejects_overflow() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         crate::Context::with(|ctx| {
             let max_rows = IntMat::zero(&ctx, usize::MAX, 0);
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_rows.clone().append_zero_rows(1)
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_rows.clone().insert_zero_rows(0, 1)
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_rows.clone().block_diagonal(IntMat::zero(&ctx, 1, 0))
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_rows.clone().product(IntMat::zero(&ctx, 0, 2))
-                }))
-                .is_err()
-            );
+            assert_panics(|| max_rows.clone().append_zero_rows(1));
+            assert_panics(|| max_rows.clone().insert_zero_rows(0, 1));
+            assert_panics(|| max_rows.clone().block_diagonal(IntMat::zero(&ctx, 1, 0)));
+            assert_panics(|| max_rows.clone().product(IntMat::zero(&ctx, 0, 2)));
 
             let max_columns = IntMat::zero(&ctx, 0, usize::MAX);
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_columns.clone().append_zero_cols(1)
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_columns.clone().insert_zero_cols(0, 1)
-                }))
-                .is_err()
-            );
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    max_columns.block_diagonal(IntMat::zero(&ctx, 0, 1))
-                }))
-                .is_err()
-            );
+            assert_panics(|| max_columns.clone().append_zero_cols(1));
+            assert_panics(|| max_columns.clone().insert_zero_cols(0, 1));
+            assert_panics(|| max_columns.block_diagonal(IntMat::zero(&ctx, 0, 1)));
 
             assert_eq!(max_rows.rows(), usize::MAX);
             assert_eq!(max_rows.columns(), 0);

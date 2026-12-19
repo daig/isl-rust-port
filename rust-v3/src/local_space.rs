@@ -88,7 +88,7 @@ impl<'id> LocalSpace<'id> {
 
     #[must_use]
     pub fn add_unknown(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let inner = crate::cow::make_mut(&mut self.0);
         let old_columns = inner.divisions.columns();
         inner.divisions.insert_columns(old_columns, 1);
@@ -122,7 +122,7 @@ impl<'id> LocalSpace<'id> {
             expected,
             "local division coefficient width mismatch"
         );
-        self.ctx().checkpoint();
+        self.ctx().record_op();
 
         let mut values = coefficients.into_values();
         let mut denominator = numerator.clone();
@@ -335,7 +335,7 @@ impl<'id> LocalSpace<'id> {
         assert!(position <= size, "dimension position out of bounds");
         match dimension {
             LocalSpaceDim::Div => {
-                self.ctx().checkpoint();
+                self.ctx().record_op();
                 let mut this = self;
                 this.insert_local_divs_mut(position, count);
                 this
@@ -370,7 +370,7 @@ impl<'id> LocalSpace<'id> {
         assert!(end <= size, "dimension range out of bounds");
         match dimension {
             LocalSpaceDim::Div => {
-                self.ctx().checkpoint();
+                self.ctx().record_op();
                 let mut this = self;
                 this.drop_local_divs_mut(position, count);
                 this
@@ -385,7 +385,7 @@ impl<'id> LocalSpace<'id> {
 
     fn drop_div(mut self, position: usize) -> Self {
         assert!(position < self.n_div(), "div position out of bounds");
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         self.drop_local_divs_mut(position, 1);
         self
     }
@@ -617,7 +617,7 @@ impl<'id> LocalSpace<'id> {
         if self.plain_is_equal(&other) {
             return self;
         }
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let divisions = merge_divisions(&self.0.divisions, &other.0.divisions);
         let mut this = self;
         crate::cow::make_mut(&mut this.0).divisions = divisions;
@@ -1192,6 +1192,7 @@ fn remap_set_div_to_lifting(
 mod tests {
     use super::*;
     use crate::ConstraintKind;
+    use crate::test_support::assert_panics;
 
     fn values(items: &[Int]) -> Vec<i64> {
         items
@@ -1281,12 +1282,9 @@ mod tests {
         let mut coefficients = (0..6).map(Int::from_i64).collect::<Vec<_>>();
         move_coefficients(&mut coefficients, 6, 1, 2);
         assert_eq!(values(&coefficients), [0, 3, 4, 5, 1, 2]);
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                move_coefficients(&mut coefficients.clone(), 2, 1, 2);
-            }))
-            .is_err()
-        );
+        assert_panics(|| {
+            move_coefficients(&mut coefficients.clone(), 2, 1, 2);
+        });
 
         assert_eq!(Int::from(6).gcd(&Int::from(4)), 2);
         assert_eq!(Int::from(5).div_floor(&Int::from(2)), 2);
@@ -1350,23 +1348,17 @@ mod tests {
                 vector_values(&projected.division(0).expect("projected division").1),
                 [Some(0), Some(4)]
             );
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let anonymous = LocalSpace::from(ctx.set_space(1, 0));
-                    let _ = anonymous.clone().align_params(anonymous.space());
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let anonymous = LocalSpace::from(ctx.set_space(1, 0));
+                let _ = anonymous.clone().align_params(anonymous.space());
+            });
 
             let params = LocalSpace::from(ctx.params_space(2)).set_from_params();
             assert!(params.is_set());
             assert_eq!(params.dim(LocalSpaceDim::Set), 0);
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = LocalSpace::from(ctx.set_space(0, 0)).set_from_params();
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = LocalSpace::from(ctx.set_space(0, 0)).set_from_params();
+            });
         });
     }
 
@@ -1423,27 +1415,21 @@ mod tests {
                 moved_identity.space().tuple_name(SpaceTuple::Set),
                 Some("named")
             );
-            for operation in [
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = named.clone().insert_dims(LocalSpaceDim::Set, usize::MAX, 0);
-                })),
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = named
-                        .clone()
-                        .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX);
-                })),
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = named.clone().move_dims(
-                        LocalSpaceDim::Set,
-                        usize::MAX,
-                        LocalSpaceDim::Set,
-                        usize::MAX,
-                        0,
-                    );
-                })),
-            ] {
-                assert!(operation.is_err());
-            }
+            assert_panics(|| named.clone().insert_dims(LocalSpaceDim::Set, usize::MAX, 0));
+            assert_panics(|| {
+                named
+                    .clone()
+                    .drop_dims(LocalSpaceDim::Set, usize::MAX..usize::MAX)
+            });
+            assert_panics(|| {
+                named.clone().move_dims(
+                    LocalSpaceDim::Set,
+                    usize::MAX,
+                    LocalSpaceDim::Set,
+                    usize::MAX,
+                    0,
+                )
+            });
         });
     }
 
@@ -1561,12 +1547,9 @@ mod tests {
             let set =
                 LocalSpace::from(ctx.set_space(0, 1)).add_division(2_i64, ctx.int_vec([1, 3]));
             let retained_set = set.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = set.domain();
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = set.domain();
+            });
             assert!(retained_set.is_set());
             assert_eq!(
                 retained_set.div_matrix_i64(),

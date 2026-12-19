@@ -1425,6 +1425,7 @@ fn validate_constraint_relation<'id>(parameters: &Space<'id>, relation: &UnionMa
 mod tests {
     use super::*;
     use crate::cow::{outer_allocations, reset_outer_allocations};
+    use crate::test_support::assert_panics;
     use crate::{MapSpace, UnionPwAff};
 
     fn reset_cursor_costs() {
@@ -1723,12 +1724,9 @@ mod tests {
             assert_eq!(anchored.band_ast_build_options().len(), 1);
             assert!(!changed.is_subtree_anchored());
 
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = changed.clone().band_member_set_coincident(1, true);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = changed.clone().band_member_set_coincident(1, true);
+            });
             assert!(changed.band_member_is_coincident(0));
         });
     }
@@ -1790,12 +1788,9 @@ mod tests {
             let anchored = leaf(&base).insert_context(zero_set(&ctx));
             assert!(anchored.is_subtree_anchored());
             assert!(anchored.schedule().root().is_subtree_anchored());
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = leaf(&base).insert_sequence([]);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = leaf(&base).insert_sequence([]);
+            });
 
             let mismatched_parameters = ctx.params_space(1);
             let mismatched_range =
@@ -1805,20 +1800,14 @@ mod tests {
                 vec![UnionPwAff::empty(mismatched_parameters)],
                 None,
             );
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
+            });
 
             let original = leaf(&base);
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = original.clone().band_set_permutable(true);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = original.clone().band_set_permutable(true);
+            });
             assert_eq!(original.kind(), ScheduleNodeKind::Leaf);
             assert!(original.same_position(&leaf(&base)));
         });
@@ -1866,23 +1855,17 @@ mod tests {
 
             let preserved = changed.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = changed.set_proximity(mismatched);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = changed.set_proximity(mismatched);
+            });
             assert!(preserved.proximity().is_empty());
 
             let non_parameter_context =
                 Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space"));
             let still_preserved = preserved.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = preserved.set_context(non_parameter_context);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = preserved.set_context(non_parameter_context);
+            });
             assert!(
                 still_preserved
                     .context()

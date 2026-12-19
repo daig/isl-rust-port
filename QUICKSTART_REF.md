@@ -103,7 +103,7 @@ context-free data; `Context` and branded objects cannot escape.
 | Dense storage | `int_vec`, `int_mat` |
 | AST roots | `ast_block` |
 | Options | Option getters and live `set_*` methods |
-| Control | `abort`, `is_aborted`, `cancel_token`; unwind-only `with_cancellation` / `try_with_cancellation` |
+| Control | `abort`, `resume`, `is_aborted`, `cancel_token`, `check`, `operations`, `reset_operations`, `with_max_operations` |
 
 There is **no** `val_zero` / `val_one`; use `ctx.val(0)` / `ctx.val(1)`.
 Zero-filled dense storage uses the frozen associated constructors
@@ -198,25 +198,28 @@ Most relation/expression types intentionally omit `PartialEq`.
 
 ### Error policy
 
-`Result` for genuine checks/refinements/cancellation/matrix failure:
+`Result` reports failed refinements, cancellation, and matrix errors.
 
 - `SetSpace::try_from_space`, `MapSpace::try_from_space`, `Space::try_into_*`
 - `IntMat::{right_inverse,solve_*,unimodular_complete}` → `MatrixError`
-- `with_cancellation` / `try_with_cancellation` → `Cancelled` / `ScopeError<E>`
+- `Context::{check,with_max_operations}` and `IntMat::try_right_inverse` → `IslResult<T>`
 
-Everything else (bad index, width mismatch, wrong space, aborted context, …)
-**panics**, usually with `#[track_caller]`.
+`IslResult<T>` is an alias for `Result<T, IslError>`. Checked operations report
+`IslError::Aborted` or `IslError::QuotaExceeded { max_operations }` as appropriate.
+`IntMat::try_right_inverse` wraps algebraic errors in `IslError::Matrix`.
+Programmer errors in infallible APIs, such as bad indices or mismatched widths,
+typically panic with `#[track_caller]`.
 
 ---
 
 ## Public API Surface (crate root)
 
-Authoritative list: [`rust-v3/src/lib.rs`](src/lib.rs) re-exports.
+See the crate root re-exports. [`rust-v3/src/lib.rs`](rust-v3/src/lib.rs)
 
 ### Context & control — `context.rs`
 
 - `Context<'id>`, `ContextOptions`
-- `CancelToken`, `CancelScope<'id, 'scope>`, `CancelKind`, `Cancelled`, `ScopeError<E>`
+- `CancelToken`, `IslError`, `IslResult<T>`
 - `PipContext`, `GbrMode`, `ClosureAlgorithm`, `ConvexHullAlgorithm`, `OnError`,
   `SeparationBounds`, and `ScheduleAlgorithm`
 - `BoundAlgorithm` and `BernsteinRecurse` with `feature = "polynomial"`
@@ -284,6 +287,7 @@ to `true`.
   `mul_vector`, block/affine helpers, rank/kernel/basis, `left_hermite`,
   `right_inverse`, `solve_vector` / `solve_matrix`, `unimodular_complete`
   → `Result<_, MatrixError>`
+- `IntMat::try_right_inverse(&self)` → `IslResult<IntMat<'id>>` with checks during Hermite reduction
 - Empty `ctx.int_mat(Vec::new())` is `0×0`
 
 ### Spaces — `space.rs`
@@ -507,16 +511,35 @@ Context::with(|ctx| {
 });
 ```
 
-### Cancellation (unwind panics only)
+### Cancellation and operation budgets
 
 ```rust
-// cfg(panic = "unwind")
-let token = ctx.cancel_token(); // Send+Sync; may cancel from another thread
-ctx.with_cancellation(&token, |scope| {
-    scope.checkpoint(); // observes token / abort
-    // ...
-})?;
+use isl::{Context, IslError};
+
+Context::with(|ctx| {
+    let token = ctx.cancel_token();
+    std::thread::spawn(move || token.cancel()).join().unwrap();
+    assert_eq!(ctx.check(), Err(IslError::Aborted));
+
+    ctx.resume();
+    let result = ctx.with_max_operations(2, |ctx| {
+        for _ in 0..3 {
+            ctx.check()?;
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(IslError::QuotaExceeded { max_operations: 2 }));
+    assert_eq!(ctx.operations(), 2);
+    ctx.reset_operations();
+});
 ```
+
+Each successful check consumes one operation. A nonzero limit allows exactly
+that many operations after a reset, and a rejected check leaves the count
+unchanged. Infallible operations such as `ctx.val(1)` also count toward the
+quota and can run while the context is aborted or over budget.
+`with_max_operations` starts a fresh count, restores the previous limit on
+exit, and adds the scoped count to the previous count.
 
 ### Named space construction
 
@@ -544,7 +567,10 @@ Context::with(|ctx| {
 3. **`'static` hosts** (GUI, plugin, service) cannot store branded graphs across
    callbacks. Scope a context per session/callback, or keep only context-free
    output between invocations.
-4. **Sticky abort:** `ctx.abort()` makes later checkpointed ops panic.
+4. **Recoverable abort.** `ctx.abort()` or a current `CancelToken` stops checked
+   operations. `ctx.resume()` clears the flag and invalidates earlier tokens.
+   The operation count persists across resume. Cancellation works with both
+   `panic = "unwind"` and `panic = "abort"`.
 5. **Nested contexts** may coexist; pure comparisons of `Val`/`Id`/`Space` allow
    cross-brand observation, but algebraic operands must share a brand.
 6. **Options are shared** by all handles to the same context. Bound and

@@ -1376,8 +1376,8 @@ mod tests {
         iterator_items, outer_allocations, reset_iterator_items, reset_outer_allocations,
     };
     use crate::space::{reset_tuple_key_costs, tuple_key_costs, with_forced_tuple_key_collisions};
+    use crate::test_support::assert_panics;
     use crate::{BasicSet, Constraint, SpaceTuple};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn set_space<'id>(ctx: &Context<'id>, dimensions: usize) -> SetSpace<'id> {
         SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
@@ -1456,12 +1456,9 @@ mod tests {
             assert_eq!(term.exponents(), &[2, 3]);
             assert!(term.clone().plain_is_equal(&term));
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = Term::new(local.clone(), ctx.val(1), vec![1]);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = Term::new(local.clone(), ctx.val(1), vec![1]);
+            });
             let nan = QPolynomial::constant(local.clone(), ctx.val_nan());
             let infinity = QPolynomial::constant(local.clone(), ctx.val_infty());
             let negative_infinity = QPolynomial::constant(local, ctx.val_neg_infty());
@@ -1470,13 +1467,10 @@ mod tests {
             assert!(infinity.is_infinite());
             assert!(negative_infinity.is_negative_infinite());
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let map_local = LocalSpace::from(ctx.map_space(0, 1, 1));
-                    let _ = QPolynomial::constant(map_local, ctx.val(0));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let map_local = LocalSpace::from(ctx.map_space(0, 1, 1));
+                let _ = QPolynomial::constant(map_local, ctx.val(0));
+            });
         });
     }
 
@@ -1517,13 +1511,9 @@ mod tests {
             assert!(piecewise_fold.is_disjoint());
             assert!(piecewise_fold.clone().plain_is_equal(&piecewise_fold));
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ =
-                        UnionPwQPolynomial::empty(ctx.params_space(1)).add_piece(piecewise.clone());
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = UnionPwQPolynomial::empty(ctx.params_space(1)).add_piece(piecewise.clone());
+            });
 
             let union = UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise);
             assert_eq!(union.len(), 1);
@@ -1681,14 +1671,11 @@ mod tests {
             assert_eq!(merged_polynomial.len(), 2);
             assert!(merged_polynomial.is_disjoint());
 
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    let _ = UnionPwQPolynomial::empty(ctx.params_space(0))
-                        .add_piece(piecewise_polynomial(runtime.clone(), 3))
-                        .add_piece(piecewise_polynomial(runtime.clone(), 5));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = UnionPwQPolynomial::empty(ctx.params_space(0))
+                    .add_piece(piecewise_polynomial(runtime.clone(), 3))
+                    .add_piece(piecewise_polynomial(runtime.clone(), 5));
+            });
 
             let checked = SetSpace::try_from_space(runtime.clone()).expect("set space");
             let domain = Set::universe(checked.clone());

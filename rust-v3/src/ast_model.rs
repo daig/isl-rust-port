@@ -736,6 +736,7 @@ impl<'id> AstPrintOptions<'id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_panics;
     use crate::{
         BasicSet, LocalSpace, Map, MapSpace, MultiUnionPwAff, Schedule, SetSpace, Space,
         UnionPwAff, UnionSet,
@@ -825,12 +826,9 @@ mod tests {
             assert!(configured.0.schedule_node.is_none());
 
             let preserved = configured.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = configured.set_options(option(&ctx, "unknown"));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = configured.set_options(option(&ctx, "unknown"));
+            });
             assert_eq!(preserved.options().len(), 1);
         });
     }
@@ -840,12 +838,9 @@ mod tests {
         Context::with(|ctx| {
             let local = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
             let context = Set::from_basic_set(BasicSet::from_local_space(local));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = AstBuild::from_context(context);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = AstBuild::from_context(context);
+            });
         });
     }
 

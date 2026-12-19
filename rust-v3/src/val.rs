@@ -117,7 +117,7 @@ impl<'id> Context<'id> {
 impl<'id> Val<'id> {
     fn from_chunks(ctx: &Context<'id>, chunk_bytes: usize, chunks: &[u8]) -> Self {
         assert_ne!(chunk_bytes, 0, "chunk width must be nonzero");
-        ctx.checkpoint();
+        ctx.record_op();
         if chunks.is_empty() {
             return Self::from_integer(ctx, Int::zero());
         }
@@ -166,7 +166,7 @@ impl<'id> Val<'id> {
             denominator, 0,
             "finite rational denominator must be nonzero"
         );
-        ctx.checkpoint();
+        ctx.record_op();
         let mut value = Finite {
             numerator,
             denominator,
@@ -420,7 +420,7 @@ impl<'id> Val<'id> {
     #[must_use]
     #[track_caller]
     pub fn pow2(self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let mut this = self;
         let kind = &mut crate::cow::make_mut(&mut this.0).kind;
         match kind {
@@ -460,7 +460,7 @@ impl<'id> Val<'id> {
     /// Panics if either operand is not an integer.
     #[must_use]
     pub fn mod_floor(self, other: Self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
                 if left.denominator == 1 && right.denominator == 1 =>
@@ -483,7 +483,7 @@ impl<'id> Val<'id> {
     #[must_use]
     #[track_caller]
     pub fn gcd(self, other: Self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
                 if left.denominator == 1 && right.denominator == 1 =>
@@ -521,7 +521,7 @@ impl<'id> Val<'id> {
     #[must_use]
     #[track_caller]
     pub fn gcdext(self, other: Self) -> (Self, Self, Self) {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         match (&self.0.kind, &other.0.kind) {
             (ValKind::Finite(left), ValKind::Finite(right))
                 if left.denominator == 1 && right.denominator == 1 =>
@@ -583,13 +583,13 @@ impl<'id> Val<'id> {
         }
     }
     fn unary_owned(mut self, operation: UnaryOperation) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         apply_unary(&mut crate::cow::make_mut(&mut self.0).kind, operation);
         self
     }
 
     fn binary_select(self, other: Self, operation: SelectOperation) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         if self.is_nan() {
             return self;
         }
@@ -604,7 +604,7 @@ impl<'id> Val<'id> {
     }
 
     fn binary_owned(mut self, mut other: Self, operation: BinaryOperation) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         let left_is_unique = Rc::strong_count(&self.0) == 1 && Rc::weak_count(&self.0) == 0;
         let right_is_unique = Rc::strong_count(&other.0) == 1 && Rc::weak_count(&other.0) == 0;
         if left_is_unique || !right_is_unique {
@@ -627,7 +627,7 @@ impl<'id> Val<'id> {
     }
 
     fn negate_owned(mut self) -> Self {
-        self.ctx().checkpoint();
+        self.ctx().record_op();
         negate_kind(&mut crate::cow::make_mut(&mut self.0).kind);
         self
     }

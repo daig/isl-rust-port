@@ -106,6 +106,9 @@ mod relation;
 mod schedule;
 mod space;
 mod storage;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 mod val;
 
 pub use aff::{Aff, Constraint, ConstraintKind, MultiAff, MultiId, MultiVal};
@@ -116,12 +119,11 @@ pub use ast_model::{
 #[cfg(feature = "polynomial")]
 pub use context::{BernsteinRecurse, BoundAlgorithm};
 pub use context::{
-    CancelKind, CancelScope, CancelToken, Cancelled, ClosureAlgorithm, Context, ContextOptions,
-    ConvexHullAlgorithm, GbrMode, OnError, PipContext, ScheduleAlgorithm, ScopeError,
-    SeparationBounds,
+    CancelToken, ClosureAlgorithm, Context, ContextOptions, ConvexHullAlgorithm, GbrMode, OnError,
+    PipContext, ScheduleAlgorithm, SeparationBounds,
 };
 pub use derived::{Cell, ExternalVertex, FixedBox, StrideInfo, Vertex, Vertices};
-pub use error::MatrixError;
+pub use error::{IslError, IslResult, MatrixError};
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };

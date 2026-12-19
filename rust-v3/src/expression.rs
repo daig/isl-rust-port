@@ -2052,6 +2052,7 @@ mod tests {
         iterator_items, outer_allocations, reset_iterator_items, reset_outer_allocations,
     };
     use crate::space::{reset_tuple_key_costs, tuple_key_costs, with_forced_tuple_key_collisions};
+    use crate::test_support::assert_panics;
     use crate::{BasicSet, Constraint, LocalSpace};
 
     fn set_space(space: Space) -> SetSpace {
@@ -2102,36 +2103,24 @@ mod tests {
 
             let zero_result = ctx.map_space(0, 1, 0);
             validate_explicit_domain(&zero_result, Some(&domain));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_explicit_domain(&zero_result, None);
-                }))
-                .is_err()
-            );
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_explicit_domain(
-                        &zero_result,
-                        Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
-                    );
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                validate_explicit_domain(&zero_result, None);
+            });
+            assert_panics(|| {
+                validate_explicit_domain(
+                    &zero_result,
+                    Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
+                );
+            });
             let one_result = ctx.map_space(0, 1, 1);
             validate_explicit_domain(&one_result, None);
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_explicit_domain(&one_result, Some(&domain));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                validate_explicit_domain(&one_result, Some(&domain));
+            });
 
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
+            });
         });
     }
 

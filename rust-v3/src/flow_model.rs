@@ -301,6 +301,7 @@ fn validate_parameters<'id>(expected: &Space<'id>, actual: &Space<'id>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_panics;
     use crate::{Map, MapSpace, UnionSet};
 
     fn relation<'id>(ctx: &Context<'id>) -> UnionMap<'id> {
@@ -402,12 +403,9 @@ mod tests {
             let access = UnionAccessInfo::from_sink(UnionMap::empty(parameters.clone()));
             let original = access.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = access.set_must_source(mismatched);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = access.set_must_source(mismatched);
+            });
             assert!(original.must_source().is_empty());
             assert_eq!(original.parameter_space(), &parameters);
         });
@@ -434,17 +432,14 @@ mod tests {
 
             let preserved = flow.clone();
             let mismatched = UnionMap::empty(ctx.params_space(1));
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = UnionFlow::from_parts(
-                        mismatched,
-                        may_dependence,
-                        must_no_source,
-                        may_no_source,
-                    );
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = UnionFlow::from_parts(
+                    mismatched,
+                    may_dependence,
+                    must_no_source,
+                    may_no_source,
+                );
+            });
             assert!(preserved.must_dependence().plain_is_equal(&must_dependence));
         });
     }

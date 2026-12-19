@@ -1,7 +1,7 @@
 use isl::{
-    Aff, BasicMap, BasicSet, CancelKind, Constraint, Context, Id, IdToken, IntVec, IntoVal,
-    LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, Set, SetDim, SetSpace, Space, SpaceDim,
-    SpaceTuple, Val,
+    Aff, BasicMap, BasicSet, Constraint, Context, ContextOptions, Id, IdToken, IntVec, IntoVal,
+    IslError, LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, MatrixError, Set, SetDim, SetSpace,
+    Space, SpaceDim, SpaceTuple, Val, try_sccs_by,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use std::collections::{HashMap, hash_map::DefaultHasher};
@@ -47,10 +47,9 @@ fn ownership_threading_and_context_lifecycle_contracts() {
     assert_not_impl_any!(isl::AstNode: Send, Sync);
     assert_not_impl_any!(isl::AstBuild: Send, Sync);
     assert_not_impl_any!(isl::AstPrintOptions: Send, Sync);
-    assert_not_impl_any!(isl::CancelScope<'static, 'static>: Send, Sync);
     #[cfg(feature = "polynomial")]
     assert_not_impl_any!(isl::QPolynomial: Send, Sync);
-    assert_impl_all!(isl::CancelToken: Send, Sync, Clone);
+    assert_impl_all!(isl::CancelToken: Send, Sync, Clone, std::fmt::Debug);
     assert_impl_all!(IdToken: Send, Sync, Clone, Copy, Eq, Hash);
 
     Context::with(|ctx| {
@@ -634,65 +633,192 @@ fn relation_dimension_surgery_updates_rows_spaces_and_cow_views() {
     });
 }
 
-#[cfg(panic = "unwind")]
-fn checkpoint(scope: &isl::CancelScope<'_, '_>) {
-    scope.checkpoint();
+#[test]
+fn operation_control_cross_thread_cancellation_stops_graph_traversal() {
+    Context::with(|ctx| {
+        let token = ctx.cancel_token();
+        let peer = ctx.cancel_token();
+        let worker = token.clone();
+        let (start_cancel, ready) = std::sync::mpsc::channel();
+        let (cancelled, wait_for_cancel) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            ready.recv().expect("graph traversal reached an edge");
+            worker.cancel();
+            cancelled.send(()).expect("traversal is waiting");
+        });
+
+        let result = ctx.with_max_operations(10, |ctx| {
+            try_sccs_by(vec![0, 1, 2], |_, _| {
+                ctx.check()?;
+                if ctx.operations() == 1 {
+                    start_cancel.send(()).expect("worker is waiting");
+                    wait_for_cancel
+                        .recv()
+                        .expect("worker cancelled the context");
+                }
+                Ok(false)
+            })
+        });
+
+        drop(start_cancel);
+        thread.join().expect("cancellation thread");
+        assert_eq!(result, Err(IslError::Aborted));
+        assert!(ctx.is_aborted());
+        assert!(token.is_cancelled());
+        assert!(peer.is_cancelled());
+        assert_eq!(ctx.operations(), 1);
+    });
+}
+
+#[test]
+fn operation_control_resume_invalidates_tokens_and_preserves_count() {
+    Context::with(|ctx| {
+        let one = ctx.val(1);
+        let two = ctx.val(2);
+        let stale = ctx.cancel_token();
+        ctx.abort();
+        assert!(ctx.is_aborted());
+        assert!(stale.is_cancelled());
+        assert_eq!(ctx.check(), Err(IslError::Aborted));
+        assert_eq!((one + two).to_i64(), Some(3));
+        assert_eq!(ctx.val(4).to_i64(), Some(4));
+        let operations = ctx.operations();
+
+        ctx.resume();
+        assert!(!ctx.is_aborted());
+        assert!(!stale.is_cancelled());
+        assert_eq!(ctx.operations(), operations);
+
+        let fresh = ctx.cancel_token();
+        std::thread::spawn(move || {
+            stale.cancel();
+            assert!(!stale.is_cancelled());
+        })
+        .join()
+        .expect("stale token thread");
+        assert_eq!(ctx.check(), Ok(()));
+        fresh.cancel();
+        assert_eq!(ctx.check(), Err(IslError::Aborted));
+        ctx.resume();
+        assert_eq!(ctx.check(), Ok(()));
+    });
+}
+
+#[test]
+fn operation_control_quota_allows_exact_limit_and_recovers_on_reset() {
+    let options = ContextOptions::default().with_max_operations(2);
+    Context::with_options(options, |ctx| {
+        assert_eq!(ctx.operations(), 0);
+        assert_eq!(ctx.max_operations(), 2);
+        assert_eq!(ctx.check(), Ok(()));
+        assert_eq!(ctx.check(), Ok(()));
+        assert_eq!(
+            ctx.check(),
+            Err(IslError::QuotaExceeded { max_operations: 2 })
+        );
+        assert_eq!(ctx.operations(), 2);
+        assert_eq!(ctx.val(3).to_i64(), Some(3));
+        assert_eq!(ctx.operations(), 3);
+
+        ctx.abort();
+        assert_eq!(ctx.check(), Err(IslError::Aborted));
+        ctx.resume();
+        assert_eq!(
+            ctx.check(),
+            Err(IslError::QuotaExceeded { max_operations: 2 })
+        );
+        ctx.reset_operations();
+        assert_eq!(ctx.check(), Ok(()));
+
+        ctx.set_max_operations(0);
+        for _ in 0..10 {
+            assert_eq!(ctx.check(), Ok(()));
+        }
+        assert_eq!(ctx.operations(), 11);
+    });
+}
+
+#[test]
+fn operation_control_nested_budgets_restore_limits_and_accumulate_counts() {
+    Context::with(|ctx| {
+        ctx.set_max_operations(8);
+        ctx.check().expect("outer operation");
+        let result = ctx.with_max_operations(3, |ctx| {
+            assert_eq!(ctx.operations(), 0);
+            ctx.check()?;
+            ctx.with_max_operations(0, |ctx| {
+                assert_eq!(ctx.operations(), 0);
+                assert_eq!(ctx.max_operations(), 0);
+                ctx.check()?;
+                ctx.check()
+            })?;
+            assert_eq!(ctx.max_operations(), 3);
+            assert_eq!(ctx.operations(), 3);
+            ctx.check()
+        });
+        assert_eq!(result, Err(IslError::QuotaExceeded { max_operations: 3 }));
+        assert_eq!(ctx.max_operations(), 8);
+        assert_eq!(ctx.operations(), 4);
+        assert_eq!(ctx.check(), Ok(()));
+    });
 }
 
 #[cfg(panic = "unwind")]
 #[test]
-fn cancellation_tokens_abort_and_unrelated_panics_are_distinct() {
+fn operation_budget_restores_limits_when_the_callback_panics() {
     Context::with(|ctx| {
-        let live = ctx.cancel_token();
-        let user_error = ctx.try_with_cancellation(&live, |_| Err::<(), _>("user"));
-        assert_eq!(user_error, Err(isl::ScopeError::User("user")));
-
+        ctx.set_max_operations(5);
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = ctx.with_cancellation(&live, |_| panic!("unrelated"));
+            let _ = ctx.with_max_operations::<()>(1, |ctx| {
+                ctx.check().expect("one operation fits");
+                panic!("callback failed");
+            });
         }));
         assert!(panic.is_err());
-        assert!(ctx.with_cancellation(&live, |_| ctx.val(1)).is_ok());
-
-        let outer = ctx.cancel_token();
-        let inner = ctx.cancel_token();
-        inner.cancel();
-        let nested = ctx.with_cancellation(&outer, |_| {
-            let inner_result = ctx.with_cancellation(&inner, checkpoint);
-            assert_eq!(
-                inner_result,
-                Err(isl::Cancelled {
-                    kind: CancelKind::TokenCancelled,
-                })
-            );
-            ctx.val(2).to_i64()
-        });
-        assert_eq!(nested, Ok(Some(2)));
-        assert!(ctx.with_cancellation(&outer, |_| ctx.val(3)).is_ok());
-
-        let token = ctx.cancel_token();
-        let worker = token.clone();
-        std::thread::spawn(move || worker.cancel())
-            .join()
-            .expect("token thread");
-        assert!(token.is_cancelled());
-        let cancelled = ctx
-            .with_cancellation(&token, checkpoint)
-            .expect_err("sticky token is observed");
-        assert_eq!(cancelled.kind, CancelKind::TokenCancelled);
+        assert_eq!(ctx.max_operations(), 5);
+        assert_eq!(ctx.operations(), 1);
     });
+}
 
-    let foreign = Context::with(|ctx| ctx.cancel_token());
+#[test]
+fn operation_control_right_inverse_checks_quota_inside_reduction() {
     Context::with(|ctx| {
-        let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = ctx.with_cancellation(&foreign, |_| ());
-        }));
-        assert!(panic.is_err());
-    });
+        let entries = vec![vec![6, 4, 0], vec![0, 6, 2]];
+        let matrix = ctx.int_mat(entries.clone());
+        let expected = matrix.clone().right_inverse().expect("full row rank");
+        let previous_operations = ctx.operations();
 
-    Context::with(|aborted| {
-        aborted.abort();
-        assert!(aborted.is_aborted());
-        let panic = catch_unwind(AssertUnwindSafe(|| aborted.val(0)));
-        assert!(panic.is_err());
+        // The entry and first pivot checks fit. The first elimination check exceeds the quota.
+        let limited = ctx.with_max_operations(2, |_| matrix.try_right_inverse());
+        assert_eq!(
+            limited.expect_err("elimination needs more operations"),
+            IslError::QuotaExceeded { max_operations: 2 }
+        );
+        assert_eq!(ctx.operations(), previous_operations + 2);
+        assert!(matrix.is_equal(&ctx.int_mat(entries)));
+
+        ctx.abort();
+        assert_eq!(
+            matrix.try_right_inverse().expect_err("aborted context"),
+            IslError::Aborted
+        );
+        ctx.resume();
+        let before = ctx.operations();
+        let actual = matrix.try_right_inverse().expect("resumed context");
+        assert!(actual.is_equal(&expected));
+        let cost = ctx.operations() - before;
+        assert!(
+            ctx.with_max_operations(cost, |_| matrix.try_right_inverse())
+                .expect("exact operation budget")
+                .is_equal(&expected)
+        );
+
+        let rank_deficient = ctx.int_mat(vec![vec![1, 2], vec![2, 4]]);
+        assert_eq!(
+            rank_deficient
+                .try_right_inverse()
+                .expect_err("rank-deficient matrix"),
+            IslError::Matrix(MatrixError::RankDeficient)
+        );
     });
 }

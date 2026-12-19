@@ -178,7 +178,7 @@ pub struct Id<'id>(pub(crate) Rc<IdInner<'id>>);
 
 impl<'id> Id<'id> {
     fn allocate(ctx: &Context<'id>, name: Option<Rc<str>>, token: Option<IdToken>) -> Self {
-        ctx.checkpoint();
+        ctx.record_op();
         record_id_allocation();
         Self(crate::cow::new(IdInner {
             ctx: ctx.clone(),

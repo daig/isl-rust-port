@@ -2116,6 +2116,7 @@ impl fmt::Debug for MultiId<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::assert_panics;
     fn values(items: &[Int]) -> Vec<i64> {
         items
             .iter()
@@ -2142,18 +2143,12 @@ mod tests {
         Context::with(|ctx| {
             let local = LocalSpace::from(ctx.set_space(0, 2));
             assert_eq!(affine_column(&local, SpaceDim::Set, 2), 3);
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_aff_domain(&LocalSpace::from(ctx.map_space(0, 1, 1)));
-                }))
-                .is_err()
-            );
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    validate_aff_domain(&LocalSpace::from(ctx.set_space(0, 1)).add_unknown());
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                validate_aff_domain(&LocalSpace::from(ctx.map_space(0, 1, 1)));
+            });
+            assert_panics(|| {
+                validate_aff_domain(&LocalSpace::from(ctx.set_space(0, 1)).add_unknown());
+            });
         });
     }
     #[test]
@@ -2553,27 +2548,15 @@ mod tests {
             let retained_elements = retained.core.elements.as_ptr();
             crate::cow::reset_outer_allocations();
             reset_multi_element_array_clones();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = source.set_at(2, 99_i64);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = source.set_at(2, 99_i64);
+            });
             assert_eq!(Rc::as_ptr(&retained.core), retained_core);
             assert_eq!(retained.core.elements.as_ptr(), retained_elements);
             assert_eq!(crate::cow::outer_allocations(), 0);
             assert_eq!(multi_element_array_clones(), 0);
             assert_eq!(retained.at(0).to_i64(), Some(3));
             assert_eq!(retained.at(1).to_i64(), Some(5));
-
-            let source = MultiVal::new(space.clone(), vec![ctx.val(7), ctx.val(11)]);
-            let retained = source.clone();
-            let token = ctx.cancel_token();
-            token.cancel();
-            let cancelled = ctx.with_cancellation(&token, |_| source.set_at(0, 99_i64));
-            assert!(cancelled.is_err());
-            assert_eq!(retained.at(0).to_i64(), Some(7));
-            assert_eq!(retained.at(1).to_i64(), Some(11));
 
             let left_space =
                 SetSpace::try_from_space(ctx.set_space(1, 2).set_dim_name(SpaceDim::Param, 0, "p"))
@@ -2583,12 +2566,9 @@ mod tests {
             let right = MultiVal::new(right_space, vec![ctx.val(10)]);
             let retained_left = left.clone();
             let retained_right = right.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = left.range_splice(1, right);
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = left.range_splice(1, right);
+            });
             assert_eq!(retained_left.len(), 2);
             assert_eq!(retained_left.at(0).to_i64(), Some(1));
             assert_eq!(retained_right.len(), 1);
@@ -2597,12 +2577,9 @@ mod tests {
             let ids = MultiId::new(space, vec![ctx.id("left"), ctx.id("right")]);
             let retained_ids = ids.clone();
             reset_multi_element_array_clones();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = ids.set_at(2, ctx.id("replacement"));
-                }))
-                .is_err()
-            );
+            assert_panics(|| {
+                let _ = ids.set_at(2, ctx.id("replacement"));
+            });
             assert_eq!(multi_element_array_clones(), 0);
             assert_eq!(retained_ids.at(0), ctx.id("left"));
             assert_eq!(retained_ids.at(1), ctx.id("right"));
