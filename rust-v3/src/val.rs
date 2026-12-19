@@ -417,6 +417,12 @@ impl<'id> Val<'id> {
         }
     }
 
+    /// C-compatible inequality (`isl_val_ne`), false if either operand is NaN.
+    #[must_use]
+    pub fn is_ne(&self, other: &Val<'_>) -> bool {
+        !self.is_nan() && !other.is_nan() && self != other
+    }
+
     #[must_use]
     pub fn abs_eq(&self, other: &Val<'_>) -> bool {
         match (&self.0.kind, &other.0.kind) {
@@ -1102,10 +1108,6 @@ impl<'left, 'right> PartialEq<Val<'right>> for Val<'left> {
             }
             _ => false,
         }
-    }
-
-    fn ne(&self, other: &Val<'right>) -> bool {
-        !self.is_nan() && !other.is_nan() && !self.eq(other)
     }
 }
 

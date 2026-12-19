@@ -2919,7 +2919,7 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
                     left > right,
                     left >= right,
                     left == right,
-                    left != right,
+                    left.is_ne(&right),
                     left.abs_eq(&right),
                 ]
                 .map(u8::from)

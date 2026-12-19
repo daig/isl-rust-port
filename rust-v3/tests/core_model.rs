@@ -153,6 +153,25 @@ fn scalar_states_normalize_and_follow_extended_number_rules() {
 }
 
 #[test]
+fn val_inequality_is_the_complement_of_equality() {
+    Context::with(|ctx| {
+        let values = [
+            ctx.val_nan(),
+            ctx.val_neg_infty(),
+            ctx.val(1),
+            ctx.val_fraction(3, 2),
+            ctx.val_infty(),
+        ];
+        for left in &values {
+            for right in &values {
+                let equal = *left == *right;
+                assert_eq!(*left != *right, !equal, "{left:?} versus {right:?}");
+            }
+        }
+    });
+}
+
+#[test]
 fn dense_storage_is_copy_on_write_and_validates_shapes() {
     Context::with(|ctx| {
         let original = ctx.int_vec([1, 2, 3, 4]);

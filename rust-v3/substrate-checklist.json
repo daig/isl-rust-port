@@ -407,7 +407,7 @@
   {
     "packet": 1,
     "c_symbol": "isl_val_ne",
-    "rust_item": "PartialEq::ne",
+    "rust_item": "Val::is_ne",
     "disposition": "implement",
     "notes": "",
     "proof": "rust-v3/tests/c_structural_differential.rs::same_source_val_queries_arithmetic_and_exceptional_cases_match_c; rust-v3/tests/c_structural_differential.rs::same_source_val_edge_semantics_match_c",
