@@ -935,11 +935,14 @@ mod tests {
             };
             assert!(band_view.is_permutable());
             assert!(band_view.member_coincident(0));
-            assert_eq!(band_view.member_ast_loop_type(0), AstLoopType::Atomic);
+            // The declaration applies AST build options after member setters.
+            // Empty options reset both loop-type vectors, as in C isl.
+            assert_eq!(band_view.member_ast_loop_type(0), AstLoopType::Default);
             assert_eq!(
                 band_view.member_isolate_ast_loop_type(0),
-                AstLoopType::Unroll
+                AstLoopType::Default
             );
+            assert!(band_view.ast_build_options().is_empty());
 
             let user = AstNode::user(AstExpr::integer(ctx.val(0)));
             let if_node = AstNode::if_node(AstExpr::integer(ctx.val(1)), user.clone(), None)

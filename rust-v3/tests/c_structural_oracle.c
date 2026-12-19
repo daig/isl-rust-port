@@ -575,6 +575,110 @@ static int run_schedule(int argc, char **argv) {
 	return 0;
 }
 
+static isl_multi_union_pw_aff *schedule_test_partial(isl_ctx *ctx) {
+	return isl_multi_union_pw_aff_read_from_str(ctx,
+		"[{ S[i] -> [(i)] }, { S[i] -> [(i)] }, { S[i] -> [(i)] }, { S[i] -> [(i)] }]");
+}
+
+static int run_schedule_invariants(int argc) {
+	isl_ctx *ctx;
+	isl_schedule_node *root, *extension, *context, *bad, *band, *sequence, *left, *right, *shared, *reset;
+	isl_schedule *extension_schedule;
+	isl_union_set *domain, *options, *expected, *actual;
+	isl_union_set_list *filters;
+	int root_rejected, extension_domain_rejected, anchored_rejected, filter_rejected;
+	int i;
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	root = isl_schedule_node_from_domain(isl_union_set_read_from_str(ctx, "{ S[i] }"));
+	require_ptr(root, "schedule root");
+	bad = isl_schedule_node_insert_mark(isl_schedule_node_copy(root), isl_id_alloc(ctx, "outside", NULL));
+	root_rejected = !bad;
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	extension = isl_schedule_node_from_extension(isl_union_map_read_from_str(ctx, "{ [] -> S[i] : i = 0 }"));
+	require_ptr(extension, "extension root");
+	extension_schedule = isl_schedule_node_get_schedule(extension);
+	domain = isl_schedule_get_domain(extension_schedule);
+	extension_domain_rejected = !domain;
+	isl_union_set_free(domain);
+	isl_ctx_reset_error(ctx);
+	context = isl_schedule_node_insert_context(isl_schedule_node_child(isl_schedule_node_copy(root), 0),
+		isl_set_read_from_str(ctx, "{ : }"));
+	require_ptr(context, "context node");
+	bad = isl_schedule_node_insert_partial_schedule(isl_schedule_node_copy(context), schedule_test_partial(ctx));
+	anchored_rejected = !bad;
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	printf("ROOT|%d,%d,%d,%d,%d\n", root_rejected,
+		isl_schedule_node_get_type(extension) == isl_schedule_node_extension,
+		extension_domain_rejected, isl_schedule_node_is_subtree_anchored(extension), anchored_rejected);
+
+	band = isl_schedule_node_insert_partial_schedule(isl_schedule_node_child(isl_schedule_node_copy(root), 0), schedule_test_partial(ctx));
+	require_ptr(band, "band node");
+	filters = isl_union_set_list_alloc(ctx, 2);
+	filters = isl_union_set_list_add(filters, isl_union_set_read_from_str(ctx, "{ S[i] : i <= 0 }"));
+	filters = isl_union_set_list_add(filters, isl_union_set_read_from_str(ctx, "{ S[i] : i > 0 }"));
+	sequence = isl_schedule_node_insert_sequence(isl_schedule_node_child(isl_schedule_node_copy(band), 0), filters);
+	require_ptr(sequence, "sequence node");
+	left = isl_schedule_node_child(isl_schedule_node_child(isl_schedule_node_copy(sequence), 0), 0);
+	right = isl_schedule_node_child(isl_schedule_node_child(isl_schedule_node_copy(sequence), 1), 0);
+	shared = isl_schedule_node_get_shared_ancestor(left, right);
+	bad = isl_schedule_node_insert_mark(isl_schedule_node_child(isl_schedule_node_copy(sequence), 0), isl_id_alloc(ctx, "between", NULL));
+	filter_rejected = !bad;
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	printf("CHILDREN|%d,%d,%ld,%ld,%ld\n", filter_rejected,
+		isl_schedule_node_is_equal(shared, sequence),
+		(long)isl_schedule_node_get_ancestor_child_position(left, sequence),
+		(long)isl_schedule_node_get_ancestor_child_position(right, sequence),
+		(long)isl_schedule_node_get_schedule_depth(left));
+	isl_schedule_node_free(shared);
+	isl_schedule_node_free(left);
+	isl_schedule_node_free(right);
+	isl_schedule_node_free(sequence);
+
+	options = isl_union_set_read_from_str(ctx, "{ unroll[i] : 0 <= i <= 1; separate[3]; [isolate[] -> atomic[i]] : 1 <= i <= 2; isolate[[] -> [i]]; other[i] }");
+	expected = isl_union_set_copy(options);
+	band = isl_schedule_node_band_set_ast_build_options(band, options);
+	require_ptr(band, "band with build options");
+	printf("OPTIONS|");
+	for (i = 0; i < 4; ++i)
+		printf("%d,%d,", isl_schedule_node_band_member_get_ast_loop_type(band, i),
+			isl_schedule_node_band_member_get_isolate_ast_loop_type(band, i));
+	actual = isl_schedule_node_band_get_ast_build_options(band);
+	printf("%d,%d\n", isl_schedule_node_is_subtree_anchored(band), isl_union_set_is_equal(actual, expected));
+	isl_union_set_free(expected);
+	isl_union_set_free(actual);
+	reset = isl_schedule_node_band_set_ast_build_options(isl_schedule_node_copy(band), isl_union_set_read_from_str(ctx, "{ }"));
+	require_ptr(reset, "reset band options");
+	actual = isl_schedule_node_band_get_ast_build_options(reset);
+	printf("RESET|%d,%d\n", isl_union_set_is_empty(actual), !isl_schedule_node_is_subtree_anchored(reset));
+	isl_union_set_free(actual);
+	isl_schedule_node_free(reset);
+	band = isl_schedule_node_band_member_set_ast_loop_type(band, 1, isl_ast_loop_atomic);
+	band = isl_schedule_node_band_member_set_isolate_ast_loop_type(band, 2, isl_ast_loop_default);
+	actual = isl_schedule_node_band_get_ast_build_options(band);
+	expected = isl_union_set_read_from_str(ctx, "{ unroll[0]; atomic[1]; separate[3]; [isolate[] -> atomic[1]]; isolate[[] -> [i]]; other[i] }");
+	printf("CHANGED|%d,", isl_union_set_is_equal(actual, expected));
+	isl_union_set_free(actual);
+	isl_union_set_free(expected);
+	bad = isl_schedule_node_band_set_ast_build_options(isl_schedule_node_copy(band),
+		isl_union_set_read_from_str(ctx, "{ unroll[0]; atomic[0] }"));
+	printf("%d\n", !bad);
+	isl_schedule_node_free(bad);
+	isl_ctx_reset_error(ctx);
+	isl_schedule_node_free(band);
+	isl_schedule_node_free(context);
+	isl_schedule_free(extension_schedule);
+	isl_schedule_node_free(extension);
+	isl_schedule_node_free(root);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static isl_space *union_set_space(isl_ctx *ctx, unsigned position) {
 	char name[32];
 	isl_space *space = isl_space_set_alloc(ctx, 0, 1);
@@ -5951,6 +6055,8 @@ int main(int argc, char **argv) {
 		return run_id_cmp(argc);
 	if (!strcmp(argv[1], "SCHEDULE"))
 		return run_schedule(argc, argv);
+	if (!strcmp(argv[1], "SCHEDULE_INVARIANTS"))
+		return run_schedule_invariants(argc);
 	if (!strcmp(argv[1], "ITERATE"))
 		return run_iterate(argc, argv);
 	if (!strcmp(argv[1], "UNIONS"))

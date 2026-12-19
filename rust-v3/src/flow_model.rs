@@ -97,7 +97,7 @@ impl<'id> UnionAccessInfo<'id> {
         validate_parameters(parameters, kill.parameter_space());
         let order = match order {
             ExecutionOrder::Schedule(schedule) => {
-                validate_parameters(parameters, schedule.domain().parameter_space());
+                validate_parameters(parameters, schedule.parameter_space());
                 ExecutionOrder::Schedule(schedule)
             }
             ExecutionOrder::ScheduleMap(schedule) => {
@@ -182,7 +182,7 @@ impl<'id> UnionAccessInfo<'id> {
     #[must_use]
     #[track_caller]
     pub fn set_schedule(mut self, schedule: Schedule<'id>) -> Self {
-        validate_parameters(self.parameter_space(), schedule.domain().parameter_space());
+        validate_parameters(self.parameter_space(), schedule.parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::Schedule(schedule);
         self
     }

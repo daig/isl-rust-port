@@ -895,7 +895,7 @@ impl<'id> AstBuild<'id> {
             );
             assert_eq!(
                 &parameter_space_from(data.context.space()),
-                node.schedule().domain().parameter_space(),
+                node.schedule().parameter_space(),
                 "AST build schedule node has incompatible parameters"
             );
         }
@@ -960,7 +960,7 @@ impl<'id> AstBuild<'id> {
             );
             assert_eq!(
                 &parameter_space_from(self.0.context.space()),
-                node.schedule().domain().parameter_space(),
+                node.schedule().parameter_space(),
                 "AST build schedule node has incompatible parameters"
             );
         }

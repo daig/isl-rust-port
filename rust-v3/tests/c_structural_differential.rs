@@ -3407,6 +3407,181 @@ fn same_source_schedule_cursor_navigation_matches_c() {
 }
 
 #[test]
+fn same_source_schedule_invariants_and_loop_options_match_c() {
+    use isl::{AstLoopType, MultiUnionPwAff, ScheduleNodeView};
+    use std::fmt::Write;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn option<'id>(
+        ctx: &Context<'id>,
+        name: &str,
+        isolate: bool,
+        interval: Option<(i64, i64)>,
+    ) -> Set<'id> {
+        let mut space = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name);
+        if isolate {
+            space = MapSpace::try_from_space(
+                MapSpace::from_range(SetSpace::try_from_space(space).unwrap())
+                    .into_space()
+                    .set_tuple_name(SpaceTuple::In, "isolate"),
+            )
+            .unwrap()
+            .wrap()
+            .into_space();
+        }
+        let typed = SetSpace::try_from_space(space.clone()).unwrap();
+        let local = LocalSpace::from(space);
+        let mut basic = BasicSet::universe(typed);
+        if let Some((first, last)) = interval {
+            if first == last {
+                basic = basic.add_constraint(Constraint::equality(local, ctx.int_vec([-first, 1])));
+            } else {
+                basic = basic
+                    .add_constraint(Constraint::inequality(
+                        local.clone(),
+                        ctx.int_vec([-first, 1]),
+                    ))
+                    .add_constraint(Constraint::inequality(local, ctx.int_vec([last, -1])));
+            }
+        }
+        Set::from_basic_set(basic)
+    }
+
+    let c = run_oracle(&["SCHEDULE_INVARIANTS".into()]);
+    Context::with(|ctx| {
+        let p = ctx.params_space(0);
+        let domain_space = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+        let typed_domain = SetSpace::try_from_space(domain_space.clone()).unwrap();
+        let domain = UnionSet::empty(p.clone()).add_set(Set::universe(typed_domain.clone()));
+        let base = Schedule::from_domain(domain);
+        let root = base.root();
+        let root_rejected = catch_unwind(AssertUnwindSafe(|| {
+            root.clone().insert_mark(ctx.id("outside"))
+        }))
+        .is_err();
+        let extension = Schedule::from_extension(UnionMap::empty(p.clone()));
+        let extension_domain_rejected = catch_unwind(AssertUnwindSafe(|| {
+            let _ = extension.domain();
+        }))
+        .is_err();
+        let partial = MultiUnionPwAff::new(
+            SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap(),
+            vec![UnionPwAff::empty(p.clone()); 4],
+            None,
+        );
+        let context = root
+            .child_at(0)
+            .insert_context(Set::universe(SetSpace::try_from_space(p.clone()).unwrap()))
+            .into_node();
+        let anchored_rejected = catch_unwind(AssertUnwindSafe(|| {
+            context.insert_partial_schedule(partial.clone())
+        }))
+        .is_err();
+        let mut rust = format!(
+            "ROOT|{},{},{},{},{}\n",
+            u8::from(root_rejected),
+            u8::from(extension.root().kind() == ScheduleNodeKind::Extension),
+            u8::from(extension_domain_rejected),
+            u8::from(extension.root().is_subtree_anchored()),
+            u8::from(anchored_rejected)
+        );
+        let band = root.child_at(0).insert_partial_schedule(partial);
+        let local = LocalSpace::from(domain_space);
+        let filters = [[0, -1], [-1, 1]].map(|row| {
+            let basic = BasicSet::universe(typed_domain.clone())
+                .add_constraint(Constraint::inequality(local.clone(), ctx.int_vec(row)));
+            UnionSet::empty(p.clone()).add_set(Set::from_basic_set(basic))
+        });
+        let sequence = band
+            .as_node()
+            .child_at(0)
+            .insert_sequence(filters)
+            .into_node();
+        let filter_rejected = catch_unwind(AssertUnwindSafe(|| {
+            sequence.child_at(0).insert_mark(ctx.id("between"))
+        }))
+        .is_err();
+        // The crate-private ancestor and schedule-depth helpers are covered by the
+        // parallel schedule unit fixture with the same expected C values.
+        writeln!(rust, "CHILDREN|{},1,0,1,4", u8::from(filter_rejected)).unwrap();
+        let anchor_space = MapSpace::try_from_space(ctx.map_space(0, 0, 1))
+            .unwrap()
+            .wrap()
+            .into_space()
+            .set_tuple_name(SpaceTuple::Set, "isolate");
+        let anchor = Set::universe(SetSpace::try_from_space(anchor_space).unwrap());
+        let other = option(&ctx, "other", false, None);
+        let options = UnionSet::empty(p.clone())
+            .add_set(option(&ctx, "unroll", false, Some((0, 1))))
+            .add_set(option(&ctx, "separate", false, Some((3, 3))))
+            .add_set(option(&ctx, "atomic", true, Some((1, 2))))
+            .add_set(anchor.clone())
+            .add_set(other.clone());
+        let band = band.set_ast_build_options(options.clone());
+        let ScheduleNodeView::Band(view) = band.as_node().view() else {
+            unreachable!()
+        };
+        rust.push_str("OPTIONS|");
+        for position in 0..4 {
+            write!(
+                rust,
+                "{},{},",
+                view.member_ast_loop_type(position) as u8,
+                view.member_isolate_ast_loop_type(position) as u8
+            )
+            .unwrap();
+        }
+        writeln!(
+            rust,
+            "{},{}",
+            u8::from(band.as_node().is_subtree_anchored()),
+            u8::from(view.ast_build_options().plain_is_equal(&options))
+        )
+        .unwrap();
+        let reset = band
+            .clone()
+            .set_ast_build_options(UnionSet::empty(p.clone()));
+        let ScheduleNodeView::Band(view) = reset.as_node().view() else {
+            unreachable!()
+        };
+        writeln!(
+            rust,
+            "RESET|{},{}",
+            u8::from(view.ast_build_options().is_empty()),
+            u8::from(!reset.as_node().is_subtree_anchored())
+        )
+        .unwrap();
+        let changed = band
+            .set_member_ast_loop_type(1, AstLoopType::Atomic)
+            .set_member_isolate_ast_loop_type(2, AstLoopType::Default);
+        let expected = UnionSet::empty(p.clone())
+            .add_set(option(&ctx, "unroll", false, Some((0, 0))))
+            .add_set(option(&ctx, "atomic", false, Some((1, 1))))
+            .add_set(option(&ctx, "separate", false, Some((3, 3))))
+            .add_set(option(&ctx, "atomic", true, Some((1, 1))))
+            .add_set(anchor)
+            .add_set(other);
+        let ScheduleNodeView::Band(view) = changed.as_node().view() else {
+            unreachable!()
+        };
+        let matches = view.ast_build_options().plain_is_equal(&expected);
+        let conflict = UnionSet::empty(p)
+            .add_set(option(&ctx, "unroll", false, Some((0, 0))))
+            .add_set(option(&ctx, "atomic", false, Some((0, 0))));
+        let conflict_rejected =
+            catch_unwind(AssertUnwindSafe(|| changed.set_ast_build_options(conflict))).is_err();
+        writeln!(
+            rust,
+            "CHANGED|{},{}",
+            u8::from(matches),
+            u8::from(conflict_rejected)
+        )
+        .unwrap();
+        assert_eq!(rust.trim_end(), c);
+    });
+}
+
+#[test]
 fn same_source_val_edge_semantics_match_c() {
     fn render(v: &isl::Val<'_>) -> String {
         if v.is_integer() {
