@@ -45,10 +45,24 @@ impl<'id> LocalSpace<'id> {
     #[must_use]
     pub fn from(space: Space<'id>) -> Self {
         let columns = 2 + space.total_dim();
-        Self(crate::cow::new(LocalSpaceInner {
-            space,
-            divisions: DenseRows::empty(columns),
-        }))
+        Self::from_parts(space, DenseRows::empty(columns))
+    }
+
+    pub(crate) fn from_parts(space: Space<'id>, divisions: DenseRows) -> Self {
+        assert_eq!(
+            divisions.columns(),
+            2 + space.total_dim() + divisions.rows()
+        );
+        Self(crate::cow::new(LocalSpaceInner { space, divisions }))
+    }
+
+    pub(crate) fn into_parts(self) -> (Space<'id>, DenseRows) {
+        let LocalSpaceInner { space, divisions } = Rc::unwrap_or_clone(self.0);
+        (space, divisions)
+    }
+
+    pub(crate) fn divisions(&self) -> &DenseRows {
+        &self.0.divisions
     }
 
     #[must_use]
@@ -1131,7 +1145,7 @@ pub(crate) fn move_coefficients(
     }
 }
 
-fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
+pub(crate) fn layout_for_space(space: &Space<'_>, n_local: usize) -> RowLayout {
     if space.is_set() {
         RowLayout::for_set(
             space.n_param(),

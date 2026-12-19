@@ -5934,3 +5934,9 @@ fn same_source_unimodular_completion_matches_c() {
     compare(3, 2, &[1, 2, 0, 0, 1, 3, 0, 0, 0]);
     compare(3, 2, &[2, 0, 0, 0, 2, 0, 0, 0, 0]);
 }
+
+#[test]
+fn same_source_context_free_relation_data_matches_c() {
+    let c = run_oracle(&["RELDATA".into()]);
+    assert_eq!(c, include_str!("fixtures/relation_data.txt").trim_end());
+}

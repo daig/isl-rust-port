@@ -1498,26 +1498,59 @@ pub(crate) fn realign_values(
     *values = target;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Dense coefficients with independently allocated rows and initialized trailing slack.
+/// Only the first `columns` entries of each row are active; all spare entries are zero.
 pub(crate) struct DenseRows {
     columns: usize,
-    data: Vec<Int>,
+    allocated_columns: usize,
+    data: std::collections::VecDeque<Vec<Int>>,
+    spare_rows: Vec<Vec<Int>>,
 }
+
+impl Clone for DenseRows {
+    fn clone(&self) -> Self {
+        let mut result = Self::empty(self.columns);
+        for row in &self.data {
+            result.push(row[..self.columns].to_vec());
+        }
+        result
+    }
+}
+
+impl fmt::Debug for DenseRows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.data.iter().map(|row| &row[..self.columns]))
+            .finish()
+    }
+}
+
+impl PartialEq for DenseRows {
+    fn eq(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && self.rows() == other.rows()
+            && self
+                .data
+                .iter()
+                .zip(&other.data)
+                .all(|(left, right)| left[..self.columns] == right[..self.columns])
+    }
+}
+
+impl Eq for DenseRows {}
 
 impl DenseRows {
     pub(crate) fn empty(columns: usize) -> Self {
         Self {
             columns,
-            data: Vec::new(),
+            allocated_columns: columns,
+            data: std::collections::VecDeque::new(),
+            spare_rows: Vec::new(),
         }
     }
 
     pub(crate) fn rows(&self) -> usize {
-        if self.columns == 0 {
-            0
-        } else {
-            self.data.len() / self.columns
-        }
+        self.data.len()
     }
 
     pub(crate) fn columns(&self) -> usize {
@@ -1526,41 +1559,128 @@ impl DenseRows {
 
     #[track_caller]
     pub(crate) fn row(&self, position: usize) -> &[Int] {
-        assert!(position < self.rows(), "coefficient row out of bounds");
-        let start = position * self.columns;
-        &self.data[start..start + self.columns]
+        &self.data[position][..self.columns]
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn row_mut(&mut self, position: usize) -> &mut [Int] {
+        &mut self.data[position][..self.columns]
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn row_pair_mut(&mut self, i: usize, j: usize) -> (&mut [Int], &mut [Int]) {
+        assert_ne!(i, j, "row pair must be distinct");
+        assert!(
+            i < self.rows() && j < self.rows(),
+            "coefficient row out of bounds"
+        );
+        let (first, second) = self.data.as_mut_slices();
+        let split = first.len();
+        let (a, b) = if i < split && j >= split {
+            (&mut first[i], &mut second[j - split])
+        } else if i >= split && j < split {
+            (&mut second[i - split], &mut first[j])
+        } else {
+            let (rows, offset) = if i < split {
+                (first, 0)
+            } else {
+                (second, split)
+            };
+            let (i, j) = (i - offset, j - offset);
+            if i < j {
+                let (before, after) = rows.split_at_mut(j);
+                (&mut before[i], &mut after[0])
+            } else {
+                let (before, after) = rows.split_at_mut(i);
+                (&mut after[0], &mut before[j])
+            }
+        };
+        (&mut a[..self.columns], &mut b[..self.columns])
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn swap_rows(&mut self, i: usize, j: usize) {
+        self.data.swap(i, j);
+    }
+
+    /// Remove a row in constant time. Its backing storage includes trailing zero slack.
+    pub(crate) fn swap_remove_row(&mut self, position: usize) -> Vec<Int> {
+        self.data
+            .swap_remove_back(position)
+            .expect("coefficient row out of bounds")
+    }
+
+    /// Move an existing row (including its zero slack) to the front.
+    pub(crate) fn prepend_row(&mut self, mut row: Vec<Int>) {
+        assert!(row.len() >= self.columns, "coefficient row width mismatch");
+        debug_assert!(row[self.columns..].iter().all(Int::is_zero));
+        row.resize_with(self.allocated_columns, Int::zero);
+        self.data.push_front(row);
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn sort_rows_by(&mut self, mut compare: impl FnMut(&[Int], &[Int]) -> Ordering) {
+        let columns = self.columns;
+        self.data
+            .make_contiguous()
+            .sort_by(|a, b| compare(&a[..columns], &b[..columns]));
     }
 
     #[track_caller]
-    pub(crate) fn push(&mut self, row: Vec<Int>) {
+    pub(crate) fn push(&mut self, mut row: Vec<Int>) {
         assert_eq!(row.len(), self.columns, "coefficient row width mismatch");
-        self.data.extend(row);
+        row.resize_with(self.allocated_columns, Int::zero);
+        self.data.push_back(row);
+    }
+
+    /// Initialize extra columns up front so activating reserved columns is constant-time.
+    pub(crate) fn reserve_columns(&mut self, columns: usize) {
+        if columns <= self.allocated_columns {
+            return;
+        }
+        for row in self.data.iter_mut().chain(&mut self.spare_rows) {
+            row.resize_with(columns, Int::zero);
+        }
+        self.allocated_columns = columns;
+    }
+
+    pub(crate) fn reserve_zero_rows(&mut self, count: usize) {
+        self.data.reserve(count);
+        while self.spare_rows.len() < count {
+            self.spare_rows
+                .push((0..self.allocated_columns).map(|_| Int::zero()).collect());
+        }
+    }
+
+    pub(crate) fn spare_columns(&self) -> usize {
+        self.allocated_columns - self.columns
+    }
+
+    pub(crate) fn spare_row_count(&self) -> usize {
+        self.spare_rows.len()
+    }
+
+    pub(crate) fn push_zero_row(&mut self) {
+        let row = self
+            .spare_rows
+            .pop()
+            .unwrap_or_else(|| (0..self.allocated_columns).map(|_| Int::zero()).collect());
+        self.data.push_back(row);
     }
 
     pub(crate) fn insert_columns(&mut self, position: usize, count: usize) {
         assert!(position <= self.columns, "column position out of bounds");
-        if count == 0 {
-            return;
-        }
-        let old_columns = self.columns;
-        let rows = self.rows();
-        let columns = old_columns
+        let columns = self
+            .columns
             .checked_add(count)
             .expect("coefficient column count overflow");
-        let capacity = columns
-            .checked_mul(rows)
-            .expect("coefficient matrix size overflow");
-        let source = core::mem::take(&mut self.data);
-        let mut source = source.into_iter();
-        let mut replacement = Vec::with_capacity(capacity);
-        for _ in 0..rows {
-            replacement.extend(source.by_ref().take(position));
-            replacement.extend(std::iter::repeat_with(Int::zero).take(count));
-            replacement.extend(source.by_ref().take(old_columns - position));
+        self.reserve_columns(columns);
+        if position != self.columns && count != 0 {
+            for row in &mut self.data {
+                row[position..columns].rotate_right(count);
+            }
         }
-        debug_assert!(source.next().is_none());
         self.columns = columns;
-        self.data = replacement;
     }
 
     pub(crate) fn drop_columns(&mut self, position: usize, count: usize) {
@@ -1569,19 +1689,14 @@ impl DenseRows {
         if count == 0 {
             return;
         }
-        let old_columns = self.columns;
-        let rows = self.rows();
-        let source = core::mem::take(&mut self.data);
-        let mut source = source.into_iter();
-        let mut replacement = Vec::with_capacity((old_columns - count) * rows);
-        for _ in 0..rows {
-            replacement.extend(source.by_ref().take(position));
-            source.by_ref().take(count).for_each(drop);
-            replacement.extend(source.by_ref().take(old_columns - end));
+        let columns = self.columns - count;
+        for row in &mut self.data {
+            row[position..self.columns].rotate_left(count);
+            for value in &mut row[columns..self.columns] {
+                *value = Int::zero();
+            }
         }
-        debug_assert!(source.next().is_none());
-        self.columns -= count;
-        self.data = replacement;
+        self.columns = columns;
     }
 
     pub(crate) fn move_columns(&mut self, destination: usize, source: usize, count: usize) {
@@ -1598,7 +1713,7 @@ impl DenseRows {
         if count == 0 || destination == source || destination == end {
             return;
         }
-        for row in self.data.chunks_mut(self.columns) {
+        for row in &mut self.data {
             if destination < source {
                 row[destination..end].rotate_right(count);
             } else {
@@ -1608,31 +1723,18 @@ impl DenseRows {
     }
 
     pub(crate) fn insert_rows(&mut self, position: usize, count: usize) {
-        let rows = self.rows();
-        assert!(position <= rows, "row position out of bounds");
-        if count == 0 {
-            return;
+        assert!(position <= self.rows(), "row position out of bounds");
+        self.reserve_zero_rows(count);
+        for _ in 0..count {
+            let row = self.spare_rows.pop().expect("reserved row");
+            self.data.insert(position, row);
         }
-        let values = count
-            .checked_mul(self.columns)
-            .expect("coefficient matrix size overflow");
-        self.data
-            .splice(
-                position * self.columns..position * self.columns,
-                std::iter::repeat_with(Int::zero).take(values),
-            )
-            .for_each(drop);
     }
 
     pub(crate) fn drop_rows(&mut self, position: usize, count: usize) {
         let end = position.checked_add(count).expect("row range overflow");
         assert!(end <= self.rows(), "row range out of bounds");
-        if count == 0 {
-            return;
-        }
-        self.data
-            .drain(position * self.columns..end * self.columns)
-            .for_each(drop);
+        self.data.drain(position..end).for_each(drop);
     }
 
     pub(crate) fn realign_columns(
@@ -1654,39 +1756,20 @@ impl DenseRows {
             end <= self.columns,
             "coefficient reordering range out of bounds"
         );
-        let rows = self.rows();
-        let old_columns = self.columns;
-        let retained = old_columns - source_len;
-        let new_columns = retained
+        assert!(
+            positions.iter().all(|&pos| pos < destination_len),
+            "coefficient reordering position out of bounds"
+        );
+        let columns = (self.columns - source_len)
             .checked_add(destination_len)
             .expect("coefficient column count overflow");
-        let capacity = rows
-            .checked_mul(new_columns)
-            .expect("coefficient matrix size overflow");
-        let source = core::mem::take(&mut self.data);
-        let mut source = source.into_iter();
-        let mut replacement = Vec::with_capacity(capacity);
-        let mut reordered = Vec::with_capacity(destination_len);
-        for _ in 0..rows {
-            replacement.extend(source.by_ref().take(prefix));
-            reordered.resize_with(destination_len, Int::zero);
-            for (position, value) in positions
-                .iter()
-                .copied()
-                .zip(source.by_ref().take(source_len))
-            {
-                assert!(
-                    position < destination_len,
-                    "coefficient reordering position out of bounds"
-                );
-                reordered[position] = value;
-            }
-            replacement.append(&mut reordered);
-            replacement.extend(source.by_ref().take(old_columns - prefix - source_len));
+        self.reserve_columns(columns);
+        for row in &mut self.data {
+            row.truncate(self.columns);
+            realign_values(row, prefix, source_len, destination_len, positions);
+            row.resize_with(self.allocated_columns, Int::zero);
         }
-        debug_assert!(source.next().is_none());
-        self.columns = new_columns;
-        self.data = replacement;
+        self.columns = columns;
     }
 }
 
@@ -1940,6 +2023,42 @@ mod tests {
             assert!(first.has_linearly_independent_rows(&ctx.int_mat(vec![vec![0, 1]])));
             assert!(!first.has_linearly_independent_rows(&ctx.int_mat(vec![vec![2, 0]])));
         });
+    }
+
+    #[test]
+    fn row_table_surgery_moves_row_ownership_and_exposes_only_active_columns() {
+        let mut rows = DenseRows::empty(2);
+        rows.reserve_columns(4);
+        for i in 0..4 {
+            rows.push([i, 10 + i].into_iter().map(Int::from_i64).collect());
+        }
+        let first_address = rows.row(0).as_ptr();
+        let last_address = rows.row(3).as_ptr();
+        reset_int_clones();
+        rows.swap_rows(0, 3);
+        assert_eq!(rows.row(3).as_ptr(), first_address);
+        let removed = rows.swap_remove_row(1);
+        assert_eq!(rows.row(1).as_ptr(), first_address);
+        rows.prepend_row(removed);
+        assert_eq!(rows.row(1).as_ptr(), last_address);
+        // Borrow pairs in both directions across a potentially wrapped deque.
+        let (first, last) = rows.row_pair_mut(0, 3);
+        first[1] = Int::from_i64(40);
+        last[1] = Int::from_i64(50);
+        let (last, first) = rows.row_pair_mut(3, 0);
+        assert_eq!(last[1].0, 50);
+        assert_eq!(first[1].0, 40);
+        rows.sort_rows_by(|a, b| a[0].0.cmp(&b[0].0));
+        assert_eq!(values(rows.row(0)), [0, 10]);
+        assert_eq!(values(rows.row(1)), [1, 40]);
+        assert_eq!(values(rows.row(2)), [2, 50]);
+        assert_eq!(values(rows.row(3)), [3, 13]);
+        rows.insert_columns(2, 2);
+        rows.row_mut(0)[2] = Int::from_i64(99);
+        rows.drop_columns(2, 2);
+        rows.insert_columns(2, 2);
+        assert_eq!(values(rows.row(0)), [0, 10, 0, 0]);
+        assert_eq!(int_clones(), 0);
     }
 
     #[test]

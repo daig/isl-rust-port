@@ -2854,6 +2854,55 @@ static void print_bmap_constraints(__isl_keep isl_basic_map *bmap) {
 	putchar('\n');
 }
 
+static int run_relation_data(int argc) {
+	isl_ctx *ctx;
+	isl_basic_map *bmap;
+	isl_local_space *local;
+	int i, j, k;
+	if (argc != 2) return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	bmap = isl_basic_map_alloc_space(isl_space_set_alloc(ctx, 1, 2), 8, 2, 3);
+	require_ptr(bmap, "alloc basic relation");
+	for (i = 0; i < 2; ++i) {
+		k = isl_basic_map_alloc_equality(bmap);
+		if (k != i) exit(3);
+		isl_int_set_si(bmap->eq[i][0], 7 + i);
+		for (j = 1; j < 4; ++j)
+			isl_int_set_si(bmap->eq[i][j], i + j);
+	}
+	for (i = 0; i < 3; ++i) {
+		k = isl_basic_map_alloc_inequality(bmap);
+		if (k != i) exit(3);
+		isl_int_set_si(bmap->ineq[i][0], 11 + i);
+		for (j = 1; j < 4; ++j)
+			isl_int_set_si(bmap->ineq[i][j], i + j);
+	}
+	isl_basic_map_inequality_to_equality(bmap, 1);
+	for (i = 0; i < 5; ++i) {
+		k = isl_basic_map_alloc_div(bmap);
+		if (k != i) exit(3);
+		isl_seq_clr(bmap->div[i], 6 + i);
+		if (i % 2 == 0) {
+			isl_int_set_si(bmap->div[i][0], 2);
+			isl_int_set_si(bmap->div[i][1], 1);
+			isl_int_set_si(bmap->div[i][2], 3);
+			isl_int_set_si(bmap->div[i][4], 1);
+			if (i > 0) isl_int_set_si(bmap->div[i][5 + i - 1], 1);
+			isl_int_set_si(bmap->eq[0][4 + i], 9);
+			isl_int_set_si(bmap->ineq[1][4 + i], -7);
+		}
+	}
+	print_bmap_constraints(bmap);
+	local = isl_basic_map_get_local_space(bmap);
+	require_ptr(local, "basic relation local space");
+	print_ls_divs(local);
+	isl_local_space_free(local);
+	isl_basic_map_free(bmap);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_lift_dump(int argc, char **argv) {
 	/* LIFTDUMP kind: 0=zero-div set(0,2); 1=one known; 2=two known with dep; 3=unknown+known */
 	isl_ctx *ctx;
@@ -5265,6 +5314,8 @@ int main(int argc, char **argv) {
 		return run_basic_set_div(argc, argv);
 	if (!strcmp(argv[1], "DIVINSERT"))
 		return run_div_insert(argc, argv);
+	if (!strcmp(argv[1], "RELDATA"))
+		return run_relation_data(argc);
 	if (!strcmp(argv[1], "LIFTDUMP"))
 		return run_lift_dump(argc, argv);
 	if (!strcmp(argv[1], "MULTIFROM"))
