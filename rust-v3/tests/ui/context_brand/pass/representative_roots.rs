@@ -4,7 +4,7 @@ use isl::{
 
 fn main() {
     Context::with(|ctx| {
-        let value = ctx.val_fraction(3, 2);
+        let value = ctx.val(3);
         let id = ctx.id("i");
         let vector = ctx.int_vec([1, 2, 3]);
         let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
