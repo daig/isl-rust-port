@@ -62,6 +62,7 @@ mod graph;
 mod id;
 mod int;
 mod local_space;
+mod math;
 #[cfg(feature = "polynomial")]
 #[cfg_attr(
     doctest,

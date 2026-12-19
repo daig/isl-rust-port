@@ -1,5 +1,6 @@
 use crate::aff::{Aff, Constraint};
 use crate::int::Int;
+use crate::math::seq;
 use crate::relation::BasicMap;
 use crate::space::{MapSpace, Reordering, SetSpace};
 use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout};
@@ -45,10 +46,24 @@ impl LocalSpace {
     #[must_use]
     pub fn from(space: Space) -> Self {
         let columns = 2 + space.total_dim();
-        Self(crate::cow::new(LocalSpaceInner {
-            space,
-            divisions: DenseRows::empty(columns),
-        }))
+        Self::from_parts(space, DenseRows::empty(columns))
+    }
+
+    pub(crate) fn from_parts(space: Space, divisions: DenseRows) -> Self {
+        assert_eq!(
+            divisions.columns(),
+            2 + space.total_dim() + divisions.rows()
+        );
+        Self(crate::cow::new(LocalSpaceInner { space, divisions }))
+    }
+
+    pub(crate) fn into_parts(self) -> (Space, DenseRows) {
+        let LocalSpaceInner { space, divisions } = Rc::unwrap_or_clone(self.0);
+        (space, divisions)
+    }
+
+    pub(crate) fn divisions(&self) -> &DenseRows {
+        &self.0.divisions
     }
 
     #[must_use]
@@ -161,21 +176,14 @@ impl LocalSpace {
         let mut values = coefficients.into_values();
         let mut denominator = numerator.clone();
         if denominator < 0 {
-            for value in &mut values {
-                value.neg_assign();
-            }
+            seq::neg(&mut values);
             denominator.neg_assign();
         }
-        let mut divisor = denominator.clone();
-        for coefficient in values.iter().skip(1) {
-            divisor = divisor.gcd(coefficient);
-        }
+        let divisor = seq::gcd_with(&denominator, &values[1..]);
         if divisor != 1 {
-            denominator.div_exact_assign(&divisor);
-            values[0] = values[0].div_floor(&divisor);
-            for coefficient in values.iter_mut().skip(1) {
-                coefficient.div_exact_assign(&divisor);
-            }
+            seq::scale_down(std::slice::from_mut(&mut denominator), &divisor);
+            seq::fdiv_q(&mut values[..1], &divisor);
+            seq::scale_down(&mut values[1..], &divisor);
         }
 
         let inner = crate::cow::make_mut(&mut self.0);
@@ -1138,7 +1146,7 @@ pub(crate) fn move_coefficients(
     }
 }
 
-fn layout_for_space(space: &Space, n_local: usize) -> RowLayout {
+pub(crate) fn layout_for_space(space: &Space, n_local: usize) -> RowLayout {
     if space.is_set() {
         RowLayout::for_set(
             space.n_param(),

@@ -1,5 +1,6 @@
 use crate::int::Int;
 use crate::local_space::move_coefficients;
+use crate::math::seq;
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, IntVec, realign_values};
 use crate::{Context, Id, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim, SpaceTuple, Val};
@@ -633,22 +634,12 @@ fn validate_aff_domain(local_space: &LocalSpace) {
 fn normalize_aff(mut denominator: Int, mut coefficients: Vec<Int>) -> (Int, Vec<Int>) {
     if denominator < 0 {
         denominator.neg_assign();
-        for coefficient in &mut coefficients {
-            coefficient.neg_assign();
-        }
+        seq::neg(&mut coefficients);
     }
-    let mut divisor = denominator.clone();
-    for coefficient in &coefficients {
-        divisor = divisor.gcd(coefficient);
-        if divisor == 1 {
-            break;
-        }
-    }
+    let divisor = seq::gcd_with(&denominator, &coefficients);
     if divisor > 1 {
-        denominator.div_exact_assign(&divisor);
-        for coefficient in &mut coefficients {
-            coefficient.div_exact_assign(&divisor);
-        }
+        seq::scale_down(std::slice::from_mut(&mut denominator), &divisor);
+        seq::scale_down(&mut coefficients, &divisor);
     }
     (denominator, coefficients)
 }

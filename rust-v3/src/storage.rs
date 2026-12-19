@@ -1,4 +1,5 @@
 use crate::int::Int;
+use crate::math::{raw_mat::RawMat, seq};
 use crate::{Context, IntoVal, IslResult, MatrixError, Val};
 use core::cmp::Ordering;
 use core::fmt;
@@ -106,7 +107,7 @@ impl IntVec {
 
     #[must_use]
     pub fn is_zero(&self) -> bool {
-        self.0.values.iter().all(Int::is_zero)
+        !seq::any_non_zero(&self.0.values)
     }
 
     #[must_use]
@@ -122,9 +123,7 @@ impl IntVec {
     #[must_use]
     pub fn clear(mut self) -> Self {
         self.ctx().record_op();
-        for value in &mut crate::cow::make_mut(&mut self.0).values {
-            *value = Int::zero();
-        }
+        seq::clr(&mut crate::cow::make_mut(&mut self.0).values);
         self
     }
 
@@ -135,9 +134,7 @@ impl IntVec {
         self.ctx().record_op();
         assert!(value.is_integer(), "vector fill requires an integer");
         let integer = value.into_integer();
-        for slot in &mut crate::cow::make_mut(&mut self.0).values {
-            *slot = integer.clone();
-        }
+        seq::set(&mut crate::cow::make_mut(&mut self.0).values, &integer);
         self
     }
 
@@ -149,9 +146,7 @@ impl IntVec {
             return self;
         }
         self.ctx().record_op();
-        for element in &mut crate::cow::make_mut(&mut self.0).values {
-            *element *= &factor;
-        }
+        seq::scale(&mut crate::cow::make_mut(&mut self.0).values, &factor);
         self
     }
 
@@ -171,9 +166,7 @@ impl IntVec {
             return self;
         }
         self.ctx().record_op();
-        for element in &mut crate::cow::make_mut(&mut self.0).values {
-            element.div_exact_assign(&divisor);
-        }
+        seq::scale_down(&mut crate::cow::make_mut(&mut self.0).values, &divisor);
         self
     }
 
@@ -267,19 +260,7 @@ impl IntVec {
     #[must_use]
     pub fn normalize(mut self) -> Self {
         self.ctx().record_op();
-        let values = &mut crate::cow::make_mut(&mut self.0).values;
-        let mut g = Int::zero();
-        for value in values.iter() {
-            g = g.gcd(value);
-            if g == 1 {
-                break;
-            }
-        }
-        if g > 1 {
-            for value in values.iter_mut() {
-                value.div_exact_assign(&g);
-            }
-        }
+        seq::normalize(&mut crate::cow::make_mut(&mut self.0).values);
         self
     }
 
@@ -296,40 +277,27 @@ impl IntVec {
         self.ctx().record_op();
         let values = &mut crate::cow::make_mut(&mut self.0).values;
         let denominator = core::mem::replace(&mut values[0], Int::one());
-        for value in &mut values[1..] {
-            *value = value.div_ceil(&denominator);
-        }
+        seq::cdiv_q(&mut values[1..], &denominator);
         self
     }
 
     #[must_use]
     #[track_caller]
+    #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
     pub fn mul_matrix(self, matrix: IntMat) -> Self {
         self.ctx().assert_same(matrix.ctx());
         assert_eq!(self.len(), matrix.rows(), "vector-matrix shape mismatch");
         self.ctx().record_op();
-        let rows = matrix.rows();
         let columns = matrix.columns();
-        let ctx = self.ctx().clone();
-        let vector = self.into_values();
-        let values = match Rc::try_unwrap(matrix.0) {
-            Ok(inner) => inner.values,
-            Err(shared) => shared.values.clone(),
-        };
         let mut product = vec![Int::zero(); columns];
-        for row in 0..rows {
-            if vector[row].is_zero() {
+        for (row, factor) in self.0.values.iter().enumerate() {
+            if factor.is_zero() {
                 continue;
             }
-            for column in 0..columns {
-                let coefficient = &values[row * columns + column];
-                if coefficient.is_zero() {
-                    continue;
-                }
-                product[column].addmul(&vector[row], coefficient);
-            }
+            let source = &matrix.0.values[row * columns..(row + 1) * columns];
+            seq::addmul(&mut product, factor, source);
         }
-        Self::from_ints(&ctx, product)
+        Self::from_ints(self.ctx(), product)
     }
 
     #[must_use]
@@ -888,46 +856,30 @@ impl IntMat {
         let cols = self.columns();
         let inner = crate::cow::make_mut(&mut self.0);
         let start = row * cols;
-        let mut g = Int::zero();
-        for c in 0..cols {
-            g = g.gcd(&inner.values[start + c]);
-            if g == 1 {
-                break;
-            }
-        }
-        if g > 1 {
-            for c in 0..cols {
-                inner.values[start + c].div_exact_assign(&g);
-            }
-        }
+        seq::normalize(&mut inner.values[start..start + cols]);
         self
     }
 
     #[must_use]
     pub fn normalize(mut self) -> Self {
         self.ctx().record_op();
-        let mut gcd = Int::zero();
-        for value in &self.0.values {
-            gcd = gcd.gcd(value);
-            if gcd == 1 {
-                return self;
-            }
+        let gcd = seq::gcd(&self.0.values);
+        if gcd == 1 {
+            return self;
         }
         assert!(
-            gcd != 0 || self.0.values.is_empty(),
+            !gcd.is_zero() || self.0.values.is_empty(),
             "cannot normalize an all-zero nonempty matrix"
         );
-        let values = &mut crate::cow::make_mut(&mut self.0).values;
         if gcd > 1 {
-            for value in values {
-                value.div_exact_assign(&gcd);
-            }
+            seq::scale_down(&mut crate::cow::make_mut(&mut self.0).values, &gcd);
         }
         self
     }
 
     #[must_use]
     #[track_caller]
+    #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
     pub fn product(self, other: Self) -> Self {
         self.ctx().assert_same(other.ctx());
         assert_eq!(
@@ -940,23 +892,15 @@ impl IntMat {
         let n = self.columns();
         let p = other.columns();
         let ctx = self.ctx().clone();
-        let left = match Rc::try_unwrap(self.0) {
-            Ok(inner) => inner.values,
-            Err(shared) => shared.values.clone(),
-        };
-        let right = match Rc::try_unwrap(other.0) {
-            Ok(inner) => inner.values,
-            Err(shared) => shared.values.clone(),
-        };
         let mut values = vec![Int::zero(); m.checked_mul(p).expect("matrix product size overflow")];
         for i in 0..m {
+            let dst = &mut values[i * p..(i + 1) * p];
             for k in 0..n {
-                if left[i * n + k].is_zero() {
+                let factor = &self.0.values[i * n + k];
+                if factor.is_zero() {
                     continue;
                 }
-                for j in 0..p {
-                    values[i * p + j].addmul(&left[i * n + k], &right[k * p + j]);
-                }
+                seq::addmul(dst, factor, &other.0.values[k * p..(k + 1) * p]);
             }
         }
         Self(crate::cow::new(IntMatInner {
@@ -969,6 +913,7 @@ impl IntMat {
 
     #[must_use]
     #[track_caller]
+    #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
     pub fn mul_vector(self, vector: IntVec) -> IntVec {
         self.ctx().assert_same(vector.ctx());
         assert_eq!(self.columns(), vector.len(), "matrix-vector shape mismatch");
@@ -976,21 +921,14 @@ impl IntMat {
         let rows = self.rows();
         let cols = self.columns();
         let ctx = self.ctx().clone();
-        let mat = match Rc::try_unwrap(self.0) {
-            Ok(inner) => inner.values,
-            Err(shared) => shared.values.clone(),
-        };
-        let vec = vector.into_values();
-        let mut out = Vec::with_capacity(rows);
-        for r in 0..rows {
-            let mut acc = Int::zero();
-            for c in 0..cols {
-                if !mat[r * cols + c].is_zero() && !vec[c].is_zero() {
-                    acc.addmul(&mat[r * cols + c], &vec[c]);
-                }
-            }
-            out.push(acc);
-        }
+        let out = (0..rows)
+            .map(|row| {
+                seq::inner_product(
+                    &self.0.values[row * cols..(row + 1) * cols],
+                    &vector.0.values,
+                )
+            })
+            .collect();
         IntVec::from_ints(&ctx, out)
     }
 
@@ -998,24 +936,10 @@ impl IntMat {
     #[track_caller]
     pub fn block_diagonal(self, other: Self) -> Self {
         self.ctx().assert_same(other.ctx());
-        let r1 = self.rows();
-        let c1 = self.columns();
-        let r2 = other.rows();
-        let c2 = other.columns();
-        let rows = r1.checked_add(r2).expect("matrix row count overflow");
-        let columns = c1.checked_add(c2).expect("matrix column count overflow");
-        let mut out = IntMat::zero(self.ctx(), rows, columns);
-        for r in 0..r1 {
-            for c in 0..c1 {
-                out = out.set(r, c, self.get(r, c));
-            }
-        }
-        for r in 0..r2 {
-            for c in 0..c2 {
-                out = out.set(r1 + r, c1 + c, other.get(r, c));
-            }
-        }
-        out
+        let ctx = self.ctx().clone();
+        ctx.record_op();
+        let result = RawMat::block_diagonal(self.into_raw(), other.into_raw(), || ctx.record_op());
+        Self::from_raw(&ctx, result)
     }
 
     #[must_use]
@@ -1056,7 +980,7 @@ impl IntMat {
             .expect("affine direct sum column count overflow");
         self.ctx().record_op();
         let ctx = self.ctx().clone();
-        let denominator = lcm_int(&self.0.values[0], &other.0.values[0]);
+        let denominator = seq::lcm([&self.0.values[0], &other.0.values[0]]);
         let left_scale = denominator.div_exact(&self.0.values[0]);
         let right_scale = denominator.div_exact(&other.0.values[0]);
         let left = match Rc::try_unwrap(self.0) {
@@ -1189,8 +1113,9 @@ impl IntMat {
 
     #[must_use]
     pub fn rank(&self) -> usize {
-        let (h, _, _) = hermite_left(self.clone(), false, false, false);
-        hermite_first_zero_col(&h, 0, h.rows())
+        let matrix = RawMat::from_packed(self.rows(), self.columns(), self.0.values.clone());
+        let (h, _, _) = matrix.hermite_left(false, false, false, || self.ctx().record_op());
+        h.hermite_first_zero_col(0, self.rows())
     }
 
     #[must_use]
@@ -1206,16 +1131,27 @@ impl IntMat {
     /// Port of `isl_mat_left_hermite`.
     #[must_use]
     pub fn left_hermite(self, neg: bool) -> (Self, Self, Self) {
-        hermite_left(self, neg, true, true)
+        let ctx = self.ctx().clone();
+        let (h, u, q) = self
+            .into_raw()
+            .hermite_left(neg, true, true, || ctx.record_op());
+        (
+            Self::from_raw(&ctx, h),
+            Self::from_raw(&ctx, u),
+            Self::from_raw(&ctx, q),
+        )
     }
 
     #[must_use]
     #[track_caller]
     pub fn right_inverse(self) -> Result<Self, MatrixError> {
-        hermite_right_inverse(self, |ctx| {
+        let ctx = self.ctx().clone();
+        ctx.record_op();
+        let inverse = self.into_raw().hermite_right_inverse(|| {
             ctx.record_op();
             Ok(())
-        })
+        })?;
+        Ok(Self::from_raw(&ctx, inverse))
     }
 
     /// Computes the same integer right inverse as [`Self::right_inverse`], checking the
@@ -1226,80 +1162,72 @@ impl IntMat {
     /// Returns an error if the context is aborted, the quota is exhausted, or the
     /// matrix lacks full row rank.
     pub fn try_right_inverse(&self) -> IslResult<Self> {
-        hermite_right_inverse(self.clone(), Context::check_tick)
+        let ctx = self.ctx();
+        ctx.check_tick()?;
+        let inverse = self
+            .clone()
+            .into_raw()
+            .hermite_right_inverse(|| ctx.check_tick())?;
+        Ok(Self::from_raw(ctx, inverse))
     }
 
-    fn square_right_inverse(self) -> Result<Self, MatrixError> {
-        assert_eq!(
-            self.rows(),
-            self.columns(),
-            "matrix inverse product requires a square left matrix"
-        );
-        self.right_inverse().map_err(|error| match error {
-            MatrixError::RankDeficient => MatrixError::Singular,
-            other => other,
-        })
-    }
-
+    /// Compute a scaled integral solution `x` of `A x = d b` for square,
+    /// nonsingular `A`. The positive scale `d` is the LCM of the diagonal
+    /// pivots after fraction-free row elimination of `A`, as in C isl.
+    /// For a zero-dimensional system, the scale is 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `A` is nonsquare or the vector length does not match.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MatrixError::Singular` if the square matrix has no inverse.
     #[must_use]
     #[track_caller]
     pub fn solve_vector(self, vector: IntVec) -> Result<IntVec, MatrixError> {
         self.ctx().assert_same(vector.ctx());
         assert_eq!(self.rows(), vector.len(), "row mismatch");
-        let right = Self::from_row(vector).transpose();
-        let solved = self.solve_matrix(right)?;
-        let mut out = IntVec::zero(solved.ctx(), solved.rows());
-        for r in 0..solved.rows() {
-            out = out.set(r, solved.get(r, 0));
-        }
-        Ok(out)
+        let ctx = self.ctx().clone();
+        let right = RawMat::from_packed(vector.len(), 1, vector.into_values());
+        let solved = self.into_raw().inverse_product(right, || ctx.record_op())?;
+        let (_, _, values) = solved.into_packed();
+        Ok(IntVec::from_ints(&ctx, values))
     }
 
+    /// Compute a scaled integral inverse product `X = d A⁻¹ B` (that is,
+    /// `A X = d B`) for square, nonsingular `A`. The positive scale `d`
+    /// is the LCM of the diagonal pivots after fraction-free row elimination
+    /// of `A` and is independent of `B`. Matches C `isl_mat_inverse_product`.
+    /// For a zero-dimensional system, the scale is 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `A` is nonsquare or the two matrices have different row counts.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MatrixError::Singular` if the square matrix has no inverse.
     #[must_use]
     #[track_caller]
     pub fn solve_matrix(self, right: Self) -> Result<Self, MatrixError> {
         self.ctx().assert_same(right.ctx());
         assert_eq!(self.rows(), right.rows(), "row mismatch");
-        let inv = self.square_right_inverse()?;
-        Ok(inv.product(right))
+        let ctx = self.ctx().clone();
+        let solved = self
+            .into_raw()
+            .inverse_product(right.into_raw(), || ctx.record_op())?;
+        Ok(Self::from_raw(&ctx, solved))
     }
 
     #[must_use]
     #[track_caller]
     pub fn unimodular_complete(self, rows: usize) -> Result<Self, MatrixError> {
-        let n = self.columns();
-        assert_eq!(self.rows(), n, "unimodular_complete requires square matrix");
-        assert!(rows <= n, "row count exceeds matrix size");
-        if rows == 0 {
-            return Ok(Self::identity(self.ctx(), n));
-        }
         let ctx = self.ctx().clone();
-        let mut prefix = IntMat::zero(&ctx, rows, n);
-        for r in 0..rows {
-            for c in 0..n {
-                prefix = prefix.set(r, c, self.get(r, c));
-            }
-        }
-        if prefix.rank() < rows {
-            return Err(MatrixError::RankDeficient);
-        }
-        let (h, _u, q) = prefix.left_hermite(false);
-        for r in 0..rows {
-            let d = h.get(r, r);
-            if !d.is_one() {
-                if d.is_zero() {
-                    return Err(MatrixError::RankDeficient);
-                }
-                return Err(MatrixError::NonPrimitive);
-            }
-        }
-        let mut out = self;
-        for r in rows..n {
-            for c in 0..n {
-                out = out.set(r, c, q.get(r, c));
-            }
-        }
-        Ok(out)
+        let completed = self
+            .into_raw()
+            .unimodular_complete(rows, || ctx.record_op())?;
+        Ok(Self::from_raw(&ctx, completed))
     }
 
     #[must_use]
@@ -1317,34 +1245,42 @@ impl IntMat {
         );
         let basis_rows = basis.rows();
         let combined = basis.concat_rows(self);
-        let (hermite, _unimodular, mut inverse) = combined.left_hermite(false);
-        let basis_rank = hermite_first_zero_col(&hermite, 0, basis_rows);
-        let combined_rank = hermite_first_zero_col(&hermite, basis_rank, hermite.rows());
-        let inverse_rows = inverse.rows();
-        inverse = inverse.drop_rows(combined_rank..inverse_rows);
-        inverse.drop_rows(0..basis_rank)
+        let ctx = combined.ctx().clone();
+        let rows = combined.rows();
+        let columns = combined.columns();
+        let (hermite, _, inverse) = combined
+            .into_raw()
+            .hermite_left(false, false, true, || ctx.record_op());
+        let basis_rank = hermite.hermite_first_zero_col(0, basis_rows);
+        let combined_rank = hermite.hermite_first_zero_col(basis_rank, rows);
+        let extension = inverse
+            .submatrix(basis_rank..combined_rank, 0..columns)
+            .to_owned();
+        Self::from_raw(&ctx, extension)
     }
 
     #[must_use]
     pub fn right_kernel(self) -> Self {
-        let n = self.columns();
         let ctx = self.ctx().clone();
-        if n == 0 {
-            return IntMat::zero(&ctx, 0, 0);
-        }
-        let (h, u, _) = hermite_left(self, false, true, false);
-        let rank = hermite_first_zero_col(&h, 0, h.rows());
-        let k = n.saturating_sub(rank);
-        if k == 0 {
-            return IntMat::zero(&ctx, n, 0);
-        }
-        let mut ker = IntMat::zero(&ctx, n, k);
-        for r in 0..n {
-            for c in 0..k {
-                ker = ker.set(r, c, u.get(r, rank + c));
-            }
-        }
-        ker
+        let kernel = self.into_raw().right_kernel(|| ctx.record_op());
+        Self::from_raw(&ctx, kernel)
+    }
+
+    fn into_raw(self) -> RawMat {
+        let (rows, columns) = (self.rows(), self.columns());
+        let values = Rc::try_unwrap(self.0)
+            .map_or_else(|shared| shared.values.clone(), |inner| inner.values);
+        RawMat::from_packed(rows, columns, values)
+    }
+
+    fn from_raw(ctx: &Context, raw: RawMat) -> Self {
+        let (rows, columns, values) = raw.into_packed();
+        Self(crate::cow::new(IntMatInner {
+            ctx: ctx.clone(),
+            rows,
+            columns,
+            values,
+        }))
     }
 
     #[track_caller]
@@ -1362,15 +1298,6 @@ fn eliminate_integer_row(
     position: usize,
 ) {
     let columns = inner.columns;
-    let source_coefficient = &inner.values[source * columns + position];
-    let destination_coefficient = &inner.values[destination * columns + position];
-    let gcd = source_coefficient.gcd(destination_coefficient);
-    let destination_scale = source_coefficient.div_exact(&gcd).abs();
-    let mut source_scale = destination_coefficient.div_exact(&gcd);
-    if *source_coefficient > 0 {
-        source_scale.neg_assign();
-    }
-
     let (destination_row, source_row): (&mut [Int], &[Int]) = if destination < source {
         let (before, after) = inner.values.split_at_mut(source * columns);
         (
@@ -1384,21 +1311,8 @@ fn eliminate_integer_row(
             &before[source * columns..(source + 1) * columns],
         )
     };
-    for (destination, source) in destination_row.iter_mut().zip(source_row) {
-        *destination = Int::sum_products(&destination_scale, destination, &source_scale, source);
-    }
-    let mut row_gcd = Int::zero();
-    for value in destination_row.iter() {
-        row_gcd = row_gcd.gcd(value);
-        if row_gcd == 1 {
-            break;
-        }
-    }
-    if row_gcd > 1 {
-        for value in destination_row {
-            value.div_exact_assign(&row_gcd);
-        }
-    }
+    seq::elim(destination_row, source_row, position, None);
+    seq::normalize(destination_row);
 }
 
 fn reverse_gauss(mut matrix: IntMat) -> IntMat {
@@ -1460,317 +1374,6 @@ fn reverse_gauss(mut matrix: IntMat) -> IntMat {
         remaining_rows -= 1;
     }
     matrix
-}
-
-fn hermite_first_zero_col(h: &IntMat, first_col: usize, n_row: usize) -> usize {
-    let mut row = 0usize;
-    for col in first_col..h.columns() {
-        while row < n_row && h.integer(row, col).is_zero() {
-            row += 1;
-        }
-        if row == n_row {
-            return col;
-        }
-    }
-    h.columns()
-}
-
-fn lcm_int(a: &Int, b: &Int) -> Int {
-    if a.is_zero() {
-        return b.abs();
-    }
-    if b.is_zero() {
-        return a.abs();
-    }
-    let gcd = a.gcd(b);
-    (&a.div_exact(&gcd) * b).abs()
-}
-
-fn mat_swap_cols_from(mut mat: IntMat, row0: usize, i: usize, j: usize) -> IntMat {
-    if i == j {
-        return mat;
-    }
-    let inner = crate::cow::make_mut(&mut mat.0);
-    for row in row0..inner.rows {
-        let start = row * inner.columns;
-        inner.values.swap(start + i, start + j);
-    }
-    mat
-}
-
-fn mat_swap_cols_all(mat: IntMat, i: usize, j: usize) -> IntMat {
-    mat_swap_cols_from(mat, 0, i, j)
-}
-
-fn mat_neg_col_from(mut mat: IntMat, row0: usize, col: usize) -> IntMat {
-    let inner = crate::cow::make_mut(&mut mat.0);
-    for row in row0..inner.rows {
-        inner.values[row * inner.columns + col].neg_assign();
-    }
-    mat
-}
-
-fn mat_col_submul(mut mat: IntMat, row0: usize, j: usize, i: usize, m: &Int) -> IntMat {
-    let inner = crate::cow::make_mut(&mut mat.0);
-    for row in row0..inner.rows {
-        let start = row * inner.columns;
-        let [destination, source] = inner
-            .values
-            .get_disjoint_mut([start + j, start + i])
-            .expect("distinct columns in bounds");
-        destination.submul(source, m);
-    }
-    mat
-}
-
-fn mat_row_addmul(mut mat: IntMat, i: usize, j: usize, m: &Int) -> IntMat {
-    mat.ctx().record_op();
-    let inner = crate::cow::make_mut(&mut mat.0);
-    let columns = inner.columns;
-    let [destination, source] = inner
-        .values
-        .get_disjoint_mut([
-            i * columns..(i + 1) * columns,
-            j * columns..(j + 1) * columns,
-        ])
-        .expect("distinct rows in bounds");
-    for (destination, source) in destination.iter_mut().zip(source) {
-        destination.addmul(source, m);
-    }
-    mat
-}
-
-fn mat_col_combine(
-    mut mat: IntMat,
-    dst: usize,
-    a: &Int,
-    src_i: usize,
-    b: &Int,
-    src_j: usize,
-) -> IntMat {
-    let inner = crate::cow::make_mut(&mut mat.0);
-    for row in 0..inner.rows {
-        let start = row * inner.columns;
-        inner.values[start + dst] = Int::sum_products(
-            a,
-            &inner.values[start + src_i],
-            b,
-            &inner.values[start + src_j],
-        );
-    }
-    mat
-}
-
-fn mat_col_scale(mut mat: IntMat, col: usize, s: &Int) -> IntMat {
-    let inner = crate::cow::make_mut(&mut mat.0);
-    for row in 0..inner.rows {
-        inner.values[row * inner.columns + col] *= s;
-    }
-    mat
-}
-
-fn smallest_nonzero_column(mat: &IntMat, row: usize, start: usize) -> Option<usize> {
-    (start..mat.columns())
-        .filter(|&column| !mat.integer(row, column).is_zero())
-        .min_by(|&left, &right| mat.integer(row, left).cmp_abs(mat.integer(row, right)))
-}
-
-fn hermite_left(
-    mut matrix: IntMat,
-    neg: bool,
-    want_u: bool,
-    want_q: bool,
-) -> (IntMat, IntMat, IntMat) {
-    let n_row = matrix.rows();
-    let n_col = matrix.columns();
-    let ctx = matrix.ctx().clone();
-    let mut u = if want_u {
-        IntMat::identity(&ctx, n_col)
-    } else {
-        IntMat::zero(&ctx, 0, 0)
-    };
-    let mut q = if want_q {
-        IntMat::identity(&ctx, n_col)
-    } else {
-        IntMat::zero(&ctx, 0, 0)
-    };
-    if n_col == 0 {
-        return (matrix, u, q);
-    }
-    let mut col = 0usize;
-    for row in 0..n_row {
-        if col >= n_col {
-            break;
-        }
-        let Some(first) = smallest_nonzero_column(&matrix, row, col) else {
-            continue;
-        };
-        if first != col {
-            ctx.record_op();
-            matrix = mat_swap_cols_from(matrix, row, first, col);
-            if want_u {
-                u = mat_swap_cols_all(u, first, col);
-            }
-            if want_q {
-                q = q.swap_rows(first, col);
-            }
-        }
-        if *matrix.integer(row, col) < 0 {
-            ctx.record_op();
-            matrix = mat_neg_col_from(matrix, row, col);
-            if want_u {
-                u = mat_neg_col_from(u, 0, col);
-            }
-            if want_q {
-                q = q.negate_row(col);
-            }
-        }
-        let mut scan = col + 1;
-        while scan < n_col {
-            let off = (scan..n_col).find(|&j| !matrix.integer(row, j).is_zero());
-            let Some(j) = off else { break };
-            let piv = matrix.integer(row, col);
-            let val = matrix.integer(row, j);
-            let quotient = val.div_floor(piv);
-            ctx.record_op();
-            if quotient != 0 {
-                matrix = mat_col_submul(matrix, row, j, col, &quotient);
-                if want_u {
-                    u = mat_col_submul(u, 0, j, col, &quotient);
-                }
-                if want_q {
-                    q = mat_row_addmul(q, col, j, &quotient);
-                }
-            }
-            if matrix.integer(row, j).is_zero() {
-                scan = j + 1;
-            } else {
-                matrix = mat_swap_cols_from(matrix, row, j, col);
-                if want_u {
-                    u = mat_swap_cols_all(u, j, col);
-                }
-                if want_q {
-                    q = q.swap_rows(j, col);
-                }
-                scan = col + 1;
-            }
-        }
-        for i in 0..col {
-            if matrix.integer(row, i).is_zero() {
-                continue;
-            }
-            let piv = matrix.integer(row, col);
-            let val = matrix.integer(row, i);
-            let quotient = if neg {
-                val.div_ceil(piv)
-            } else {
-                val.div_floor(piv)
-            };
-            if quotient == 0 {
-                continue;
-            }
-            ctx.record_op();
-            matrix = mat_col_submul(matrix, row, i, col, &quotient);
-            if want_u {
-                u = mat_col_submul(u, 0, i, col, &quotient);
-            }
-            if want_q {
-                q = mat_row_addmul(q, col, i, &quotient);
-            }
-        }
-        col += 1;
-    }
-    (matrix, u, q)
-}
-
-fn hermite_right_inverse<E: From<MatrixError>>(
-    mat: IntMat,
-    tick: impl Fn(&Context) -> Result<(), E>,
-) -> Result<IntMat, E> {
-    let rows = mat.rows();
-    let columns = mat.columns();
-    let ctx = mat.ctx().clone();
-    tick(&ctx)?;
-    if rows == 0 {
-        return Ok(IntMat::identity_matrix(&ctx, columns));
-    }
-    if rows > columns {
-        return Err(MatrixError::RankDeficient.into());
-    }
-    let mut mat = mat;
-    let mut inv = IntMat::identity_matrix(&ctx, columns);
-    for row in 0..rows {
-        tick(&ctx)?;
-        let Some(pivot) = smallest_nonzero_column(&mat, row, row) else {
-            return Err(MatrixError::RankDeficient.into());
-        };
-        if pivot != row {
-            mat = mat_swap_cols_from(mat, row, pivot, row);
-            inv = mat_swap_cols_all(inv, pivot, row);
-        }
-        if *mat.integer(row, row) < 0 {
-            mat = mat_neg_col_from(mat, row, row);
-            inv = mat_neg_col_from(inv, 0, row);
-        }
-        let mut first = row + 1;
-        while first < columns {
-            let off = (first..columns).find(|&j| !mat.integer(row, j).is_zero());
-            let Some(j) = off else { break };
-            tick(&ctx)?;
-            let piv = mat.integer(row, row);
-            let val = mat.integer(row, j);
-            let a = val.div_floor(piv);
-            if a != 0 {
-                mat = mat_col_submul(mat, row, j, row, &a);
-                inv = mat_col_submul(inv, 0, j, row, &a);
-            }
-            if mat.integer(row, j).is_zero() {
-                first = j + 1;
-            } else {
-                mat = mat_swap_cols_from(mat, row, row, j);
-                inv = mat_swap_cols_all(inv, row, j);
-                first = row + 1;
-            }
-        }
-        for i in 0..row {
-            if mat.integer(row, i).is_zero() {
-                continue;
-            }
-            tick(&ctx)?;
-            let piv = mat.integer(row, row);
-            let val = mat.integer(row, i);
-            let g = piv.gcd(val);
-            if g == 0 {
-                continue;
-            }
-            let a = piv.div_exact(&g);
-            let b = val.div_exact(&g);
-            let a_neg = -a;
-            mat = mat_col_combine(mat, i, &a_neg, i, &b, row);
-            inv = mat_col_combine(inv, i, &a_neg, i, &b, row);
-        }
-    }
-    let mut lcmv = mat.integer(0, 0).abs();
-    if lcmv == 0 {
-        return Err(MatrixError::Singular.into());
-    }
-    for row in 1..rows {
-        tick(&ctx)?;
-        let d = mat.integer(row, row).abs();
-        if d == 0 {
-            return Err(MatrixError::Singular.into());
-        }
-        lcmv = lcm_int(&lcmv, &d);
-    }
-    for row in 0..rows {
-        tick(&ctx)?;
-        let d = mat.integer(row, row);
-        let scale = lcmv.div_exact(d);
-        if scale != 1 {
-            inv = mat_col_scale(inv, row, &scale);
-        }
-    }
-    Ok(inv)
 }
 
 impl Neg for IntMat {
@@ -1890,26 +1493,59 @@ pub(crate) fn realign_values(
     *values = target;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Dense coefficients with independently allocated rows and initialized trailing slack.
+/// Only the first `columns` entries of each row are active; all spare entries are zero.
 pub(crate) struct DenseRows {
     columns: usize,
-    data: Vec<Int>,
+    allocated_columns: usize,
+    data: std::collections::VecDeque<Vec<Int>>,
+    spare_rows: Vec<Vec<Int>>,
 }
+
+impl Clone for DenseRows {
+    fn clone(&self) -> Self {
+        let mut result = Self::empty(self.columns);
+        for row in &self.data {
+            result.push(row[..self.columns].to_vec());
+        }
+        result
+    }
+}
+
+impl fmt::Debug for DenseRows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.data.iter().map(|row| &row[..self.columns]))
+            .finish()
+    }
+}
+
+impl PartialEq for DenseRows {
+    fn eq(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && self.rows() == other.rows()
+            && self
+                .data
+                .iter()
+                .zip(&other.data)
+                .all(|(left, right)| left[..self.columns] == right[..self.columns])
+    }
+}
+
+impl Eq for DenseRows {}
 
 impl DenseRows {
     pub(crate) fn empty(columns: usize) -> Self {
         Self {
             columns,
-            data: Vec::new(),
+            allocated_columns: columns,
+            data: std::collections::VecDeque::new(),
+            spare_rows: Vec::new(),
         }
     }
 
     pub(crate) fn rows(&self) -> usize {
-        if self.columns == 0 {
-            0
-        } else {
-            self.data.len() / self.columns
-        }
+        self.data.len()
     }
 
     pub(crate) fn columns(&self) -> usize {
@@ -1918,41 +1554,128 @@ impl DenseRows {
 
     #[track_caller]
     pub(crate) fn row(&self, position: usize) -> &[Int] {
-        assert!(position < self.rows(), "coefficient row out of bounds");
-        let start = position * self.columns;
-        &self.data[start..start + self.columns]
+        &self.data[position][..self.columns]
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn row_mut(&mut self, position: usize) -> &mut [Int] {
+        &mut self.data[position][..self.columns]
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn row_pair_mut(&mut self, i: usize, j: usize) -> (&mut [Int], &mut [Int]) {
+        assert_ne!(i, j, "row pair must be distinct");
+        assert!(
+            i < self.rows() && j < self.rows(),
+            "coefficient row out of bounds"
+        );
+        let (first, second) = self.data.as_mut_slices();
+        let split = first.len();
+        let (a, b) = if i < split && j >= split {
+            (&mut first[i], &mut second[j - split])
+        } else if i >= split && j < split {
+            (&mut second[i - split], &mut first[j])
+        } else {
+            let (rows, offset) = if i < split {
+                (first, 0)
+            } else {
+                (second, split)
+            };
+            let (i, j) = (i - offset, j - offset);
+            if i < j {
+                let (before, after) = rows.split_at_mut(j);
+                (&mut before[i], &mut after[0])
+            } else {
+                let (before, after) = rows.split_at_mut(i);
+                (&mut after[0], &mut before[j])
+            }
+        };
+        (&mut a[..self.columns], &mut b[..self.columns])
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn swap_rows(&mut self, i: usize, j: usize) {
+        self.data.swap(i, j);
+    }
+
+    /// Remove a row in constant time. Its backing storage includes trailing zero slack.
+    pub(crate) fn swap_remove_row(&mut self, position: usize) -> Vec<Int> {
+        self.data
+            .swap_remove_back(position)
+            .expect("coefficient row out of bounds")
+    }
+
+    /// Move an existing row (including its zero slack) to the front.
+    pub(crate) fn prepend_row(&mut self, mut row: Vec<Int>) {
+        assert!(row.len() >= self.columns, "coefficient row width mismatch");
+        debug_assert!(row[self.columns..].iter().all(Int::is_zero));
+        row.resize_with(self.allocated_columns, Int::zero);
+        self.data.push_front(row);
+    }
+
+    #[allow(dead_code)] // Used by the context-free relation algorithms.
+    pub(crate) fn sort_rows_by(&mut self, mut compare: impl FnMut(&[Int], &[Int]) -> Ordering) {
+        let columns = self.columns;
+        self.data
+            .make_contiguous()
+            .sort_by(|a, b| compare(&a[..columns], &b[..columns]));
     }
 
     #[track_caller]
-    pub(crate) fn push(&mut self, row: Vec<Int>) {
+    pub(crate) fn push(&mut self, mut row: Vec<Int>) {
         assert_eq!(row.len(), self.columns, "coefficient row width mismatch");
-        self.data.extend(row);
+        row.resize_with(self.allocated_columns, Int::zero);
+        self.data.push_back(row);
+    }
+
+    /// Initialize extra columns up front so activating reserved columns is constant-time.
+    pub(crate) fn reserve_columns(&mut self, columns: usize) {
+        if columns <= self.allocated_columns {
+            return;
+        }
+        for row in self.data.iter_mut().chain(&mut self.spare_rows) {
+            row.resize_with(columns, Int::zero);
+        }
+        self.allocated_columns = columns;
+    }
+
+    pub(crate) fn reserve_zero_rows(&mut self, count: usize) {
+        self.data.reserve(count);
+        while self.spare_rows.len() < count {
+            self.spare_rows
+                .push((0..self.allocated_columns).map(|_| Int::zero()).collect());
+        }
+    }
+
+    pub(crate) fn spare_columns(&self) -> usize {
+        self.allocated_columns - self.columns
+    }
+
+    pub(crate) fn spare_row_count(&self) -> usize {
+        self.spare_rows.len()
+    }
+
+    pub(crate) fn push_zero_row(&mut self) {
+        let row = self
+            .spare_rows
+            .pop()
+            .unwrap_or_else(|| (0..self.allocated_columns).map(|_| Int::zero()).collect());
+        self.data.push_back(row);
     }
 
     pub(crate) fn insert_columns(&mut self, position: usize, count: usize) {
         assert!(position <= self.columns, "column position out of bounds");
-        if count == 0 {
-            return;
-        }
-        let old_columns = self.columns;
-        let rows = self.rows();
-        let columns = old_columns
+        let columns = self
+            .columns
             .checked_add(count)
             .expect("coefficient column count overflow");
-        let capacity = columns
-            .checked_mul(rows)
-            .expect("coefficient matrix size overflow");
-        let source = core::mem::take(&mut self.data);
-        let mut source = source.into_iter();
-        let mut replacement = Vec::with_capacity(capacity);
-        for _ in 0..rows {
-            replacement.extend(source.by_ref().take(position));
-            replacement.extend(std::iter::repeat_with(Int::zero).take(count));
-            replacement.extend(source.by_ref().take(old_columns - position));
+        self.reserve_columns(columns);
+        if position != self.columns && count != 0 {
+            for row in &mut self.data {
+                row[position..columns].rotate_right(count);
+            }
         }
-        debug_assert!(source.next().is_none());
         self.columns = columns;
-        self.data = replacement;
     }
 
     pub(crate) fn drop_columns(&mut self, position: usize, count: usize) {
@@ -1961,19 +1684,14 @@ impl DenseRows {
         if count == 0 {
             return;
         }
-        let old_columns = self.columns;
-        let rows = self.rows();
-        let source = core::mem::take(&mut self.data);
-        let mut source = source.into_iter();
-        let mut replacement = Vec::with_capacity((old_columns - count) * rows);
-        for _ in 0..rows {
-            replacement.extend(source.by_ref().take(position));
-            source.by_ref().take(count).for_each(drop);
-            replacement.extend(source.by_ref().take(old_columns - end));
+        let columns = self.columns - count;
+        for row in &mut self.data {
+            row[position..self.columns].rotate_left(count);
+            for value in &mut row[columns..self.columns] {
+                *value = Int::zero();
+            }
         }
-        debug_assert!(source.next().is_none());
-        self.columns -= count;
-        self.data = replacement;
+        self.columns = columns;
     }
 
     pub(crate) fn move_columns(&mut self, destination: usize, source: usize, count: usize) {
@@ -1990,7 +1708,7 @@ impl DenseRows {
         if count == 0 || destination == source || destination == end {
             return;
         }
-        for row in self.data.chunks_mut(self.columns) {
+        for row in &mut self.data {
             if destination < source {
                 row[destination..end].rotate_right(count);
             } else {
@@ -2000,31 +1718,18 @@ impl DenseRows {
     }
 
     pub(crate) fn insert_rows(&mut self, position: usize, count: usize) {
-        let rows = self.rows();
-        assert!(position <= rows, "row position out of bounds");
-        if count == 0 {
-            return;
+        assert!(position <= self.rows(), "row position out of bounds");
+        self.reserve_zero_rows(count);
+        for _ in 0..count {
+            let row = self.spare_rows.pop().expect("reserved row");
+            self.data.insert(position, row);
         }
-        let values = count
-            .checked_mul(self.columns)
-            .expect("coefficient matrix size overflow");
-        self.data
-            .splice(
-                position * self.columns..position * self.columns,
-                std::iter::repeat_with(Int::zero).take(values),
-            )
-            .for_each(drop);
     }
 
     pub(crate) fn drop_rows(&mut self, position: usize, count: usize) {
         let end = position.checked_add(count).expect("row range overflow");
         assert!(end <= self.rows(), "row range out of bounds");
-        if count == 0 {
-            return;
-        }
-        self.data
-            .drain(position * self.columns..end * self.columns)
-            .for_each(drop);
+        self.data.drain(position..end).for_each(drop);
     }
 
     pub(crate) fn realign_columns(
@@ -2046,39 +1751,20 @@ impl DenseRows {
             end <= self.columns,
             "coefficient reordering range out of bounds"
         );
-        let rows = self.rows();
-        let old_columns = self.columns;
-        let retained = old_columns - source_len;
-        let new_columns = retained
+        assert!(
+            positions.iter().all(|&pos| pos < destination_len),
+            "coefficient reordering position out of bounds"
+        );
+        let columns = (self.columns - source_len)
             .checked_add(destination_len)
             .expect("coefficient column count overflow");
-        let capacity = rows
-            .checked_mul(new_columns)
-            .expect("coefficient matrix size overflow");
-        let source = core::mem::take(&mut self.data);
-        let mut source = source.into_iter();
-        let mut replacement = Vec::with_capacity(capacity);
-        let mut reordered = Vec::with_capacity(destination_len);
-        for _ in 0..rows {
-            replacement.extend(source.by_ref().take(prefix));
-            reordered.resize_with(destination_len, Int::zero);
-            for (position, value) in positions
-                .iter()
-                .copied()
-                .zip(source.by_ref().take(source_len))
-            {
-                assert!(
-                    position < destination_len,
-                    "coefficient reordering position out of bounds"
-                );
-                reordered[position] = value;
-            }
-            replacement.append(&mut reordered);
-            replacement.extend(source.by_ref().take(old_columns - prefix - source_len));
+        self.reserve_columns(columns);
+        for row in &mut self.data {
+            row.truncate(self.columns);
+            realign_values(row, prefix, source_len, destination_len, positions);
+            row.resize_with(self.allocated_columns, Int::zero);
         }
-        debug_assert!(source.next().is_none());
-        self.columns = new_columns;
-        self.data = replacement;
+        self.columns = columns;
     }
 }
 
@@ -2091,6 +1777,84 @@ mod tests {
         row.iter()
             .map(|value| value.to_i64().expect("small test integer"))
             .collect()
+    }
+
+    #[test]
+    fn matrix_rank_avoids_context_bound_scalar_allocations() {
+        Context::with(|ctx| {
+            let matrix = ctx.int_mat(vec![vec![12, -21, 18, 35], vec![9, 4, -7, 22]]);
+            crate::cow::reset_outer_allocations();
+            assert_eq!(matrix.rank(), 2);
+            assert_eq!(crate::cow::outer_allocations(), 0);
+        });
+    }
+
+    #[test]
+    fn matrix_algorithms_allocate_only_result_handles_and_preserve_shared_inputs() {
+        Context::with(|ctx| {
+            let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 5]]);
+            let right = ctx.int_mat(vec![vec![2], vec![4]]);
+            let vector = ctx.int_vec([2, 4]);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().left_hermite(false);
+            assert_eq!(crate::cow::outer_allocations(), 3);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().right_inverse().unwrap();
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().right_kernel();
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().unimodular_complete(1).unwrap();
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().solve_matrix(right.clone()).unwrap();
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().solve_vector(vector.clone()).unwrap();
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            crate::cow::reset_outer_allocations();
+            let _ = matrix.clone().block_diagonal(right.clone());
+            assert_eq!(crate::cow::outer_allocations(), 1);
+            assert_eq!(values(&matrix.0.values), [1, 2, 3, 5]);
+            assert_eq!(values(&right.0.values), [2, 4]);
+            assert_eq!(values(&vector.0.values), [2, 4]);
+        });
+    }
+
+    #[test]
+    fn matrix_algorithm_wrappers_record_operations_and_checked_inverse_observes_abort() {
+        Context::with(|ctx| {
+            let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 5]]);
+            let vector = ctx.int_vec([2, 4]);
+            ctx.abort();
+            reset_int_clones();
+            assert_eq!(
+                matrix.try_right_inverse().unwrap_err(),
+                crate::IslError::Aborted
+            );
+            assert_eq!(int_clones(), 0);
+            ctx.resume();
+
+            ctx.reset_operations();
+            assert_eq!(matrix.rank(), 2);
+            assert!(ctx.operations() > 0);
+            ctx.reset_operations();
+            let _ = matrix.clone().left_hermite(false);
+            assert!(ctx.operations() > 0);
+            ctx.reset_operations();
+            let _ = matrix.clone().right_inverse().unwrap();
+            assert!(ctx.operations() > 0);
+            ctx.reset_operations();
+            let _ = matrix.clone().right_kernel();
+            assert!(ctx.operations() > 0);
+            ctx.reset_operations();
+            let _ = matrix.clone().unimodular_complete(1).unwrap();
+            assert!(ctx.operations() > 0);
+            ctx.reset_operations();
+            let _ = matrix.solve_vector(vector).unwrap();
+            assert!(ctx.operations() > 0);
+        });
     }
 
     #[test]
@@ -2258,6 +2022,42 @@ mod tests {
             assert!(first.has_linearly_independent_rows(&ctx.int_mat(vec![vec![0, 1]])));
             assert!(!first.has_linearly_independent_rows(&ctx.int_mat(vec![vec![2, 0]])));
         });
+    }
+
+    #[test]
+    fn row_table_surgery_moves_row_ownership_and_exposes_only_active_columns() {
+        let mut rows = DenseRows::empty(2);
+        rows.reserve_columns(4);
+        for i in 0..4 {
+            rows.push([i, 10 + i].into_iter().map(Int::from_i64).collect());
+        }
+        let first_address = rows.row(0).as_ptr();
+        let last_address = rows.row(3).as_ptr();
+        reset_int_clones();
+        rows.swap_rows(0, 3);
+        assert_eq!(rows.row(3).as_ptr(), first_address);
+        let removed = rows.swap_remove_row(1);
+        assert_eq!(rows.row(1).as_ptr(), first_address);
+        rows.prepend_row(removed);
+        assert_eq!(rows.row(1).as_ptr(), last_address);
+        // Borrow pairs in both directions across a potentially wrapped deque.
+        let (first, last) = rows.row_pair_mut(0, 3);
+        first[1] = Int::from_i64(40);
+        last[1] = Int::from_i64(50);
+        let (last, first) = rows.row_pair_mut(3, 0);
+        assert_eq!(last[1], 50);
+        assert_eq!(first[1], 40);
+        rows.sort_rows_by(|a, b| a[0].cmp(&b[0]));
+        assert_eq!(values(rows.row(0)), [0, 10]);
+        assert_eq!(values(rows.row(1)), [1, 40]);
+        assert_eq!(values(rows.row(2)), [2, 50]);
+        assert_eq!(values(rows.row(3)), [3, 13]);
+        rows.insert_columns(2, 2);
+        rows.row_mut(0)[2] = Int::from_i64(99);
+        rows.drop_columns(2, 2);
+        rows.insert_columns(2, 2);
+        assert_eq!(values(rows.row(0)), [0, 10, 0, 0]);
+        assert_eq!(int_clones(), 0);
     }
 
     #[test]

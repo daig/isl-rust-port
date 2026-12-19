@@ -265,6 +265,17 @@ impl Int {
         )
     }
 
+    pub(crate) fn lcm(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        let mut result = &self.div_exact(&self.gcd(other)) * other;
+        if result < 0 {
+            result.neg_assign();
+        }
+        result
+    }
+
     pub(crate) fn gcdext(&self, other: &Self) -> (Self, Self, Self) {
         // Follow isl_val.c's quotient sequence to select the same Bezout coefficients.
         let mut g = self.abs();

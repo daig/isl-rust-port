@@ -5138,6 +5138,14 @@ fn multi_alignment_rejects_mismatched_unnamed_parameters() {
 }
 
 #[test]
+fn same_source_seq_and_strided_sub_transform_match_c() {
+    let c = run_oracle(&["SEQCORE".into()]);
+    assert_eq!(c, include_str!("fixtures/seq_core.txt").trim_end());
+    let c = run_oracle(&["MATSUBTRANSFORM".into()]);
+    assert_eq!(c, "MATSUBTRANSFORM|2|4|10,8,-1,14,20,18,-3,32");
+}
+
+#[test]
 fn same_source_matrix_inverse_products_match_c() {
     fn compare(size: usize, columns: usize, left: &[i64], right: &[i64]) {
         assert_eq!(left.len(), size * size);
@@ -5197,6 +5205,56 @@ fn same_source_matrix_inverse_products_match_c() {
     compare(2, 1, &[-2, 3, 5, -7], &[4, -9]);
     compare(3, 2, &[2, 1, 0, -3, 4, 1, 5, -2, 3], &[1, 2, 3, 4, 5, 6]);
     compare(2, 2, &[1, 2, 2, 4], &[1, 0, 0, 1]);
+    compare(
+        4,
+        1,
+        &[12, -21, 18, 35, 9, 4, -7, 22, 25, -30, 28, 9, 0, 11, -6, 13],
+        &[1, -2, 3, -4],
+    );
+}
+
+#[test]
+fn same_source_inverse_product_retains_c_scale_for_large_coefficients() {
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    let c = run_oracle(&[
+        "MATINV".into(),
+        "2".into(),
+        "1".into(),
+        SCALE.into(),
+        "0".into(),
+        "0".into(),
+        "3".into(),
+        "-1".into(),
+        "1".into(),
+    ]);
+    assert_eq!(c, format!("MATINV|2|1|-3,{SCALE}"));
+    let c = run_oracle(&[
+        "MATVECINV".into(),
+        "2".into(),
+        SCALE.into(),
+        "0".into(),
+        "0".into(),
+        "3".into(),
+        "-1".into(),
+        "1".into(),
+    ]);
+    assert_eq!(c, format!("MATVECINV|2|-3,{SCALE}"));
+    Context::with(|ctx| {
+        let scale = ctx.val(200).pow2();
+        let a = IntMat::zero(&ctx, 2, 2)
+            .set_element(0, 0, scale.clone())
+            .set_element(1, 1, 3);
+        let right = ctx.int_mat(vec![vec![-1], vec![1]]);
+        let x = a.clone().solve_matrix(right.clone()).unwrap();
+        assert_eq!(x.element(0, 0), ctx.val(-3));
+        assert_eq!(x.element(1, 0), scale);
+        let dx = a.clone().product(x);
+        assert_eq!(dx.element(0, 0), ctx.val(-3) * scale.clone());
+        assert_eq!(dx.element(1, 0), ctx.val(3) * scale.clone());
+        let x = a.solve_vector(ctx.int_vec([-1, 1])).unwrap();
+        assert_eq!(x.element(0), ctx.val(-3));
+        assert_eq!(x.element(1), scale);
+    });
 }
 
 #[test]
@@ -5266,6 +5324,7 @@ fn same_source_matrix_decompositions_match_c() {
         (0, 3, &[]),
         (3, 0, &[]),
         (1, 3, &[2, -3, 5]),
+        (2, 5, &[0, 21, 0, -35, 14, 9, 12, -6, 10, 55]),
         (2, 2, &[1, 2, 3, 4]),
         (2, 3, &[1, 0, 2, 0, 1, 3]),
         (2, 3, &[1, 2, 3, 2, 4, 6]),
@@ -5329,6 +5388,7 @@ fn same_source_matrix_right_inverses_match_c() {
     compare(2, 3, &[2, 0, 4, 0, 3, 6]);
     compare(2, 3, &[-2, 3, 5, 4, -1, 7]);
     compare(2, 3, &[1, 2, 3, 2, 4, 6]);
+    compare(2, 5, &[0, 21, 0, -35, 14, 9, 12, -6, 10, 55]);
 }
 
 #[test]
@@ -5896,4 +5956,91 @@ fn same_source_unimodular_completion_matches_c() {
     compare(3, 1, &[2, 3, 5, 0, 0, 0, 0, 0, 0]);
     compare(3, 2, &[1, 2, 0, 0, 1, 3, 0, 0, 0]);
     compare(3, 2, &[2, 0, 0, 0, 2, 0, 0, 0, 0]);
+}
+
+#[test]
+fn same_source_context_free_relation_data_matches_c() {
+    let c = run_oracle(&["RELDATA".into()]);
+    assert_eq!(c, include_str!("fixtures/relation_data.txt").trim_end());
+}
+
+#[test]
+fn same_source_empty_relation_constraints_match_c() {
+    use std::fmt::Write;
+
+    for shape in ["params", "zero", "set", "map"] {
+        for operation in ["eq", "ineq"] {
+            let c = run_oracle(&["RELEMPTY".into(), shape.into(), operation.into()]);
+            Context::with(|ctx| {
+                let space = match shape {
+                    "params" => ctx.params_space(2),
+                    "zero" => ctx.set_space(0, 0),
+                    "set" => ctx.set_space(1, 2),
+                    "map" => ctx.map_space(1, 2, 2),
+                    _ => unreachable!(),
+                };
+                let local = LocalSpace::from(space.clone());
+                let coefficients = ctx
+                    .int_vec(std::iter::once(2).chain(std::iter::repeat_n(0, space.total_dim())));
+                let constraint = if operation == "eq" {
+                    Constraint::equality(local, coefficients)
+                } else {
+                    Constraint::inequality(local, coefficients)
+                };
+                let (empty, n_eq, n_ineq, constraints) = if space.is_set() {
+                    let basic = BasicSet::empty(SetSpace::try_from_space(space.clone()).unwrap());
+                    let sibling = basic.clone();
+                    let basic = basic.add_constraint(constraint);
+                    assert!(basic.plain_is_equal(&sibling));
+                    (
+                        basic.is_explicit_empty(),
+                        basic.n_equality(),
+                        basic.n_inequality(),
+                        basic.constraints(),
+                    )
+                } else {
+                    let basic = BasicMap::empty(MapSpace::try_from_space(space.clone()).unwrap());
+                    let sibling = basic.clone();
+                    let basic = basic.add_constraint(constraint);
+                    assert!(basic.plain_is_equal(&sibling));
+                    (
+                        basic.is_explicit_empty(),
+                        basic.n_equality(),
+                        basic.n_inequality(),
+                        basic.constraints(),
+                    )
+                };
+                let n_in = space.dim(SpaceDim::In).unwrap_or(0);
+                let n_out = space
+                    .dim(SpaceDim::Out)
+                    .or_else(|| space.dim(SpaceDim::Set))
+                    .unwrap_or(0);
+                let mut rust = format!(
+                    "EMPTY|{}|1\nBMAP|{}|{n_in}|{n_out}|0|{n_eq}|{n_ineq}",
+                    u8::from(empty),
+                    space.n_param()
+                );
+                for constraint in constraints {
+                    rust.push_str(match constraint.kind() {
+                        ConstraintKind::Equality => ";E",
+                        ConstraintKind::Inequality => ";I",
+                    });
+                    let row = constraint.coefficients();
+                    for i in 0..row.len() {
+                        write!(rust, ",{}", row.element(i).to_i64().unwrap()).unwrap();
+                    }
+                }
+                assert_eq!(rust, c, "{shape} {operation}");
+            });
+        }
+    }
+}
+
+#[test]
+fn same_source_relation_cow_flags_and_hull_cache_match_c() {
+    let c = run_oracle(&["RELFLAGS".into()]);
+    assert_eq!(
+        c,
+        "COW|48|49|1|1\nUNIQUE|48|1\nHULL|00|11\nUNIQUEHULL|00\nTRANSFORM|158\nPROMOTE|278\nDIV|446"
+    );
 }

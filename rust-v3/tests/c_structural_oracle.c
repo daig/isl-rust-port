@@ -1366,6 +1366,131 @@ static int run_vec_ceil(int argc, char **argv) {
 	isl_ctx_free(ctx);
 	return 0;
 }
+static void print_seq_fixture(const char *name, isl_int *values, unsigned n) {
+	unsigned i;
+	printf("%s|", name);
+	for (i = 0; i < n; ++i) {
+		if (i)
+			putchar(',');
+		printf("%ld", (long)isl_int_get_si(values[i]));
+	}
+	putchar('\n');
+}
+
+static int run_seq_core(int argc) {
+	isl_ctx *ctx;
+	isl_int a[4], b[4], dst[4], affine[5], subs[3], lcm[3];
+	isl_int factor, two, six, negative_five, negative_three;
+	long av[] = {-12, 0, 18, -6};
+	long bv[] = {3, -2, 3, 0};
+	long affv[] = {3, 5, 2, -4, 7};
+	long subsv[] = {2, 6, 1};
+	long lcmv[] = {6, -9, 15};
+	unsigned i;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	for (i = 0; i < 4; ++i) {
+		isl_int_init(a[i]);
+		isl_int_init(b[i]);
+		isl_int_init(dst[i]);
+		isl_int_set_si(a[i], av[i]);
+		isl_int_set_si(b[i], bv[i]);
+	}
+	for (i = 0; i < 5; ++i) {
+		isl_int_init(affine[i]);
+		isl_int_set_si(affine[i], affv[i]);
+	}
+	for (i = 0; i < 3; ++i) {
+		isl_int_init(subs[i]);
+		isl_int_init(lcm[i]);
+		isl_int_set_si(subs[i], subsv[i]);
+		isl_int_set_si(lcm[i], lcmv[i]);
+	}
+	isl_int_init(factor);
+	isl_int_init(two);
+	isl_int_init(six);
+	isl_int_init(negative_five);
+	isl_int_init(negative_three);
+	isl_int_set_si(two, 2);
+	isl_int_set_si(six, 6);
+	isl_int_set_si(negative_five, -5);
+	isl_int_set_si(negative_three, -3);
+
+	isl_seq_set(dst, two, 4);
+	print_seq_fixture("set", dst, 4);
+	isl_seq_clr(dst, 4);
+	print_seq_fixture("clr", dst, 4);
+	isl_seq_neg(dst, a, 4);
+	print_seq_fixture("neg", dst, 4);
+	if (!isl_seq_is_neg(a, dst, 4))
+		exit(3);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_sub(dst, b, 4);
+	print_seq_fixture("sub", dst, 4);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_addmul(dst, two, b, 4);
+	print_seq_fixture("addmul", dst, 4);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_submul(dst, two, b, 4);
+	print_seq_fixture("submul", dst, 4);
+	isl_seq_scale(dst, a, two, 4);
+	print_seq_fixture("scale", dst, 4);
+	isl_seq_scale_down(dst, a, six, 4);
+	print_seq_fixture("scale_down", dst, 4);
+	isl_seq_cdiv_q(dst, a, negative_five, 4);
+	print_seq_fixture("ceil", dst, 4);
+	isl_seq_fdiv_q(dst, a, negative_five, 4);
+	print_seq_fixture("floor", dst, 4);
+	isl_seq_fdiv_r(dst, a, negative_five, 4);
+	print_seq_fixture("remainder", dst, 4);
+	isl_seq_combine(dst, negative_three, a, two, b, 4);
+	print_seq_fixture("combine", dst, 4);
+	isl_seq_cpy(dst, a, 4);
+	isl_int_set_si(factor, 3);
+	isl_seq_elim(dst, b, 0, 4, &factor);
+	print_seq_fixture("elim", dst, 4);
+	print_seq_fixture("factor", &factor, 1);
+	isl_seq_cpy(dst, a, 4);
+	isl_seq_normalize(ctx, dst, 4);
+	print_seq_fixture("normalize", dst, 4);
+	isl_seq_gcd(a, 4, &factor);
+	print_seq_fixture("gcd", &factor, 1);
+	isl_seq_lcm(lcm, 3, &factor);
+	print_seq_fixture("lcm", &factor, 1);
+	isl_seq_abs_max(a, 4, &factor);
+	print_seq_fixture("max", &factor, 1);
+	isl_seq_inner_product(a, b, 4, &factor);
+	print_seq_fixture("product", &factor, 1);
+	printf("positions|%d,%d,%d,%d\n", isl_seq_first_non_zero(a, 4),
+		isl_seq_last_non_zero(a, 4), isl_seq_abs_min_non_zero(a, 4),
+		isl_seq_any_non_zero(a, 4));
+	printf("cmp|%d\n", isl_seq_cmp(a, b, 4) < 0 ? -1 : 0);
+	isl_seq_substitute(affine, 2, subs, 5, 3, factor);
+	print_seq_fixture("substitute", affine, 5);
+
+	for (i = 0; i < 4; ++i) {
+		isl_int_clear(a[i]);
+		isl_int_clear(b[i]);
+		isl_int_clear(dst[i]);
+	}
+	for (i = 0; i < 5; ++i)
+		isl_int_clear(affine[i]);
+	for (i = 0; i < 3; ++i) {
+		isl_int_clear(subs[i]);
+		isl_int_clear(lcm[i]);
+	}
+	isl_int_clear(factor);
+	isl_int_clear(two);
+	isl_int_clear(six);
+	isl_int_clear(negative_five);
+	isl_int_clear(negative_three);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 static int run_mat_product(int argc, char **argv) {
 
 	/* MATPROD rows cols data... * rows2 cols2 data... */
@@ -1438,6 +1563,39 @@ static void print_matrix_payload(__isl_keep isl_mat *matrix) {
 		}
 	}
 }
+
+static int run_mat_sub_transform(int argc) {
+	isl_ctx *ctx;
+	isl_mat *matrix, *transform;
+	long input[2][3] = {{10, 1, 2}, {20, 3, 4}};
+	long coeffs[2][3] = {{2, -1, 4}, {3, 0, 5}};
+	int i, j;
+
+	if (argc != 2)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	matrix = isl_mat_zero(ctx, 2, 4);
+	transform = isl_mat_zero(ctx, 2, 3);
+	require_ptr(matrix, "matrix");
+	require_ptr(transform, "transform");
+	for (i = 0; i < 2; ++i)
+		for (j = 0; j < 3; ++j) {
+			isl_int_set_si(matrix->row[i][j], input[i][j]);
+			isl_int_set_si(transform->row[i][j], coeffs[i][j]);
+		}
+	matrix->n_col = 3;
+	if (isl_mat_sub_transform(matrix->row, 2, 1, transform) < 0)
+		exit(3);
+	matrix->n_col = 4;
+	fputs("MATSUBTRANSFORM|", stdout);
+	print_matrix_payload(matrix);
+	putchar('\n');
+	isl_mat_free(matrix);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 
 static void print_vector_payload(__isl_keep isl_vec *vector) {
 	int position;
@@ -2708,6 +2866,159 @@ static void print_bmap_constraints(__isl_keep isl_basic_map *bmap) {
 			printf(",%ld", (long)isl_int_get_si(bmap->ineq[i][j]));
 	}
 	putchar('\n');
+}
+
+static int run_relation_data(int argc) {
+	isl_ctx *ctx;
+	isl_basic_map *bmap;
+	isl_local_space *local;
+	int i, j, k;
+	if (argc != 2) return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "isl_ctx_alloc");
+	bmap = isl_basic_map_alloc_space(isl_space_set_alloc(ctx, 1, 2), 8, 2, 3);
+	require_ptr(bmap, "alloc basic relation");
+	for (i = 0; i < 2; ++i) {
+		k = isl_basic_map_alloc_equality(bmap);
+		if (k != i) exit(3);
+		isl_int_set_si(bmap->eq[i][0], 7 + i);
+		for (j = 1; j < 4; ++j)
+			isl_int_set_si(bmap->eq[i][j], i + j);
+	}
+	for (i = 0; i < 3; ++i) {
+		k = isl_basic_map_alloc_inequality(bmap);
+		if (k != i) exit(3);
+		isl_int_set_si(bmap->ineq[i][0], 11 + i);
+		for (j = 1; j < 4; ++j)
+			isl_int_set_si(bmap->ineq[i][j], i + j);
+	}
+	isl_basic_map_inequality_to_equality(bmap, 1);
+	for (i = 0; i < 5; ++i) {
+		k = isl_basic_map_alloc_div(bmap);
+		if (k != i) exit(3);
+		isl_seq_clr(bmap->div[i], 6 + i);
+		if (i % 2 == 0) {
+			isl_int_set_si(bmap->div[i][0], 2);
+			isl_int_set_si(bmap->div[i][1], 1);
+			isl_int_set_si(bmap->div[i][2], 3);
+			isl_int_set_si(bmap->div[i][4], 1);
+			if (i > 0) isl_int_set_si(bmap->div[i][5 + i - 1], 1);
+			isl_int_set_si(bmap->eq[0][4 + i], 9);
+			isl_int_set_si(bmap->ineq[1][4 + i], -7);
+		}
+	}
+	print_bmap_constraints(bmap);
+	local = isl_basic_map_get_local_space(bmap);
+	require_ptr(local, "basic relation local space");
+	print_ls_divs(local);
+	isl_local_space_free(local);
+	isl_basic_map_free(bmap);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_empty_relation(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_space *space;
+	isl_basic_map *bmap, *sibling;
+	isl_constraint *constraint;
+	isl_local_space *local;
+	if (argc != 4) return 2;
+	ctx = isl_ctx_alloc();
+	if (!strcmp(argv[2], "params"))
+		space = isl_space_params_alloc(ctx, 2);
+	else if (!strcmp(argv[2], "zero"))
+		space = isl_space_set_alloc(ctx, 0, 0);
+	else if (!strcmp(argv[2], "set"))
+		space = isl_space_set_alloc(ctx, 1, 2);
+	else if (!strcmp(argv[2], "map"))
+		space = isl_space_alloc(ctx, 1, 2, 2);
+	else {
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	bmap = isl_basic_map_empty(isl_space_copy(space));
+	require_ptr(bmap, "empty basic relation");
+	sibling = isl_basic_map_copy(bmap);
+	local = isl_local_space_from_space(space);
+	if (!strcmp(argv[3], "eq"))
+		constraint = isl_constraint_alloc_equality(local);
+	else
+		constraint = isl_constraint_alloc_inequality(local);
+	constraint = isl_constraint_set_constant_si(constraint, 2);
+	bmap = isl_basic_map_add_constraint(bmap, constraint);
+	require_ptr(bmap, "empty relation after constraint insertion");
+	printf("EMPTY|%d|%d\n", isl_basic_map_plain_is_empty(bmap),
+		bmap == sibling);
+	print_bmap_constraints(bmap);
+	isl_basic_map_free(sibling);
+	isl_basic_map_free(bmap);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_relation_flags(int argc) {
+	isl_ctx *ctx;
+	isl_basic_map *bmap, *sibling;
+	isl_map *map, *dup;
+	if (argc != 2) return 2;
+	ctx = isl_ctx_alloc();
+	bmap = isl_basic_map_universe(isl_space_set_alloc(ctx, 0, 1));
+	require_ptr(bmap, "universe basic relation");
+	bmap->flags = ISL_BASIC_MAP_FINAL | ISL_BASIC_MAP_RATIONAL |
+		ISL_BASIC_MAP_SORTED;
+	bmap->sample = isl_vec_alloc(ctx, 2);
+	bmap->sample = isl_vec_set_element_si(bmap->sample, 0, 1);
+	bmap->sample = isl_vec_set_element_si(bmap->sample, 1, 0);
+	sibling = isl_basic_map_copy(bmap);
+	bmap = isl_basic_map_cow(bmap);
+	require_ptr(bmap, "basic relation COW");
+	printf("COW|%u|%u|%d|%d\n", bmap->flags, sibling->flags,
+		bmap->sample != NULL, sibling->sample != NULL);
+	isl_basic_map_free(sibling);
+	bmap->flags |= ISL_BASIC_MAP_FINAL;
+	bmap = isl_basic_map_cow(bmap);
+	require_ptr(bmap, "unique basic relation COW");
+	printf("UNIQUE|%u|%d\n", bmap->flags, bmap->sample != NULL);
+
+	map = isl_map_from_basic_map(bmap);
+	require_ptr(map, "map from basic relation");
+	map->cached_simple_hull[0] = isl_basic_map_copy(map->p[0]);
+	map->cached_simple_hull[1] = isl_basic_map_copy(map->p[0]);
+	dup = isl_map_dup(map);
+	require_ptr(dup, "duplicate map");
+	printf("HULL|%d%d|%d%d\n", dup->cached_simple_hull[0] != NULL,
+		dup->cached_simple_hull[1] != NULL, map->cached_simple_hull[0] != NULL,
+		map->cached_simple_hull[1] != NULL);
+	isl_map_free(dup);
+	map = isl_map_cow(map);
+	require_ptr(map, "unique map COW");
+	printf("UNIQUEHULL|%d%d\n", map->cached_simple_hull[0] != NULL,
+		map->cached_simple_hull[1] != NULL);
+	isl_map_free(map);
+
+	/* Dimension transforms invalidate the same coordinate-dependent facts
+	 * as a Rust coordinate permutation. */
+	bmap = isl_basic_map_universe(isl_space_set_alloc(ctx, 0, 1));
+	bmap->flags = (1u << 9) - 1;
+	bmap = isl_basic_map_transform_dims(bmap, isl_dim_out, 0,
+		isl_mat_identity(ctx, 1));
+	require_ptr(bmap, "transform basic relation");
+	printf("TRANSFORM|%u\n", bmap->flags);
+	isl_basic_map_free(bmap);
+
+	bmap = isl_basic_map_alloc_space(isl_space_set_alloc(ctx, 0, 1), 1, 1, 1);
+	require_ptr(bmap, "raw relation allocation");
+	if (isl_basic_map_alloc_inequality(bmap) != 0) exit(3);
+	bmap->flags = ((1u << 9) - 1) & ~ISL_BASIC_MAP_FINAL;
+	isl_basic_map_inequality_to_equality(bmap, 0);
+	printf("PROMOTE|%u\n", bmap->flags);
+	bmap->flags = ((1u << 9) - 1) & ~ISL_BASIC_MAP_FINAL;
+	if (isl_basic_map_alloc_div(bmap) != 0) exit(3);
+	printf("DIV|%u\n", bmap->flags);
+	isl_basic_map_free(bmap);
+	isl_ctx_free(ctx);
+	return 0;
 }
 
 static int run_lift_dump(int argc, char **argv) {
@@ -5078,6 +5389,10 @@ int main(int argc, char **argv) {
 		return run_vec_move(argc, argv);
 	if (!strcmp(argv[1], "MATMOVE"))
 		return run_mat_move(argc, argv);
+	if (!strcmp(argv[1], "SEQCORE"))
+		return run_seq_core(argc);
+	if (!strcmp(argv[1], "MATSUBTRANSFORM"))
+		return run_mat_sub_transform(argc);
 	if (!strcmp(argv[1], "MATPROD"))
 		return run_mat_product(argc, argv);
 	if (!strcmp(argv[1], "MATINV"))
@@ -5128,6 +5443,12 @@ int main(int argc, char **argv) {
 		return run_basic_set_div(argc, argv);
 	if (!strcmp(argv[1], "DIVINSERT"))
 		return run_div_insert(argc, argv);
+	if (!strcmp(argv[1], "RELDATA"))
+		return run_relation_data(argc);
+	if (!strcmp(argv[1], "RELEMPTY"))
+		return run_empty_relation(argc, argv);
+	if (!strcmp(argv[1], "RELFLAGS"))
+		return run_relation_flags(argc);
 	if (!strcmp(argv[1], "LIFTDUMP"))
 		return run_lift_dump(argc, argv);
 	if (!strcmp(argv[1], "MULTIFROM"))
