@@ -5996,6 +5996,60 @@ static int run_space_helpers(void) {
 	return 0;
 }
 
+static int run_ast_integer(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_val *value, *stored;
+	isl_ast_expr *expr;
+	int matches = 0;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	value = is_named_val(argv[2]) ? named_val(ctx, argv[2]) :
+		isl_val_read_from_str(ctx, argv[2]);
+	require_ptr(value, "AST integer input");
+	expr = isl_ast_expr_from_val(isl_val_copy(value));
+	if (expr) {
+		stored = isl_ast_expr_get_val(expr);
+		require_ptr(stored, "AST integer value");
+		matches = isl_ast_expr_get_type(expr) == isl_ast_expr_int &&
+			isl_val_eq(stored, value) == isl_bool_true;
+		isl_val_free(stored);
+	}
+	printf("ASTINTEGER|%d,%d\n", expr != NULL, matches);
+	isl_ast_expr_free(expr);
+	isl_val_free(value);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+static int run_ast_options(int argc, char **argv) {
+	isl_ctx *ctx;
+	isl_ast_build *build, *configured;
+	isl_union_map *options;
+
+	if (argc != 3)
+		return 2;
+	ctx = isl_ctx_alloc();
+	require_ptr(ctx, "ctx");
+	build = isl_ast_build_from_context(isl_set_universe(isl_space_set_alloc(ctx, 0, 1)));
+	require_ptr(build, "AST build");
+	options = isl_union_map_read_from_str(ctx, argv[2]);
+	require_ptr(options, "AST options");
+	configured = isl_ast_build_set_options(isl_ast_build_copy(build),
+		isl_union_map_copy(options));
+	printf("ASTOPTIONS|%d\n", configured &&
+		isl_union_map_is_equal(configured->options, options) == isl_bool_true &&
+		isl_union_map_is_empty(build->options) == isl_bool_true);
+	isl_ast_build_free(configured);
+	isl_ast_build_free(build);
+	isl_union_map_free(options);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -6007,6 +6061,10 @@ int main(int argc, char **argv) {
 		return run_space_helpers();
 	if (!strcmp(argv[1], "OPTIONS"))
 		return run_option_defaults(argc);
+	if (!strcmp(argv[1], "ASTINTEGER"))
+		return run_ast_integer(argc, argv);
+	if (!strcmp(argv[1], "ASTOPTIONS"))
+		return run_ast_options(argc, argv);
 	if (!strcmp(argv[1], "MIDGEN"))
 		return run_multi_id_generated(argc, argv);
 	if (!strcmp(argv[1], "MVALGEN"))

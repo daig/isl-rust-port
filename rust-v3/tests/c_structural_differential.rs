@@ -3582,6 +3582,89 @@ fn same_source_schedule_invariants_and_loop_options_match_c() {
 }
 
 #[test]
+fn same_source_ast_integer_inputs_match_c() {
+    use isl::{AstExpr, AstExprView};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    Context::with(|ctx| {
+        for (name, value) in [
+            ("0", ctx.val(0)),
+            ("-42", ctx.val(-42)),
+            ("1267650600228229401496703205376", ctx.val(1_u128 << 100)),
+            ("18/6", ctx.val_fraction(18, 6)),
+            ("half", ctx.val_fraction(1, 2)),
+            ("-7/3", ctx.val_fraction(-7, 3)),
+            ("nan", ctx.val_nan()),
+            ("pos_inf", ctx.val_infty()),
+            ("neg_inf", ctx.val_neg_infty()),
+        ] {
+            let c = run_oracle(&["ASTINTEGER".into(), name.into()]);
+            let rust = match catch_unwind(AssertUnwindSafe(|| AstExpr::integer(value.clone()))) {
+                Ok(expression) => {
+                    let AstExprView::Integer(integer) = expression.view() else {
+                        panic!("expected integer expression");
+                    };
+                    format!("ASTINTEGER|1,{}", u8::from(integer.value() == &value))
+                }
+                Err(_) => "ASTINTEGER|0,0".into(),
+            };
+            assert_eq!(rust, c, "{name}");
+        }
+    });
+}
+
+#[test]
+fn same_source_ast_option_acceptance_matches_c() {
+    use isl::{AstBuild, AstBuildData};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    Context::with(|ctx| {
+        let context = Set::universe(SetSpace::anonymous(&ctx, 0, 1));
+        let simple_option = |name| {
+            MapSpace::try_from_space(ctx.map_space(0, 1, 1).set_tuple_name(SpaceTuple::Out, name))
+                .unwrap()
+        };
+        let separation = MapSpace::from_domain_and_range(
+            SetSpace::anonymous(&ctx, 0, 1),
+            SetSpace::try_from_space(
+                MapSpace::anonymous(&ctx, 0, 1, 1)
+                    .wrap()
+                    .into_space()
+                    .set_tuple_name(SpaceTuple::Set, "separation_class"),
+            )
+            .unwrap(),
+        );
+        let arbitrary_params = MapSpace::try_from_space(
+            ctx.map_space(1, 1, 2)
+                .set_dim_name(SpaceDim::Param, 0, "q")
+                .set_tuple_name(SpaceTuple::Out, "strange"),
+        )
+        .unwrap();
+        for (script, space) in [
+            ("{ [i] -> atomic[a] }", simple_option("atomic")),
+            ("{ [i] -> unknown[a] }", simple_option("unknown")),
+            ("{ [i] -> [x,y] }", MapSpace::anonymous(&ctx, 0, 1, 2)),
+            ("{ [i] -> separation_class[[d] -> [c]] }", separation),
+            ("[q] -> { [i] -> strange[a,b] }", arbitrary_params),
+        ] {
+            let c = run_oracle(&["ASTOPTIONS".into(), script.into()]);
+            let parameters = space.as_space().clone().params();
+            let options = UnionMap::empty(parameters).add_map(Map::universe(space));
+            let original = AstBuild::from_context(context.clone());
+            let configured = catch_unwind(AssertUnwindSafe(|| {
+                original.clone().set_options(options.clone())
+            }));
+            let mut data = AstBuildData::from_context(context.clone());
+            data.options = options;
+            let from_data = catch_unwind(AssertUnwindSafe(|| AstBuild::new(data)));
+            // The parallel ast_model unit regression also checks the private option maps.
+            let accepted = configured.is_ok() && from_data.is_ok();
+            assert_eq!(format!("ASTOPTIONS|{}", u8::from(accepted)), c, "{script}");
+        }
+    });
+}
+
+#[test]
 fn same_source_val_edge_semantics_match_c() {
     fn render(v: &isl::Val<'_>) -> String {
         if v.is_integer() {

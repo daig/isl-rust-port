@@ -94,7 +94,12 @@ pub struct AstExpr<'id>(Rc<AstExprInner<'id>>);
 
 impl<'id> AstExpr<'id> {
     #[must_use]
+    #[track_caller]
+    /// # Panics
+    ///
+    /// Panics if `value` is not an integer.
     pub fn integer(value: Val<'id>) -> Self {
+        assert!(value.is_integer(), "expecting integer value");
         Self(crate::cow::new(AstExprInner {
             data: AstExprData::Integer(value),
         }))
@@ -824,15 +829,24 @@ pub enum AstNodeOwned<'id> {
 
 /// Logical state of an [`AstBuild`] handle.
 ///
-/// Pass to [`AstBuild::new`]. Prefer [`AstBuildData::from_context`] plus struct-update syntax
-/// for sparse construction. `schedule_node` is retained for internal/test use and defaults to
-/// `None` from [`AstBuildData::from_context`].
+/// Construct using [`AstBuildData::from_context`], assign any custom options or iterators,
+/// and pass to [`AstBuild::new`].
+///
+/// The active schedule node is internal code generation state.
+///
+/// ```compile_fail
+/// use isl::{AstBuildData, Context, Set, SetSpace};
+/// Context::with(|ctx| {
+///     let mut data = AstBuildData::from_context(Set::universe(SetSpace::anonymous(&ctx, 0, 0)));
+///     data.schedule_node = None;
+/// });
+/// ```
 #[derive(Clone, Debug)]
 pub struct AstBuildData<'id> {
     pub context: Set<'id>,
     pub options: UnionMap<'id>,
     pub iterators: Vec<Id<'id>>,
-    pub schedule_node: Option<ScheduleNode<'id>>,
+    pub(crate) schedule_node: Option<ScheduleNode<'id>>,
 }
 
 impl<'id> AstBuildData<'id> {
@@ -867,7 +881,7 @@ impl<'id> AstBuild<'id> {
     /// # Panics
     ///
     /// Panics if the context set contains an unknown local division, is not set-shaped, has
-    /// fewer iterators than outer dimensions, or `options` fails AST option validation.
+    /// fewer iterators than outer dimensions, or has an incompatible internal schedule node.
     #[must_use]
     #[track_caller]
     pub fn new(data: AstBuildData<'id>) -> Self {
@@ -886,7 +900,6 @@ impl<'id> AstBuild<'id> {
             data.iterators.len() >= depth,
             "AST build has fewer iterators than outer schedule dimensions"
         );
-        validate_ast_options(&data.options);
         if let Some(node) = &data.schedule_node {
             assert_eq!(
                 node.kind(),
@@ -919,9 +932,8 @@ impl<'id> AstBuild<'id> {
     }
 
     #[must_use]
-    #[track_caller]
+    /// Replace the option maps used for code generation.
     pub fn set_options(mut self, options: UnionMap<'id>) -> Self {
-        validate_ast_options(&options);
         crate::cow::make_mut(&mut self.0).options = options;
         self
     }
@@ -1015,29 +1027,6 @@ fn generated_iterator_id<'id>(space: &crate::Space<'id>, position: usize) -> Id<
 fn parameter_has_name(space: &crate::Space<'_>, name: &str) -> bool {
     (0..space.n_param())
         .any(|position| space.dim_id(SpaceDim::Param, position).and_then(Id::name) == Some(name))
-}
-
-fn validate_ast_options(options: &UnionMap<'_>) {
-    for option in options.entries() {
-        let space = option.space();
-        assert_eq!(
-            space.tuple_dim(SpaceTuple::Out),
-            Some(1),
-            "AST option range must contain one loop position"
-        );
-        assert!(
-            space.nested(SpaceTuple::Out).is_none(),
-            "AST option range must not be nested"
-        );
-        let name = space
-            .tuple_id(SpaceTuple::Out)
-            .and_then(Id::name)
-            .expect("AST option range must be named");
-        assert!(
-            matches!(name, "atomic" | "unroll" | "separate"),
-            "unknown AST loop option"
-        );
-    }
 }
 
 /// Logical state of an [`AstPrintOptions`] handle.
@@ -1138,6 +1127,69 @@ mod tests {
     }
 
     #[test]
+    fn ast_integer_requires_an_integer_value() {
+        Context::with(|ctx| {
+            for value in [
+                ctx.val(0),
+                ctx.val(-42),
+                ctx.val(1_u128 << 100),
+                ctx.val_fraction(18, 6),
+            ] {
+                let expression = AstExpr::integer(value.clone());
+                let AstExprView::Integer(integer) = expression.view() else {
+                    panic!("expected integer expression");
+                };
+                assert_eq!(integer.value(), &value);
+            }
+            for value in [
+                ctx.val_fraction(1, 2),
+                ctx.val_fraction(-7, 3),
+                ctx.val_nan(),
+                ctx.val_infty(),
+                ctx.val_neg_infty(),
+            ] {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    AstExpr::integer(value)
+                }));
+                assert!(result.is_err());
+            }
+        });
+    }
+
+    #[test]
+    fn ast_build_accepts_unrestricted_option_maps() {
+        Context::with(|ctx| {
+            let context = Set::universe(set_space(ctx.set_space(0, 1)));
+            let range = MapSpace::try_from_space(ctx.map_space(0, 1, 1))
+                .unwrap()
+                .wrap()
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "separation_class");
+            let separation =
+                MapSpace::from_domain_and_range(set_space(ctx.set_space(0, 1)), set_space(range));
+            let arbitrary = MapSpace::try_from_space(ctx.map_space(0, 1, 2)).unwrap();
+            let options = option(&ctx, "unknown")
+                .add_map(Map::universe(separation))
+                .add_map(Map::universe(arbitrary));
+
+            let mut data = AstBuildData::from_context(context.clone());
+            data.options = options.clone();
+            let from_data = AstBuild::new(data);
+            assert!(from_data.0.options.plain_is_equal(&options));
+
+            let empty = AstBuild::from_context(context);
+            let configured = empty.clone().set_options(options.clone());
+            assert!(configured.0.options.plain_is_equal(&options));
+            assert!(empty.0.options.is_empty());
+
+            let replacement = option(&ctx, "unroll");
+            let replaced = configured.clone().set_options(replacement.clone());
+            assert!(replaced.0.options.plain_is_equal(&replacement));
+            assert!(configured.0.options.plain_is_equal(&options));
+        });
+    }
+
+    #[test]
     fn ast_build_initializes_outer_iterators_and_validates_configuration() {
         Context::with(|ctx| {
             let named = ctx.id("outer");
@@ -1155,10 +1207,10 @@ mod tests {
             assert_eq!(unnamed.0.iterators[0].name(), Some("c0"));
             assert_eq!(unnamed.0.iterators[1].name(), Some("c1"));
 
-            let via_new = AstBuild::new(AstBuildData {
-                iterators: vec![ctx.id("c0"), ctx.id("c1")],
-                ..AstBuildData::from_context(Set::universe(set_space(ctx.set_space(0, 2))))
-            });
+            let mut data =
+                AstBuildData::from_context(Set::universe(set_space(ctx.set_space(0, 2))));
+            data.iterators = vec![ctx.id("c0"), ctx.id("c1")];
+            let via_new = AstBuild::new(data);
             assert_eq!(via_new.0.iterators.len(), 2);
             assert_eq!(via_new.0.iterators[0].name(), Some("c0"));
             assert!(via_new.0.options.is_empty());
@@ -1205,13 +1257,10 @@ mod tests {
             assert!(configured.0.schedule_node.is_none());
 
             let preserved = configured.clone();
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = configured.set_options(option(&ctx, "unknown"));
-                }))
-                .is_err()
-            );
-            assert_eq!(preserved.0.options.len(), 1);
+            let replacement = option(&ctx, "unknown");
+            let configured = configured.set_options(replacement.clone());
+            assert!(configured.0.options.plain_is_equal(&replacement));
+            assert!(preserved.0.options.plain_is_equal(&option(&ctx, "unroll")));
         });
     }
 
