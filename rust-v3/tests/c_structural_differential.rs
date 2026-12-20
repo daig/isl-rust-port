@@ -12438,3 +12438,763 @@ fn stage3b_set_and_union_duals_match_c() {
     stage2d_set(&mut args, &Set::from_basic_set(result));
     assert_eq!(run_oracle(&args), "1", "{args:?}");
 }
+
+fn stage3c_oracle(op: &str, input: &str, position: Option<usize>) -> String {
+    let mut args = ["STAGE3C", op, input].map(str::to_owned).to_vec();
+    args.extend(position.map(|pos| pos.to_string()));
+    run_oracle(&args)
+}
+
+fn stage3c_space(ctx: &Context, line: &str) -> Space {
+    let mut fields = line.split('|');
+    let kind = fields.next().unwrap();
+    let mut dims = fields
+        .next()
+        .unwrap()
+        .split(',')
+        .map(|n| n.parse().unwrap());
+    let [params, inputs, outputs] = std::array::from_fn(|_| dims.next().unwrap());
+    let mut space = match kind {
+        "M" => ctx.map_space(params, inputs, outputs),
+        "S" => ctx.set_space(params, outputs),
+        "P" => ctx.params_space(params),
+        _ => panic!("unexpected space kind {kind}"),
+    };
+    let mut tuples = fields.next().unwrap().split(',');
+    let input = tuples.next().unwrap();
+    let output = tuples.next().unwrap();
+    if kind == "M" && input != "-" {
+        space = space.set_tuple_name(SpaceTuple::In, input);
+    }
+    if kind != "P" && output != "-" {
+        space = space.set_tuple_name(
+            if kind == "M" {
+                SpaceTuple::Out
+            } else {
+                SpaceTuple::Set
+            },
+            output,
+        );
+    }
+    let out_dim = if kind == "M" {
+        SpaceDim::Out
+    } else {
+        SpaceDim::Set
+    };
+    for (dim, names) in [SpaceDim::Param, SpaceDim::In, out_dim]
+        .into_iter()
+        .zip(fields)
+    {
+        for (i, name) in names.split(',').enumerate() {
+            if !name.is_empty() && name != "-" {
+                space = space.set_dim_name(dim, i, name);
+            }
+        }
+    }
+    space
+}
+
+fn stage3c_input(
+    ctx: &Context,
+    input: &str,
+    is_set: bool,
+) -> (Space, Vec<BasicMap>, Vec<BasicSet>) {
+    let op = if is_set { "input-set" } else { "input-map" };
+    let output = stage3c_oracle(op, input, None);
+    let (space, rows) = output.split_once('\n').unwrap();
+    stage3_relation_rows(ctx, rows, is_set, Some(stage3c_space(ctx, space)))
+}
+
+fn stage3c_set(ctx: &Context, input: &str) -> Set {
+    let (space, _, sets) = stage3c_input(ctx, input, true);
+    sets.into_iter().fold(
+        Set::empty(SetSpace::try_from_space(space).unwrap()),
+        Set::add_basic_set,
+    )
+}
+
+fn stage3c_map(ctx: &Context, input: &str) -> Map {
+    let (space, maps, _) = stage3c_input(ctx, input, false);
+    maps.into_iter().fold(
+        Map::empty(MapSpace::try_from_space(space).unwrap()),
+        Map::add_basic_map,
+    )
+}
+
+fn stage3c_aff(space: Space, line: &str) -> Aff {
+    let ctx = space.ctx().clone();
+    let mut values = line.split_whitespace().map(|n| n.parse::<i64>().unwrap());
+    let n = usize::try_from(values.next().unwrap()).unwrap();
+    let denominator = values.next().unwrap();
+    let width = 1 + space.total_dim() + n;
+    let coefficients = ctx.int_vec(values.by_ref().take(width));
+    let divisions: Vec<_> = (0..n)
+        .map(|_| values.by_ref().take(width + 1).collect::<Vec<_>>())
+        .collect();
+    let divisions: Vec<_> = divisions.iter().map(Vec::as_slice).collect();
+    let local = Stage2Basic {
+        div: &divisions,
+        ..Stage2Basic::map(0, 0)
+    }
+    .local(space);
+    assert!(values.next().is_none());
+    if denominator == 0 {
+        Aff::nan_on_domain(local)
+    } else {
+        Aff::from_coefficients(local, denominator, coefficients)
+    }
+}
+
+#[test]
+fn stage3c_strides_match_c() {
+    let ctx = Context::new();
+    for (is_set, text, pos) in [
+        (true, "{ [x] : 0 <= x <= 10 }", 0),
+        (true, "{ [x] : x mod 6 = 2 }", 0),
+        (true, "{ [x] : x mod 6 = 2 and x mod 10 = 6 }", 0),
+        (true, "[p] -> { [x] : (x-p) mod 4 = 1 }", 0),
+        (true, "{ [x,y] : (x-y) mod 5 = 2 }", 0),
+        (true, "{ [x] : x = 17 }", 0),
+        (
+            false,
+            "[p] -> { D[x] -> R[y,z] : (z-x-p) mod 6 = 1 and y = x }",
+            1,
+        ),
+        (false, "{ D[x] -> R[y] : (y-2x) mod 4 = 1 }", 0),
+    ] {
+        let op = if is_set { "stride-set" } else { "stride-map" };
+        let output = stage3c_oracle(op, text, Some(pos));
+        let mut lines = output.lines();
+        let stride = ctx.val(lines.next().unwrap().parse::<i64>().unwrap());
+        let info = if is_set {
+            let set = stage3c_set(&ctx, text);
+            let c_stride = lines.next().unwrap().parse::<i64>().unwrap();
+            assert_eq!(set.stride(pos).to_i64(), Some(c_stride), "{text}");
+            set.stride_info(pos)
+        } else {
+            stage3c_map(&ctx, text).range_stride_info(pos)
+        };
+        assert_eq!(info.stride(), stride, "{text}");
+        let reference = stage3c_aff(
+            info.offset().local_space().space().clone(),
+            lines.next().unwrap(),
+        );
+        let actual = info.offset().clone();
+        let actual = PwAff::from_aff(actual.mod_val(&stride));
+        let reference = PwAff::from_aff(reference.mod_val(&stride));
+        assert!(actual.is_equal(&reference), "{text}");
+    }
+}
+
+#[test]
+fn stage3c_fixed_boxes_match_c() {
+    let ctx = Context::new();
+    for text in [
+        "{ S[x, y] : 0 <= x, y < 10 }",
+        "[N] -> { S[x, y] : N <= x, y < N + 10 }",
+        "{ S[x, y] : 0 <= x + y, x - y < 10 }",
+        "{ [i=0:10] : exists (e0, e1: 3e1 >= 1 + 2e0 and 8e1 <= -1 + 5i - 5e0 and 2e1 >= 1 + 2i - 5e0) }",
+        "[N] -> { [w = 0:17] : exists (e0: w < 2N and -1 + w <= e0 <= w and 2e0 >= N + w and w <= 2e0 <= 15 + w) }",
+        "[N] -> { [N//2:N//2+4] }",
+        "[N] -> { [N//2+N//3:N//2+N//3+4] }",
+        "[N] -> { [a=0:59, b=0:1] : 15N - a <= 60b <= 59 + 15N - a and -22 + 20b <= 20*floor((-1 + 15N - a)/60) < 20b and 60*floor((-1 + 15N - a)/60) <= -46 + 15N - a }",
+        "{ [i=-3:7] : i mod 4 = 0 }",
+        "[N] -> { [i, N - 4i] : -14 + N <= 16i <= 1 + N }",
+        "{ S[x] : x >= 0 }",
+        "{ S[x] : 1 = 0 }",
+        "{ [] }",
+    ] {
+        let set = stage3c_set(&ctx, text);
+        let hull = set
+            .try_simple_fixed_box_hull()
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        stage3c_compare_box(&hull, "box-set", text);
+        stage3c_compare_box(&set.lattice_tile(), "tile-set", text);
+    }
+    for text in [
+        "{ [N] -> [i, N - 4i] : -14 + N <= 16i <= 1 + N }",
+        "{ [N] -> [i, j] : 4j = N - i and -1 + 3N <= 4i <= 14 + 3N }",
+        "[p] -> { D[x] -> R[y] : p+x <= y }",
+        "[p] -> { D[x] -> R[y,z] : (y-p-x) mod 4 = 0 and z = x }",
+        "{ D[x] -> R[] : x >= 0 }",
+    ] {
+        let map = stage3c_map(&ctx, text);
+        let hull = map
+            .try_range_simple_fixed_box_hull()
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        stage3c_compare_box(&hull, "box-map", text);
+        stage3c_compare_box(&map.range_lattice_tile(), "tile-map", text);
+    }
+}
+
+fn stage3c_compare_box(actual: &isl::FixedBox, op: &str, text: &str) {
+    let output = stage3c_oracle(op, text, None);
+    let mut lines = output.lines();
+    let valid = lines.next().unwrap() == "1";
+    assert_eq!(actual.is_valid(), valid, "{op} {text}");
+    let space = stage3c_space(actual.ctx(), lines.next().unwrap());
+    let size_space = stage3c_space(actual.ctx(), lines.next().unwrap());
+    assert_eq!(*actual.space(), space, "{op} {text}");
+    assert_eq!(*actual.size().space(), size_space, "{op} {text}");
+    let n = size_space.dim(SpaceDim::Set).unwrap();
+    assert_eq!(actual.size().len(), n);
+    let domain = space
+        .clone()
+        .try_into_map()
+        .map_or_else(Space::params, |map| map.domain().into_space());
+    let mut offsets = Vec::new();
+    for position in 0..n {
+        let size = lines.next().unwrap();
+        if size == "+inf" {
+            assert!(actual.size().at(position).is_infinity(), "{op} {text}");
+        } else {
+            assert_eq!(
+                actual.size().at(position).to_i64(),
+                Some(size.parse().unwrap()),
+                "{op} {text}"
+            );
+        }
+        offsets.push(stage3c_aff(domain.clone(), lines.next().unwrap()));
+    }
+    assert!(lines.next().is_none());
+    let reference = MultiAff::new_in_space(space, offsets);
+    if valid {
+        let actual = PwMultiAff::from_multi_aff(actual.offset().clone());
+        let reference = PwMultiAff::from_multi_aff(reference);
+        assert!(
+            actual.is_equal(&reference),
+            "{op} {text}\n{actual:?}\n{reference:?}"
+        );
+    }
+}
+
+fn stage3c_point_key(point: &Point) -> String {
+    let space = point.space();
+    let mut key = format!(
+        "{}|{}",
+        if space.is_params() { "P" } else { "S" },
+        space.tuple_name(SpaceTuple::Set).unwrap_or("-"),
+    );
+    for (dim, count) in [
+        (SetDim::Param, space.n_param()),
+        (SetDim::Set, space.dim(SpaceDim::Set).unwrap_or(0)),
+    ] {
+        for i in 0..count {
+            use std::fmt::Write as _;
+            write!(&mut key, "|{}", point.coordinate(dim, i).to_i64().unwrap()).unwrap();
+        }
+    }
+    key
+}
+
+#[test]
+fn stage3c_scans_match_c() {
+    let ctx = Context::new();
+    for text in [
+        "{ [] }",
+        "{ : }",
+        "{ [] : 1 = 0 }",
+        "{ : 1 = 0 }",
+        "{ [x] : 1 = 0 }",
+        "{ [x] : -3 <= x <= 8 }",
+        "{ [x,y] : 0 <= x <= 30 and 0 <= y-20x <= 2 }",
+        "{ [x,y,z] : 0 <= x <= 10 and 0 <= y-20x <= 2 and 1 <= z-15y <= 3 }",
+        "{ [x] : -3 <= x <= 12 and x mod 3 = 1 }",
+        "{ [x] : exists e0: 0 <= e0 <= 3 and 0 <= x <= 1 }",
+        "{ [x] : 0 <= x <= 4; [x] : 2 <= x <= 8 }",
+        "[p] -> { [x] : 0 <= p <= 2 and p <= x <= p + 2 }",
+        "[p] -> { : 0 <= p <= 2 }",
+    ] {
+        let set = stage3c_set(&ctx, text);
+        let output = stage3c_oracle("scan-set", text, None);
+        let mut lines = output.lines();
+        let count = lines.next().unwrap().parse::<i64>().unwrap();
+        let mut points = Vec::new();
+        set.try_foreach_point(|point| {
+            points.push(stage3c_point_key(&point));
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{text}: {e}"));
+        points.sort_unstable();
+        let mut expected: Vec<_> = lines.collect();
+        expected.sort_unstable();
+        assert_eq!(points, expected, "{text}");
+        assert_eq!(set.count_val().to_i64(), Some(count), "{text}");
+        assert_eq!(set.count_upto(4).to_i64(), Some(count.min(4)), "{text}");
+        if set.n_basic_set() == 1 {
+            let basic = set.basic_sets().next().unwrap();
+            let mut basic_points = Vec::new();
+            basic.foreach_point(|point| basic_points.push(stage3c_point_key(&point)));
+            basic_points.sort_unstable();
+            assert_eq!(basic_points, expected, "{text}");
+            assert_eq!(basic.count_val().to_i64(), Some(count), "{text}");
+            assert_eq!(basic.count_upto(4).to_i64(), Some(count.min(4)), "{text}");
+        }
+    }
+
+    let text = "{ A[x] : 0 <= x <= 2; B[x,y] : 0 <= x,y <= 1; C[] }";
+    let union = [
+        "{ A[x] : 0 <= x <= 2 }",
+        "{ B[x,y] : 0 <= x,y <= 1 }",
+        "{ C[] }",
+    ]
+    .into_iter()
+    .fold(UnionSet::empty(ctx.params_space(0)), |u, member| {
+        u.add_set(stage3c_set(&ctx, member))
+    });
+    let mut actual = Vec::new();
+    union.foreach_point(|point| actual.push(stage3c_point_key(&point)));
+    actual.sort_unstable();
+    let output = stage3c_oracle("scan-union", text, None);
+    let mut expected: Vec<_> = output.lines().collect();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+    assert_eq!(union.count_val().to_u64(), Some(expected.len() as u64));
+}
+
+const STAGE3C_VERTICES: &[&str] = &[
+    "{ A[t, i] : t = 12 and i >= 4 and i <= 12 }",
+    "{ A[t, i] : t = 14 and i = 1 }",
+    "[n, m] -> { [a, b, c] : b <= a and a <= n and b > 0 and c >= b and c <= m and m <= n and m > 0 }",
+    "[N, M] -> { [a, b] : M >= 3 and 9 + 3M <= a <= 29 + 2N + 11M and 2b >= M + a and 5 - 2N - M + a <= 2b <= 3 + a and 3b >= 15 + a }",
+];
+
+const STAGE3C_CHAMBERS: &[&str] = &[
+    // The chamber fixture in isl_test.c, followed by additional arrangements.
+    "[A, B, C] -> { [x, y, z] : x >= 0 and y >= 0 and y <= A - x and z >= 0 and z <= C - y and z <= B - x - y }",
+    "[p] -> { [x] : 0 <= x <= p and x <= 5-p }",
+    "[p] -> { [x] : x >= p and x >= -p and x <= 5 }",
+    "[p] -> { [x,y] : 0 <= x,y <= p }",
+    "[p] -> { [x,y] : 0 <= x,y <= 4 and x+y <= p }",
+    "[p,q] -> { [x,y] : 0 <= x <= p and 0 <= y <= q and x+y <= 4 }",
+    "[p,q] -> { [x,y] : 0 <= x,y and x+y <= p and x+2y <= q }",
+    "[p] -> { [x,y] : 0 <= x,y <= 5 and p <= x+y <= p+4 }",
+    "[p,q] -> { [x] : x >= p and x >= q and x >= 0 and x <= 9 }",
+    "[p] -> { [x,y,z] : 0 <= x,y,z <= p }",
+    "{ [x,y] : 0 <= x,y <= 4 and 1 <= x+y <= 7 }",
+];
+
+struct Stage3cChamber {
+    domain: Set,
+    ids: Vec<usize>,
+    simplices: Vec<Vec<usize>>,
+}
+
+fn stage3c_chamber_domain(ctx: &Context, params: &Space, rows: &str, rational: bool) -> Set {
+    let (_, _, parts) = stage3_relation_rows(ctx, rows, true, Some(params.clone()));
+    parts.into_iter().fold(
+        Set::empty(SetSpace::try_from_space(params.clone()).unwrap()),
+        |set, part| set.add_basic_set(part.set_rational(rational)),
+    )
+}
+
+fn stage3c_vertex_match(
+    vertices: &isl::Vertices,
+    params: &Space,
+    body: &str,
+    n: usize,
+    used: &[usize],
+) -> usize {
+    let mut lines = body.lines();
+    let offsets = lines
+        .by_ref()
+        .take(n)
+        .map(|line| stage3c_aff(params.clone(), line))
+        .collect();
+    let reference = MultiAff::new_in_space(vertices.source().space().clone(), offsets);
+    let domain = stage3c_chamber_domain(
+        vertices.ctx(),
+        params,
+        &lines.collect::<Vec<_>>().join("\n"),
+        false,
+    );
+    let reference = PwMultiAff::from_piece(domain.clone(), reference);
+    (0..vertices.n_vertex())
+        .find(|id| {
+            if used.contains(id) {
+                return false;
+            }
+            let vertex = vertices.vertex(*id);
+            let activity = Set::from_basic_set(vertex.domain());
+            activity.is_equal(&domain)
+                && PwMultiAff::from_piece(activity, vertex.expr()).is_equal(&reference)
+        })
+        .unwrap_or_else(|| panic!("missing Rust vertex for {reference:?}"))
+}
+
+fn stage3c_read_chambers(
+    vertices: &isl::Vertices,
+    output: &str,
+    params: &Space,
+) -> (Vec<Stage3cChamber>, Vec<Set>) {
+    let mut ids = Vec::new();
+    let mut chambers: Vec<Stage3cChamber> = Vec::new();
+    let mut disjoint = Vec::new();
+    let translate = |fields: std::str::SplitWhitespace<'_>, ids: &[usize]| {
+        let mut vertices: Vec<_> = fields.map(|id| ids[id.parse::<usize>().unwrap()]).collect();
+        vertices.sort_unstable();
+        vertices
+    };
+    for section in output.split('@').skip(1) {
+        let (header, body) = section.split_once('\n').unwrap_or((section, ""));
+        let mut fields = header.split_whitespace();
+        match fields.next().unwrap() {
+            "vertex" => {
+                let id = fields.next().unwrap().parse::<usize>().unwrap();
+                assert_eq!(id, ids.len());
+                let n = fields.next().unwrap().parse::<usize>().unwrap();
+                ids.push(stage3c_vertex_match(vertices, params, body, n, &ids));
+            }
+            "cell" => chambers.push(Stage3cChamber {
+                domain: stage3c_chamber_domain(vertices.ctx(), params, body, true),
+                ids: translate(fields, &ids),
+                simplices: Vec::new(),
+            }),
+            "simplex" => chambers
+                .last_mut()
+                .unwrap()
+                .simplices
+                .push(translate(fields, &ids)),
+            "disjoint" => {
+                disjoint.push(stage3c_chamber_domain(vertices.ctx(), params, body, false));
+            }
+            kind => panic!("unknown vertex record {kind}"),
+        }
+    }
+    assert_eq!(ids.len(), vertices.n_vertex());
+    (chambers, disjoint)
+}
+
+#[test]
+fn stage3c_vertices_and_chambers_match_c() {
+    let ctx = Context::new();
+    for &text in STAGE3C_VERTICES.iter().chain(STAGE3C_CHAMBERS) {
+        let (_, _, mut sets) = stage3c_input(&ctx, text, true);
+        let source = sets.pop().unwrap();
+        let vertices = source
+            .try_compute_vertices()
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(vertices.source().space(), source.space(), "{text}");
+        assert!(vertices.source().is_rational(), "{text}");
+        let params = source.space().clone().params();
+        let output = stage3c_oracle("vertices", text, None);
+        let mut header = output
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse::<usize>().unwrap());
+        assert_eq!(vertices.n_vertex(), header.next().unwrap(), "{text}");
+        assert_eq!(vertices.n_cell(), header.next().unwrap(), "{text}");
+        let dimension = header.next().unwrap();
+
+        let compressed = dimension < source.space().dim(SpaceDim::Set).unwrap_or(0);
+        let (mut chambers, expected_disjoint) = stage3c_read_chambers(&vertices, &output, &params);
+        let empty = Set::empty(SetSpace::try_from_space(params).unwrap());
+        let mut covered = empty.clone();
+        vertices.foreach_cell(|cell| {
+            assert!(cell.domain().is_rational(), "{text}");
+            let domain = Set::from_basic_set(cell.domain().clone());
+            let mut ids = Vec::new();
+            cell.foreach_vertex(|vertex| ids.push(vertex.id()));
+            ids.sort_unstable();
+            let index = chambers
+                .iter()
+                .position(|r| r.ids == ids && r.domain.is_equal(&domain))
+                .unwrap_or_else(|| panic!("missing chamber {domain:?} {ids:?} for {text}"));
+            let mut reference = chambers.swap_remove(index);
+            let mut simplices = Vec::new();
+            cell.foreach_simplex(|simplex| {
+                assert_eq!(simplex.vertex_ids().len(), dimension + 1, "{text}");
+                assert!(simplex.domain().plain_is_equal(cell.domain()));
+                let mut ids = simplex.vertex_ids().to_vec();
+                ids.sort_unstable();
+                simplices.push(ids);
+            });
+            simplices.sort_unstable();
+            reference.simplices.sort_unstable();
+            assert_eq!(simplices, reference.simplices, "{text}");
+            covered = covered.clone().union(domain);
+            stage3c_check_slice(&source, &cell, text, compressed);
+        });
+        assert!(chambers.is_empty(), "{text}");
+        // C exposes integer-tightened constraints when its compression
+        // makes implicit equalities explicit.
+        let projected = if compressed {
+            source.detect_equalities()
+        } else {
+            source
+        }
+        .set_rational(true)
+        .params();
+        assert!(Set::from_basic_set(projected).is_equal(&covered), "{text}");
+
+        let mut disjoint: Vec<Set> = Vec::new();
+        vertices.foreach_disjoint_cell(|cell| {
+            assert!(!cell.domain().is_rational(), "{text}");
+            let domain = Set::from_basic_set(cell.domain().clone());
+            assert!(
+                disjoint
+                    .iter()
+                    .all(|other| domain.clone().intersect(other.clone()).is_empty()),
+                "{text}"
+            );
+            disjoint.push(domain);
+        });
+        assert_eq!(disjoint.len(), expected_disjoint.len(), "{text}");
+        let actual = disjoint.into_iter().fold(empty.clone(), Set::union);
+        let expected = expected_disjoint.into_iter().fold(empty, Set::union);
+        assert!(actual.is_equal(&expected), "{text}");
+    }
+}
+
+fn stage3c_check_slice(source: &BasicSet, cell: &isl::Cell, text: &str, compressed: bool) {
+    let sample = cell.domain().clone().set_rational(false).sample_point();
+    assert!(!sample.is_void());
+    assert!(cell.domain().contains_point(&sample));
+    let mut slice = source.clone().set_rational(true);
+    for i in 0..source.space().n_param() {
+        slice = slice.fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i));
+    }
+    let mut vertices = Set::empty(SetSpace::try_from_space(source.space().clone()).unwrap());
+    cell.foreach_vertex(|vertex| {
+        let local = LocalSpace::from(source.space().clone());
+        let expr = vertex.expr();
+        let mut point =
+            BasicSet::universe(SetSpace::try_from_space(source.space().clone()).unwrap())
+                .set_rational(true);
+        for i in 0..source.space().n_param() {
+            point = point.fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i));
+        }
+        for (i, aff) in expr.iter().enumerate() {
+            let value = aff.eval(&sample);
+            let mut row = vec![0; 1 + source.space().total_dim()];
+            row[0] = -value.numerator().unwrap().to_i64().unwrap();
+            row[1 + source.space().n_param() + i] = value.denominator().unwrap().to_i64().unwrap();
+            point = point.add_constraint(Constraint::new(
+                local.clone(),
+                ConstraintKind::Equality,
+                source.ctx().int_vec(row),
+            ));
+        }
+        vertices = vertices.clone().add_basic_set(point);
+    });
+    let hull = vertices.convex_hull().set_rational(true);
+    assert!(
+        Set::from_basic_set(slice.clone().set_rational(!compressed))
+            .is_equal(&Set::from_basic_set(hull.clone().set_rational(!compressed))),
+        "{text} at {:?}\nslice: {:?}\nhull: {:?}",
+        (0..sample.space().n_param())
+            .map(|i| sample.coordinate(SetDim::Param, i))
+            .collect::<Vec<_>>(),
+        slice.constraints(),
+        hull.constraints(),
+    );
+}
+
+#[test]
+fn stage3c_errors_quota_and_cancellation() {
+    use isl::IslError;
+    let ctx = Context::new();
+    let bounded = stage3c_set(&ctx, "{ [x,y] : 0 <= x <= 100 and 0 <= y-20x <= 2 }");
+    let source = bounded.basic_sets().next().unwrap();
+    let unbounded = stage3c_set(&ctx, "{ [x,y] : x >= 0 and y >= x }");
+    let params = stage3c_set(&ctx, "[p] -> { : p >= 0 }");
+    let divisions = stage3c_set(&ctx, "{ [x] : exists e0: 2e0 = x and 0 <= x <= 4 }");
+    let map = stage3c_map(&ctx, "{ [x] -> [y] : y >= x }");
+
+    assert!(matches!(
+        unbounded.try_count_val(),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        unbounded.try_foreach_point(|_| Ok(())),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        divisions
+            .basic_sets()
+            .next()
+            .unwrap()
+            .try_compute_vertices(),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        bounded.try_stride_info(2),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        params.try_stride_info(0),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        map.try_range_stride_info(1),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        params.try_simple_fixed_box_hull(),
+        Err(IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        params.try_lattice_tile(),
+        Err(IslError::Invalid(_))
+    ));
+    for invalid in [ctx.val(-1), ctx.val(1) / 2, ctx.val_infty(), ctx.val_nan()] {
+        assert!(matches!(
+            bounded.try_count_upto(invalid),
+            Err(IslError::Invalid(_))
+        ));
+    }
+
+    let hull = bounded.simple_fixed_box_hull();
+    assert!(hull.plain_is_equal(&bounded.simple_fixed_box_hull()));
+    assert!(!hull.plain_is_equal(&divisions.simple_fixed_box_hull()));
+    assert!(
+        !unbounded
+            .simple_fixed_box_hull()
+            .plain_is_equal(&unbounded.simple_fixed_box_hull())
+    );
+
+    let mut visited = 0;
+    let failure = bounded.try_foreach_point(|_| {
+        visited += 1;
+        Err(IslError::Invalid("callback".into()))
+    });
+    assert!(matches!(failure, Err(IslError::Invalid(message)) if message == "callback"));
+    assert_eq!(visited, 1);
+
+    for result in [
+        ctx.with_max_operations(3, |_| bounded.try_count_val().map(drop)),
+        ctx.with_max_operations(3, |_| bounded.try_simple_fixed_box_hull().map(drop)),
+        ctx.with_max_operations(3, |_| source.try_compute_vertices().map(drop)),
+    ] {
+        assert!(
+            matches!(result, Err(IslError::QuotaExceeded { .. })),
+            "{result:?}"
+        );
+    }
+    ctx.cancel_token().cancel();
+    for result in [
+        bounded.try_count_val().map(drop),
+        bounded.try_simple_fixed_box_hull().map(drop),
+        source.try_compute_vertices().map(drop),
+    ] {
+        assert!(matches!(result, Err(IslError::Aborted)), "{result:?}");
+    }
+
+    let other = Context::new();
+    let other_max = other.val(1);
+    let other_box = stage3c_set(&other, "{ [x,y] : 0 <= x,y <= 4 }").simple_fixed_box_hull();
+    for compare in [
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(bounded.try_count_upto(&other_max));
+        })),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(bounded.count_upto(&other_max));
+        })),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = hull.plain_is_equal(&other_box);
+        })),
+    ] {
+        assert!(compare.is_err());
+    }
+}
+
+#[test]
+fn stage3c_vertex_zero_dimensional_and_integral_activity() {
+    let ctx = Context::new();
+    for text in [
+        "{ [] }",
+        "[p] -> { : p >= 0 }",
+        "[p, q] -> { [] : 3p >= 1 and 3q >= 1 and p + q <= 1 }",
+        "[p] -> { [x] : 2x = p }",
+        "[p,q] -> { [x] : 2p=q and 0 <= x <= p and x <= 10-p }",
+    ] {
+        let (_, _, mut sets) = stage3c_input(&ctx, text, true);
+        let source = sets.pop().unwrap();
+        let vertices = source
+            .try_compute_vertices()
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        let params = source.space().clone().params();
+        let output = stage3c_oracle("vertices", text, None);
+        let (cells, disjoint) = stage3c_read_chambers(&vertices, &output, &params);
+        assert_eq!(vertices.n_cell(), cells.len(), "{text}");
+        let mut count = 0;
+        vertices.foreach_vertex(|vertex| {
+            assert_eq!(vertex.id(), count);
+            assert!(vertex.set().is_rational());
+            assert!(!vertex.domain().is_rational());
+            count += 1;
+        });
+        assert_eq!(count, vertices.n_vertex());
+        let mut actual = Vec::new();
+        vertices
+            .foreach_disjoint_cell(|cell| actual.push(Set::from_basic_set(cell.domain().clone())));
+        assert_eq!(actual.len(), disjoint.len());
+        assert!(
+            actual
+                .iter()
+                .all(|a| disjoint.iter().any(|c| a.is_equal(c))),
+            "{text}"
+        );
+    }
+
+    let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+    let empty = BasicSet::empty(space).compute_vertices();
+    assert_eq!((empty.n_vertex(), empty.n_cell()), (0, 0));
+    empty.foreach_vertex(|_| panic!("empty geometry has a vertex"));
+    empty.foreach_cell(|_| panic!("empty geometry has a chamber"));
+    empty.foreach_disjoint_cell(|_| panic!("empty geometry has a disjoint chamber"));
+}
+
+#[test]
+fn stage3c_unknown_locals_large_counts_and_lower_dimensional_simplices() {
+    let ctx = Context::new();
+    let local = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
+    let basic = BasicSet::from_constraints(
+        local.clone(),
+        [[0, 1, 0], [1, -1, 0], [0, 0, 1], [3, 0, -1]]
+            .into_iter()
+            .map(|row| Constraint::inequality(local.clone(), ctx.int_vec(row)))
+            .collect(),
+    );
+    assert_eq!(basic.local_space().n_div(), 1);
+    assert_eq!(basic.count_val(), ctx.val(2));
+    let mut points = Vec::new();
+    basic.foreach_point(|p| points.push(p.coordinate(SetDim::Set, 0).to_i64().unwrap()));
+    points.sort_unstable();
+    assert_eq!(points, [0, 1]);
+
+    let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+    let large = ctx.val(1u128 << 100);
+    let interval = BasicSet::universe(space.clone())
+        .lower_bound_si(SetDim::Set, 0, 0)
+        .upper_bound_val(SetDim::Set, 0, &large);
+    assert_eq!(interval.count_val(), &large + 1);
+    assert_eq!(interval.count_upto(&large), large);
+
+    let local = LocalSpace::from(ctx.set_space(0, 2));
+    let empty = BasicSet::from_constraints(
+        local.clone(),
+        vec![Constraint::equality(local, ctx.int_vec([-1, 2, 0]))],
+    );
+    assert_eq!(empty.count_val(), ctx.val(0));
+
+    let text = "[p] -> { [x,y,z] : z=x+y and 0 <= x,y <= p }";
+    let (_, _, mut sets) = stage3c_input(&ctx, text, true);
+    let vertices = sets.pop().unwrap().compute_vertices();
+    let mut simplices = Vec::new();
+    vertices.cell(0).foreach_simplex(|cell| {
+        assert_eq!(cell.vertex_ids().len(), 3);
+        simplices.push(cell.vertex_ids().to_vec());
+    });
+    assert_eq!(simplices.len(), 2);
+    assert_eq!(
+        simplices
+            .into_iter()
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        4
+    );
+}

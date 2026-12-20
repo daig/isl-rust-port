@@ -1,4 +1,4 @@
-use super::seq;
+use super::{Tick, seq};
 use crate::int::Int;
 use crate::{IslResult, MatrixError};
 use std::ops::Range;
@@ -91,6 +91,40 @@ impl RawMat {
             resized.row_mut(i)[..common].swap_with_slice(&mut self.row_mut(i)[..common]);
         }
         *self = resized;
+    }
+
+    pub(crate) fn drop_rows(&mut self, first: usize, count: usize) {
+        assert!(first <= self.rows && count <= self.rows - first);
+        self.values
+            .drain(first * self.max_col..(first + count) * self.max_col);
+        self.rows -= count;
+    }
+
+    pub(crate) fn drop_cols(&mut self, first: usize, count: usize) {
+        assert!(first <= self.columns && count <= self.columns - first);
+        if count == 0 {
+            return;
+        }
+        for row in 0..self.rows {
+            let start = row * self.max_col;
+            self.values[start..start + self.columns][first..].rotate_left(count);
+        }
+        self.columns -= count;
+    }
+
+    pub(crate) fn try_rank(&self, tick: &mut Tick<'_>) -> IslResult<usize> {
+        let (hermite, _, _) = self
+            .clone()
+            .try_hermite_left(false, false, false, &mut *tick)?;
+        let mut rank = 0;
+        for row in 0..hermite.rows() {
+            tick()?;
+            if rank == hermite.columns() {
+                break;
+            }
+            rank += usize::from(!hermite.row(row)[rank].is_zero());
+        }
+        Ok(rank)
     }
 
     pub(crate) fn swap_cols(&mut self, first: usize, second: usize) {

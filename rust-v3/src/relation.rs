@@ -1,4 +1,6 @@
 pub(crate) mod algebra;
+#[path = "math/box_hull.rs"]
+mod box_hull;
 #[path = "math/coalesce.rs"]
 pub(crate) mod coalesce;
 #[path = "math/convex_hull.rs"]
@@ -10,9 +12,17 @@ mod farkas;
 #[path = "math/gist.rs"]
 mod gist;
 pub(crate) mod integer;
+#[path = "math/scan.rs"]
+mod scan;
 #[path = "math/simple_hull.rs"]
 mod simple_hull;
+#[path = "math/stride.rs"]
+mod stride;
 mod union_algebra;
+#[path = "math/vertices.rs"]
+mod vertices;
+
+pub(crate) use vertices::{interior_point, tighten_outward, triangulate};
 
 use crate::aff::Aff;
 use crate::int::Int;
@@ -2774,7 +2784,11 @@ macro_rules! basic_solve_lp {
                 this.core.data(),
                 objective,
                 denom,
-                lp::SolveOptions { maximize, exact, witness: true },
+                lp::SolveOptions {
+                    maximize,
+                    exact,
+                    witness: true,
+                },
                 &mut || this.ctx().check_tick(),
             )
         });
@@ -2791,7 +2805,11 @@ macro_rules! union_solve_lp {
                 width,
                 objective,
                 denom,
-                lp::SolveOptions { maximize, exact, witness: true },
+                lp::SolveOptions {
+                    maximize,
+                    exact,
+                    witness: true,
+                },
                 &mut || this.ctx().check_tick(),
             )
         });
@@ -2930,7 +2948,11 @@ impl BasicSet {
             &data,
             coefficients,
             denominator,
-            lp::SolveOptions { maximize, exact: true, witness: false },
+            lp::SolveOptions {
+                maximize,
+                exact: true,
+                witness: false,
+            },
             tick,
         )
     }

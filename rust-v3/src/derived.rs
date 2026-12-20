@@ -1,9 +1,7 @@
-#[cfg(test)]
 use crate::SpaceTuple;
-use crate::aff::parameters_match;
-#[cfg(test)]
-use crate::aff::{multi_result_tuple, tuples_match};
-use crate::{Aff, BasicSet, Context, MultiAff, MultiVal, Space, Val};
+use crate::aff::{multi_result_tuple, parameters_match, tuples_match};
+use crate::relation::{interior_point, tighten_outward, triangulate};
+use crate::{Aff, BasicSet, Context, IslResult, MultiAff, MultiVal, Space, SpaceDim, Val};
 use core::fmt;
 use std::rc::Rc;
 
@@ -34,7 +32,6 @@ impl Clone for FixedBox {
 
 impl FixedBox {
     #[must_use]
-    #[cfg(test)]
     #[track_caller]
     pub(crate) fn new(offset: MultiAff, size: MultiVal) -> Self {
         offset.ctx().assert_same(size.ctx());
@@ -66,6 +63,24 @@ impl FixedBox {
     #[must_use]
     pub fn size(&self) -> &MultiVal {
         &self.0.size
+    }
+
+    /// The space of the offset mapping.
+    #[must_use]
+    pub fn space(&self) -> &Space {
+        self.offset().space()
+    }
+
+    /// Compare the sizes and the affine offsets structurally.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the boxes belong to different contexts.
+    #[must_use]
+    #[track_caller]
+    pub fn plain_is_equal(&self, other: &Self) -> bool {
+        self.ctx().assert_same(other.ctx());
+        self.size().plain_is_equal(other.size()) && self.offset().plain_is_equal(other.offset())
     }
 
     /// Whether the offsets contain valid information.
@@ -109,7 +124,6 @@ impl Clone for StrideInfo {
 
 impl StrideInfo {
     #[must_use]
-    #[cfg(test)]
     #[track_caller]
     pub(crate) fn new(stride: Val, offset: Aff) -> Self {
         stride.ctx().assert_same(offset.ctx());
@@ -170,6 +184,7 @@ struct VerticesInner {
     source: BasicSet,
     vertices: Vec<ParametricVertex>,
     chambers: Vec<Chamber>,
+    dimension: usize,
 }
 
 impl Clone for VerticesInner {
@@ -178,6 +193,7 @@ impl Clone for VerticesInner {
             source: self.source.clone(),
             vertices: self.vertices.clone(),
             chambers: self.chambers.clone(),
+            dimension: self.dimension,
         }
     }
 }
@@ -191,9 +207,26 @@ impl Clone for Vertices {
     }
 }
 
+macro_rules! visit {
+    ($name:ident, $try_name:ident, $item:ty, $doc:literal) => {
+        #[doc = $doc]
+        ///
+        /// # Panics
+        ///
+        /// Panics if computation is interrupted or fails.
+        #[track_caller]
+        pub fn $name(&self, mut f: impl FnMut($item)) {
+            self.$try_name(|item| {
+                f(item);
+                Ok(())
+            })
+            .expect(concat!(stringify!($name), " failed"));
+        }
+    };
+}
+
 impl Vertices {
     #[must_use]
-    #[cfg(test)]
     #[track_caller]
     pub(crate) fn from_parts(
         source: BasicSet,
@@ -212,6 +245,7 @@ impl Vertices {
         assert!(source.is_rational(), "vertices source must be rational");
         for (vertex, activity) in &vertices {
             assert_eq!(source.space(), vertex.space(), "vertex space mismatch");
+            assert!(vertex.is_rational(), "vertex set must be rational");
             if let Some(activity) = activity {
                 validate_activity_domain(source.space(), activity.space());
             }
@@ -223,8 +257,10 @@ impl Vertices {
                 "chamber references an unknown vertex"
             );
         }
+        let dimension = source.space().dim(SpaceDim::Set).unwrap_or(0);
         Self(crate::cow::new(VerticesInner {
             source,
+            dimension,
             vertices: vertices
                 .into_iter()
                 .map(|(vertex, activity_domain)| ParametricVertex {
@@ -237,6 +273,17 @@ impl Vertices {
                 .map(|(domain, vertex_ids)| Chamber { domain, vertex_ids })
                 .collect(),
         }))
+    }
+
+    pub(crate) fn from_parts_with_dimension(
+        source: BasicSet,
+        vertices: Vec<(BasicSet, Option<BasicSet>)>,
+        chambers: Vec<(BasicSet, Vec<usize>)>,
+        dimension: usize,
+    ) -> Self {
+        let mut result = Self::from_parts(source, vertices, chambers);
+        crate::cow::make_mut(&mut result.0).dimension = dimension;
+        result
     }
 
     #[must_use]
@@ -284,6 +331,87 @@ impl Vertices {
             .get(position)
             .expect("cell position out of bounds");
         Cell::from_parts(self, chamber.domain.clone(), chamber.vertex_ids.clone())
+    }
+
+    visit!(
+        foreach_vertex,
+        try_foreach_vertex,
+        Vertex,
+        "Visit each parametric vertex."
+    );
+
+    /// Visit each parametric vertex.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on interruption or callback failure.
+    pub fn try_foreach_vertex(&self, mut f: impl FnMut(Vertex) -> IslResult<()>) -> IslResult<()> {
+        self.ctx().check_tick()?;
+        for id in 0..self.n_vertex() {
+            self.ctx().check_tick()?;
+            f(self.vertex(id))?;
+        }
+        Ok(())
+    }
+
+    visit!(
+        foreach_cell,
+        try_foreach_cell,
+        Cell,
+        "Visit each rational chamber."
+    );
+
+    /// Visit each rational chamber.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on interruption or callback failure.
+    pub fn try_foreach_cell(&self, mut f: impl FnMut(Cell) -> IslResult<()>) -> IslResult<()> {
+        self.ctx().check_tick()?;
+        for position in 0..self.n_cell() {
+            self.ctx().check_tick()?;
+            f(self.cell(position))?;
+        }
+        Ok(())
+    }
+
+    visit!(
+        foreach_disjoint_cell,
+        try_foreach_disjoint_cell,
+        Cell,
+        "Visit the integer chambers with shared boundaries assigned to one chamber."
+    );
+
+    /// Visit the integer chambers with shared boundaries assigned to one chamber.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on interruption or callback failure.
+    pub fn try_foreach_disjoint_cell(
+        &self,
+        mut f: impl FnMut(Cell) -> IslResult<()>,
+    ) -> IslResult<()> {
+        let tick = &mut || self.ctx().check_tick();
+        tick()?;
+        let Some((first, rest)) = self.0.chambers.split_first() else {
+            return Ok(());
+        };
+        let interior = if rest.is_empty() {
+            Vec::new()
+        } else {
+            interior_point(&first.domain, tick)?
+        };
+        f(Cell::from_parts(
+            self,
+            first.domain.clone().set_rational(false),
+            first.vertex_ids.clone(),
+        ))?;
+        for chamber in rest {
+            tick()?;
+            let domain = tighten_outward(chamber.domain.clone(), &interior, tick)?;
+            f(Cell::from_parts(self, domain, chamber.vertex_ids.clone()))?;
+        }
+        Ok(())
     }
 }
 
@@ -335,6 +463,56 @@ impl Vertex {
     #[must_use]
     pub fn activity_domain(&self) -> Option<&BasicSet> {
         self.vertices.vertices[self.id].activity_domain.as_ref()
+    }
+
+    /// Return the integer parameter domain where this vertex is active.
+    ///
+    /// # Panics
+    ///
+    /// Panics if computation fails or is interrupted.
+    #[must_use]
+    #[track_caller]
+    pub fn domain(&self) -> BasicSet {
+        self.try_domain().expect("vertex domain computation failed")
+    }
+
+    /// Return the integer parameter domain where this vertex is active.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on interruption.
+    pub fn try_domain(&self) -> IslResult<BasicSet> {
+        self.ctx().check_tick()?;
+        if let Some(domain) = self.activity_domain() {
+            return Ok(domain.clone());
+        }
+        Ok(self.set().clone().try_params()?.set_rational(false))
+    }
+
+    /// Return the vertex coordinates as affine expressions in the parameters.
+    ///
+    /// # Panics
+    ///
+    /// Panics if computation fails or is interrupted.
+    #[must_use]
+    #[track_caller]
+    pub fn expr(&self) -> MultiAff {
+        self.try_expr()
+            .expect("vertex expression computation failed")
+    }
+
+    /// Return the vertex coordinates as affine expressions in the parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the coordinates cannot be extracted or on interruption.
+    pub fn try_expr(&self) -> IslResult<MultiAff> {
+        let set = self.set();
+        if set.space().is_params() {
+            self.ctx().check_tick()?;
+            return Ok(MultiAff::zero(set.space().clone()));
+        }
+        MultiAff::try_from_basic_set_equalities(set.clone())
     }
 }
 
@@ -414,6 +592,49 @@ impl Cell {
             vertices: Rc::clone(&self.vertices),
             id,
         }
+    }
+
+    visit!(
+        foreach_vertex,
+        try_foreach_vertex,
+        Vertex,
+        "Visit the vertices active in this chamber."
+    );
+
+    /// Visit the vertices active in this chamber.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on interruption or callback failure.
+    pub fn try_foreach_vertex(&self, mut f: impl FnMut(Vertex) -> IslResult<()>) -> IslResult<()> {
+        self.ctx().check_tick()?;
+        for position in 0..self.vertex_ids.len() {
+            self.ctx().check_tick()?;
+            f(self.vertex(position))?;
+        }
+        Ok(())
+    }
+
+    visit!(
+        foreach_simplex,
+        try_foreach_simplex,
+        Cell,
+        "Triangulate the chamber and visit each simplex."
+    );
+
+    /// Triangulate the chamber and visit each simplex.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on interruption or callback failure.
+    pub fn try_foreach_simplex(&self, mut f: impl FnMut(Cell) -> IslResult<()>) -> IslResult<()> {
+        triangulate(
+            self,
+            &Vertices(Rc::clone(&self.vertices)),
+            self.vertices.dimension,
+            &mut f,
+            &mut || self.ctx().check_tick(),
+        )
     }
 }
 

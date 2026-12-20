@@ -248,7 +248,7 @@ macro_rules! union_integer {
 union_integer!(Set, BasicSet);
 union_integer!(Map, BasicMap);
 
-fn make_point(space: Space, mut sample: Vec<Int>) -> Point {
+pub(super) fn make_point(space: Space, mut sample: Vec<Int>) -> Point {
     let repr = if sample.is_empty() {
         PointRepr::Void
     } else {

@@ -9,7 +9,7 @@ use crate::int::Int;
 use crate::relation::{BasicRelationData, RelationCore, UnionCore};
 use crate::{
     Aff, BasicSet, GbrMode, IntVec, IslError, IslResult, LocalSpace, MapSpace, MultiAff, Set,
-    SetSpace, Space, SpaceDim, Val,
+    SetDim, SetSpace, Space, SpaceDim, Val,
 };
 use std::rc::Rc;
 
@@ -192,6 +192,68 @@ impl Morph {
             map: self.inv,
             inv: self.map,
         }
+    }
+
+    pub(crate) fn remove_dom_dims(
+        mut self,
+        dim: SetDim,
+        first: usize,
+        count: usize,
+        tick: &mut Tick<'_>,
+    ) -> IslResult<Self> {
+        tick()?;
+        if count == 0 {
+            return Ok(self);
+        }
+        let offset = if dim == SetDim::Param {
+            0
+        } else {
+            self.dom.space().n_param()
+        };
+        self.dom = BasicSet::from_core(self.dom)
+            .try_remove_dims(dim, first, count)?
+            .into_core();
+        self.map.drop_cols(1 + offset + first, count);
+        self.inv.drop_rows(1 + offset + first, count);
+        Ok(self)
+    }
+
+    pub(crate) fn remove_ran_dims(
+        mut self,
+        dim: SetDim,
+        first: usize,
+        count: usize,
+        tick: &mut Tick<'_>,
+    ) -> IslResult<Self> {
+        tick()?;
+        if count == 0 {
+            return Ok(self);
+        }
+        let offset = if dim == SetDim::Param {
+            0
+        } else {
+            self.ran.space().n_param()
+        };
+        self.ran = BasicSet::from_core(self.ran)
+            .try_remove_dims(dim, first, count)?
+            .into_core();
+        self.map.drop_rows(1 + offset + first, count);
+        self.inv.drop_cols(1 + offset + first, count);
+        Ok(self)
+    }
+
+    pub(crate) fn dom_params(self, tick: &mut Tick<'_>) -> IslResult<Self> {
+        let n = self.dom.space().dim(SpaceDim::Set).unwrap_or(0);
+        let mut morph = self.remove_dom_dims(SetDim::Set, 0, n, tick)?;
+        morph.dom = BasicSet::from_core(morph.dom).try_params()?.into_core();
+        Ok(morph)
+    }
+
+    pub(crate) fn ran_params(self, tick: &mut Tick<'_>) -> IslResult<Self> {
+        let n = self.ran.space().dim(SpaceDim::Set).unwrap_or(0);
+        let mut morph = self.remove_ran_dims(SetDim::Set, 0, n, tick)?;
+        morph.ran = BasicSet::from_core(morph.ran).try_params()?.into_core();
+        Ok(morph)
     }
 
     pub(crate) fn vec_product(&self, vec: &[Int]) -> Vec<Int> {

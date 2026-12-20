@@ -7961,11 +7961,219 @@ static int run_stage3b(int argc, char **argv)
 	return index == argc ? 0 : 2;
 }
 
+/* Stage 3C exports the oracle's exact coefficients and callback results. */
+static void stage3c_space(isl_space *space)
+{
+	if (isl_space_is_params(space))
+		putchar('P');
+	else
+		putchar(isl_space_is_set(space) ? 'S' : 'M');
+	putchar('|');
+	print_space(space);
+	putchar('\n');
+	isl_space_free(space);
+}
+
+static void stage3c_aff(isl_aff *aff)
+{
+	unsigned i, j;
+	isl_mat *div = aff->ls->div;
+	printf("%u", div->n_row);
+	for (i = 0; i < aff->v->size; ++i)
+		printf(" %ld", (long)isl_int_get_si(aff->v->el[i]));
+	for (i = 0; i < div->n_row; ++i)
+		for (j = 0; j < div->n_col; ++j)
+			printf(" %ld", (long)isl_int_get_si(div->row[i][j]));
+	putchar('\n');
+	isl_aff_free(aff);
+}
+
+static void stage3c_value(isl_val *value)
+{
+	print_val_token(value);
+	putchar('\n');
+	isl_val_free(value);
+}
+
+static void stage3c_box(isl_fixed_box *box)
+{
+	int i;
+	isl_multi_aff *offset;
+	isl_multi_val *size;
+	require_ptr(box, "Stage 3C fixed box");
+	offset = isl_fixed_box_get_offset(box);
+	size = isl_fixed_box_get_size(box);
+	printf("%d\n", isl_fixed_box_is_valid(box));
+	stage3c_space(isl_fixed_box_get_space(box));
+	stage3c_space(isl_multi_val_get_space(size));
+	for (i = 0; i < isl_multi_val_size(size); ++i) {
+		stage3c_value(isl_multi_val_get_at(size, i));
+		stage3c_aff(isl_multi_aff_get_at(offset, i));
+	}
+	isl_multi_aff_free(offset);
+	isl_multi_val_free(size);
+	isl_fixed_box_free(box);
+}
+
+static isl_stat stage3c_point(isl_point *point, void *user)
+{
+	isl_space *space = isl_point_get_space(point);
+	enum isl_dim_type types[] = { isl_dim_param, isl_dim_set };
+	int i, j;
+	(void)user;
+	if (isl_space_is_params(space))
+		putchar('P');
+	else
+		putchar('S');
+	putchar('|');
+	print_name(isl_space_is_params(space) ? NULL :
+		isl_space_get_tuple_name(space, isl_dim_set));
+	for (i = 0; i < 2; ++i)
+		for (j = 0; j < isl_space_dim(space, types[i]); ++j) {
+			isl_val *value = isl_point_get_coordinate_val(point, types[i], j);
+			putchar('|');
+			print_val_token(value);
+			isl_val_free(value);
+		}
+	putchar('\n');
+	isl_space_free(space);
+	isl_point_free(point);
+	return isl_stat_ok;
+}
+
+static void stage3c_basic_set(isl_basic_set *set)
+{
+	isl_set *as_set = isl_set_from_basic_set(set);
+	print_stage3a_input(as_set);
+	isl_set_free(as_set);
+}
+
+static isl_stat stage3c_vertex(isl_vertex *vertex, void *user)
+{
+	int i;
+	isl_multi_aff *expr = isl_vertex_get_expr(vertex);
+	(void)user;
+	require_ptr(expr, "Stage 3C vertex expression");
+	printf("@vertex %d %d\n", (int)isl_vertex_get_id(vertex), (int)isl_multi_aff_size(expr));
+	for (i = 0; i < isl_multi_aff_size(expr); ++i)
+		stage3c_aff(isl_multi_aff_get_at(expr, i));
+	stage3c_basic_set(isl_vertex_get_domain(vertex));
+	isl_multi_aff_free(expr);
+	isl_vertex_free(vertex);
+	return isl_stat_ok;
+}
+
+static void stage3c_cell_ids(const char *label, const isl_cell *cell)
+{
+	int i;
+	printf("@%s", label);
+	for (i = 0; i < cell->n_vertices; ++i)
+		printf(" %d", cell->ids[i]);
+	putchar('\n');
+}
+
+static isl_stat stage3c_simplex(isl_cell *cell, void *user)
+{
+	(void)user;
+	stage3c_cell_ids("simplex", cell);
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static isl_stat stage3c_chamber(isl_cell *cell, void *user)
+{
+	(void)user;
+	stage3c_cell_ids("cell", cell);
+	stage3c_basic_set(isl_cell_get_domain(cell));
+	return isl_cell_foreach_simplex(cell, &stage3c_simplex, NULL);
+}
+
+static isl_stat stage3c_disjoint(isl_cell *cell, void *user)
+{
+	(void)user;
+	stage3c_cell_ids("disjoint", cell);
+	stage3c_basic_set(isl_cell_get_domain(cell));
+	isl_cell_free(cell);
+	return isl_stat_ok;
+}
+
+static int stage3c_vertices(isl_basic_set *set)
+{
+	isl_vertices *vertices = isl_basic_set_compute_vertices(set);
+	isl_stat status;
+	require_ptr(vertices, "Stage 3C parametric vertices");
+	printf("%d %d %d\n", vertices->n_vertices, vertices->n_chambers,
+		(int)isl_basic_set_dim(vertices->bset, isl_dim_set));
+	status = isl_vertices_foreach_vertex(vertices, &stage3c_vertex, NULL);
+	if (status >= 0)
+		status = isl_vertices_foreach_cell(vertices, &stage3c_chamber, NULL);
+	if (status >= 0)
+		status = isl_vertices_foreach_disjoint_cell(vertices, &stage3c_disjoint, NULL);
+	isl_vertices_free(vertices);
+	isl_basic_set_free(set);
+	return status < 0 ? 3 : 0;
+}
+
+static int run_stage3c(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	const char *op, *text;
+	int status = 0;
+
+	if (argc < 4 || argc > 5)
+		return 2;
+	op = argv[2];
+	text = argv[3];
+	ctx = isl_ctx_alloc();
+	if (!strcmp(op, "vertices"))
+		status = stage3c_vertices(isl_basic_set_read_from_str(ctx, text));
+	else if (!strcmp(op, "scan-union")) {
+		isl_union_set *u = isl_union_set_read_from_str(ctx, text);
+		status = isl_union_set_foreach_point(u, &stage3c_point, NULL) < 0 ? 3 : 0;
+		isl_union_set_free(u);
+	} else {
+		int is_set = strstr(op, "-map") == NULL;
+		isl_map *input = is_set ? isl_set_read_from_str(ctx, text) :
+			isl_map_read_from_str(ctx, text);
+		require_ptr(input, op);
+		if (!strncmp(op, "input-", 6)) {
+			stage3c_space(isl_map_get_space(input));
+			print_stage3a_input(input);
+		} else if (!strncmp(op, "stride-", 7) && argc == 5) {
+			int pos = (int)parse_long(argv[4]);
+			isl_stride_info *si = is_set ? isl_set_get_stride_info(input, pos) :
+				isl_map_get_range_stride_info(input, pos);
+			require_ptr(si, op);
+			stage3c_value(isl_stride_info_get_stride(si));
+			if (is_set)
+				stage3c_value(isl_set_get_stride(input, pos));
+			stage3c_aff(isl_stride_info_get_offset(si));
+			isl_stride_info_free(si);
+		} else if (!strncmp(op, "box-", 4))
+			stage3c_box(is_set ? isl_set_get_simple_fixed_box_hull(input) :
+				isl_map_get_range_simple_fixed_box_hull(input));
+		else if (!strncmp(op, "tile-", 5))
+			stage3c_box(is_set ? isl_set_get_lattice_tile(input) :
+				isl_map_get_range_lattice_tile(input));
+		else if (!strcmp(op, "scan-set")) {
+			stage3c_value(isl_set_count_val(input));
+			status = isl_set_foreach_point(input, &stage3c_point, NULL) < 0 ? 3 : 0;
+		} else {
+			status = 2;
+		}
+		isl_map_free(input);
+	}
+	isl_ctx_free(ctx);
+	return status;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
 		return 2;
 	}
+	if (!strcmp(argv[1], "STAGE3C"))
+		return run_stage3c(argc, argv);
 	if (!strcmp(argv[1], "STAGE3B"))
 		return run_stage3b(argc, argv);
 	if (!strcmp(argv[1], "STAGE3A-CONTAINER"))
