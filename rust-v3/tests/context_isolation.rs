@@ -521,3 +521,51 @@ rejects_foreign! {
         let _ = a.try_add_pw_multi_aff(b);
     }
 }
+
+macro_rules! foreign_stage3a_lifting {
+    ($cancel:ident, $quota:ident, $constructor:expr, $lift:path) => {
+        rejects_foreign! {
+            fn $cancel(left, right) {
+                let domain = union_set(left);
+                let value = ($constructor)(right);
+                left.cancel_token().cancel();
+                let _ = $lift(domain, value);
+            }
+
+            fn $quota(left, right) {
+                let domain = union_set(left);
+                let value = ($constructor)(right);
+                exhaust_quota(left);
+                let _ = $lift(domain, value);
+            }
+        }
+    };
+}
+
+foreign_stage3a_lifting!(
+    stage3a_pw_aff_checks_context_before_cancellation,
+    stage3a_pw_aff_checks_context_before_quota,
+    |ctx: &Context| PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(ctx.params_space(0)))),
+    UnionPwAff::try_pw_aff_on_domain
+);
+
+foreign_stage3a_lifting!(
+    stage3a_multi_val_checks_context_before_cancellation,
+    stage3a_multi_val_checks_context_before_quota,
+    |ctx: &Context| MultiVal::zero(set_space(ctx, 1)),
+    MultiUnionPwAff::try_multi_val_on_domain
+);
+
+foreign_stage3a_lifting!(
+    stage3a_multi_aff_checks_context_before_cancellation,
+    stage3a_multi_aff_checks_context_before_quota,
+    |ctx: &Context| MultiAff::zero(ctx.set_space(0, 1)),
+    MultiUnionPwAff::try_multi_aff_on_domain
+);
+
+foreign_stage3a_lifting!(
+    stage3a_pw_multi_aff_checks_context_before_cancellation,
+    stage3a_pw_multi_aff_checks_context_before_quota,
+    |ctx: &Context| PwMultiAff::from_multi_aff(MultiAff::zero(ctx.set_space(0, 1))),
+    MultiUnionPwAff::try_pw_multi_aff_on_domain
+);

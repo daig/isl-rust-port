@@ -6,8 +6,8 @@ use crate::math::subtract::operation;
 use crate::relation::check_named_alignment;
 use crate::template::union::UnionGroupEntry;
 use crate::{
-    Aff, IntoVal, IslResult, Map, MapSpace, MultiAff, MultiPwAff, PwAff, PwMultiAff, Set, SetSpace,
-    Space, SpaceDim,
+    Aff, IntoVal, IslResult, Map, MapSpace, MultiAff, MultiPwAff, MultiVal, PwAff, PwMultiAff, Set,
+    SetSpace, Space, SpaceDim,
 };
 use crate::{MultiUnionPwAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet};
 
@@ -163,6 +163,10 @@ macro_rules! union_pieces {
                 .map_members(|part| part.try_gist_params(context.clone()))
         });
 
+        unary!(coalesce, try_coalesce, Self, |value| {
+            value.map_members(<$member>::try_coalesce)
+        });
+
         unary!(neg, try_neg, Self, |value| {
             value.map_members(|part| Ok(part.neg()))
         });
@@ -265,6 +269,60 @@ impl UnionPwAff {
             Self::empty(domain.parameter_space().clone()),
             |union, set| union.add_pw_aff(PwAff::val_on_domain(set, &value)),
         )
+    }
+
+    /// Evaluate a parametric piecewise affine expression on every member domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if contexts differ, parameter alignment fails, or computation is interrupted.
+    #[must_use]
+    pub fn pw_aff_on_domain(domain: UnionSet, value: PwAff) -> Self {
+        domain.ctx().assert_same(value.ctx());
+        Self::try_pw_aff_on_domain(domain, value).expect("cannot lift parametric affine expression")
+    }
+
+    /// Evaluate a parametric piecewise affine expression on every member domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a nonparametric expression, invalid parameter alignment, or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_pw_aff_on_domain(domain: UnionSet, value: PwAff) -> IslResult<Self> {
+        domain.ctx().assert_same(value.ctx());
+        domain.ctx().check_tick()?;
+        if !value.domain_space().is_params() {
+            return Err(invalid("expecting parametric expression"));
+        }
+        check_named_alignment(domain.parameter_space(), value.space())?;
+        let domain = domain.align_params(value.space());
+        let value = value.align_params(domain.parameter_space());
+        let mut result = Self::empty(domain.parameter_space().clone());
+        for set in domain.entries() {
+            domain.ctx().check_tick()?;
+            let space = union_entry_space(set.space(), value.space());
+            let mut lifted = PwAff::empty_in_space(space);
+            let n = set.space().dim(SpaceDim::Set).expect("set dimension");
+            for (params, item) in value.pieces() {
+                domain.ctx().check_tick()?;
+                let restricted = set.clone().try_intersect_params(params)?;
+                if restricted.try_is_empty()? {
+                    continue;
+                }
+                let mut item = if n == 0 {
+                    item
+                } else {
+                    item.add_domain_dims(n)
+                };
+                item.reset_domain_space(set.space());
+                lifted = lifted.add_piece(restricted, item);
+            }
+            result = result.try_add_pw_aff(lifted)?;
+        }
+        Ok(result)
     }
 
     /// Extract the scalar function on a given tuple.
@@ -459,35 +517,76 @@ impl UnionPwMultiAff {
         Ok(result)
     }
 
-    /// Construct the identity on every member of a union set.
+    /// Extract a parametric coordinate function for each single-valued set.
     ///
     /// # Panics
     ///
-    /// Panics if construction fails or is interrupted.
+    /// Panics if extraction fails or is interrupted.
     #[must_use]
     pub fn from_union_set(value: UnionSet) -> Self {
-        Self::try_from_union_set(value).expect("cannot construct union identity")
+        Self::try_from_union_set(value).expect("cannot extract union set coordinates")
     }
 
-    /// Construct the identity on every member of a union set.
+    /// Extract a parametric coordinate function for each single-valued set.
     ///
     /// # Errors
     ///
-    /// Returns an error if the input contains parameter-only domains or computation is interrupted.
+    /// Returns an error if any member has multiple points per parameter value or
+    /// computation is interrupted.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "conversion consumes the public handle"
     )]
     pub fn try_from_union_set(value: UnionSet) -> IslResult<Self> {
+        value.ctx().check_tick()?;
         let mut result = Self::empty(value.parameter_space().clone());
         for set in value.entries() {
-            if !set.space().is_proper_set() {
-                return Err(invalid("identity requires a proper set"));
-            }
-            let identity = MultiAff::try_identity_on_domain(set_space(set.space()))?;
-            result = result.try_add_pw_multi_aff(PwMultiAff::try_from_piece(set, identity)?)?;
+            result = result.try_add_pw_multi_aff(PwMultiAff::try_from_set(set)?)?;
         }
         Ok(result)
+    }
+
+    /// Extract a function from a single-valued union map.
+    ///
+    /// # Panics
+    ///
+    /// Panics if extraction fails or is interrupted.
+    #[must_use]
+    pub fn from_union_map(value: UnionMap) -> Self {
+        Self::try_from_union_map(value).expect("cannot extract union mapping")
+    }
+
+    /// Extract a function from a single-valued union map.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any input has multiple outputs or computation is interrupted.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "conversion consumes the public handle"
+    )]
+    pub fn try_from_union_map(value: UnionMap) -> IslResult<Self> {
+        value.ctx().check_tick()?;
+        let mut result = Self::empty(value.parameter_space().clone());
+        for map in value.entries() {
+            result = result.try_add_pw_multi_aff(PwMultiAff::try_from_map(map)?)?;
+        }
+        Ok(result)
+    }
+
+    operation!(
+        as_multi_union_pw_aff,
+        try_as_multi_union_pw_aff,
+        MultiUnionPwAff
+    );
+
+    /// Separate a union mapping into coordinate functions with a common result tuple.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty union, differing result tuples, or interruption.
+    pub fn try_as_multi_union_pw_aff(self) -> IslResult<MultiUnionPwAff> {
+        MultiUnionPwAff::try_from_union_pw_multi_aff(self)
     }
 
     /// Extract the function on a given full tuple space.
@@ -640,6 +739,10 @@ impl UnionPwMultiAff {
 }
 
 impl MultiUnionPwAff {
+    unary!(coalesce, try_coalesce, Self, |value| {
+        value.transform(UnionPwAff::try_coalesce, Ok)
+    });
+
     /// Construct a zero-output expression with no parameter constraints.
     ///
     /// # Panics
@@ -758,6 +861,137 @@ impl MultiUnionPwAff {
             components,
             (n == 0).then(|| value.domain()),
         ))
+    }
+
+    /// Extract coordinate functions from a union map with a common result tuple.
+    ///
+    /// # Panics
+    ///
+    /// Panics if extraction fails or is interrupted.
+    #[must_use]
+    pub fn from_union_map(value: UnionMap) -> Self {
+        Self::try_from_union_map(value).expect("cannot extract union coordinates")
+    }
+
+    /// Extract coordinate functions from a union map with a common result tuple.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty union, inconsistent ranges, multiple outputs, or interruption.
+    pub fn try_from_union_map(value: UnionMap) -> IslResult<Self> {
+        UnionPwMultiAff::try_from_union_map(value)?.try_as_multi_union_pw_aff()
+    }
+
+    /// Construct a tuple of constants restricted to the given union domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if contexts differ, parameters cannot be aligned, or computation is interrupted.
+    #[must_use]
+    pub fn multi_val_on_domain(domain: UnionSet, value: MultiVal) -> Self {
+        domain.ctx().assert_same(value.ctx());
+        Self::try_multi_val_on_domain(domain, value).expect("cannot lift tuple of constants")
+    }
+
+    /// Construct a tuple of constants restricted to the given union domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid parameters, invalid affine constants, or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_multi_val_on_domain(domain: UnionSet, value: MultiVal) -> IslResult<Self> {
+        domain.ctx().assert_same(value.ctx());
+        domain.ctx().check_tick()?;
+        check_named_alignment(domain.parameter_space(), value.space())?;
+        let domain = domain.align_params(value.space());
+        let value = value.align_params(domain.parameter_space());
+        let mut coordinates = Vec::with_capacity(value.len());
+        for value in value.iter() {
+            domain.ctx().check_tick()?;
+            if !value.is_finite() && !value.is_nan() {
+                return Err(invalid("invalid affine constant"));
+            }
+            let mut coordinate = UnionPwAff::empty(domain.parameter_space().clone());
+            for set in domain.entries() {
+                let affine =
+                    Aff::val_on_domain(crate::LocalSpace::from(set.space().clone()), &value);
+                coordinate = coordinate.try_add_pw_aff(PwAff::try_from_piece(set, affine)?)?;
+            }
+            coordinates.push(coordinate);
+        }
+        let explicit = coordinates.is_empty().then_some(domain);
+        Ok(Self::new(set_space(value.space()), coordinates, explicit))
+    }
+
+    /// Evaluate a parametric tuple of affine expressions on a union domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if contexts differ or lifting fails.
+    #[must_use]
+    pub fn multi_aff_on_domain(domain: UnionSet, value: MultiAff) -> Self {
+        domain.ctx().assert_same(value.ctx());
+        Self::try_multi_aff_on_domain(domain, value).expect("cannot lift parametric affine tuple")
+    }
+
+    /// Evaluate a parametric tuple of affine expressions on a union domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid expression, invalid parameter alignment, or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_multi_aff_on_domain(domain: UnionSet, value: MultiAff) -> IslResult<Self> {
+        domain.ctx().assert_same(value.ctx());
+        domain.ctx().check_tick()?;
+        Self::try_pw_multi_aff_on_domain(domain, PwMultiAff::from_multi_aff(value))
+    }
+
+    /// Evaluate a parametric piecewise tuple on a union domain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if contexts differ or lifting fails.
+    #[must_use]
+    pub fn pw_multi_aff_on_domain(domain: UnionSet, value: PwMultiAff) -> Self {
+        domain.ctx().assert_same(value.ctx());
+        Self::try_pw_multi_aff_on_domain(domain, value)
+            .expect("cannot lift parametric piecewise tuple")
+    }
+
+    /// Evaluate a parametric piecewise tuple on a union domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a nonparametric expression, invalid parameter alignment, or interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands belong to different contexts.
+    pub fn try_pw_multi_aff_on_domain(domain: UnionSet, value: PwMultiAff) -> IslResult<Self> {
+        domain.ctx().assert_same(value.ctx());
+        domain.ctx().check_tick()?;
+        if !value.domain_space().is_params() {
+            return Err(invalid("expecting parametric expression"));
+        }
+        check_named_alignment(domain.parameter_space(), value.space())?;
+        let domain = domain.align_params(value.space());
+        let value = value.align_params(domain.parameter_space());
+        let n = value.space().dim(SpaceDim::Set).expect("parametric result");
+        let mut coordinates = Vec::with_capacity(n);
+        for i in 0..n {
+            coordinates.push(UnionPwAff::try_pw_aff_on_domain(
+                domain.clone(),
+                value.try_pw_aff_at(i)?,
+            )?);
+        }
+        let explicit = coordinates.is_empty().then_some(domain);
+        Ok(Self::new(set_space(value.space()), coordinates, explicit))
     }
 
     /// Return the shared domain of the coordinates.

@@ -7571,11 +7571,254 @@ static int run_stage2e(int argc, char **argv)
 	return argc == index ? 0 : 2;
 }
 
+/* Export parser-normalized rows so the Rust test and the C operation can
+ * start with the same constraints, including known and unknown locals. */
+static void print_stage3a_input(isl_map *map)
+{
+	unsigned i, j, k;
+	require_ptr(map, "Stage 3A input");
+	printf("%d %d %d %d\n", (int)isl_map_dim(map, isl_dim_param),
+	       (int)isl_map_dim(map, isl_dim_in), (int)isl_map_dim(map, isl_dim_out),
+	       (int)isl_map_n_basic_map(map));
+	for (i = 0; i < (unsigned)map->n; ++i) {
+		isl_basic_map *part = map->p[i];
+		unsigned width = 1 + isl_basic_map_dim(part, isl_dim_all);
+
+		printf("%u %u %u %d\n", part->n_div, part->n_eq, part->n_ineq,
+		       (int)!!ISL_F_ISSET(part, ISL_BASIC_MAP_RATIONAL));
+		for (j = 0; j < part->n_div; ++j)
+			for (k = 0; k <= width; ++k)
+				printf("%ld ", (long)isl_int_get_si(part->div[j][k]));
+		for (j = 0; j < part->n_eq; ++j)
+			for (k = 0; k < width; ++k)
+				printf("%ld ", (long)isl_int_get_si(part->eq[j][k]));
+		for (j = 0; j < part->n_ineq; ++j)
+			for (k = 0; k < width; ++k)
+				printf("%ld ", (long)isl_int_get_si(part->ineq[j][k]));
+		putchar('\n');
+	}
+}
+
+static int run_stage3a(int argc, char **argv)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	int index = 2;
+	const char *op;
+	int is_set;
+	isl_map *input, *reference;
+
+	if (argc < 5)
+		return 2;
+	op = argv[index++];
+	is_set = (int)parse_long(argv[index++]);
+	if (!strcmp(op, "basic-union")) {
+		isl_basic_set *left = isl_basic_set_read_from_str(ctx, argv[index++]);
+		isl_basic_set *right = isl_basic_set_read_from_str(ctx, argv[index++]);
+		input = isl_basic_set_union(left, right);
+	} else {
+		input = is_set ? isl_set_read_from_str(ctx, argv[index++])
+		               : isl_map_read_from_str(ctx, argv[index++]);
+	}
+	require_ptr(input, op);
+	if (!strcmp(op, "intersection")) {
+		isl_map *other = is_set ? isl_set_read_from_str(ctx, argv[index++])
+		                       : isl_map_read_from_str(ctx, argv[index++]);
+		input = isl_map_intersect(input, other);
+	}
+	if (index == argc) {
+		print_stage3a_input(input);
+		isl_map_free(input);
+	} else if (!strcmp(op, "extract")) {
+		isl_pw_multi_aff *value;
+		isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+		if (is_set)
+			value = isl_pw_multi_aff_from_set((public_isl_set *)input);
+		else
+			value = isl_pw_multi_aff_from_map(input);
+		if (!value) {
+			puts("invalid");
+			++index;
+		} else {
+			reference = is_set ? (isl_map *)isl_set_from_pw_multi_aff(value)
+			                   : isl_map_from_pw_multi_aff(value);
+			compare_stage2d_result(ctx, argv, &index, reference, is_set);
+		}
+	} else if (!strcmp(op, "basic-equalities")) {
+		isl_basic_set *part = isl_basic_set_copy(input->p[0]);
+		isl_multi_aff *value = isl_multi_aff_from_basic_set_equalities(part);
+		isl_map_free(input);
+		reference = isl_set_from_multi_aff(value);
+		compare_stage2d_result(ctx, argv, &index, reference, is_set);
+	} else {
+		isl_options_set_coalesce_bounded_wrapping(ctx, (int)parse_long(argv[index++]));
+		isl_options_set_coalesce_preserve_locals(ctx, (int)parse_long(argv[index++]));
+		reference = isl_map_coalesce(input);
+		require_ptr(reference, op);
+		printf("%d ", (int)isl_map_n_basic_map(reference));
+		compare_stage2d_result(ctx, argv, &index, reference, is_set);
+	}
+	isl_ctx_free(ctx);
+	return index == argc ? 0 : 2;
+}
+
+static isl_stat count_aff_pieces(isl_pw_aff *part, void *user)
+{
+	int *count = user;
+	*count += isl_pw_aff_n_piece(part);
+	isl_pw_aff_free(part);
+	return isl_stat_ok;
+}
+
+static isl_stat count_multi_aff_pieces(isl_pw_multi_aff *part, void *user)
+{
+	int *count = user;
+	*count += isl_pw_multi_aff_n_piece(part);
+	isl_pw_multi_aff_free(part);
+	return isl_stat_ok;
+}
+
+static int run_stage3a_container(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	isl_map *reference = NULL;
+	isl_union_map *graph = NULL;
+	isl_union_pw_multi_aff *upma = NULL;
+	isl_multi_union_pw_aff *mupa = NULL;
+	const char *op, *text;
+	int index = 2;
+	int is_set = 0;
+	int count = 0;
+
+	if (argc < 5)
+		return 2;
+	ctx = isl_ctx_alloc();
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	op = argv[index++];
+	text = argv[index++];
+	if (!strcmp(op, "union-map")) {
+		graph = isl_union_map_coalesce(isl_union_map_read_from_str(ctx, text));
+	} else if (!strcmp(op, "union-set")) {
+		is_set = 1;
+		reference = (isl_map *)isl_union_set_as_set(isl_union_set_coalesce(
+			isl_union_set_read_from_str(ctx, text)));
+	} else if (!strcmp(op, "pw-aff")) {
+		isl_pw_aff *value = isl_pw_aff_coalesce(isl_pw_aff_read_from_str(ctx, text));
+		count = isl_pw_aff_n_piece(value);
+		reference = isl_map_from_pw_aff(value);
+	} else if (!strcmp(op, "pw-multi-aff")) {
+		isl_pw_multi_aff *value = isl_pw_multi_aff_coalesce(
+			isl_pw_multi_aff_read_from_str(ctx, text));
+		count = isl_pw_multi_aff_n_piece(value);
+		reference = isl_map_from_pw_multi_aff(value);
+	} else if (!strcmp(op, "multi-pw-aff")) {
+		isl_multi_pw_aff *value = isl_multi_pw_aff_coalesce(
+			isl_multi_pw_aff_from_pw_multi_aff(isl_pw_multi_aff_read_from_str(ctx, text)));
+		isl_pw_aff *coord = isl_multi_pw_aff_get_pw_aff(value, 0);
+		count = isl_pw_aff_n_piece(coord);
+		isl_pw_aff_free(coord);
+		reference = isl_map_from_multi_pw_aff(value);
+	} else if (!strcmp(op, "union-pw-aff") || !strcmp(op, "pw-aff-on-domain")) {
+		isl_union_pw_aff *value;
+		if (!strcmp(op, "union-pw-aff"))
+			value = isl_union_pw_aff_coalesce(isl_union_pw_aff_read_from_str(ctx, text));
+		else
+			value = isl_union_pw_aff_pw_aff_on_domain(
+				isl_union_set_read_from_str(ctx, text),
+				isl_pw_aff_read_from_str(ctx, argv[index++]));
+		isl_union_pw_aff_foreach_pw_aff(value, count_aff_pieces, &count);
+		graph = isl_union_map_from_union_pw_aff(value);
+	} else if (!strcmp(op, "union-pw-multi-aff")) {
+		upma = isl_union_pw_multi_aff_coalesce(isl_union_pw_multi_aff_read_from_str(ctx, text));
+	} else if (!strcmp(op, "multi-union-pw-aff")) {
+		mupa = isl_multi_union_pw_aff_coalesce(
+			isl_multi_union_pw_aff_from_union_pw_multi_aff(
+				isl_union_pw_multi_aff_read_from_str(ctx, text)));
+	} else if (!strcmp(op, "from-union-map")) {
+		upma = isl_union_pw_multi_aff_from_union_map(isl_union_map_read_from_str(ctx, text));
+	} else if (!strcmp(op, "from-union-set")) {
+		is_set = 1;
+		upma = isl_union_pw_multi_aff_from_union_set(isl_union_set_read_from_str(ctx, text));
+		if (upma) {
+			isl_pw_multi_aff *value = isl_union_pw_multi_aff_as_pw_multi_aff(upma);
+			count = isl_pw_multi_aff_n_piece(value);
+			reference = (isl_map *)isl_set_from_pw_multi_aff(value);
+			upma = NULL;
+		}
+	} else if (!strcmp(op, "union-set-identity")) {
+		upma = isl_union_set_identity_union_pw_multi_aff(isl_union_set_read_from_str(ctx, text));
+	} else if (!strcmp(op, "coordinates-from-union-map")) {
+		mupa = isl_multi_union_pw_aff_from_union_map(isl_union_map_read_from_str(ctx, text));
+	} else if (!strcmp(op, "multi-val-on-domain")) {
+		mupa = isl_multi_union_pw_aff_multi_val_on_domain(
+			isl_union_set_read_from_str(ctx, text),
+			isl_multi_val_read_from_str(ctx, argv[index++]));
+	} else if (!strcmp(op, "multi-aff-on-domain")) {
+		mupa = isl_multi_union_pw_aff_multi_aff_on_domain(
+			isl_union_set_read_from_str(ctx, text),
+			isl_multi_aff_read_from_str(ctx, argv[index++]));
+	} else if (!strcmp(op, "pw-multi-aff-on-domain")) {
+		mupa = isl_multi_union_pw_aff_pw_multi_aff_on_domain(
+			isl_union_set_read_from_str(ctx, text),
+			isl_pw_multi_aff_read_from_str(ctx, argv[index++]));
+	} else if (!strcmp(op, "pw-qpolynomial")) {
+		isl_pw_qpolynomial *value = isl_pw_qpolynomial_coalesce(
+			isl_pw_qpolynomial_read_from_str(ctx, text));
+		isl_pw_qpolynomial *expected = isl_pw_qpolynomial_read_from_str(ctx, argv[index]);
+		isl_set *domain = isl_pw_qpolynomial_domain(isl_pw_qpolynomial_copy(value));
+		printf("%d %d %d\n", (int)isl_pw_qpolynomial_n_piece(value),
+			(int)isl_set_n_basic_set(domain), isl_pw_qpolynomial_plain_is_equal(value, expected));
+		isl_set_free(domain);
+		isl_pw_qpolynomial_free(expected);
+		isl_pw_qpolynomial_free(value);
+		isl_ctx_free(ctx);
+		return argc == index + 1 ? 0 : 2;
+	} else if (!strcmp(op, "pw-qpolynomial-fold")) {
+		isl_pw_qpolynomial_fold *value = isl_pw_qpolynomial_fold_coalesce(
+			isl_pw_qpolynomial_fold_read_from_str(ctx, text));
+		isl_pw_qpolynomial_fold *expected = isl_pw_qpolynomial_fold_read_from_str(ctx, argv[index]);
+		isl_set *domain = isl_pw_qpolynomial_fold_domain(isl_pw_qpolynomial_fold_copy(value));
+		printf("%d %d %d\n", (int)isl_pw_qpolynomial_fold_n_piece(value),
+			(int)isl_set_n_basic_set(domain), isl_pw_qpolynomial_fold_plain_is_equal(value, expected));
+		isl_set_free(domain);
+		isl_pw_qpolynomial_fold_free(expected);
+		isl_pw_qpolynomial_fold_free(value);
+		isl_ctx_free(ctx);
+		return argc == index + 1 ? 0 : 2;
+	}
+	if (upma) {
+		isl_union_pw_multi_aff_foreach_pw_multi_aff(upma, count_multi_aff_pieces, &count);
+		graph = isl_union_map_from_union_pw_multi_aff(upma);
+	}
+	if (mupa) {
+		if (!strcmp(op, "multi-union-pw-aff")) {
+			isl_union_pw_aff *coord = isl_multi_union_pw_aff_get_union_pw_aff(mupa, 0);
+			isl_union_pw_aff_foreach_pw_aff(coord, count_aff_pieces, &count);
+			isl_union_pw_aff_free(coord);
+		}
+		graph = isl_union_map_from_multi_union_pw_aff(mupa);
+	}
+	if (graph)
+		reference = isl_union_map_as_map(graph);
+	if (!reference) {
+		puts("invalid");
+		++index;
+	} else {
+		printf("%d %d ", count, (int)isl_map_n_basic_map(reference));
+		compare_stage2d_result(ctx, argv, &index, reference, is_set);
+	}
+	isl_ctx_free(ctx);
+	return argc == index ? 0 : 2;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
 		return 2;
 	}
+	if (!strcmp(argv[1], "STAGE3A-CONTAINER"))
+		return run_stage3a_container(argc, argv);
+	if (!strcmp(argv[1], "STAGE3A"))
+		return run_stage3a(argc, argv);
 	if (!strcmp(argv[1], "STAGE2D-AFF-EQUAL"))
 		return run_stage2d_aff_equal(argc, argv);
 	if (!strcmp(argv[1], "STAGE2E"))

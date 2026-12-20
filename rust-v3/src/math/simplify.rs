@@ -2,7 +2,7 @@
 
 use super::raw_mat::RawMat;
 use super::{
-    seq,
+    Tick, seq,
     tab::{self, Tab, TabLpResult},
 };
 use crate::int::Int;
@@ -1583,20 +1583,27 @@ fn div_may_involve_output(
     local_start: usize,
     i: usize,
     cache: &mut [Option<bool>],
-) -> bool {
+    tick: &mut Tick<'_>,
+) -> IslResult<bool> {
+    tick()?;
     if let Some(known) = cache[i] {
-        return known;
+        return Ok(known);
     }
     // A back edge is conservatively output-dependent.
     cache[i] = Some(true);
     let row = div.row(i);
-    let depends = row[0].is_zero()
-        || seq::any_non_zero(&row[output_start..local_start])
-        || row[local_start..].iter().enumerate().any(|(j, value)| {
-            !value.is_zero() && div_may_involve_output(div, output_start, local_start, j, cache)
-        });
-    cache[i] = Some(depends);
-    depends
+    if row[0].is_zero() || seq::any_non_zero(&row[output_start..local_start]) {
+        return Ok(true);
+    }
+    for (j, value) in row[local_start..].iter().enumerate() {
+        if !value.is_zero()
+            && div_may_involve_output(div, output_start, local_start, j, cache, tick)?
+        {
+            return Ok(true);
+        }
+    }
+    cache[i] = Some(false);
+    Ok(false)
 }
 
 fn find_modulo_constraint_pair(
@@ -1604,11 +1611,13 @@ fn find_modulo_constraint_pair(
     pos: usize,
     m: &Int,
     depends: &[bool],
-) -> Option<usize> {
+    tick: &mut Tick<'_>,
+) -> IslResult<Option<usize>> {
     let start = div_offset(data);
     for i in 0..data.ineq.rows() {
+        tick()?;
         let row = data.ineq.row(i);
-        if row[pos].cmp_abs(&Int::one()) != Ordering::Equal
+        if row[pos].abs() != 1
             || seq::any_non_zero(&row[pos + 1..start])
             || row[start..]
                 .iter()
@@ -1617,43 +1626,81 @@ fn find_modulo_constraint_pair(
         {
             continue;
         }
-        if let Some(j) =
-            (i + 1..data.ineq.rows()).find(|&j| seq::is_neg(&row[1..], &data.ineq.row(j)[1..]))
-        {
+        for j in i + 1..data.ineq.rows() {
+            tick()?;
             let other = data.ineq.row(j);
-            if (&row[0] + &other[0]).cmp_abs(m) == Ordering::Less {
-                return Some(if row[pos] == 1 { i } else { j });
+            if seq::is_neg(&row[1..], &other[1..]) {
+                if (&row[0] + &other[0]).cmp_abs(m) == Ordering::Less {
+                    return Ok(Some(if row[pos] == 1 { i } else { j }));
+                }
+                break;
             }
         }
     }
-    None
+    Ok(None)
 }
 
-pub(crate) fn plain_is_single_valued(data: &BasicRelationData) -> bool {
+pub(crate) fn output_div_dependencies(
+    data: &BasicRelationData,
+    tick: &mut Tick<'_>,
+) -> IslResult<Vec<bool>> {
     let start = div_offset(data);
     let output = start - data.layout().outputs;
     let mut cache = vec![None; data.div.rows()];
-    let depends: Vec<_> = (0..data.div.rows())
-        .map(|i| div_may_involve_output(&data.div, 1 + output, 1 + start, i, &mut cache))
-        .collect();
-    (output..start).all(|pos| {
-        (0..data.eq.rows()).any(|i| {
-            let row = data.eq.row(i);
-            if row[pos].is_zero() || seq::any_non_zero(&row[pos + 1..start]) {
-                return false;
-            }
-            let mut dependent = row[start..]
-                .iter()
-                .zip(&depends)
-                .filter_map(|(value, &dep)| (dep && !value.is_zero()).then_some(value));
-            let Some(m) = dependent.next() else {
-                return true;
-            };
-            row[pos].cmp_abs(&Int::one()) == Ordering::Equal
-                && dependent.next().is_none()
-                && find_modulo_constraint_pair(data, pos, m, &depends).is_some()
-        })
-    })
+    (0..data.div.rows())
+        .map(|i| div_may_involve_output(&data.div, 1 + output, 1 + start, i, &mut cache, tick))
+        .collect()
+}
+
+type DefiningEquality = (usize, Option<(usize, usize)>);
+
+pub(crate) fn output_defining_equality(
+    data: &BasicRelationData,
+    pos: usize,
+    depends: &[bool],
+    tick: &mut Tick<'_>,
+) -> IslResult<Option<DefiningEquality>> {
+    let start = div_offset(data);
+    let col = start - data.layout().outputs + pos;
+    for i in 0..data.eq.rows() {
+        tick()?;
+        let row = data.eq.row(i);
+        if row[col].is_zero() || seq::any_non_zero(&row[col + 1..start]) {
+            continue;
+        }
+        let mut dependent = row[start..]
+            .iter()
+            .enumerate()
+            .zip(depends)
+            .filter_map(|((k, value), &dep)| (dep && !value.is_zero()).then_some((k, value)));
+        let Some((div, m)) = dependent.next() else {
+            return Ok(Some((i, None)));
+        };
+        if row[col].abs() == 1
+            && dependent.next().is_none()
+            && let Some(lower) = find_modulo_constraint_pair(data, col, m, depends, tick)?
+        {
+            return Ok(Some((i, Some((div, lower)))));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn try_plain_is_single_valued(
+    data: &BasicRelationData,
+    tick: &mut Tick<'_>,
+) -> IslResult<bool> {
+    let depends = output_div_dependencies(data, tick)?;
+    for pos in 0..data.layout().outputs {
+        if output_defining_equality(data, pos, &depends, tick)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn plain_is_single_valued(data: &BasicRelationData) -> bool {
+    try_plain_is_single_valued(data, &mut || Ok(())).expect("infallible equality search")
 }
 
 fn remove_dependent_vars(data: &mut BasicRelationData, pos: usize) {

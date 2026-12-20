@@ -53,6 +53,55 @@ fn normalized(
             i += 1;
         }
     }
+    for i in 1..divisions.rows() {
+        for j in 0..i {
+            space.ctx().check_tick()?;
+            let col_j = 1 + first_local + j;
+            if divisions.row(i)[col_j] == 1 {
+                let src = divisions.row(j).to_vec();
+                let dst = divisions.row_mut(i);
+                dst[col_j] = Int::zero();
+                let scale = src[0].clone();
+                for value in dst.iter_mut() {
+                    *value *= &scale;
+                }
+                seq::addmul(&mut dst[1..], &Int::one(), &src[1..]);
+                simplify::normalize_div_expression(dst);
+            }
+        }
+    }
+    for i in 1..divisions.rows() {
+        for j in (0..i).rev() {
+            space.ctx().check_tick()?;
+            let a = divisions.row(j);
+            let b = divisions.row(j + 1);
+            let cmp = seq::last_non_zero(a)
+                .cmp(&seq::last_non_zero(b))
+                .then_with(|| seq::cmp(a, b));
+            match cmp {
+                std::cmp::Ordering::Less => break,
+                std::cmp::Ordering::Equal => {
+                    let col_a = first_local + j;
+                    let col_b = col_a + 1;
+                    let added = std::mem::replace(&mut coefficients[col_b], Int::zero());
+                    coefficients[col_a] += &added;
+                    for k in j + 2..divisions.rows() {
+                        let row = divisions.row_mut(k);
+                        let added = std::mem::replace(&mut row[1 + col_b], Int::zero());
+                        row[1 + col_a] += &added;
+                    }
+                }
+                std::cmp::Ordering::Greater => {
+                    divisions.swap_rows(j, j + 1);
+                    let col_a = first_local + j;
+                    coefficients.swap(col_a, col_a + 1);
+                    for k in 0..divisions.rows() {
+                        divisions.row_mut(k).swap(1 + col_a, 2 + col_a);
+                    }
+                }
+            }
+        }
+    }
     for i in (0..divisions.rows()).rev() {
         space.ctx().check_tick()?;
         let column = first_local + i;
@@ -722,6 +771,37 @@ impl Aff {
             coefficients,
             divisions,
         )
+    }
+
+    pub(crate) fn substitute_nonlocal_equalities(&self, equalities: &DenseRows) -> IslResult<Self> {
+        let Some((denominator, coefficients)) = self.finite_parts() else {
+            return Ok(self.clone());
+        };
+        let space = self.local_space().space();
+        let mut denominator = denominator.clone();
+        let mut coefficients = coefficients.to_vec();
+        let mut divisions = self.local_space().divisions().clone();
+        let first_local = 1 + space.total_dim();
+        for i in 0..equalities.rows() {
+            self.ctx().check_tick()?;
+            let eq = equalities.row(i);
+            let Some(position) = seq::last_non_zero(eq).filter(|&p| p > 0 && p < first_local)
+            else {
+                continue;
+            };
+            let mut row = vec![Int::zero(); coefficients.len()];
+            row[..first_local].clone_from_slice(&eq[..first_local]);
+            seq::elim(&mut coefficients, &row, position, Some(&mut denominator));
+            for j in 0..divisions.rows() {
+                self.ctx().check_tick()?;
+                let (den, coeffs) = divisions
+                    .row_mut(j)
+                    .split_first_mut()
+                    .expect("division denominator");
+                seq::elim(coeffs, &row, position, Some(den));
+            }
+        }
+        normalized(space.clone(), denominator, coefficients, divisions)
     }
 
     /// Simplify using a parameter context.

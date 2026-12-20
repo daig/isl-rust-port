@@ -319,6 +319,9 @@ macro_rules! common {
             left.match_members(right, false, <$member>::try_plain_gist)
         });
 
+        unary!(coalesce, try_coalesce, Self, |union| {
+            union.map_members(<$member>::try_coalesce)
+        });
         unary!(detect_equalities, try_detect_equalities, Self, |union| {
             union.map_members(<$member>::try_detect_equalities)
         });
@@ -589,6 +592,65 @@ macro_rules! preimage {
             Ok(result)
         });
     };
+}
+
+impl UnionMap {
+    operation!(
+        as_union_pw_multi_aff,
+        try_as_union_pw_multi_aff,
+        UnionPwMultiAff
+    );
+    operation!(
+        as_multi_union_pw_aff,
+        try_as_multi_union_pw_aff,
+        MultiUnionPwAff
+    );
+
+    /// Extract a union piecewise affine mapping.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a multi-valued relation or interruption.
+    pub fn try_as_union_pw_multi_aff(self) -> IslResult<UnionPwMultiAff> {
+        UnionPwMultiAff::try_from_union_map(self)
+    }
+
+    /// Extract coordinate functions with a common result tuple.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty or multi-valued union, inconsistent ranges, or interruption.
+    pub fn try_as_multi_union_pw_aff(self) -> IslResult<MultiUnionPwAff> {
+        MultiUnionPwAff::try_from_union_map(self)
+    }
+}
+
+impl UnionSet {
+    operation!(
+        identity_union_pw_multi_aff,
+        try_identity_union_pw_multi_aff,
+        UnionPwMultiAff
+    );
+
+    /// Construct the identity function restricted to each member set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation is interrupted.
+    pub fn try_identity_union_pw_multi_aff(self) -> IslResult<UnionPwMultiAff> {
+        self.ctx().check_tick()?;
+        let mut result = UnionPwMultiAff::empty(self.parameter_space().clone());
+        for set in self.entries() {
+            self.ctx().check_tick()?;
+            let proper = SetSpace::try_from_space(set.space().clone())
+                .ok()
+                .filter(SetSpace::is_proper_set)
+                .ok_or_else(|| invalid("not a proper set space"))?;
+            let identity = MultiAff::try_identity_on_domain(proper)?;
+            result = result.try_add_pw_multi_aff(PwMultiAff::try_from_piece(set, identity)?)?;
+        }
+        Ok(result)
+    }
 }
 
 impl UnionSet {

@@ -6,137 +6,11 @@ use isl::{
     Schedule, ScheduleNode, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple,
     UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by, sccs_by,
 };
-use std::env;
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::LazyLock;
+use std::process::Command;
 
-static ORACLE: LazyLock<PathBuf> = LazyLock::new(build_oracle);
-
-fn checked_output(command: &mut Command, label: &str) -> Output {
-    let output = command
-        .output()
-        .unwrap_or_else(|error| panic!("failed to launch {label}: {error}"));
-    assert!(
-        output.status.success(),
-        "{label} failed with {}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    output
-}
-
-fn oracle_binary() -> &'static Path {
-    ORACLE.as_path()
-}
-
-fn build_oracle() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let source_root = env::var_os("ISL_SOURCE_ROOT").map_or_else(
-        || {
-            manifest
-                .parent()
-                .expect("rust-v3 must be inside the original isl checkout")
-                .to_path_buf()
-        },
-        PathBuf::from,
-    );
-    assert!(
-        source_root.join("configure.ac").is_file() && source_root.join("isl_space.c").is_file(),
-        "same-source C oracle could not find the original isl checkout"
-    );
-
-    let target = manifest.join("target/c-structural-oracle");
-    let build = target.join("isl-build");
-    fs::create_dir_all(&build).expect("create C oracle build directory");
-
-    let configure = source_root.join("configure");
-    if !configure.is_file() {
-        checked_output(
-            Command::new("autoreconf")
-                .arg("-i")
-                .current_dir(&source_root),
-            "autoreconf for same-source isl",
-        );
-    }
-
-    let pkg_config = checked_output(
-        Command::new("pkg-config").args(["--cflags", "--libs", "gmp"]),
-        "query GMP compiler flags",
-    );
-    let pkg_flags = String::from_utf8(pkg_config.stdout)
-        .expect("pkg-config emitted UTF-8")
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let cppflags = pkg_flags
-        .iter()
-        .filter(|flag| flag.starts_with("-I") || flag.starts_with("-D"))
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let ldflags = pkg_flags
-        .iter()
-        .filter(|flag| flag.starts_with("-L"))
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    if !build.join("Makefile").is_file() {
-        checked_output(
-            Command::new(&configure)
-                .args(["--disable-shared", "--enable-static", "--with-int=gmp"])
-                .env("CPPFLAGS", &cppflags)
-                .env("LDFLAGS", &ldflags)
-                .current_dir(&build),
-            "configure same-source isl",
-        );
-    }
-
-    checked_output(
-        Command::new("make").arg("gitversion.h").current_dir(&build),
-        "generate same-source isl version header",
-    );
-
-    let jobs = std::thread::available_parallelism().map_or(2, usize::from);
-    checked_output(
-        Command::new("make")
-            .arg(format!("-j{jobs}"))
-            .arg("libisl.la")
-            .current_dir(&build),
-        "build same-source libisl",
-    );
-
-    let mut compiler = Command::new(env::var_os("CC").unwrap_or_else(|| OsString::from("cc")));
-    compiler
-        .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
-        .arg(manifest.join("tests/c_structural_oracle.c"))
-        .arg("-o")
-        .arg(target.join("c_structural_oracle"))
-        .arg(format!("-I{}", build.join("include").display()))
-        .arg(format!("-I{}", source_root.join("include").display()))
-        .arg(format!("-I{}", build.display()))
-        .arg(format!("-I{}", source_root.display()))
-        .arg(build.join(".libs/libisl.a"));
-    for flag in pkg_flags {
-        compiler.arg(flag);
-    }
-    compiler.arg("-lm");
-    checked_output(&mut compiler, "compile structural C oracle");
-    target.join("c_structural_oracle")
-}
-
-fn run_oracle(arguments: &[String]) -> String {
-    let label = format!("run structural C oracle: {}", arguments.join(" "));
-    let output = checked_output(Command::new(oracle_binary()).args(arguments), &label);
-    String::from_utf8(output.stdout)
-        .expect("C oracle emitted UTF-8")
-        .trim_end()
-        .to_owned()
-}
+#[path = "support/c_oracle.rs"]
+mod c_oracle;
+use c_oracle::{oracle_binary, run_oracle};
 
 fn local_div_matrix_i64(local_space: &LocalSpace) -> (usize, usize, Vec<Vec<i64>>) {
     let total_dim = local_space.space().total_dim();
@@ -10959,4 +10833,1160 @@ fn stage2e_union_map_comparison_at_affine_tuples_matches_c() {
     ] {
         stage2e_check_map(op, &operands, &result.as_map());
     }
+}
+
+fn stage3a_args(op: &str, is_set: bool, text: &str) -> Vec<String> {
+    ["STAGE3A", op, if is_set { "1" } else { "0" }, text]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn stage3a_input(
+    ctx: &Context,
+    args: &[String],
+    is_set: bool,
+) -> (Space, Vec<BasicMap>, Vec<BasicSet>) {
+    let output = run_oracle(args);
+    let mut tokens = output
+        .split_whitespace()
+        .map(|token| token.parse::<i64>().unwrap());
+    let [params, inputs, outputs, n] =
+        std::array::from_fn(|_| usize::try_from(tokens.next().unwrap()).unwrap());
+    let space = if is_set {
+        ctx.set_space(params, outputs)
+    } else {
+        ctx.map_space(params, inputs, outputs)
+    };
+    let mut maps = Vec::new();
+    let mut sets = Vec::new();
+    for _ in 0..n {
+        let [divs, equalities, inequalities, rational] =
+            std::array::from_fn(|_| usize::try_from(tokens.next().unwrap()).unwrap());
+        let width = 1 + params + inputs + outputs + divs;
+        let mut rows = |count, width| {
+            (0..count)
+                .map(|_| tokens.by_ref().take(width).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let div = rows(divs, width + 1);
+        let eq = rows(equalities, width);
+        let ineq = rows(inequalities, width);
+        let div: Vec<_> = div.iter().map(Vec::as_slice).collect();
+        let eq: Vec<_> = eq.iter().map(Vec::as_slice).collect();
+        let ineq: Vec<_> = ineq.iter().map(Vec::as_slice).collect();
+        let part = Stage2Basic {
+            params,
+            inputs,
+            outputs,
+            rational: rational != 0,
+            div: &div,
+            eq: &eq,
+            ineq: &ineq,
+        };
+        if is_set {
+            sets.push(part.basic_set(ctx));
+        } else {
+            maps.push(part.basic_map(ctx));
+        }
+    }
+    assert!(tokens.next().is_none());
+    (space, maps, sets)
+}
+
+fn stage3a_read_set(ctx: &Context, args: &[String]) -> Set {
+    let (space, _, sets) = stage3a_input(ctx, args, true);
+    sets.into_iter().fold(
+        Set::empty(SetSpace::try_from_space(space).unwrap()),
+        Set::add_basic_set,
+    )
+}
+
+fn stage3a_read_map(ctx: &Context, args: &[String]) -> Map {
+    let (space, maps, _) = stage3a_input(ctx, args, false);
+    maps.into_iter().fold(
+        Map::empty(MapSpace::try_from_space(space).unwrap()),
+        Map::add_basic_map,
+    )
+}
+
+fn stage3a_compare_coalesce(ctx: &Context, mut args: Vec<String>, input: &Set) -> usize {
+    let coalesced = input
+        .clone()
+        .try_coalesce()
+        .unwrap_or_else(|err| panic!("{args:?}: {err}"));
+    args.push(u8::from(ctx.coalesce_bounded_wrapping()).to_string());
+    args.push(u8::from(ctx.coalesce_preserve_locals()).to_string());
+    stage2d_set(&mut args, &coalesced);
+    assert_eq!(
+        run_oracle(&args),
+        format!("{} 1", coalesced.n_basic_set()),
+        "{args:?}"
+    );
+    coalesced.n_basic_set()
+}
+
+#[test]
+fn stage3a_coalesce_options_are_live() {
+    let ctx = Context::new();
+    let args = stage3a_args("coalesce", true, "{ [0:1,0:1]; [0,2:3] }");
+    let input = stage3a_read_set(&ctx, &args);
+    for (option, count) in [(true, 2), (false, 1)] {
+        ctx.set_coalesce_bounded_wrapping(option);
+        assert_eq!(stage3a_compare_coalesce(&ctx, args.clone(), &input), count);
+    }
+
+    let args = stage3a_args(
+        "coalesce",
+        true,
+        "{ [i] : exists j : i = 4j and 0 <= i <= 100; [i] : exists j : 1 <= i <= 100 and 4j+1 <= i <= 4j+2 }",
+    );
+    let input = stage3a_read_set(&ctx, &args);
+    for (option, count) in [(false, 1), (true, 2)] {
+        ctx.set_coalesce_preserve_locals(option);
+        assert_eq!(stage3a_compare_coalesce(&ctx, args.clone(), &input), count);
+    }
+}
+
+#[test]
+fn stage3a_coalesce_preserves_shared_intersections() {
+    let ctx = Context::new();
+    let cases = [
+        ("{ [a,b] : b <= 0 or a <= 1 }", "{ [a,b] : -1 <= -a < b }"),
+        (
+            "{ [a,b,c] : b <= 0 }",
+            "{ [a,b,c] : -1 <= -a < b and (c >= 0 or c < 0) }",
+        ),
+        (
+            "{ [a,b,c] : c <= 0 }",
+            "{ [a,b,c] : 0 <= a <= b <= c or (0 <= b <= c and a > 0) }",
+        ),
+    ];
+    for (left, right) in cases {
+        let lhs = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, left));
+        let rhs = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, right));
+        let input = lhs.intersect(rhs);
+        let shared = input.clone();
+        let mut before = Vec::new();
+        stage2d_set(&mut before, &shared);
+        let mut args = stage3a_args("intersection", true, left);
+        args.push(right.into());
+        stage3a_compare_coalesce(&ctx, args, &input);
+        let mut after = Vec::new();
+        stage2d_set(&mut after, &shared);
+        assert_eq!(after, before);
+        assert!(input.coalesce().is_equal(&shared));
+    }
+}
+
+#[test]
+fn stage3a_map_to_affine_matches_c() {
+    let ctx = Context::new();
+    let cases = [
+        (false, "{ [x] -> [y = 3x+1] }", true),
+        (false, "{ [x] -> [y = floor(x/3)] }", true),
+        (false, "{ [x] -> [y] : 0 <= x-3y <= 2 }", true),
+        (
+            false,
+            "{ [x] -> [y] : (y-x) % 4 = 0 and x <= 2y <= x+7 }",
+            true,
+        ),
+        (false, "{ [x] -> [x] : x >= 0; [x] -> [-x] : x < 0 }", true),
+        (
+            false,
+            "{ [a,b,c,d] -> s0[a,b,e,f] : (a-2c) % 3 = 0 and (b-5d-4) % 9 = 0 and (f-d) % 9 = 0 and 0 <= f <= 8 and -5-2a <= 9e <= -2-2a }",
+            true,
+        ),
+        (
+            false,
+            "{ [a,b] -> [c] : (c-a-b) % 5 = 0 and -a <= c <= 4-a }",
+            true,
+        ),
+        (
+            false,
+            "{ [a,b] -> [c] : exists d : 18d = -3-a+2c and 1 <= c <= 3 }",
+            true,
+        ),
+        (false, "{ [x] -> [y] : x <= y <= x+1 }", false),
+        (true, "[n] -> { [1+2n, floor(n/3)] }", true),
+        (true, "[n] -> { [y] : 0 <= n-3y <= 2 }", true),
+        (
+            true,
+            "[n] -> { [y] : (y-n) % 4 = 0 and n <= 2y <= n+7 }",
+            true,
+        ),
+        (true, "[n] -> { [n] : n >= 0; [-n] : n < 0 }", true),
+        (true, "[n] -> { [y] : n <= y <= n+1 }", false),
+        (
+            true,
+            "[N] -> { [i] : exists a : i = 4a and N-1 <= i <= N }",
+            true,
+        ),
+        (
+            true,
+            "[N] -> { [i,j] : exists a : i = 4a and N-1 <= i, 2j <= N }",
+            true,
+        ),
+        (
+            true,
+            "[a,b] -> { [c,d] : (c-a) % 4 = 0 and (d-b) % 32 = 0 and 5 <= c <= 8 and c-3 <= d <= c+28 }",
+            true,
+        ),
+    ];
+    for (is_set, text, valid) in cases {
+        let mut args = stage3a_args("extract", is_set, text);
+        let result = if is_set {
+            stage3a_read_set(&ctx, &args).try_as_pw_multi_aff()
+        } else {
+            stage3a_read_map(&ctx, &args).try_as_pw_multi_aff()
+        };
+        if valid {
+            let result = result.unwrap_or_else(|e| panic!("{text}: {e}"));
+            if is_set {
+                stage2d_set(&mut args, &Set::from_pw_multi_aff(result));
+            } else {
+                stage2d_map(&mut args, &Map::from_pw_multi_aff(result));
+            }
+            assert_eq!(run_oracle(&args), "1", "{text}");
+        } else {
+            assert!(
+                matches!(result, Err(isl::IslError::Invalid(_))),
+                "{text}: {result:?}"
+            );
+            args.push("invalid".into());
+            assert_eq!(run_oracle(&args), "invalid", "{text}");
+        }
+    }
+}
+
+#[test]
+fn stage3a_basic_set_equalities_match_c() {
+    let ctx = Context::new();
+    for text in [
+        "[n] -> { [a,b] : a = n+1 and 2b = a+2 }",
+        "[n] -> { [a] : (a-n) % 5 = 0 and 2 <= a <= 6 }",
+    ] {
+        let mut args = stage3a_args("basic-equalities", true, text);
+        let (_, _, sets) = stage3a_input(&ctx, &args, true);
+        let actual =
+            MultiAff::try_from_basic_set_equalities(sets.into_iter().next().unwrap()).unwrap();
+        stage2d_set(&mut args, &Set::from_multi_aff(actual));
+        assert_eq!(run_oracle(&args), "1", "{text}");
+    }
+}
+
+#[test]
+fn stage3a_coalesce_and_extraction_are_interruptible() {
+    let ctx = Context::new();
+    let input = stage3a_read_map(
+        &ctx,
+        &stage3a_args(
+            "extract",
+            false,
+            "{ [x] -> [x] : x >= 0; [x] -> [-x] : x < 0 }",
+        ),
+    );
+    assert!(matches!(
+        ctx.with_max_operations(6, |_| input.clone().try_coalesce()),
+        Err(isl::IslError::QuotaExceeded { .. })
+    ));
+    assert!(matches!(
+        ctx.with_max_operations(6, |_| input.clone().try_as_pw_multi_aff()),
+        Err(isl::IslError::QuotaExceeded { .. })
+    ));
+    ctx.cancel_token().cancel();
+    assert!(matches!(
+        input.clone().try_coalesce(),
+        Err(isl::IslError::Aborted)
+    ));
+    assert!(matches!(
+        input.try_as_pw_multi_aff(),
+        Err(isl::IslError::Aborted)
+    ));
+}
+
+// Coalescing cases from isl_test.c, including cases without a forced collapse.
+const STAGE3A_COALESCE_CASES: &[(bool, &str)] = &[
+    (
+        true,
+        "{[x,y]: x >= 0 & x <= 10 & y >= 0 & y <= 10 or y >= x & x >= 2 & 5 >= y }",
+    ),
+    (
+        true,
+        "{[x,y]: y >= 0 & 2x + y <= 30 & y <= 10 & x >= 0 or x + y >= 10 & y <= x & x + y <= 20 & y >= 0}",
+    ),
+    (
+        false,
+        "{[x,y]: y >= 0 & 2x + y <= 30 & y <= 10 & x >= 0 or x + y >= 10 & y <= x & x + y <= 19 & y >= 0}",
+    ),
+    (
+        true,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x >= 6 & x <= 10 & y <= x}",
+    ),
+    (
+        false,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x >= 7 & x <= 10 & y <= x}",
+    ),
+    (
+        false,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x >= 6 & x <= 10 & y + 1 <= x}",
+    ),
+    (
+        true,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x = 6 & y <= 6}",
+    ),
+    (
+        false,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x = 7 & y <= 6}",
+    ),
+    (
+        true,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x = 6 & y <= 5}",
+    ),
+    (
+        false,
+        "{[x,y]: y >= 0 & x <= 5 & y <= x or y >= 0 & x = 6 & y <= 7}",
+    ),
+    (
+        true,
+        "[n] -> { [i] : i = 1 and n >= 2 or 2 <= i and i <= n }",
+    ),
+    (
+        false,
+        "{[x,y] : x >= 0 and y >= 0 or 0 <= y and y <= 5 and x = -1}",
+    ),
+    (
+        true,
+        "[n] -> { [i] : 1 <= i and i <= n - 1 or 2 <= i and i <= n }",
+    ),
+    (
+        false,
+        concat!(
+            "[n] -> { [[i0] -> [o0]] : exists (e0 = [(i0)/4], e1 = [(o0)/4], e2 = [(n)/2], e3 = [(-2 + i0)/4], ",
+            "e4 = [(-2 + o0)/4], e5 = [(-2n + i0)/4]: 2e2 = n and 4e3 = -2 + i0 and 4e4 = -2 + o0 and i0 >= 8 + ",
+            "2n and o0 >= 2 + i0 and o0 <= 56 + 2n and o0 <= -12 + 4n and i0 <= 57 + 2n and i0 <= -11 + 4n and ",
+            "o0 >= 6 + 2n and 4e0 <= i0 and 4e0 >= -3 + i0 and 4e1 <= o0 and 4e1 >= -3 + o0 and 4e5 <= -2n + i0 ",
+            "and 4e5 >= -3 - 2n + i0);[[i0] -> [o0]] : exists (e0 = [(i0)/4], e1 = [(o0)/4], e2 = [(n)/2], e3 = ",
+            "[(-2 + i0)/4], e4 = [(-2 + o0)/4], e5 = [(-2n + i0)/4]: 2e2 = n and 4e3 = -2 + i0 and 4e4 = -2 + ",
+            "o0 and 2e0 >= 3 + n and e0 <= -4 + n and 2e0 <= 27 + n and e1 <= -4 + n and 2e1 <= 27 + n and 2e1 ",
+            ">= 2 + n and e1 >= 1 + e0 and i0 >= 7 + 2n and i0 <= -11 + 4n and i0 <= 57 + 2n and 4e0 <= -2 + i0 ",
+            "and 4e0 >= -3 + i0 and o0 >= 6 + 2n and o0 <= -11 + 4n and o0 <= 57 + 2n and 4e1 <= -2 + o0 and ",
+            "4e1 >= -3 + o0 and 4e5 <= -2n + i0 and 4e5 >= -3 - 2n + i0 ) }",
+        ),
+    ),
+    (
+        false,
+        concat!(
+            "[n, m] -> { [o0, o2, o3] : (o3 = 1 and o0 >= 1 + m and o0 <= n + m and o2 <= m and o0 >= 2 + n and ",
+            "o2 >= 3) or (o0 >= 2 + n and o0 >= 1 + m and o0 <= n + m and n >= 1 and o3 <= -1 + o2 and o3 >= 1 ",
+            "- m + o2 and o3 >= 2 and o3 <= n) }",
+        ),
+    ),
+    (
+        false,
+        concat!(
+            "[M, N] -> { [[i0, i1, i2, i3, i4, i5, i6] -> [o0, o1, o2, o3, o4, o5, o6]] : (o6 <= -4 + 2M - 2N + ",
+            "i0 + i1 - i2 + i6 - o0 - o1 + o2 and o3 <= -2 + i3 and o6 >= 2 + i0 + i3 + i6 - o0 - o3 and o6 >= ",
+            "2 - M + N + i3 + i4 + i6 - o3 - o4 and o0 <= -1 + i0 and o4 >= 4 - 3M + 3N - i0 - i1 + i2 + 2i3 + ",
+            "i4 + o0 + o1 - o2 - 2o3 and o6 <= -3 + 2M - 2N + i3 + i4 - i5 + i6 - o3 - o4 + o5 and 2o6 <= -5 + ",
+            "5M - 5N + 2i0 + i1 - i2 - i5 + 2i6 - 2o0 - o1 + o2 + o5 and o6 >= 2i0 + i1 + i6 - 2o0 - o1 and 3o6 ",
+            "<= -5 + 4M - 4N + 2i0 + i1 - i2 + 2i3 + i4 - i5 + 3i6 - 2o0 - o1 + o2 - 2o3 - o4 + o5) or (N >= 2 ",
+            "and o3 <= -1 + i3 and o0 <= -1 + i0 and o6 >= i3 + i6 - o3 and M >= 0 and 2o6 >= 1 + i0 + i3 + 2i6 ",
+            "- o0 - o3 and o6 >= 1 - M + i0 + i6 - o0 and N >= 2M and o6 >= i0 + i6 - o0) }",
+        ),
+    ),
+    (
+        false,
+        concat!(
+            "[M, N] -> { [o0] : (o0 = 0 and M >= 1 and N >= 2) or (o0 = 0 and M >= 1 and N >= 2M and N >= 2 + ",
+            "M) or (o0 = 0 and M >= 2 and N >= 3) or (M = 0 and o0 = 0 and N >= 3) }",
+        ),
+    ),
+    (
+        false,
+        concat!(
+            "{ [i0, i1, i2, i3] : (i1 = 10i0 and i0 >= 1 and 10i0 <= 100 and i3 <= 9 + 10 i2 and i3 >= 1 + 10i2 ",
+            "and i3 >= 0) or (i1 <= 9 + 10i0 and i1 >= 1 + 10i0 and i2 >= 0 and i0 >= 0 and i1 <= 100 and i3 <= ",
+            "9 + 10i2 and i3 >= 1 + 10i2) }",
+        ),
+    ),
+    (
+        false,
+        "[M] -> { [i1] : (i1 >= 2 and i1 <= M) or (i1 = M and M >= 1) }",
+    ),
+    (
+        false,
+        "{[x,y] : x,y >= 0; [x,y] : 10 <= x <= 20 and y >= -1 }",
+    ),
+    (
+        true,
+        "{ [x, y] : (x >= 1 and y >= 1 and x <= 2 and y <= 2) or (y = 3 and x = 1) }",
+    ),
+    (
+        true,
+        concat!(
+            "[M] -> { [i0, i1, i2, i3, i4] : (i1 >= 3 and i4 >= 2 + i2 and i2 >= 2 and i0 >= 2 and i3 >= 1 + i2 ",
+            "and i0 <= M and i1 <= M and i3 <= M and i4 <= M) or (i1 >= 2 and i4 >= 1 + i2 and i2 >= 2 and i0 ",
+            ">= 2 and i3 >= 1 + i2 and i0 <= M and i1 <= -1 + M and i3 <= M and i4 <= -1 + M) }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [x, y] : (x >= 0 and y >= 0 and x <= 10 and y <= 10) or (x >= 1 and y >= 1 and x <= 11 and y <= ",
+            "11) }",
+        ),
+    ),
+    (false, "{[x,0] : x >= 0; [x,1] : x <= 20}"),
+    (true, "{ [x, 1 - x] : 0 <= x <= 1; [0,0] }"),
+    (true, "{ [0,0]; [i,i] : 1 <= i <= 10 }"),
+    (false, "{ [0,0]; [i,j] : 1 <= i,j <= 10 }"),
+    (true, "{ [0,0]; [i,2i] : 1 <= i <= 10 }"),
+    (false, "{ [0,0]; [i,2i] : 2 <= i <= 10 }"),
+    (false, "{ [1,0]; [i,2i] : 1 <= i <= 10 }"),
+    (false, "{ [0,1]; [i,2i] : 1 <= i <= 10 }"),
+    (
+        false,
+        "{ [a, b] : exists e : 2e = a and a >= 0 and (a <= 3 or (b <= 0 and b >= -4 + a)) }",
+    ),
+    (
+        false,
+        concat!(
+            "{ [i, j, i', j'] : i <= 2 and j <= 2 and j' >= -1 + 2i + j - 2i' and i' <= -1 + i and j >= 1 and ",
+            "j' <= i + j - i' and i >= 1; [1, 1, 1, 1] }",
+        ),
+    ),
+    (
+        true,
+        "{ [i,j] : exists a,b : i = 2a and j = 3b; [i,j] : exists a : j = 3a }",
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, b, c] : (c <= 7 - b and b <= 1 and b >= 0 and c >= 3 + b and b <= 3 + 8a and b >= -26 + 8a ",
+            "and a >= 3) or (b <= 1 and c <= 7 and b >= 0 and c >= 4 + b and b <= 3 + 8a and b >= -26 + 8a and ",
+            "a >= 3) }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, 0, c] : c >= 1 and c <= 29 and c >= -1 + 8a and c <= 6 + 8a and a >= 3; [a, -1, c] : c >= 1 ",
+            "and c <= 30 and c >= 8a and c <= 7 + 8a and a >= 3 and a <= 4 }",
+        ),
+    ),
+    (
+        true,
+        "{ [x,y] : 0 <= x <= 2 and y >= 0 and x + 2y <= 4; [x,0] : 3 <= x <= 4 }",
+    ),
+    (
+        true,
+        "{ [x,y] : 0 <= x <= 3 and y >= 0 and x + 3y <= 6; [x,0] : 4 <= x <= 5 }",
+    ),
+    (
+        false,
+        "{ [x,y] : 0 <= x <= 2 and y >= 0 and x + 2y <= 4; [x,0] : 3 <= x <= 5 }",
+    ),
+    (
+        false,
+        "{ [x,y] : 0 <= x <= 2 and y >= 0 and x + y <= 4; [x,0] : 3 <= x <= 4 }",
+    ),
+    (
+        true,
+        concat!(
+            "{ [i0, i1] : i0 <= 122 and i0 >= 1 and 128i1 >= -249 + i0 and i1 <= 0; [i0, 0] : i0 >= 123 and i0 ",
+            "<= 124 }",
+        ),
+    ),
+    (true, "{ [0,0]; [1,1] }"),
+    (
+        true,
+        "[n] -> { [k] : 16k <= -1 + n and k >= 1; [0] : n >= 2 }",
+    ),
+    (
+        true,
+        concat!(
+            "{ [k, ii, k - ii] : ii >= -6 + k and ii <= 6 and ii >= 1 and ii <= k;[k, 0, k] : k <= 6 and k >= 1 ",
+            "}",
+        ),
+    ),
+    (
+        true,
+        "{ [i,j] : i = 4 j and 0 <= i <= 100;[i,j] : 1 <= i <= 100 and i >= 4j + 1 and i <= 4j + 2 }",
+    ),
+    (
+        true,
+        "{ [x,y] : x % 2 = 0 and y % 2 = 0; [x,x] : x % 2 = 0 }",
+    ),
+    (
+        true,
+        concat!(
+            "[n] -> { [1] : n >= 0;[x] : exists (e0 = floor((x)/2): x >= 2 and 2e0 >= -1 + x and 2e0 <= x and ",
+            "2e0 <= n) }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "[n] -> { [x, y] : exists (e0 = floor((x)/2), e1 = floor((y)/3): 3e1 = y and x >= 2 and 2e0 >= -1 + ",
+            "x and 2e0 <= x and 2e0 <= n);[1, y] : exists (e0 = floor((y)/3): 3e0 = y and n >= 0) }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "[t1] -> { [i0] : (exists (e0 = floor((63t1)/64): 128e0 >= -134 + 127t1 and t1 >= 2 and 64e0 <= ",
+            "63t1 and 64e0 >= -63 + 63t1)) or t1 = 1 }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [i, i] : exists (e0 = floor((1 + 2i)/3): 3e0 <= 2i and 3e0 >= -1 + 2i and i <= 9 and i >= 1);[0, ",
+            "0] }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [t1] : exists (e0 = floor((-11 + t1)/2): 2e0 = -11 + t1 and t1 >= 13 and t1 <= 16);[t1] : t1 <= ",
+            "15 and t1 >= 12 }",
+        ),
+    ),
+    (true, "{ [x,y] : x = 3y and 0 <= y <= 2; [-3,-1] }"),
+    (true, "{ [x,y] : 2x = 3y and 0 <= y <= 4; [-3,-2] }"),
+    (false, "{ [x,y] : 2x = 3y and 0 <= y <= 4; [-2,-2] }"),
+    (false, "{ [x,y] : 2x = 3y and 0 <= y <= 4; [-3,-1] }"),
+    (
+        true,
+        concat!(
+            "{ [i] : exists j : i = 4 j and 0 <= i <= 100;[i] : exists j : 1 <= i <= 100 and i >= 4j + 1 and i ",
+            "<= 4j + 2 }",
+        ),
+    ),
+    (
+        true,
+        "{ [c0] : (exists (e0 : c0 - 1 <= 3e0 <= c0)) or (exists (e0 : 3e0 = -2 + c0)) }",
+    ),
+    (
+        false,
+        concat!(
+            "[n, b0, t0] -> { [i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12] : (exists (e0 = ",
+            "floor((-32b0 + i4)/1048576), e1 = floor((i8)/32): 1048576e0 = -32b0 + i4 and 32e1 = i8 and n <= ",
+            "2147483647 and b0 <= 32767 and b0 >= 0 and 32b0 <= -2 + n and t0 <= 31 and t0 >= 0 and i0 >= 8 + n ",
+            "and 3i4 <= -96 + 3t0 + i0 and 3i4 >= -95 - n + 3t0 + i0 and i8 >= -157 + i0 - 4i4 and i8 >= 0 and ",
+            "i8 <= -33 + i0 - 4i4 and 3i8 <= -91 + 4n - i0)) or (exists (e0 = floor((-32b0 + i4)/1048576), e1 = ",
+            "floor((i8)/32): 1048576e0 = -32b0 + i4 and 32e1 = i8 and n <= 2147483647 and b0 <= 32767 and b0 >= ",
+            "0 and 32b0 <= -2 + n and t0 <= 31 and t0 >= 0 and i0 <= 7 + n and 4i4 <= -3 + i0 and 3i4 <= -96 + ",
+            "3t0 + i0 and 3i4 >= -95 - n + 3t0 + i0 and i8 >= -157 + i0 - 4i4 and i8 >= 0 and i8 <= -4 + i0 - ",
+            "3i4 and i8 <= -41 + i0));[i0, i1, i2, i3, 0, i5, i6, i7, i8, i9, i10, i11, i12] : (exists (e0 = ",
+            "floor((i8)/32): b0 = 0 and 32e0 = i8 and n <= 2147483647 and t0 <= 31 and t0 >= 0 and i0 >= 11 and ",
+            "i0 >= 96 - 3t0 and i0 <= 95 + n - 3t0 and i0 <= 7 + n and i8 >= -40 + i0 and i8 <= -10 + i0)) }",
+        ),
+    ),
+    (
+        false,
+        concat!(
+            "{ [i0, i1, i2] : (exists (e0, e1 = floor((i0)/32), e2 = floor((i1)/32): 32e1 = i0 and 32e2 = i1 ",
+            "and i1 >= -31 + i0 and i1 <= 31 + i0 and i2 >= -30 + i0 and i2 >= -30 + i1 and 32e0 >= -30 + i0 ",
+            "and 32e0 >= -30 + i1 and 32e0 >= -31 + i2 and 32e0 <= 30 + i2 and 32e0 <= 31 + i1 and 32e0 <= 31 + ",
+            "i0)) or i0 >= 0 }",
+        ),
+    ),
+    (true, "{ [a, b, c] : 2b = 1 + a and 2c = 2 + a; [0, 0, 0] }"),
+    (
+        true,
+        concat!(
+            "{ [a, a, b, c] : 32*floor((a)/32) = a and 2*floor((b)/2) = b and 2*floor((c)/2) = c and 0 <= a <= ",
+            "192;[224, 224, b, c] : 2*floor((b)/2) = b and 2*floor((c)/2) = c }",
+        ),
+    ),
+    (
+        true,
+        "[n] -> { [a,b] : (exists e : 1 <= a <= 7e and 9e <= b <= n) or (0 <= a <= b <= n) }",
+    ),
+    (
+        true,
+        "{ [a, b] : 0 <= a <= 2 and b >= 0 and ((0 < b <= 13) or (2*floor((a + b)/2) >= -5 + a + 2b)) }",
+    ),
+    (
+        true,
+        "{ [a] : (2 <= a <= 5) or (a mod 2 = 1 and 1 <= a <= 5) }",
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, b, c] : (b = -1 + a and 0 < a <= 3 and 9*floor((-4a + 2c)/9) <= -3 - 4a + 2c) or (exists (e0 ",
+            "= floor((-16 + 2c)/9): a = 4 and b = 3 and 9e0 <= -19 + 2c)) }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, b, c] : (b = -1 + a and 0 < a <= 3 and 9*floor((-4a + 2c)/9) <= -3 - 4a + 2c) or (a = 4 and ",
+            "b = 3 and 9*floor((-16 + 2c)/9) <= -19 + 2c) }",
+        ),
+    ),
+    (
+        false,
+        concat!(
+            "{ [a, b, c] : (b <= 2 and b <= -2 + a) or (b = -1 + a and 0 < a <= 3 and 9*floor((-4a + 2c)/9) <= ",
+            "-3 - 4a + 2c) or (exists (e0 = floor((-16 + 2c)/9): a = 4 and b = 3 and 9e0 <= -19 + 2c)) }",
+        ),
+    ),
+    (
+        true,
+        "{ [y, x] : (x - y) mod 3 = 2 and 2 <= y <= 200 and 0 <= x <= 2;[1, 0] }",
+    ),
+    (
+        true,
+        "{ [x, y] : (x - y) mod 3 = 2 and 2 <= y <= 200 and 0 <= x <= 2;[0, 1] }",
+    ),
+    (true, "{ [1, y] : -1 <= y <= 1; [x, -x] : 0 <= x <= 1 }"),
+    (true, "{ [1, y] : 0 <= y <= 1; [x, -x] : 0 <= x <= 1 }"),
+    (
+        true,
+        concat!(
+            "{ [x, y] : 0 <= x <= 10 and x - 4*floor(x/4) <= 1 and y <= 0; [x, y] : 0 <= x <= 10 and x - ",
+            "4*floor(x/4) > 1 and y <= 0; [x, y] : 0 <= x <= 10 and x - 5*floor(x/5) <= 1 and 0 < y; [x, y] : 0 ",
+            "<= x <= 10 and x - 5*floor(x/5) > 1 and 0 < y }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [x, 0] : 0 <= x <= 10 and x mod 2 = 0; [x, 0] : 0 <= x <= 10 and x mod 2 = 1; [x, y] : 0 <= x <= ",
+            "10 and 1 <= y <= 10 }",
+        ),
+    ),
+    (
+        true,
+        "{ [a] : a <= 8 and (a mod 10 = 7 or a mod 10 = 8 or a mod 10 = 9) }",
+    ),
+    (
+        true,
+        "{ [x, y] : 2y = -x and x <= 0 or x <= -1 and 2y <= -x - 1 and 2y >= x - 1 }",
+    ),
+    (
+        false,
+        "{ [x, y] : 2y = -x and x <= 0 or x <= -2 and 2y <= -x - 1 and 2y >= x - 1 }",
+    ),
+    (
+        true,
+        "{ [a] : (a <= 0 and 3*floor((a)/3) = a) or (a < 0 and 3*floor((a)/3) < a) }",
+    ),
+    (
+        true,
+        "{ [a] : (a <= 0 and 3*floor((a)/3) = a) or (a < -1 and 3*floor((a)/3) < a) }",
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, b] : a <= 1024 and b >= 0 and ((-31 - a + b <= 32*floor((-1 - a)/32) <= -33 + b and ",
+            "32*floor((-1 - a)/32) <= -16 + b + 16*floor((-1 - a)/16))or (2 <= a <= 15 and b < a)) }",
+        ),
+    ),
+    (
+        true,
+        "{ [a] : a > 0 and ((16*floor((a)/16) < a and 32*floor((a)/32) < a) or a <= 15) }",
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, b, c, d] : (-a + d) mod 64 = 0 and a <= 8 and b <= 1 and 10 - a <= c <= 3 and d >= 5 and 9 - ",
+            "64b <= d <= 70;[a, b = 1, c, d] : (-a + d) mod 64 = 0 and a <= 8 and c >= 4 and 10 - a <= c <= 5 ",
+            "and 5 <= d <= 73 - c }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "[n, m] -> { S_0[i] : (-n + i) mod 3 = 0 and m >= 3 + n and i >= n and 3*floor((2 + n + 2m)/3) <= n ",
+            "+ 3m - i; S_0[n] : n <= m <= 2 + n }",
+        ),
+    ),
+    (
+        true,
+        concat!(
+            "{ [a, b] : exists (e0: 0 <= a <= 1 and b >= 0 and 2e0 >= -5 + a + 2b and 2e0 >= -1 + a + b and 2e0 ",
+            "<= a + b); [a, b] : exists (e0: 0 <= a <= 1 and 2e0 >= -5 + a + 2b and 2e0 >= -1 - a + b and 2e0 ",
+            "<= -a + b and 2e0 < -a + 2b) }",
+        ),
+    ),
+    (
+        true,
+        "{ [i, j, i - 8j] : 8 <= i <= 63 and -7 + i <= 8j <= i; [i, 0, i] : 0 <= i <= 7 }",
+    ),
+    (true, "{ [a, b] : a >= 0 and 0 <= b <= 1 - a; [1, 1] }"),
+    (false, "{ [a, b] : a >= 0 and 0 <= b <= 1 - a; [0, 2] }"),
+    (false, "{ [a, b] : a >= 0 and 0 <= b <= 1 - a; [-1, 3] }"),
+    (true, "{ [a, b] : a, b >= 0 and a + 2b <= 2; [1, 1] }"),
+    (false, "{ [a, b] : a, b >= 0 and a + 2b <= 2; [2, 1] }"),
+    (
+        false,
+        concat!(
+            "{ [a, c] : (2 + a) mod 4 = 0 or (c = 4 + a and 4 * floor((a)/4) = a and a >= 0 and a <= 4) or (c = ",
+            "3 + a and 4 * floor((-1 + a)/4) = -1 + a and a > 0 and a <= 5) }",
+        ),
+    ),
+    (
+        true,
+        "{ [1, 0, 0]; [a, b, c] : -1 <= -a < b <= 0 and 2c > b }",
+    ),
+    (
+        false,
+        concat!(
+            "{ [j, a, l] : a mod 2 = 0 and j <= 29 and a >= 2 and 2a <= -5 + j and 32j + 2a + 2 <= 4l < 33j; ",
+            "[j, 0, l] : 4 <= j <= 29 and -3 + 33j <= 4l <= 33j }",
+        ),
+    ),
+    (false, "{ [0:1, 0:1]; [0, 2:3] }"),
+    (
+        true,
+        "{ [a] : (a = 0 or ((1 + a) mod 2 = 0 and 0 < a <= 15) or ((a) mod 2 = 0 and 0 < a <= 15)) }",
+    ),
+    (true, "{ rat: [0:2]; rat: [1:3] }"),
+    (
+        true,
+        "{ [a = 1:14] : a mod 4 = 0 and 4*floor((1 + a)/4) <= a; [0] }",
+    ),
+    (
+        false,
+        "{ [a = 4:6, b = 1:7, 8] : a mod 2 = 1 and b mod 2 = 1;[a = 1:7, 1:7, a] }",
+    ),
+    (
+        true,
+        "{ [a] : a mod 2 = 0 and (a <= 3 or a >= 12 or 4 <= a <= 11) }",
+    ),
+    (
+        true,
+        "{ [a] : 0 < a <= 341 or (0 < a <= 700 and 360*floor(a/360) >= -340 + a) }",
+    ),
+    (
+        false,
+        "{ [a] : 0 < a <= 341 or (0 < a <= 701 and 360*floor(a/360) >= -340 + a) }",
+    ),
+];
+
+#[test]
+fn stage3a_coalesce_matches_upstream_cases() {
+    let ctx = Context::new();
+    for &(single, text) in STAGE3A_COALESCE_CASES {
+        let args = stage3a_args("coalesce", true, text);
+        let input = stage3a_read_set(&ctx, &args);
+        let count = stage3a_compare_coalesce(&ctx, args, &input);
+        if single {
+            assert_eq!(count, 1, "{text}");
+        }
+    }
+}
+
+#[test]
+fn stage3a_coalescing_on_unreduced_unions_matches_c() {
+    let ctx = Context::new();
+    // The explicit basic-set union preserves the implicit equalities that
+    // parsing a single set expression can promote before coalescing.
+    let cases = [
+        (
+            "{ [x,y] : x,y >= 0 and x+2y <= 1 and 2x+y <= 1 }",
+            "{ [x,0] : -1 <= x <= 1 and x % 2 = 1 }",
+        ),
+        (
+            "{ [a,b,c=0:17] : a <= 7 and 2b <= 11-a and c <= -7+2a and 2c >= -3+3a-2b }",
+            "{ [a,b,c] : c > -15a and c >= -7+2a and c < 0 and 3c <= -5+5a-3b and 2b >= 11-a }",
+        ),
+        (
+            "{ [a,b,c] : 2c <= -a and b >= -a and b <= 5 and 6c > -7a and 11c >= -5a-b and a <= 3 }",
+            "{ [a,b,c] : 6c > -7a and b >= -a and b <= 5 and 11c >= -5a-b and a >= 4 and 2b <= a and 2c <= -a }",
+        ),
+    ];
+    for (left, right) in cases {
+        let mut args = stage3a_args("basic-union", true, left);
+        args.push(right.into());
+        let input = stage3a_read_set(&ctx, &args);
+        stage3a_compare_coalesce(&ctx, args, &input);
+    }
+
+    let origin = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, "{ [0,0,0] }"));
+    let sibling = stage3a_read_set(
+        &ctx,
+        &stage3a_args("coalesce", true, "{ [a,b,a+b] : a,b >= 0 and a+b > 0 }"),
+    );
+    let union = origin.union(sibling.clone());
+    let mut before = Vec::new();
+    stage2d_set(&mut before, &sibling);
+    stage3a_compare_coalesce(
+        &ctx,
+        stage3a_args(
+            "coalesce",
+            true,
+            "{ [0,0,0]; [a,b,a+b] : a,b >= 0 and a+b > 0 }",
+        ),
+        &union,
+    );
+    let mut after = Vec::new();
+    stage2d_set(&mut after, &sibling);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn stage3a_unbounded_wrappings_match_c() {
+    let options = isl::ContextOptions::default().with_coalesce_bounded_wrapping(false);
+    Context::with_configured(options, |ctx| {
+        let cases = [
+            (
+                1,
+                "{ [x,y,z] : y+2 >= 0 and x-y+1 >= 0 and -x-y+1 >= 0 and -3 <= z <= 3; [x,y,z] : -x+z+20 >= 0 and -x-z+20 >= 0 and x-z+20 >= 0 and x+z+20 >= 0 and -10 <= y <= 0 }",
+            ),
+            (1, "{ [x,y] : 0 <= x,y <= 10; [5,y] : 4 <= y <= 11 }"),
+            (1, "{ [x,0,0] : -5 <= x <= 5; [0,y,1] : -5 <= y <= 5 }"),
+            (
+                1,
+                "{ [x,y] : 0 <= x <= 10 and -1 <= y <= 0 and x+y >= 0; [0,1] }",
+            ),
+            (
+                1,
+                "{ [x,y] : 0 <= x,y <= 4 or (2 <= x,y <= 5 and x+y <= 9) }",
+            ),
+            (1, "{ [0:1,0:1]; [0,2:3]; [1,-2:-1] }"),
+            (1, "{ [0:3,0:1]; [1:2,2:5] }"),
+            (1, "{ [0:3,0:1]; [0:2,2:5] }"),
+            (1, "{ [0:3,0:1]; [1:3,2:5] }"),
+            (2, "{ [0:3,0:1]; [1:4,2:5] }"),
+            (2, "{ [0:3,0:1]; [1:5,2:5] }"),
+        ];
+        for (count, text) in cases {
+            let args = stage3a_args("coalesce", true, text);
+            let input = stage3a_read_set(&ctx, &args);
+            assert_eq!(
+                stage3a_compare_coalesce(&ctx, args, &input),
+                count,
+                "{text}"
+            );
+        }
+    });
+}
+
+fn stage3a_container_args(op: &str, text: &str, extra: &[&str]) -> Vec<String> {
+    ["STAGE3A-CONTAINER", op, text]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn stage3a_container_map(op: &str, text: &str, extra: &[&str], actual: &Map) -> (usize, usize) {
+    let mut args = stage3a_container_args(op, text, extra);
+    stage2d_map(&mut args, actual);
+    let output = run_oracle(&args);
+    let mut tokens = output.split_whitespace();
+    let count = tokens.next().unwrap().parse().unwrap();
+    let disjuncts = tokens.next().unwrap().parse().unwrap();
+    assert_eq!(tokens.next(), Some("1"), "{op} {text}: {output}");
+    (count, disjuncts)
+}
+
+#[test]
+fn stage3a_container_coalescing_matches_c() {
+    let ctx = Context::new();
+    let interval = |lo, hi| {
+        Set::universe(SetSpace::anonymous(&ctx, 0, 1))
+            .lower_bound_val(SetDim::Set, 0, lo)
+            .upper_bound_val(SetDim::Set, 0, hi)
+    };
+    let a = interval(0, 2);
+    let b = interval(3, 5);
+    let base = Aff::var_on_domain(LocalSpace::from(a.space().clone()), SetDim::Set, 0);
+    let split =
+        PwAff::from_piece(a.clone(), base.clone()).add_disjoint(PwAff::from_piece(b.clone(), base));
+    let text = "{ [x] -> [(x)] : 0 <= x <= 2; [x] -> [(x)] : 3 <= x <= 5 }";
+
+    let pw = split.clone().coalesce();
+    let graph = Map::from_pw_aff(pw.clone());
+    assert_eq!(
+        stage3a_container_map("pw-aff", text, &[], &graph).0,
+        pw.len()
+    );
+    assert_eq!(pw.len(), 1);
+    assert_eq!(pw.domain().n_basic_set(), 1);
+
+    let pma = PwMultiAff::from_pw_aff(split.clone());
+    let coalesced = pma.clone().coalesce();
+    let graph = Map::from_pw_multi_aff(coalesced.clone());
+    assert_eq!(
+        stage3a_container_map("pw-multi-aff", text, &[], &graph).0,
+        coalesced.len()
+    );
+    assert_eq!(coalesced.domain().n_basic_set(), 1);
+
+    let input = isl::MultiPwAff::from_pw_multi_aff(pma.clone());
+    let output = input.coalesce();
+    let graph = Map::from_multi_pw_aff(output.clone());
+    assert_eq!(
+        stage3a_container_map("multi-pw-aff", text, &[], &graph).0,
+        output.at(0).len()
+    );
+    assert_eq!(output.at(0).domain().n_basic_set(), 1);
+
+    let union_scalar = UnionPwAff::from_pw_aff(split).coalesce();
+    let entry = union_scalar.entries().next().unwrap();
+    assert_eq!(
+        stage3a_container_map(
+            "union-pw-aff",
+            text,
+            &[],
+            &UnionMap::from_union_pw_aff(union_scalar).as_map()
+        )
+        .0,
+        entry.len()
+    );
+    assert_eq!(entry.domain().n_basic_set(), 1);
+
+    let union_tuple = UnionPwMultiAff::from_pw_multi_aff(pma.clone()).coalesce();
+    let entry = union_tuple.entries().next().unwrap();
+    assert_eq!(
+        stage3a_container_map(
+            "union-pw-multi-aff",
+            text,
+            &[],
+            &UnionMap::from_union_pw_multi_aff(union_tuple).as_map()
+        )
+        .0,
+        entry.len()
+    );
+    assert_eq!(entry.domain().n_basic_set(), 1);
+
+    let mupa =
+        isl::MultiUnionPwAff::from_multi_pw_aff(isl::MultiPwAff::from_pw_multi_aff(pma)).coalesce();
+    let entry = mupa.at(0).entries().next().unwrap();
+    let graph = UnionMap::from_multi_union_pw_aff(mupa).as_map();
+    assert_eq!(
+        stage3a_container_map("multi-union-pw-aff", text, &[], &graph).0,
+        entry.len()
+    );
+    assert_eq!(entry.domain().n_basic_set(), 1);
+
+    let union = UnionMap::from_map(stage3a_read_map(
+        &ctx,
+        &stage3a_args("coalesce", false, text),
+    ));
+    let sibling = union.clone().as_map();
+    let actual = union.coalesce().as_map();
+    assert_eq!(
+        stage3a_container_map("union-map", text, &[], &actual).1,
+        actual.n_basic_map()
+    );
+    assert_eq!(sibling.n_basic_map(), 2);
+    assert!(actual.is_equal(&sibling));
+
+    let actual = UnionSet::from_set(a.union(b)).coalesce().as_set();
+    let mut args =
+        stage3a_container_args("union-set", "{ [x] : 0 <= x <= 2; [x] : 3 <= x <= 5 }", &[]);
+    stage2d_set(&mut args, &actual);
+    assert_eq!(run_oracle(&args), format!("0 {} 1", actual.n_basic_set()));
+
+    let nan = Aff::nan_on_domain(LocalSpace::from(interval(0, 0).space().clone()));
+    let distinct = PwAff::from_piece(interval(0, 2), nan.clone())
+        .add_disjoint(PwAff::from_piece(interval(3, 5), nan));
+    assert_eq!(distinct.coalesce().len(), 2);
+}
+
+#[test]
+fn stage3a_union_affine_extraction_matches_c() {
+    let ctx = Context::new();
+    let text = "{ [x] -> [y = floor(x/3), z = x] : x >= 0 }";
+    let map = stage3a_read_map(&ctx, &stage3a_args("extract", false, text));
+    let union = UnionMap::from_map(map.clone());
+    let value = union.clone().as_union_pw_multi_aff();
+    let graph = UnionMap::from_union_pw_multi_aff(value.clone()).as_map();
+    stage3a_container_map("from-union-map", text, &[], &graph);
+    for coordinates in [union.as_multi_union_pw_aff(), value.as_multi_union_pw_aff()] {
+        let graph = UnionMap::from_multi_union_pw_aff(coordinates).as_map();
+        stage3a_container_map("coordinates-from-union-map", text, &[], &graph);
+    }
+
+    let text = "[n] -> { [2n,n+1] : n >= 0 }";
+    let set = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, text));
+    let value = UnionPwMultiAff::from_union_set(UnionSet::from_set(set));
+    let actual = Set::from_pw_multi_aff(value.entries().next().unwrap());
+    let mut args = stage3a_container_args("from-union-set", text, &[]);
+    stage2d_set(&mut args, &actual);
+    assert_eq!(run_oracle(&args), "1 1 1");
+
+    let text = "{ [x,y] : 0 <= x <= 4 and y = x+1 }";
+    let set = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, text));
+    let union = UnionSet::from_set(set);
+    assert!(UnionPwMultiAff::try_from_union_set(union.clone()).is_err());
+    let identity = union.identity_union_pw_multi_aff();
+    stage3a_container_map(
+        "union-set-identity",
+        text,
+        &[],
+        &UnionMap::from_union_pw_multi_aff(identity).as_map(),
+    );
+
+    let empty = UnionMap::empty(ctx.params_space(0));
+    assert!(
+        empty
+            .clone()
+            .try_as_union_pw_multi_aff()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(empty.try_as_multi_union_pw_aff().is_err());
+    let mut args = stage3a_container_args("coordinates-from-union-map", "{ }", &[]);
+    args.push("invalid".into());
+    assert_eq!(run_oracle(&args), "invalid");
+
+    let a = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A");
+    let b = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "B");
+    let x = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "X");
+    let y = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "Y");
+    let graph = |from: &Space, to: &Space| {
+        let space = MapSpace::from_domain_and_range(
+            SetSpace::try_from_space(from.clone()).unwrap(),
+            SetSpace::try_from_space(to.clone()).unwrap(),
+        );
+        let zero = Aff::zero_on_domain(LocalSpace::from(from.clone()));
+        Map::from_multi_aff(MultiAff::new(space, vec![zero]))
+    };
+    let mixed = UnionMap::from_map(graph(&a, &x)).add_map(graph(&b, &y));
+    assert!(mixed.clone().try_as_union_pw_multi_aff().is_ok());
+    assert!(mixed.try_as_multi_union_pw_aff().is_err());
+    let mut args = stage3a_container_args(
+        "coordinates-from-union-map",
+        "{ A[i] -> X[0]; B[i] -> Y[0] }",
+        &[],
+    );
+    args.push("invalid".into());
+    assert_eq!(run_oracle(&args), "invalid");
+
+    let conflicting = UnionMap::from_map(graph(&a, &x)).add_map(graph(&a, &y));
+    assert!(conflicting.try_as_union_pw_multi_aff().is_err());
+    let mut args = stage3a_container_args("from-union-map", "{ A[i] -> X[0]; A[i] -> Y[0] }", &[]);
+    args.push("invalid".into());
+    assert_eq!(run_oracle(&args), "invalid");
+}
+
+#[test]
+fn stage3a_parametric_liftings_match_c() {
+    let ctx = Context::new();
+    let params = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
+    let domain_space = SetSpace::set_from_params(params.clone()).insert_set_dims(0, 1);
+    let domain = Set::universe(domain_space)
+        .lower_bound_val(SetDim::Set, 0, 0)
+        .upper_bound_val(SetDim::Set, 0, 3);
+    let domain = UnionSet::from_set(domain);
+    let p = Aff::var_on_domain(LocalSpace::from(params.clone()), SetDim::Param, 0);
+    let pa = PwAff::from_aff(p.clone().scale_down_val(3).floor());
+    let text = "[p] -> { [x] : 0 <= x <= 3 }";
+    let lifted = UnionPwAff::pw_aff_on_domain(domain.clone(), pa);
+    stage3a_container_map(
+        "pw-aff-on-domain",
+        text,
+        &["[p] -> { [(floor(p/3))] }"],
+        &UnionMap::from_union_pw_aff(lifted).as_map(),
+    );
+
+    let range = SetSpace::set_from_params(params.clone()).insert_set_dims(0, 2);
+    let value = MultiVal::new(range.clone(), vec![ctx.val(4), ctx.val(-2)]);
+    let lifted = isl::MultiUnionPwAff::multi_val_on_domain(domain.clone(), value);
+    stage3a_container_map(
+        "multi-val-on-domain",
+        text,
+        &["[p] -> { [4,-2] }"],
+        &UnionMap::from_multi_union_pw_aff(lifted).as_map(),
+    );
+
+    let ma = MultiAff::new_in_space(
+        range.clone().into_space(),
+        vec![p.clone(), p.clone().add_constant_val(1)],
+    );
+    let lifted = isl::MultiUnionPwAff::multi_aff_on_domain(domain.clone(), ma.clone());
+    stage3a_container_map(
+        "multi-aff-on-domain",
+        text,
+        &["[p] -> { [(p),(p+1)] }"],
+        &UnionMap::from_multi_union_pw_aff(lifted).as_map(),
+    );
+
+    let nonnegative = Set::universe(SetSpace::try_from_space(params.clone()).unwrap())
+        .lower_bound_val(SetDim::Param, 0, 0);
+    let negative = Set::universe(SetSpace::try_from_space(params.clone()).unwrap())
+        .upper_bound_val(SetDim::Param, 0, -1);
+    let reflected = MultiAff::new_in_space(range.into_space(), vec![p.clone().neg(), p]);
+    let value = PwMultiAff::from_piece(nonnegative, ma)
+        .add_disjoint(PwMultiAff::from_piece(negative, reflected));
+    let lifted = isl::MultiUnionPwAff::pw_multi_aff_on_domain(domain.clone(), value);
+    stage3a_container_map(
+        "pw-multi-aff-on-domain",
+        text,
+        &["[p] -> { [(p),(p+1)] : p >= 0; [(-p),(p)] : p < 0 }"],
+        &UnionMap::from_multi_union_pw_aff(lifted).as_map(),
+    );
+
+    let zero = isl::MultiUnionPwAff::multi_val_on_domain(
+        domain.clone(),
+        MultiVal::zero(SetSpace::set_from_params(params)),
+    );
+    assert!(zero.explicit_domain().unwrap().is_equal(&domain));
+    let graph = UnionMap::from_multi_union_pw_aff(zero).as_map();
+    stage3a_container_map("multi-val-on-domain", text, &["[p] -> { [] }"], &graph);
+}
+
+#[test]
+fn stage3a_parameter_set_rejections_and_aff_div_merging() {
+    let ctx = Context::new();
+    let param_space = SetSpace::try_from_space(ctx.params_space(1)).unwrap();
+    let param_bset = BasicSet::universe(param_space.clone());
+    let param_set = Set::from_basic_set(param_bset.clone());
+    let param_empty = Set::empty(param_space);
+    let param_uset = UnionSet::from_set(param_set.clone());
+
+    assert!(matches!(
+        MultiAff::try_from_basic_set_equalities(param_bset),
+        Err(isl::IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        PwMultiAff::try_from_set(param_set),
+        Err(isl::IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        PwMultiAff::try_from_set(param_empty),
+        Err(isl::IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        UnionPwMultiAff::try_from_union_set(param_uset.clone()),
+        Err(isl::IslError::Invalid(_))
+    ));
+    assert!(matches!(
+        param_uset.try_identity_union_pw_multi_aff(),
+        Err(isl::IslError::Invalid(_))
+    ));
+
+    let dom_space = SetSpace::anonymous(&ctx, 0, 2);
+    let ls = LocalSpace::from(dom_space.clone().into_space());
+    let x = Aff::var_on_domain(ls.clone(), SetDim::Set, 0);
+    let y = Aff::var_on_domain(ls.clone(), SetDim::Set, 1);
+    let d1 = x.clone().add(y.clone()).scale_down_val(2).floor();
+    let d2 = x.clone().scale_down_val(2).floor();
+    let combined = d1.add(d2.clone());
+    assert_eq!(combined.local_space().n_div(), 2);
+    let y_zero = Set::from_basic_set(BasicSet::from_constraints(
+        ls,
+        vec![Constraint::equality(
+            LocalSpace::from(dom_space.into_space()),
+            ctx.int_vec([0, 0, 1]),
+        )],
+    ));
+    let simplified = combined.gist(y_zero.clone());
+    let expected = d2.clone().scale_val(2);
+    assert_eq!(simplified.local_space().n_div(), 1);
+    assert!(simplified.plain_is_equal(&expected));
+
+    let nested = d2.add_constant_val(1).scale_down_val(3).floor();
+    let flat_expected = x.add_constant_val(2).scale_down_val(6).floor();
+    let nested_gisted = nested.gist(y_zero);
+    assert_eq!(nested_gisted.local_space().n_div(), 1);
+    assert!(nested_gisted.plain_is_equal(&flat_expected));
 }

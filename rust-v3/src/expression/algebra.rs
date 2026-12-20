@@ -142,6 +142,26 @@ macro_rules! piecewise_algebra {
             Ok(result)
         }
 
+        unary!(coalesce, try_coalesce, Self, |value| {
+            let mut result = $empty(value.space().clone());
+            let mut pieces: Vec<_> = value.into_pieces().collect();
+            pieces.sort_by(|(_, a), (_, b)| $compare(a, b));
+            let mut index = pieces.len();
+            while index > 1 {
+                result.ctx().check_tick()?;
+                index -= 1;
+                if pieces[index - 1].1.plain_is_equal(&pieces[index].1) {
+                    let (domain, _) = pieces.remove(index);
+                    pieces[index - 1].0 = pieces[index - 1].0.clone().try_union(domain)?;
+                }
+            }
+            for (domain, value) in pieces {
+                let domain = domain.try_coalesce()?;
+                result = result.add_piece(domain, value);
+            }
+            Ok(result)
+        });
+
         fn align_pieces(left: Self, right: Self) -> IslResult<(Self, Self)> {
             check_named_alignment(left.space(), right.space())?;
             let left = left.align_params(right.space());
@@ -1052,6 +1072,10 @@ impl PwMultiAff {
 }
 
 impl MultiPwAff {
+    unary!(coalesce, try_coalesce, Self, |value| {
+        value.transform(PwAff::try_coalesce)
+    });
+
     /// Construct the zero mapping.
     ///
     /// # Panics

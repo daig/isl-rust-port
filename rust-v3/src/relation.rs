@@ -1,4 +1,8 @@
 pub(crate) mod algebra;
+#[path = "math/coalesce.rs"]
+pub(crate) mod coalesce;
+#[path = "math/extract_aff.rs"]
+mod extract_aff;
 #[path = "math/gist.rs"]
 mod gist;
 pub(crate) mod integer;
@@ -1174,6 +1178,12 @@ impl UnionCore {
 
     fn is_disjoint(&self) -> bool {
         self.flags.get().contains(UnionMapFlags::DISJOINT)
+    }
+
+    fn is_normalized_and_disjoint(&self) -> bool {
+        self.flags
+            .get()
+            .contains(UnionMapFlags::NORMALIZED | UnionMapFlags::DISJOINT)
     }
 
     fn make_mut(core: &mut Rc<Self>) -> &mut Self {

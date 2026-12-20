@@ -2,13 +2,13 @@ use crate::aff::{
     expression_domain_space, multi_result_tuple, parameters_match, scalar_expression_space,
 };
 use crate::int::Int;
-use crate::math::seq;
+use crate::math::{seq, subtract::operation};
 use crate::template::pw::{
     FoldPwMeta, PwCore, ScalarPwMeta, impl_pw_value, pw_methods, scalar_pw_methods,
 };
 use crate::template::union::{UnionMergeEntry, UnionSingleCore, impl_union_entry, union_methods};
 use crate::val::ValOwned;
-use crate::{Context, LocalSpace, Set, SetSpace, Space, SpaceDim, Val};
+use crate::{Context, IslResult, LocalSpace, Set, SetSpace, Space, SpaceDim, Val};
 use core::cmp::Ordering;
 use core::fmt;
 
@@ -896,6 +896,64 @@ impl fmt::Debug for QPolynomialFold {
     }
 }
 
+macro_rules! coalesce_pieces {
+    ($value:ty) => {
+        operation!(coalesce, try_coalesce, Self);
+
+        /// Merge equal pieces and coalesce their domains.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the computation fails or is interrupted.
+        pub fn try_coalesce(self) -> IslResult<Self> {
+            let mut core = PwCore::empty(self.space().clone(), self.core.meta().clone());
+            core.ctx().check_tick()?;
+            let mut groups: Vec<(Set, $value)> = Vec::new();
+            for piece in self.core.into_pieces() {
+                core.ctx().check_tick()?;
+                let mut matched = None;
+                for (k, (_, value)) in groups.iter().enumerate() {
+                    core.ctx().check_tick()?;
+                    if value.plain_is_equal(&piece.value) {
+                        matched = Some(k);
+                        break;
+                    }
+                }
+                if let Some(k) = matched {
+                    groups[k].0 = groups[k].0.clone().try_union(piece.domain)?;
+                } else {
+                    groups.push((piece.domain, piece.value));
+                }
+            }
+            for (domain, value) in groups {
+                core = core.add_piece(domain.try_coalesce()?, value);
+            }
+            Ok(Self { core })
+        }
+    };
+}
+
+macro_rules! coalesce_union_pieces {
+    ($empty:expr, $insert:ident) => {
+        operation!(coalesce, try_coalesce, Self);
+
+        /// Coalesce the pieces of every polynomial in the union.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the computation fails or is interrupted.
+        pub fn try_coalesce(self) -> IslResult<Self> {
+            self.ctx().check_tick()?;
+            let mut result = ($empty)(&self);
+            for entry in self.entries() {
+                self.ctx().check_tick()?;
+                result.core = result.core.$insert(entry.try_coalesce()?)?;
+            }
+            Ok(result)
+        }
+    };
+}
+
 /// A quasi-polynomial defined piecewise over a set partition.
 #[derive(Clone)]
 pub struct PwQPolynomial {
@@ -903,6 +961,7 @@ pub struct PwQPolynomial {
 }
 
 impl PwQPolynomial {
+    coalesce_pieces!(QPolynomial);
     pw_methods!();
 
     scalar_pw_methods!();
@@ -963,6 +1022,7 @@ pub struct PwQPolynomialFold {
 }
 
 impl PwQPolynomialFold {
+    coalesce_pieces!(QPolynomialFold);
     pw_methods!();
 
     scalar_pw_methods!();
@@ -1054,6 +1114,11 @@ pub struct UnionPwQPolynomial {
 }
 
 impl UnionPwQPolynomial {
+    coalesce_union_pieces!(
+        |value: &Self| Self::empty(value.parameter_space().clone()),
+        try_insert_separate_space
+    );
+
     union_methods!(PwQPolynomial);
 
     #[must_use]
@@ -1106,6 +1171,11 @@ pub struct UnionPwQPolynomialFold {
 }
 
 impl UnionPwQPolynomialFold {
+    coalesce_union_pieces!(
+        |value: &Self| Self::empty(value.kind(), value.parameter_space().clone()),
+        try_insert_separate_space
+    );
+
     union_methods!(PwQPolynomialFold);
 
     #[must_use]
@@ -2064,3 +2134,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/polynomial_coalesce.rs"]
+mod coalesce_tests;
