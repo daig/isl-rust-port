@@ -360,6 +360,8 @@ impl Map {
         if left.space() != right.space() {
             return Err(IslError::Invalid("difference spaces differ".into()));
         }
+        let left = left.try_normalize()?;
+        let right = right.try_normalize()?;
         if left.try_plain_is_equal(&right)? {
             return Ok(empty_map(left.space().clone()));
         }

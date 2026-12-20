@@ -449,18 +449,6 @@ fn cut_to_integer_reporting(
     Ok(())
 }
 
-fn restrict(data: &BasicRelationData, equality: bool, row: Vec<Int>) -> BasicRelationData {
-    let mut result = data.clone();
-    if equality {
-        result.eq.push(row);
-    } else {
-        result.ineq.push(row);
-    }
-    result.clear_flags(F::CONSTRAINT_FACTS | F::COORDINATE_FACTS | F::FINAL);
-    *result.sample.get_mut() = None;
-    result
-}
-
 fn underlying_context(
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
@@ -820,25 +808,22 @@ fn propagate_equalities(
     tick: &mut Tick<'_>,
 ) -> IslResult<()> {
     tick()?;
-    let Some(witness) = domain.samples.first() else {
-        return Ok(());
-    };
-    let data = underlying_context(&domain.data, tick)?;
-    let mut context = Tab::from_basic_map(&data, true, tick)?;
-    if context.empty {
+    let mut data = underlying_context(&domain.data, tick)?;
+    super::affine_hull::detect_equalities(&mut data, ctx.gbr(), tick)?;
+    if simplify::plain_is_empty(&data) {
         tab.mark_empty();
         return Ok(());
     }
-    context.init_samples();
-    context.add_sample(witness);
-    let mut cone = Tab::from_recession_cone(&data, false, tick)?;
-    cone.track_bmap(data.clone());
-    cone.detect_implicit_equalities(tick)?;
-    super::affine_hull::tab_detect_equalities(&mut context, &cone, ctx.gbr(), tick)?;
-    let context = context.bmap.as_ref().expect("tracked context");
-    for i in (data.ineq.rows()..context.ineq.rows()).step_by(2) {
+    for i in 0..data.eq.rows() {
         tick()?;
-        let line = context.ineq.row(i);
+        let line = data.eq.row(i);
+        if line[1 + tab.n_param..]
+            .iter()
+            .enumerate()
+            .any(|(i, v)| !v.is_zero() && domain.data.div.row(i)[0].is_zero())
+        {
+            continue;
+        }
         let mut equation = vec![Int::zero(); 1 + tab.var.len()];
         equation[..=tab.n_param].clone_from_slice(&line[..=tab.n_param]);
         let first_div = equation.len() - tab.n_div;
@@ -867,6 +852,7 @@ fn propagate_equalities(
         {
             tab.pivot(row, column, tick)?;
             tab.kill_col(column);
+            restore_lexmin(tab, tick)?;
         } else {
             tab.rollback(snap, tick)?;
         }
@@ -1015,8 +1001,8 @@ fn enforce_row_integrality(
             let old_divs = domain.data.div.rows();
             let div = context_div(tab, domain, row, true, tick)?;
             let cut = add_cut(tab, row, Some(div), tick)?;
-            pivot_negative(tab, cut, tick)?;
-            if !tab.empty && div == old_divs && matches!(ctx.pip_context(), PipContext::Gbr) {
+            set_row_sign(tab, cut, TabRowSign::Neg);
+            if div == old_divs && matches!(ctx.pip_context(), PipContext::Gbr) {
                 propagate_equalities(tab, domain, ctx, tick)?;
             }
         }
@@ -1249,16 +1235,39 @@ fn solution_value(
     tick: &mut Tick<'_>,
 ) -> IslResult<MultiAff> {
     let domain_space = expression_domain_space(space);
-    let local = LocalSpace::from_parts(domain_space, solution.divisions.clone());
+    let mut divisions = solution.divisions.clone();
+    let visible = 1 + domain_space.total_dim();
+    let unknown: Vec<_> = (0..divisions.rows())
+        .filter(|&i| divisions.row(i)[0].is_zero())
+        .collect();
+    // Unknown context divisions represent feasibility witnesses.
+    for &i in unknown.iter().rev() {
+        tick()?;
+        divisions.drop_rows(i, 1);
+        divisions.drop_columns(1 + visible + i, 1);
+    }
+    let local = LocalSpace::from_parts(domain_space, divisions);
     let ctx = space.ctx();
     let mut values = Vec::with_capacity(solution.values.len());
     for (denom, coeff) in &solution.values {
         tick()?;
-        values.push(Aff::from_coefficients(
-            local.clone(),
-            Val::from_integer(ctx, denom.clone()),
-            IntVec::from_ints(ctx, coeff.clone()),
-        ));
+        let mut coeff = coeff.clone();
+        for &i in unknown.iter().rev() {
+            tick()?;
+            if !coeff.remove(visible + i).is_zero() {
+                return Err(IslError::Internal(
+                    "optimum depends on an unknown context division".into(),
+                ));
+            }
+        }
+        values.push(
+            Aff::from_coefficients(
+                local.clone(),
+                Val::from_integer(ctx, denom.clone()),
+                IntVec::from_ints(ctx, coeff),
+            )
+            .try_normalize()?,
+        );
     }
     Ok(MultiAff::new_in_space(space.clone(), values))
 }
@@ -1270,6 +1279,12 @@ fn solution_piece(
 ) -> IslResult<(Set, MultiAff)> {
     let value = solution_value(&solution, space, tick)?;
     let domain = domain_set(solution.domain, expression_domain_space(space), tick)?;
+    let domain = if solution.values.is_empty() {
+        // Quantifier elimination emits only the feasible parameter domain.
+        domain.try_remove_redundancies()?
+    } else {
+        domain
+    };
     Ok((domain, value))
 }
 
@@ -1384,12 +1399,12 @@ fn transfer_parameter_equalities(
     Ok(())
 }
 
-/// Seed the context with the visible part of the projected domain. Known
-/// divisions shared between the original map and the context are carried
-/// separately in the parameter columns of the main tableau.
+/// Add constraints from the projected domain, including those on explicit divisions.
 fn seed_full_domain(
     basic: &BasicMap,
+    main: &mut BasicRelationData,
     domain: &mut BasicRelationData,
+    parameters: usize,
     tick: &mut Tick<'_>,
 ) -> IslResult<()> {
     tick()?;
@@ -1399,22 +1414,58 @@ fn seed_full_domain(
         basic.clone().into_basic_set().try_params()?
     };
     let projection = projection.into_core();
-    let data = projection.data();
-    if simplify::plain_is_empty(data) {
+    let mut projected = projection.data().clone();
+    if simplify::plain_is_empty(&projected) {
         simplify::set_to_empty(domain);
         return Ok(());
     }
-    let visible = data.eq.columns() - data.div.rows();
+    simplify::sort_divs(&mut projected, &mut *tick)?;
+    let visible = 1 + parameters;
+    let mut mapping = Vec::with_capacity(projected.div.rows());
+    for i in 0..projected.div.rows() {
+        tick()?;
+        if !simplify::div_is_known(&projected, i) {
+            mapping.push(None);
+            continue;
+        }
+        let definition = projected.div.row(i);
+        let mut row = definition[..=visible].to_vec();
+        row.resize(domain.div.columns(), Int::zero());
+        for (column, value) in mapping.iter().zip(&definition[visible + 1..]) {
+            if let Some(column) = *column {
+                row[column + 1] += value;
+            }
+        }
+        let column = install_context_div(main, domain, parameters, row, tick)?;
+        mapping.push(Some(
+            column - (main.eq.columns() - domain.div.rows()) + visible,
+        ));
+    }
+    // Keep the remaining existential divisions in the feasibility context.
+    for column in &mut mapping {
+        if column.is_none() {
+            tick()?;
+            *column = Some(domain.eq.columns());
+            domain.alloc_div();
+            main.alloc_div();
+        }
+    }
     let width = domain.eq.columns();
-    for (source, target) in [(&data.eq, &mut domain.eq), (&data.ineq, &mut domain.ineq)] {
+    for (source, target) in [
+        (&projected.eq, &mut domain.eq),
+        (&projected.ineq, &mut domain.ineq),
+    ] {
         for i in (0..source.rows()).rev() {
             tick()?;
             let line = source.row(i);
-            if !seq::any_non_zero(&line[visible..]) {
-                let mut row = line[..visible].to_vec();
-                row.resize(width, Int::zero());
-                target.prepend_row(row);
+            let mut row = line[..visible].to_vec();
+            row.resize(width, Int::zero());
+            for (column, value) in mapping.iter().zip(&line[visible..]) {
+                if let Some(column) = *column {
+                    row[column] += value;
+                }
             }
+            target.prepend_row(row);
         }
     }
     Ok(())
@@ -1427,6 +1478,15 @@ fn solve_basic(basic: &BasicMap, maximize: bool, tick: &mut Tick<'_>) -> IslResu
     let layout = core.data().layout();
     let parameters = layout.parameters + layout.inputs;
     let mut data = core.data().clone();
+    let sorted = if parameters != 0 && layout.outputs != 0 {
+        simplify::sort_constraints(&mut data);
+        Some(BasicMap::from_core(RelationCore::from_data(
+            space.clone(),
+            data.clone(),
+        )))
+    } else {
+        None
+    };
     if parameters != 0 {
         simplify::order_divs(&mut data, &mut *tick)?;
         simplify::add_known_div_constraints(&mut data, &mut *tick)?;
@@ -1434,6 +1494,23 @@ fn solve_basic(basic: &BasicMap, maximize: bool, tick: &mut Tick<'_>) -> IslResu
         super::tab::remove_redundancies(&mut data, tick)?;
     }
     let (mut data, mut domain) = prepare(data, parameters, layout.outputs, &domain_space, tick)?;
+    if layout.outputs == 0 {
+        // Keep parameter restrictions from the input before preparing the main tableau.
+        let mut raw = core.data().clone();
+        let visible = 1 + parameters;
+        let width = raw.eq.columns();
+        simplify::drop_constraints_involving(&mut raw, visible..width);
+        for (source, target) in [(&raw.eq, &mut domain.eq), (&raw.ineq, &mut domain.ineq)] {
+            target.drop_rows(0, target.rows());
+            for i in 0..source.rows() {
+                tick()?;
+                let mut row = source.row(i)[..visible].to_vec();
+                row.resize(target.columns(), Int::zero());
+                target.push(row);
+            }
+        }
+        simplify::add_known_div_constraints(&mut domain, &mut *tick)?;
+    }
     if space.ctx().pip_symmetry() && parameters != 0 && !simplify::plain_is_empty(&data) {
         let group = parallel_constraints(&data, parameters, layout.outputs, tick)?;
         if !group.is_empty() {
@@ -1441,8 +1518,8 @@ fn solve_basic(basic: &BasicMap, maximize: bool, tick: &mut Tick<'_>) -> IslResu
         }
     }
     let mut result = PwMultiAff::empty_in_space(space.clone(), None);
-    if parameters != 0 && layout.outputs != 0 {
-        seed_full_domain(basic, &mut domain, tick)?;
+    if let Some(sorted) = sorted {
+        seed_full_domain(&sorted, &mut data, &mut domain, parameters, tick)?;
         if simplify::plain_is_empty(&domain) {
             return Ok(result);
         }
@@ -1576,6 +1653,7 @@ fn compute_basic_divs(basic: BasicMap, tick: &mut Tick<'_>) -> IslResult<Map> {
     let space = core.space();
     let mut data = core.data().clone();
     simplify::add_known_div_constraints(&mut data, &mut *tick)?;
+    simplify::gauss(&mut data, &mut *tick)?;
     simplify::drop_redundant_divs(&mut data, &mut *tick)?;
     simplify::finalize(&mut data, &mut *tick)?;
     if (0..data.div.rows()).all(|i| !data.div.row(i)[0].is_zero()) {
@@ -1707,16 +1785,18 @@ impl Map {
         if self.divs_known() {
             return Ok(self);
         }
+        let disjoint = self.is_disjoint();
         let mut result = empty_map(self.space().clone());
         for part in self.basic_maps() {
             tick()?;
-            result.append_same_space_mut(compute_basic_divs(part, tick)?);
+            let part = compute_basic_divs(part, tick)?;
+            result = if disjoint {
+                result.union_disjoint(part)
+            } else {
+                result.try_union(part)?
+            };
         }
-        Ok(if self.is_disjoint() {
-            result.mark_disjoint()
-        } else {
-            result
-        })
+        Ok(result)
     }
 
     /// Compute and align all local division definitions across disjuncts.
@@ -1787,114 +1867,6 @@ impl Set {
     }
 }
 
-fn compare_affines(
-    a: &Aff,
-    b: &Aff,
-    maximize: bool,
-    tick: &mut Tick<'_>,
-) -> IslResult<(BasicSet, BasicSet)> {
-    use crate::local_space::merge_divisions;
-
-    tick()?;
-    let (div, a_map, b_map) =
-        merge_divisions(a.local_space().divisions(), b.local_space().divisions());
-    let space = a.local_space().space();
-    let layout = layout_for_space(space, div.rows());
-    let mut data = BasicRelationData::new(layout, div);
-    let (a_denom, a_row) = a.finite_parts().expect("PIP returned finite solution");
-    let (b_denom, b_row) = b.finite_parts().expect("PIP returned finite solution");
-    let prefix = 1 + space.total_dim();
-    let mut row = vec![Int::zero(); layout.constraint_width()];
-    for (dst, (a, b)) in row[..prefix].iter_mut().zip(a_row.iter().zip(b_row)) {
-        tick()?;
-        *dst = &(a * b_denom) - &(b * a_denom);
-    }
-    for (&i, a) in a_map.iter().zip(&a_row[prefix..]) {
-        tick()?;
-        row[prefix + i].addmul(a, b_denom);
-    }
-    for (&i, b) in b_map.iter().zip(&b_row[prefix..]) {
-        tick()?;
-        row[prefix + i].submul(b, a_denom);
-    }
-    if !maximize {
-        seq::neg(&mut row);
-    }
-    for i in 0..data.div.rows() {
-        tick()?;
-        simplify::add_div_constraints(&mut data, i);
-    }
-    let mut equal = restrict(&data, true, row.clone());
-    row[0] -= &Int::one();
-    let mut better = restrict(&data, false, row);
-    for part in [&mut equal, &mut better] {
-        simplify::simplify(part, &mut *tick)?;
-        simplify::finalize(part, &mut *tick)?;
-    }
-    Ok((
-        BasicSet::from_core(RelationCore::from_data(space.clone(), equal)),
-        BasicSet::from_core(RelationCore::from_data(space.clone(), better)),
-    ))
-}
-
-fn better_on_overlap(
-    mut common: Set,
-    a: &MultiAff,
-    b: &MultiAff,
-    maximize: bool,
-    tick: &mut Tick<'_>,
-) -> IslResult<Set> {
-    let mut result = Set::empty(SetSpace::try_from_space(common.space().clone()).expect("domain"));
-    for (a, b) in a.iter().zip(b.iter()) {
-        tick()?;
-        if common.plain_is_empty() {
-            break;
-        }
-        let (equal, better) = compare_affines(a, b, maximize, tick)?;
-        let part = common.clone().try_intersect(Set::from_basic_set(better))?;
-        result = result.union_disjoint(part);
-        common = common.try_intersect(Set::from_basic_set(equal))?;
-    }
-    Ok(result)
-}
-
-fn merge_lex(
-    left: PwMultiAff,
-    right: PwMultiAff,
-    maximize: bool,
-    tick: &mut Tick<'_>,
-) -> IslResult<PwMultiAff> {
-    if left.is_empty() {
-        return Ok(right);
-    }
-    if right.is_empty() {
-        return Ok(left);
-    }
-    let mut result = PwMultiAff::empty_in_space(left.space().clone(), None);
-    let mut right_parts: Vec<_> = right.pieces().collect();
-    for (mut left_domain, left_value) in left.pieces() {
-        tick()?;
-        for (right_domain, right_value) in &mut right_parts {
-            tick()?;
-            let overlap = left_domain.clone().try_intersect(right_domain.clone())?;
-            if overlap.try_is_empty()? {
-                continue;
-            }
-            let better =
-                better_on_overlap(overlap.clone(), right_value, &left_value, maximize, tick)?;
-            left_domain = left_domain.try_subtract(better.clone())?;
-            let keep_left = overlap.try_subtract(better)?;
-            *right_domain = right_domain.clone().try_subtract(keep_left)?;
-        }
-        result = result.add_piece(left_domain, left_value);
-    }
-    for (domain, value) in right_parts {
-        tick()?;
-        result = result.add_piece(domain, value);
-    }
-    Ok(result)
-}
-
 fn restrict_to_domain(map: &Map, domain: &Set, tick: &mut Tick<'_>) -> IslResult<Map> {
     let side = map.space().is_map().then_some(SpaceTuple::In);
     let mut result = empty_map(map.space().clone());
@@ -1933,7 +1905,11 @@ fn lexopt(
     for part in map.basic_maps() {
         tick()?;
         let optimum = solve_basic(&part, maximize, tick)?;
-        result = merge_lex(result, optimum, maximize, tick)?;
+        result = if maximize {
+            result.try_union_lexmax(optimum)?
+        } else {
+            result.try_union_lexmin(optimum)?
+        };
     }
     let empty = if let Some(domain) = aligned_domain {
         Some(domain.try_subtract(result.domain())?)
@@ -2331,7 +2307,7 @@ fn introduce_output_divs(
         let context_start = data.eq.columns() - domain.div.rows();
         let Some(upper) = opposite_bound(data, out, parameters, context_start, true, None, tick)?
         else {
-            if !output_mod_eq(data, domain, out, parameters, tick)? {
+            if outputs == 1 || !output_mod_eq(data, domain, out, parameters, tick)? {
                 output_mod_ineq(data, domain, out, parameters, tick)?;
             }
             continue;

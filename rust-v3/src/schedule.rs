@@ -466,7 +466,7 @@ impl Schedule {
         self.clone().into_root()
     }
 
-    fn into_root(self) -> ScheduleNode {
+    pub(crate) fn into_root(self) -> ScheduleNode {
         let current = CursorSubtree::Explicit(Rc::clone(&self.0.root));
         ScheduleNode(crate::cow::new(CursorState {
             schedule: self,

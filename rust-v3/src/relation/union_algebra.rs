@@ -27,6 +27,19 @@ fn reset_shape(mut core: Rc<UnionCore>, space: Space) -> IslResult<Rc<UnionCore>
     Ok(core)
 }
 
+impl BasicSet {
+    pub(crate) fn try_unwrap(self) -> IslResult<BasicMap> {
+        self.ctx().check_tick()?;
+        if !self.space().is_wrapping() {
+            return Err(invalid("expected a wrapped basic set"));
+        }
+        let space = self.space().clone().unwrap();
+        let mut core = self.into_core();
+        RelationCore::replace_space(&mut core, space);
+        Ok(BasicMap::from_core(core))
+    }
+}
+
 impl Set {
     operation!(unwrap, try_unwrap, Map);
 
@@ -1193,14 +1206,14 @@ impl UnionMap {
         same_range
     );
 
-    lift_member!(
-        domain,
-        try_domain,
-        UnionSet,
-        add_set,
-        Map::try_domain,
-        |_| true
-    );
+    unary!(domain, try_domain, UnionSet, |union| {
+        let mut result = UnionSet::empty(union.parameter_space().clone());
+        for member in union.entries() {
+            union.ctx().check_tick()?;
+            result = result.try_add_normalized_set(member.try_domain()?)?;
+        }
+        Ok(result)
+    });
     lift_member!(range, try_range, UnionSet, add_set, Map::try_range, |_| {
         true
     });

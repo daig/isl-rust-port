@@ -131,6 +131,45 @@ fn compare_multi_affines(a: &MultiAff, b: &MultiAff) -> std::cmp::Ordering {
         .unwrap_or(std::cmp::Ordering::Equal)
 }
 
+fn sort_unique<T>(
+    pieces: impl Iterator<Item = (Set, T)>,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+    equal: impl Fn(&T, &T) -> bool,
+) -> IslResult<Vec<(Set, T)>> {
+    let mut pieces: Vec<_> = pieces.collect();
+    pieces.sort_by(|(_, a), (_, b)| compare(a, b));
+    for i in (1..pieces.len()).rev() {
+        pieces[i].0.ctx().check_tick()?;
+        if equal(&pieces[i - 1].1, &pieces[i].1) {
+            let (domain, _) = pieces.remove(i);
+            pieces[i - 1].0 = pieces[i - 1].0.clone().try_union(domain)?;
+        }
+    }
+    Ok(pieces)
+}
+
+fn update_lex_cells(
+    left: &mut Set,
+    left_original: &Set,
+    right: &mut Set,
+    right_original: &Set,
+    better: Set,
+) -> IslResult<()> {
+    let left_winning = left.clone().try_subtract(better.clone())?;
+    let left_outside = left
+        .clone()
+        .try_intersect(better.clone())?
+        .try_subtract(right_original.clone())?;
+    let right_winning = right.clone().try_intersect(better.clone())?;
+    let right_outside = right
+        .clone()
+        .try_subtract(better)?
+        .try_subtract(left_original.clone())?;
+    *left = left_winning.try_union(left_outside)?;
+    *right = right_winning.try_union(right_outside)?;
+    Ok(())
+}
+
 macro_rules! piecewise_algebra {
     ($base:ty, $empty:expr, $compare:expr) => {
         fn map_pieces(self, mut f: impl FnMut($base) -> IslResult<$base>) -> IslResult<Self> {
@@ -144,17 +183,7 @@ macro_rules! piecewise_algebra {
 
         unary!(coalesce, try_coalesce, Self, |value| {
             let mut result = $empty(value.space().clone());
-            let mut pieces: Vec<_> = value.into_pieces().collect();
-            pieces.sort_by(|(_, a), (_, b)| $compare(a, b));
-            let mut index = pieces.len();
-            while index > 1 {
-                result.ctx().check_tick()?;
-                index -= 1;
-                if pieces[index - 1].1.plain_is_equal(&pieces[index].1) {
-                    let (domain, _) = pieces.remove(index);
-                    pieces[index - 1].0 = pieces[index - 1].0.clone().try_union(domain)?;
-                }
-            }
+            let pieces = sort_unique(value.into_pieces(), $compare, <$base>::plain_is_equal)?;
             for (domain, value) in pieces {
                 let domain = domain.try_coalesce()?;
                 result = result.add_piece(domain, value);
@@ -921,8 +950,85 @@ impl PwMultiAff {
         Ok(PwAff::scalar_component(self.clone(), position, false))
     }
 
-    extrema!(union_lexmin, try_union_lexmin, try_lex_le_set, true);
-    extrema!(union_lexmax, try_union_lexmax, try_lex_ge_set, true);
+    binary!(union_lexmin, try_union_lexmin, Self, Self, |left, right| {
+        left.lex_union(right, MultiAff::try_lex_le_set)
+    });
+    binary!(union_lexmax, try_union_lexmax, Self, Self, |left, right| {
+        left.lex_union(right, MultiAff::try_lex_ge_set)
+    });
+
+    fn lex_union(
+        self,
+        other: Self,
+        compare: fn(MultiAff, MultiAff) -> IslResult<Set>,
+    ) -> IslResult<Self> {
+        let (left, right) = Self::align_pieces(self, other)?;
+        if left.is_empty() {
+            return Ok(right);
+        }
+        if right.is_empty() {
+            return Ok(left);
+        }
+        let space = left.space().clone();
+        let left = sort_unique(
+            left.into_pieces(),
+            compare_multi_affines,
+            MultiAff::plain_is_equal,
+        )?;
+        let right = sort_unique(
+            right.into_pieces(),
+            compare_multi_affines,
+            MultiAff::plain_is_equal,
+        )?;
+        let mut left_cells: Vec<_> = left.iter().map(|(domain, _)| domain.clone()).collect();
+        let mut right_cells: Vec<_> = right.iter().map(|(domain, _)| domain.clone()).collect();
+        for (left_cell, (left_domain, left_value)) in left_cells.iter_mut().zip(&left) {
+            for (right_cell, (right_domain, right_value)) in right_cells.iter_mut().zip(&right) {
+                space.ctx().check_tick()?;
+                if left_domain.try_is_disjoint_from(right_domain)? {
+                    continue;
+                }
+                // Prefer a tie assignment that preserves an entire input piece.
+                if right_domain.try_is_subset(left_domain)? {
+                    let better = compare(left_value.clone(), right_value.clone())?;
+                    if better.try_is_empty()? || left_domain.try_is_subset(&better)? {
+                        update_lex_cells(right_cell, right_domain, left_cell, left_domain, better)?;
+                        continue;
+                    }
+                }
+                let better = compare(right_value.clone(), left_value.clone())?;
+                update_lex_cells(left_cell, left_domain, right_cell, right_domain, better)?;
+            }
+        }
+        let mut left = left
+            .into_iter()
+            .map(|(_, value)| value)
+            .zip(left_cells)
+            .peekable();
+        let mut right = right
+            .into_iter()
+            .map(|(_, value)| value)
+            .zip(right_cells)
+            .peekable();
+        let mut result = Self::empty_in_space(space, None);
+        while let (Some((a, _)), Some((b, _))) = (left.peek(), right.peek()) {
+            result.ctx().check_tick()?;
+            let (value, domain) = match compare_multi_affines(a, b) {
+                std::cmp::Ordering::Less => left.next().expect("left piece"),
+                std::cmp::Ordering::Greater => right.next().expect("right piece"),
+                std::cmp::Ordering::Equal => {
+                    let (value, domain) = left.next().expect("left piece");
+                    let (_, other_domain) = right.next().expect("right piece");
+                    (value, domain.try_union(other_domain)?)
+                }
+            };
+            result = result.add_piece(domain, value);
+        }
+        for (value, domain) in left.chain(right) {
+            result = result.add_piece(domain, value);
+        }
+        Ok(result)
+    }
 
     fn product(self, other: Self, flat: bool) -> IslResult<Self> {
         check_named_alignment(self.space(), other.space())?;

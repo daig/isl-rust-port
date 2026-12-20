@@ -339,6 +339,9 @@ pub(crate) fn detect_equalities(
     for i in 0..hull.eq.rows() {
         data.eq.push(hull.eq.row(i).to_vec());
     }
+    if hull.eq.rows() != 0 {
+        data.clear_flags(F::NO_REDUNDANT | F::NORMALIZED_DIVS);
+    }
     *data.sample.get_mut() = hull.sample.get_mut().take();
     data.set_flags(F::NO_IMPLICIT | F::ALL_EQUALITIES);
     simplify::simplify(data, tick)?;

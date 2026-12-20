@@ -1,6 +1,12 @@
-use crate::{Context, Id, Set, SpaceDim, SpaceTuple, UnionMap, Val};
-#[cfg(test)]
-use crate::{ScheduleNode, ScheduleNodeKind};
+mod algebra;
+mod build;
+mod codegen;
+mod expr;
+mod graft;
+
+pub use build::AstBuild;
+
+use crate::{Context, Id, Val};
 use core::fmt;
 use std::rc::Rc;
 
@@ -561,195 +567,6 @@ pub enum AstNodeView<'a> {
     },
 }
 
-#[derive(Clone, Debug)]
-struct AstBuildState {
-    context: Set,
-    options: UnionMap,
-    iterators: Vec<Id>,
-    #[cfg(test)]
-    schedule_node: Option<ScheduleNode>,
-}
-
-/// Persistent AST-build state. The active schedule cursor belongs to the code generator.
-///
-/// ```compile_fail
-/// use isl::{AstBuild, Context, Set, SetSpace};
-/// let ctx = Context::new();
-/// let build = AstBuild::from_context(Set::universe(SetSpace::anonymous(&ctx, 0, 0)));
-/// let _ = build.set_schedule_node(None);
-/// ```
-#[derive(Clone, Debug)]
-pub struct AstBuild(Rc<AstBuildState>);
-
-impl AstBuild {
-    /// Creates build state with empty options and default outer iterators.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the context set contains an unknown local division or is of another shape.
-    #[must_use]
-    #[track_caller]
-    pub fn from_context(context: Set) -> Self {
-        let iterators = default_iterators(&context);
-        let options = UnionMap::empty(context.space().clone().params());
-        Self(crate::cow::new(AstBuildState {
-            context,
-            options,
-            iterators,
-            #[cfg(test)]
-            schedule_node: None,
-        }))
-    }
-
-    #[must_use]
-    pub fn ctx(&self) -> &Context {
-        self.context().ctx()
-    }
-
-    #[must_use]
-    pub fn context(&self) -> &Set {
-        &self.0.context
-    }
-
-    #[must_use]
-    pub fn options(&self) -> &UnionMap {
-        &self.0.options
-    }
-
-    #[must_use]
-    pub fn iterators(&self) -> &[Id] {
-        &self.0.iterators
-    }
-
-    /// Replaces the context and regenerates its outer iterator prefix.
-    /// Retains the configured options and inner iterators.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the context set contains an unknown local division or is of another shape.
-    #[must_use]
-    #[track_caller]
-    pub fn set_context(mut self, context: Set) -> Self {
-        self.ctx().assert_same(context.ctx());
-        let mut iterators = default_iterators(&context);
-        #[cfg(test)]
-        if let Some(node) = &self.0.schedule_node {
-            validate_ast_build_schedule(&context, node);
-        }
-        iterators.extend_from_slice(&self.iterators()[self.depth()..]);
-        let inner = crate::cow::make_mut(&mut self.0);
-        inner.context = context;
-        inner.iterators = iterators;
-        self
-    }
-
-    /// Replace the option maps used for code generation.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the options belong to a different context.
-    #[must_use]
-    #[track_caller]
-    pub fn set_options(mut self, options: UnionMap) -> Self {
-        self.ctx().assert_same(options.ctx());
-        crate::cow::make_mut(&mut self.0).options = options;
-        self
-    }
-
-    /// Replaces the inner iterators while retaining the outer iterator prefix.
-    ///
-    /// # Panics
-    ///
-    /// Panics if an iterator belongs to a different context.
-    #[must_use]
-    #[track_caller]
-    pub fn set_iterators(mut self, iterators: impl IntoIterator<Item = Id>) -> Self {
-        let iterators: Vec<_> = iterators.into_iter().collect();
-        for id in &iterators {
-            self.ctx().assert_same(id.ctx());
-        }
-        let depth = self.depth();
-        let inner = crate::cow::make_mut(&mut self.0);
-        inner.iterators.truncate(depth);
-        inner.iterators.extend(iterators);
-        self
-    }
-
-    fn depth(&self) -> usize {
-        self.context()
-            .space()
-            .tuple_dim(SpaceTuple::Set)
-            .expect("checked set context")
-    }
-
-    #[cfg(test)]
-    #[track_caller]
-    fn set_schedule_node(mut self, node: Option<ScheduleNode>) -> Self {
-        if let Some(node) = &node {
-            validate_ast_build_schedule(self.context(), node);
-        }
-        crate::cow::make_mut(&mut self.0).schedule_node = node;
-        self
-    }
-}
-
-#[cfg(test)]
-#[track_caller]
-fn validate_ast_build_schedule(context: &Set, node: &ScheduleNode) {
-    context.ctx().assert_same(node.ctx());
-    assert_eq!(
-        node.kind(),
-        ScheduleNodeKind::Band,
-        "AST build schedule node must be a band"
-    );
-    assert_eq!(
-        &context.space().clone().params(),
-        node.schedule().parameter_space(),
-        "AST build schedule node has incompatible parameters"
-    );
-}
-
-#[track_caller]
-fn default_iterators(context: &Set) -> Vec<Id> {
-    assert!(
-        context
-            .basic_sets()
-            .all(|basic| basic.local_space().divs_known()),
-        "AST build context contains unknown local divisions"
-    );
-    let space = context.space();
-    let dimensions = space
-        .tuple_dim(SpaceTuple::Set)
-        .expect("AST build context must be set-shaped");
-    (0..dimensions)
-        .map(|position| {
-            space
-                .dim_id(SpaceDim::Set, position)
-                .cloned()
-                .unwrap_or_else(|| generated_iterator_id(space, position))
-        })
-        .collect()
-}
-
-fn generated_iterator_id(space: &crate::Space, position: usize) -> Id {
-    let stem = format!("c{position}");
-    if !parameter_has_name(space, &stem) {
-        return space.ctx().id(stem);
-    }
-    for suffix in 0..=space.n_param() {
-        let candidate = format!("{stem}_{suffix}");
-        if !parameter_has_name(space, &candidate) {
-            return space.ctx().id(candidate);
-        }
-    }
-    unreachable!("usize iterator suffix space exhausted")
-}
-
-fn parameter_has_name(space: &crate::Space, name: &str) -> bool {
-    (0..space.n_param())
-        .any(|position| space.dim_id(SpaceDim::Param, position).and_then(Id::name) == Some(name))
-}
-
 /// AST print configuration associated with a context.
 #[derive(Clone, Debug)]
 pub struct AstPrintOptions(Context);
@@ -771,8 +588,9 @@ mod tests {
     use super::*;
     use crate::test_support::assert_panics;
     use crate::{
-        BasicSet, LocalSpace, Map, MapSpace, MultiUnionPwAff, Schedule, SetSpace, Space,
-        UnionPwAff, UnionSet,
+        BasicSet, LocalSpace, Map, MapSpace, MultiUnionPwAff, Schedule, ScheduleNode,
+        ScheduleNodeKind, Set, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap, UnionPwAff,
+        UnionSet,
     };
 
     fn set_space(space: Space) -> SetSpace {

@@ -9321,6 +9321,296 @@ static int run_stage4c(int argc, char **argv)
 	return 0;
 }
 
+
+static void stage4d_id(isl_id *id)
+{
+	const unsigned char *name;
+
+	if (!id) {
+		fputs("-", stdout);
+		return;
+	}
+	fputs("+", stdout);
+	name = (const unsigned char *) isl_id_get_name(id);
+	if (name)
+		for (; *name; ++name)
+			printf("%02x", (unsigned) *name);
+	isl_id_free(id);
+}
+
+static void stage4d_expr(isl_ast_expr *expr)
+{
+	int i, n;
+	isl_val *val;
+	char *value;
+
+	require_ptr(expr, "Stage 4D expression");
+	switch (isl_ast_expr_get_type(expr)) {
+	case isl_ast_expr_int:
+		val = isl_ast_expr_get_val(expr);
+		value = isl_val_to_str(val);
+		printf(" V%s", value);
+		free(value);
+		isl_val_free(val);
+		break;
+	case isl_ast_expr_id:
+		fputs(" I", stdout);
+		stage4d_id(isl_ast_expr_get_id(expr));
+		break;
+	case isl_ast_expr_op:
+		n = isl_ast_expr_op_get_n_arg(expr);
+		printf(" O%d/%d", isl_ast_expr_op_get_type(expr), n);
+		for (i = 0; i < n; ++i)
+			stage4d_expr(isl_ast_expr_op_get_arg(expr, i));
+		break;
+	default:
+		exit(3);
+	}
+	isl_ast_expr_free(expr);
+}
+
+static void stage4d_node(isl_ast_node *node)
+{
+	int i, n, flag;
+	isl_ast_node_list *children;
+	enum isl_ast_node_type type;
+
+	require_ptr(node, "Stage 4D AST");
+	type = isl_ast_node_get_type(node);
+	printf(" N%d", type);
+	stage4d_id(isl_ast_node_get_annotation(node));
+
+	switch (type) {
+	case isl_ast_node_for:
+		flag = isl_ast_node_for_is_degenerate(node);
+		printf(" %d", flag);
+		stage4d_expr(isl_ast_node_for_get_iterator(node));
+		stage4d_expr(isl_ast_node_for_get_init(node));
+		if (!flag) {
+			stage4d_expr(isl_ast_node_for_get_cond(node));
+			stage4d_expr(isl_ast_node_for_get_inc(node));
+		}
+		stage4d_node(isl_ast_node_for_get_body(node));
+		break;
+	case isl_ast_node_if:
+		flag = isl_ast_node_if_has_else_node(node);
+		printf(" %d", flag);
+		stage4d_expr(isl_ast_node_if_get_cond(node));
+		stage4d_node(isl_ast_node_if_get_then_node(node));
+		if (flag)
+			stage4d_node(isl_ast_node_if_get_else_node(node));
+		break;
+	case isl_ast_node_block:
+		children = isl_ast_node_block_get_children(node);
+		n = isl_ast_node_list_n_ast_node(children);
+		printf(" %d", n);
+		for (i = 0; i < n; ++i)
+			stage4d_node(isl_ast_node_list_get_ast_node(children, i));
+		isl_ast_node_list_free(children);
+		break;
+	case isl_ast_node_mark:
+		fputs(" I", stdout);
+		stage4d_id(isl_ast_node_mark_get_id(node));
+		stage4d_node(isl_ast_node_mark_get_node(node));
+		break;
+	case isl_ast_node_user:
+		stage4d_expr(isl_ast_node_user_get_expr(node));
+		break;
+	default:
+		exit(3);
+	}
+	isl_ast_node_free(node);
+}
+
+static void stage4d_benchmark(const char *path)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	isl_ast_build *build;
+	isl_ast_node *node;
+	isl_stream *stream;
+	struct isl_obj obj;
+	FILE *file = fopen(path, "r");
+
+	require_ptr(file, path);
+	isl_options_set_ast_build_detect_min_max(ctx, 1);
+	stream = isl_stream_new_file(ctx, file);
+	obj = isl_stream_read_obj(stream);
+	require_ptr(obj.v, path);
+	if (obj.type == isl_obj_schedule) {
+		puts("tree");
+		stage4c_tree(obj.v);
+		build = isl_ast_build_alloc(ctx);
+		node = isl_ast_build_node_from_schedule(build, obj.v);
+	} else if (obj.type == isl_obj_map || obj.type == isl_obj_union_map) {
+		isl_union_map *schedule = obj.type == isl_obj_map ?
+			isl_union_map_from_map(obj.v) : obj.v;
+		isl_set *context = (isl_set *) isl_stream_read_set(stream);
+		isl_union_map *options = isl_stream_read_union_map(stream);
+		puts("map");
+		stage4b_union(isl_union_map_copy(schedule));
+		stage4b_set(isl_set_copy(context));
+		stage4b_union(isl_union_map_copy(options));
+		build = isl_ast_build_from_context(context);
+		build = isl_ast_build_set_options(build, options);
+		node = isl_ast_build_node_from_schedule_map(build, schedule);
+	} else {
+		fprintf(stderr, "Unexpected object in %s\n", path);
+		exit(2);
+	}
+	require_ptr(node, path);
+	stage4d_node(node);
+	putchar('\n');
+	isl_ast_build_free(build);
+	isl_stream_free(stream);
+	fclose(file);
+	isl_ctx_free(ctx);
+}
+
+
+static void stage4d_configure(isl_ctx *ctx, unsigned flags)
+{
+	isl_options_set_ast_build_allow_else(ctx, !(flags & 1));
+	isl_options_set_ast_build_allow_or(ctx, !(flags & 2));
+	isl_options_set_ast_build_atomic_upper_bound(ctx, !(flags & 4));
+	isl_options_set_ast_build_detect_min_max(ctx, !(flags & 8));
+	isl_options_set_ast_build_exploit_nested_bounds(ctx, !(flags & 16));
+	isl_options_set_ast_build_group_coscheduled(ctx, !!(flags & 32));
+	isl_options_set_ast_build_prefer_pdiv(ctx, !(flags & 64));
+	isl_options_set_ast_build_scale_strides(ctx, !(flags & 128));
+	isl_options_set_ast_build_separation_bounds(ctx, flags & 256 ?
+		ISL_AST_BUILD_SEPARATION_BOUNDS_IMPLICIT :
+		ISL_AST_BUILD_SEPARATION_BOUNDS_EXPLICIT);
+}
+
+static isl_stat stage4d_pw_aff_piece(public_isl_set *domain, isl_aff *aff, void *user)
+{
+	(void)user;
+	stage4b_set((isl_set *) domain);
+	stage3c_aff(aff);
+	return isl_stat_ok;
+}
+
+static void stage4d_pw_aff(isl_pw_aff *value)
+{
+	require_ptr(value, "Stage 4D piecewise affine expression");
+	printf("%d\n", (int)isl_pw_aff_n_piece(value));
+	if (isl_pw_aff_foreach_piece(value, stage4d_pw_aff_piece, NULL) < 0)
+		exit(3);
+}
+
+static isl_union_map *stage4d_global_option(isl_union_map *schedule,
+	isl_union_map *options, unsigned flags)
+{
+	isl_ctx *ctx = isl_union_map_get_ctx(schedule);
+	isl_union_set *domain, *atomic, *separate;
+	isl_space *space;
+
+	if (!(flags & (512 | 1024)))
+		return options;
+	space = isl_space_set_alloc(ctx, 0, 1);
+	atomic = isl_union_set_from_set(isl_set_universe(
+		isl_space_set_tuple_name(isl_space_copy(space), isl_dim_set, "atomic")));
+	separate = isl_union_set_from_set(isl_set_universe(
+		isl_space_set_tuple_name(space, isl_dim_set, "separate")));
+	options = isl_union_map_subtract_range(options, isl_union_set_copy(atomic));
+	options = isl_union_map_subtract_range(options, isl_union_set_copy(separate));
+	domain = isl_union_set_universe(isl_union_map_range(isl_union_map_copy(schedule)));
+	if (flags & 512)
+		options = isl_union_map_union(options, isl_union_map_from_domain_and_range(
+			isl_union_set_copy(domain), isl_union_set_copy(atomic)));
+	if (flags & 1024)
+		options = isl_union_map_union(options, isl_union_map_from_domain_and_range(
+			isl_union_set_copy(domain), isl_union_set_copy(separate)));
+	isl_union_set_free(domain);
+	isl_union_set_free(atomic);
+	isl_union_set_free(separate);
+	return options;
+}
+
+static int stage4d_case(int argc, char **argv)
+{
+	isl_ctx *ctx = isl_ctx_alloc();
+	const char *op = argv[2];
+	unsigned flags = parse_long(argv[3]);
+	isl_set *context = isl_set_read_from_str(ctx, argv[4]);
+	isl_ast_build *build;
+	isl_ast_expr *expr;
+
+	stage4d_configure(ctx, flags);
+	stage4b_set(isl_set_copy(context));
+	build = isl_ast_build_from_context(context);
+	require_ptr(build, "Stage 4D build");
+	if (!strcmp(op, "map") && argc == 7) {
+		isl_union_map *schedule = isl_union_map_read_from_str(ctx, argv[5]);
+		isl_union_map *options = isl_union_map_read_from_str(ctx, argv[6]);
+		options = stage4d_global_option(schedule, options, flags);
+		stage4b_union(isl_union_map_copy(schedule));
+		stage4b_union(isl_union_map_copy(options));
+		build = isl_ast_build_set_options(build, options);
+		stage4d_node(isl_ast_build_node_from_schedule_map(build, schedule));
+	} else if ((!strcmp(op, "set") && argc == 6) ||
+		   (!strcmp(op, "restrict") && argc == 7)) {
+		isl_set *set = isl_set_read_from_str(ctx, argv[5]);
+		stage4b_set(isl_set_copy(set));
+		if (!strcmp(op, "restrict")) {
+			build = isl_ast_build_restrict(build, set);
+			set = isl_set_read_from_str(ctx, argv[6]);
+			stage4b_set(isl_set_copy(set));
+		}
+		stage4d_expr(isl_ast_build_expr_from_set(build, set));
+	} else if (!strcmp(op, "pw-aff") && argc == 6) {
+		isl_pw_aff *value = isl_pw_aff_read_from_str(ctx, argv[5]);
+		stage4d_pw_aff(value);
+		stage4d_expr(isl_ast_build_expr_from_pw_aff(build, value));
+	} else if ((!strcmp(op, "access-pma") || !strcmp(op, "call-pma")) && argc == 6) {
+		isl_pw_multi_aff *value = isl_pw_multi_aff_read_from_str(ctx, argv[5]);
+		stage4b_union(isl_union_map_from_map(isl_map_from_pw_multi_aff(isl_pw_multi_aff_copy(value))));
+		expr = op[0] == 'a' ? isl_ast_build_access_from_pw_multi_aff(build, value) :
+			isl_ast_build_call_from_pw_multi_aff(build, value);
+		stage4d_expr(expr);
+	} else if ((!strcmp(op, "access-mpa") || !strcmp(op, "call-mpa")) && argc == 6) {
+		isl_multi_pw_aff *value = isl_multi_pw_aff_read_from_str(ctx, argv[5]);
+		stage4b_union(isl_union_map_from_map(isl_map_from_multi_pw_aff(
+			isl_multi_pw_aff_copy(value))));
+		expr = op[0] == 'a' ? isl_ast_build_access_from_multi_pw_aff(build, value) :
+			isl_ast_build_call_from_multi_pw_aff(build, value);
+		stage4d_expr(expr);
+	} else {
+		isl_ast_build_free(build);
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	putchar('\n');
+	isl_ast_build_free(build);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "stage4d_upstream.inc"
+#pragma GCC diagnostic pop
+
+static int run_stage4d(int argc, char **argv)
+{
+	int i;
+
+	if (argc == 3 && !strcmp(argv[2], "upstream")) {
+		isl_ctx *ctx = isl_ctx_alloc();
+		int status = test_ast_build(ctx) || test_ast_gen(ctx);
+		isl_ctx_free(ctx);
+		return status ? 3 : 0;
+	}
+	if (argc < 4)
+		return 2;
+	if (strcmp(argv[2], "benchmarks"))
+		return argc >= 6 ? stage4d_case(argc, argv) : 2;
+	for (i = 3; i < argc; ++i)
+		stage4d_benchmark(argv[i]);
+
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -9328,6 +9618,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE4D"))
+		return run_stage4d(argc, argv);
 	if (!strcmp(argv[1], "STAGE4C"))
 		return run_stage4c(argc, argv);
 	if (!strcmp(argv[1], "STAGE4B"))

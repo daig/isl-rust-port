@@ -207,7 +207,54 @@ macro_rules! set_comparison {
     };
 }
 
+impl Constraint {
+    pub(crate) fn involves_column(&self, column: usize) -> IslResult<bool> {
+        self.ctx().check_tick()?;
+        let row = &self.0.coefficients;
+        if !row[column].is_zero() {
+            return Ok(true);
+        }
+        let local = self.local_space();
+        let Some(last) = row[1 + local.space().total_dim()..]
+            .iter()
+            .rposition(|c| !c.is_zero())
+        else {
+            return Ok(false);
+        };
+        let first_local = 1 + local.space().total_dim();
+        let mut active: Vec<_> = row[first_local..].iter().map(|c| !c.is_zero()).collect();
+        for i in (0..=last).rev() {
+            self.ctx().check_tick()?;
+            if active[i] {
+                let definition = local.divisions().row(i);
+                if !definition[1 + column].is_zero() {
+                    return Ok(true);
+                }
+                for (used, coefficient) in
+                    active[..i].iter_mut().zip(&definition[1 + first_local..])
+                {
+                    *used |= !coefficient.is_zero();
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 impl Aff {
+    pub(crate) fn try_normalize(&self) -> IslResult<Self> {
+        self.ctx().check_tick()?;
+        let Some((denominator, coefficients)) = self.finite_parts() else {
+            return Ok(self.clone());
+        };
+        normalized(
+            self.local_space().space().clone(),
+            denominator.clone(),
+            coefficients.to_vec(),
+            self.local_space().divisions().clone(),
+        )
+    }
+
     /// Construct an affine constant.
     ///
     /// # Panics
@@ -678,17 +725,7 @@ impl Aff {
                 expression_domain_space(other.space()),
             )));
         }
-        let value =
-            crate::relation::algebra::pullback_aff(&self, &other, &mut || ctx.check_tick())?;
-        let Some((denominator, row)) = value.finite_parts() else {
-            return Ok(value);
-        };
-        normalized(
-            value.local_space().space().clone(),
-            denominator.clone(),
-            row.to_vec(),
-            value.local_space().divisions().clone(),
-        )
+        crate::relation::algebra::pullback_aff(&self, &other, &mut || ctx.check_tick())
     }
 
     /// Simplify the expression using equalities that hold on a context.
@@ -1220,8 +1257,13 @@ impl MultiAff {
         let space = set_space(&expression_domain_space(left.space()));
         let mut result = Set::empty(space.clone());
         let mut prefix = Set::universe(space);
-        for (a, b) in left.iter().zip(right.iter()) {
+        let mut coordinates = left.iter().zip(right.iter()).peekable();
+        while let Some((a, b)) = coordinates.next() {
             let diff = a.clone().try_sub(b.clone())?;
+            if !strict && coordinates.peek().is_none() {
+                let last = Set::from_basic_set(diff.neg().try_nonneg_basic_set()?);
+                return result.try_union(prefix.try_intersect(last)?);
+            }
             let smaller = Set::from_basic_set(diff.clone().try_neg_basic_set()?);
             result = result.try_union(prefix.clone().try_intersect(smaller)?)?;
             prefix = prefix.try_intersect(Set::from_basic_set(diff.try_zero_basic_set()?))?;

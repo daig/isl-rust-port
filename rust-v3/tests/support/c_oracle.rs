@@ -144,6 +144,19 @@ fn build_oracle() -> PathBuf {
     )
     .expect("write upstream fixture excerpt");
 
+    let ast_start = upstream_tests
+        .find("static int test_ast_build(isl_ctx")
+        .expect("upstream AST fixtures start");
+    let ast_end = upstream_tests[ast_start..]
+        .find("/* Check if dropping output dimensions")
+        .map(|offset| ast_start + offset)
+        .expect("upstream AST fixtures end");
+    fs::write(
+        target.join("stage4d_upstream.inc"),
+        &upstream_tests[ast_start..ast_end],
+    )
+    .expect("write upstream AST fixtures");
+
     let mut compiler = Command::new(env::var_os("CC").unwrap_or_else(|| OsString::from("cc")));
     compiler
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])

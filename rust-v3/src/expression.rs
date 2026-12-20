@@ -66,7 +66,9 @@ impl PwAff {
     }
 
     fn empty_with_domain(space: Space, domain_space: Space) -> Self {
-        Self { core: PwCore::empty(space, ScalarPwMeta { domain_space }) }
+        Self {
+            core: PwCore::empty(space, ScalarPwMeta { domain_space }),
+        }
     }
 
     #[must_use]
@@ -87,7 +89,9 @@ impl PwAff {
     #[must_use]
     #[track_caller]
     pub(crate) fn add_piece(self, domain: Set, value: Aff) -> Self {
-        Self { core: self.core.add_piece(domain, value) }
+        Self {
+            core: self.core.add_piece(domain, value),
+        }
     }
 
     pub(crate) fn involves_nan(&self) -> bool {
@@ -95,11 +99,15 @@ impl PwAff {
     }
 
     pub(crate) fn into_pieces(self) -> impl Iterator<Item = (Set, Aff)> {
-        self.core.into_pieces().into_iter().map(|piece| (piece.domain, piece.value))
+        self.core
+            .into_pieces()
+            .into_iter()
+            .map(|piece| (piece.domain, piece.value))
     }
 
     fn reset_domain_space(&mut self, space: &Space) {
-        self.core.reset_scalar_domain_space(space, Aff::reset_domain_space);
+        self.core
+            .reset_scalar_domain_space(space, Aff::reset_domain_space);
     }
 }
 
@@ -143,7 +151,9 @@ impl PwMultiAff {
         if let Some(domain) = &explicit_domain {
             space.ctx().assert_same(domain.ctx());
         }
-        let result = Self { core: PwCore::empty(space, ()) };
+        let result = Self {
+            core: PwCore::empty(space, ()),
+        };
         if let Some(domain) = explicit_domain {
             assert_eq!(
                 result.space().tuple_dim(multi_result_tuple(result.space())),
@@ -180,19 +190,26 @@ impl PwMultiAff {
     }
 
     pub(crate) fn into_pieces(self) -> impl Iterator<Item = (Set, MultiAff)> {
-        self.core.into_pieces().into_iter().map(|piece| (piece.domain, piece.value))
+        self.core
+            .into_pieces()
+            .into_iter()
+            .map(|piece| (piece.domain, piece.value))
     }
 
     #[must_use]
     #[track_caller]
     pub(crate) fn add_piece(self, domain: Set, value: MultiAff) -> Self {
-        Self { core: self.core.add_piece(domain, value) }
+        Self {
+            core: self.core.add_piece(domain, value),
+        }
     }
 
     #[must_use]
     #[track_caller]
     pub fn set_range_tuple_id<'name>(self, id: impl crate::IntoIdArg<'name>) -> Self {
-        Self { core: self.core.set_range_tuple_id(id) }
+        Self {
+            core: self.core.set_range_tuple_id(id),
+        }
     }
 
     #[must_use]
@@ -282,7 +299,9 @@ impl MultiPwAff {
                 "multi-piecewise-affine element has a different domain"
             );
         }
-        Self { core: MultiCore::from_parts(runtime, elements, explicit_domain) }
+        Self {
+            core: MultiCore::from_parts(runtime, elements, explicit_domain),
+        }
     }
 
     #[must_use]
@@ -296,7 +315,9 @@ impl MultiPwAff {
     ///
     /// Panics if `position` is outside the element tuple.
     pub fn at(&self, position: usize) -> PwAff {
-        self.core.get_cloned(position).expect("multi-piecewise-affine position out of bounds")
+        self.core
+            .get_cloned(position)
+            .expect("multi-piecewise-affine position out of bounds")
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = PwAff> + '_ {
@@ -369,14 +390,29 @@ impl UnionSet {
     ///
     /// Panics if `parameter_space` is not parameter-only.
     pub fn empty(parameter_space: Space) -> Self {
-        assert!(parameter_space.is_params(), "union set requires a parameter space");
-        Self { core: UnionSingleCore::empty((), parameter_space) }
+        assert!(
+            parameter_space.is_params(),
+            "union set requires a parameter space"
+        );
+        Self {
+            core: UnionSingleCore::empty((), parameter_space),
+        }
     }
 
     #[must_use]
     #[track_caller]
     pub fn add_set(self, set: Set) -> Self {
-        Self { core: self.core.insert_merging(set) }
+        Self {
+            core: self.core.insert_merging(set),
+        }
+    }
+
+    pub(crate) fn try_add_normalized_set(self, set: Set) -> IslResult<Self> {
+        let core = self.core.insert_with(set, |current, incoming| {
+            *current = current.clone().try_union(incoming)?;
+            Ok(())
+        })?;
+        Ok(Self { core })
     }
 
     fn reset_parameter_space(&mut self, model: &Space) {
@@ -418,14 +454,21 @@ impl UnionMap {
     ///
     /// Panics if `parameter_space` is not parameter-only.
     pub fn empty(parameter_space: Space) -> Self {
-        assert!(parameter_space.is_params(), "union map requires a parameter space");
-        Self { core: UnionSingleCore::empty((), parameter_space) }
+        assert!(
+            parameter_space.is_params(),
+            "union map requires a parameter space"
+        );
+        Self {
+            core: UnionSingleCore::empty((), parameter_space),
+        }
     }
 
     #[must_use]
     #[track_caller]
     pub fn add_map(self, map: crate::Map) -> Self {
-        Self { core: self.core.insert_merging(map) }
+        Self {
+            core: self.core.insert_merging(map),
+        }
     }
 }
 
@@ -454,7 +497,9 @@ impl UnionPwAff {
     /// Panics if `parameter_space` is not parameter-only.
     pub fn empty(parameter_space: Space) -> Self {
         assert!(parameter_space.is_params(), "expected a parameter space");
-        Self { core: UnionSingleCore::empty((), parameter_space) }
+        Self {
+            core: UnionSingleCore::empty((), parameter_space),
+        }
     }
 
     #[must_use]
@@ -524,7 +569,9 @@ impl UnionPwMultiAff {
     /// Panics if `parameter_space` is not parameter-only.
     pub fn empty(parameter_space: Space) -> Self {
         assert!(parameter_space.is_params(), "expected a parameter space");
-        Self { core: UnionMultiCore::empty(parameter_space) }
+        Self {
+            core: UnionMultiCore::empty(parameter_space),
+        }
     }
 
     #[must_use]
@@ -602,7 +649,9 @@ impl MultiUnionPwAff {
         if let Some(domain) = &explicit_domain {
             validate_union_parameters(&runtime, domain.parameter_space());
         }
-        Self { core: MultiCore::from_parts(runtime, elements, explicit_domain) }
+        Self {
+            core: MultiCore::from_parts(runtime, elements, explicit_domain),
+        }
     }
 
     #[must_use]
@@ -616,7 +665,9 @@ impl MultiUnionPwAff {
     ///
     /// Panics if `position` is outside the element tuple.
     pub fn at(&self, position: usize) -> UnionPwAff {
-        self.core.get_cloned(position).expect("multi-union-affine position out of bounds")
+        self.core
+            .get_cloned(position)
+            .expect("multi-union-affine position out of bounds")
     }
 
     #[must_use]
@@ -683,8 +734,16 @@ impl_pw_value!(
     is_nan,
     fn validate_piece(&self, _: &Space, domain_space: Option<&Space>, domain: &Set) {
         let expected = domain_space.expect("scalar domain space");
-        assert_eq!(expected, domain.space(), "piece domain has a different space");
-        assert_eq!(expected, self.local_space().space(), "piece value has a different domain");
+        assert_eq!(
+            expected,
+            domain.space(),
+            "piece domain has a different space"
+        );
+        assert_eq!(
+            expected,
+            self.local_space().space(),
+            "piece value has a different domain"
+        );
     }
 );
 
@@ -1944,11 +2003,9 @@ mod tests {
     fn multi_union_equality_aligns_parameters_and_checks_explicit_domains_and_nan() {
         Context::with(|ctx| {
             let params = |first, second| {
-                ctx.params_space(2).set_dim_name(SpaceDim::Param, 0, first).set_dim_name(
-                    SpaceDim::Param,
-                    1,
-                    second,
-                )
+                ctx.params_space(2)
+                    .set_dim_name(SpaceDim::Param, 0, first)
+                    .set_dim_name(SpaceDim::Param, 1, second)
             };
             let pq = params("p", "q");
             let qp = params("q", "p");
@@ -1972,11 +2029,9 @@ mod tests {
                 let element = UnionPwAff::empty(model.clone())
                     .add_pw_aff(part(names[0]))
                     .add_pw_aff(part(names[1]));
-                let space = SetSpace::set_from_params(model.clone()).into_space().insert_dims(
-                    SpaceDim::Set,
-                    0,
-                    1,
-                );
+                let space = SetSpace::set_from_params(model.clone())
+                    .into_space()
+                    .insert_dims(SpaceDim::Set, 0, 1);
                 MultiUnionPwAff::new(set_space(space), vec![element], None)
             };
             let original = make(&pq, false, false);
@@ -1995,7 +2050,12 @@ mod tests {
                 MultiUnionPwAff::new(space, Vec::new(), Some(explicit))
             };
             let zero_pq = zero(&pq, true);
-            assert!(zero_pq.clone().align_params(&qp).plain_is_equal(&zero(&qp, true)));
+            assert!(
+                zero_pq
+                    .clone()
+                    .align_params(&qp)
+                    .plain_is_equal(&zero(&qp, true))
+            );
             assert!(!zero_pq.plain_is_equal(&zero(&pq, false)));
 
             let nan = make(&pq, false, true);
@@ -2080,7 +2140,13 @@ mod tests {
             let mut changed = union.clone();
             changed.core.remove_entry(0, 0);
             assert_eq!(changed.len(), 2);
-            assert!(changed.entries().next().unwrap().plain_is_equal(&multi_for("A", "Y", 1)));
+            assert!(
+                changed
+                    .entries()
+                    .next()
+                    .unwrap()
+                    .plain_is_equal(&multi_for("A", "Y", 1))
+            );
             assert!(
                 changed.plain_is_equal(
                     &UnionPwMultiAff::empty(ctx.params_space(0))
@@ -2090,7 +2156,13 @@ mod tests {
             );
             changed.core.remove_entry(0, 0);
             assert_eq!(changed.len(), 1);
-            assert!(changed.entries().next().unwrap().plain_is_equal(&multi_for("B", "Z", 0)));
+            assert!(
+                changed
+                    .entries()
+                    .next()
+                    .unwrap()
+                    .plain_is_equal(&multi_for("B", "Z", 0))
+            );
             // Merging at the moved group's key exercises the repaired index.
             let changed = changed.add_pw_multi_aff(multi_for("B", "Z", 1));
             assert_eq!(union.len(), 3);
@@ -2185,7 +2257,9 @@ mod tests {
                 .is_err()
             );
             assert_eq!(union_aff.len(), 1);
-            let merged_aff = UnionPwAff { core: union_aff.core.insert_merging(make_pw_aff(1)) };
+            let merged_aff = UnionPwAff {
+                core: union_aff.core.insert_merging(make_pw_aff(1)),
+            };
             let merged_entry = merged_aff.entries().next().unwrap();
             assert_eq!(merged_aff.len(), 1);
             assert_eq!(merged_entry.len(), 2);
@@ -2327,7 +2401,6 @@ mod tests {
         });
     }
 }
-
 
 macro_rules! expression_opt {
     ($name:ident, $fallible:ident, $result:ty, $maximize:literal, $doc:literal) => {

@@ -1391,12 +1391,15 @@ impl Map {
                 tick()?;
                 let mut data = part.data().clone();
                 simplify::sort_divs(&mut data, &mut *tick)?;
+                // Sorting visits each disjunct through a finalized basic map copy.
+                simplify::mark_final(&data);
                 simplify::reduce_coefficients(&mut data, &mut *tick)?;
                 let mut tab = Tab::from_basic_map(&data, false, tick)?;
                 if !data.flags.get().contains(F::NO_IMPLICIT) {
                     tab.detect_implicit_equalities(tick)?;
                 }
-                tab.make_equalities_explicit(&mut data, true, tick)?;
+                let shared = data.flags.get().contains(F::FINAL);
+                tab.make_equalities_explicit(&mut data, shared, tick)?;
                 if !data.flags.get().contains(F::NO_REDUNDANT) {
                     tab.detect_redundant(tick)?;
                 }

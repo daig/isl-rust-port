@@ -14392,3 +14392,6 @@ mod stage4b;
 
 #[path = "support/stage4c.rs"]
 mod stage4c;
+
+#[path = "support/stage4d.rs"]
+mod stage4d;

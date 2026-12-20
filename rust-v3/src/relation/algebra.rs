@@ -58,6 +58,7 @@ fn fresh(space: Space, locals: usize) -> RelationCore {
 fn insert_constraint(data: &mut BasicRelationData, row: Vec<Int>, equality: bool) {
     if equality {
         data.eq.push(row);
+        data.clear_flags(F::NORMALIZED_DIVS);
     } else {
         data.ineq.push(row);
     }
@@ -98,6 +99,9 @@ fn append_constraints(
         copy_coefficients(&source.div.row(i)[1..], &mut row[1..], mapping);
     }
     target.clear_flags(F::FINAL | F::CONSTRAINT_FACTS | F::COORDINATE_FACTS);
+    if source.eq.rows() != 0 || source.div.rows() != 0 {
+        target.clear_flags(F::NORMALIZED_DIVS);
+    }
     Ok(())
 }
 
@@ -328,9 +332,11 @@ fn project(
         core.drop_dims(dimension, first, count);
         return finish(core.data_mut(), tick);
     }
-    data.move_columns(last_visible, col, count);
+    if col + count != last_visible {
+        data.move_columns(last_visible, col, count);
+        data.clear_flags(F::COORDINATE_FACTS | F::CONSTRAINT_FACTS | F::NORMALIZED_DIVS);
+    }
     data.div.insert_rows(0, count);
-    data.clear_flags(F::COORDINATE_FACTS | F::CONSTRAINT_FACTS);
     *data.sample.get_mut() = None;
     core.space.drop_dims_mut(dimension, first, count);
     core.sync_layout();
@@ -1683,6 +1689,15 @@ fn basic_cmp(left: &RelationCore, right: &RelationCore) -> Ordering {
     Ordering::Equal
 }
 
+impl BasicSet {
+    pub(crate) fn plain_cmp(&self, other: &Self) -> Ordering {
+        self.ctx().assert_same(other.ctx());
+        self.space()
+            .cmp(other.space())
+            .then_with(|| basic_cmp(&self.core, &other.core))
+    }
+}
+
 fn clear_disjoint(core: &UnionCore, only_multiple: bool) {
     if !only_multiple || core.disjuncts.len() > 1 {
         core.flags
@@ -2499,7 +2514,12 @@ fn intersect_union(
                 return Ok(result);
             }
         }
-        if union_equal(&left, &right)? {
+        if Rc::ptr_eq(&left, &right) {
+            return Ok(left);
+        }
+        normalize(&mut left, false, tick)?;
+        normalize(&mut right, false, tick)?;
+        if normalized_equal(&left, &right) {
             return Ok(left);
         }
     } else if !params || right.space.total_dim() != right.space.n_param() {
@@ -3957,9 +3977,10 @@ pub(crate) fn pullback_aff(value: &Aff, affine: &MultiAff, tick: &mut Tick<'_>) 
     let mut row = preimage.row(&line, width, true);
     let denom = row.remove(0);
     let ctx = value.ctx();
-    Ok(Aff::from_coefficients(
+    Aff::from_coefficients(
         LocalSpace::from_parts(domain, divisions),
         crate::Val::from_integer(ctx, denom),
         IntVec::from_ints(ctx, row),
-    ))
+    )
+    .try_normalize()
 }

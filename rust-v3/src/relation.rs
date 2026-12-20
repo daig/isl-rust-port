@@ -56,8 +56,7 @@ impl BasicMapFlags {
     pub(crate) const ALL_EQUALITIES: u16 = 1 << 7;
     pub(crate) const REDUCED_COEFFICIENTS: u16 = 1 << 8;
 
-    pub(crate) const COORDINATE_FACTS: u16 =
-        Self::SORTED | Self::NORMALIZED_DIVS | Self::REDUCED_COEFFICIENTS;
+    pub(crate) const COORDINATE_FACTS: u16 = Self::SORTED | Self::REDUCED_COEFFICIENTS;
     pub(crate) const CONSTRAINT_FACTS: u16 =
         Self::NO_IMPLICIT | Self::NO_REDUNDANT | Self::ALL_EQUALITIES;
 
@@ -99,11 +98,7 @@ impl BasicRelationData {
             n_out: layout.outputs,
             eq: DenseRows::empty(columns),
             ineq: DenseRows::empty(columns),
-            flags: Cell::new(BasicMapFlags(if div.rows() == 0 {
-                BasicMapFlags::FINAL | BasicMapFlags::NORMALIZED_DIVS
-            } else {
-                BasicMapFlags::FINAL
-            })),
+            flags: Cell::new(BasicMapFlags(BasicMapFlags::FINAL)),
             div,
             sample: RefCell::new(None),
         }
@@ -367,8 +362,10 @@ impl RelationCore {
             RelationChange::NumericDomainWidened | RelationChange::NumericDomainNarrowed => {
                 F::CONSTRAINT_FACTS | F::REDUCED_COEFFICIENTS
             }
-            RelationChange::DimensionsInserted => 0,
-            RelationChange::CoordinateLayoutChanged => F::COORDINATE_FACTS,
+            RelationChange::DimensionsInserted => {
+                F::CONSTRAINT_FACTS | F::COORDINATE_FACTS | F::NORMALIZED_DIVS
+            }
+            RelationChange::CoordinateLayoutChanged => F::SORTED,
         };
         self.data.clear_flags(F::FINAL | mask);
 
@@ -409,7 +406,10 @@ impl RelationCore {
         );
         let core = Self::make_mut(core);
         match kind {
-            ConstraintKind::Equality => core.data.eq.push(coefficients),
+            ConstraintKind::Equality => {
+                core.data.eq.push(coefficients);
+                core.data.clear_flags(BasicMapFlags::NORMALIZED_DIVS);
+            }
             ConstraintKind::Inequality => core.data.ineq.push(coefficients),
         }
         core.invalidate(RelationChange::ConstraintInserted);
@@ -430,6 +430,29 @@ impl RelationCore {
             ));
         }
         result
+    }
+
+    fn try_constraints_without_div_definitions(&self) -> IslResult<Vec<Constraint>> {
+        let ctx = self.space.ctx();
+        ctx.check_tick()?;
+        let data = &self.data;
+        if !self.local_space().divs_known() {
+            return Err(IslError::Invalid(
+                "constraints involve unknown divisions".into(),
+            ));
+        }
+        let mut constraints = Vec::new();
+        for (i, constraint) in self.constraints().into_iter().enumerate() {
+            ctx.check_tick()?;
+            if i < data.eq.rows()
+                || !(0..data.div.rows()).any(|j| {
+                    simplify::is_div_constraint(data, data.ineq.row(i - data.eq.rows()), j)
+                })
+            {
+                constraints.push(constraint);
+            }
+        }
+        Ok(constraints)
     }
 
     fn sync_layout(&mut self) {
@@ -654,6 +677,26 @@ impl BasicSet {
         result
     }
 
+    pub(crate) fn try_from_constraint(constraint: Constraint) -> IslResult<Self> {
+        constraint.ctx().check_tick()?;
+        let (local, kind, coefficients) = constraint.into_parts();
+        let mut relation = RelationCore::universe(local);
+        let data = &mut relation.data;
+        // Keep the local division positions until intersecting with the destination set.
+        for i in 0..data.div.rows() {
+            relation.space.ctx().check_tick()?;
+            if !data.div.row(i)[0].is_zero() {
+                simplify::add_div_constraints(data, i);
+            }
+        }
+        match kind {
+            ConstraintKind::Equality => data.eq.push(coefficients),
+            ConstraintKind::Inequality => data.ineq.push(coefficients),
+        }
+        data.set_flags(BasicMapFlags::FINAL);
+        Ok(Self::from_core(crate::cow::new(relation)))
+    }
+
     #[must_use]
     pub fn ctx(&self) -> &Context {
         self.core.space().ctx()
@@ -700,6 +743,10 @@ impl BasicSet {
     #[must_use]
     pub fn constraints(&self) -> Vec<Constraint> {
         self.core.constraints()
+    }
+
+    pub(crate) fn try_constraints_without_div_definitions(&self) -> IslResult<Vec<Constraint>> {
+        self.core.try_constraints_without_div_definitions()
     }
 
     #[must_use]
@@ -2537,15 +2584,19 @@ macro_rules! basic_structural_methods {
             ///
             /// Panics if the dimension range is invalid or the context interrupts the computation.
             #[must_use]
-            pub fn drop_constraints_not_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> Self {
+            pub fn drop_constraints_not_involving_dims(self, dim: $dim, first: usize, count: usize) -> Self {
+                self.try_drop_constraints_not_involving_dims(dim, first, count)
+                    .expect("cannot drop constraints")
+            }
+
+            pub(crate) fn try_drop_constraints_not_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
                 if count == 0 {
-                    return Self::from_core(crate::cow::new(RelationCore::universe(LocalSpace::from(self.space().clone()))));
+                    return Ok(Self::from_core(crate::cow::new(RelationCore::universe(LocalSpace::from(self.space().clone())))));
                 }
                 let columns = structural_columns(self.space(), self.core.data.layout(), $dimension(dim), first, count);
                 let ctx = self.ctx().clone();
-                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::drop_constraints_not_involving_dims(data, columns, tick))
-                    .expect("cannot drop constraints");
-                self
+                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::drop_constraints_not_involving_dims(data, columns, tick))?;
+                Ok(self)
             }
 
             /// Whether the relation carries an explicit emptiness proof.
@@ -3442,19 +3493,29 @@ macro_rules! union_structural_methods {
             /// Panics if the dimension range is invalid or the context interrupts the computation.
             #[must_use]
             pub fn drop_constraints_not_involving_dims(
-                mut self,
+                self,
                 dim: $dim,
                 first: usize,
                 count: usize,
             ) -> Self {
+                self.try_drop_constraints_not_involving_dims(dim, first, count)
+                    .expect("cannot drop constraints")
+            }
+
+            pub(crate) fn try_drop_constraints_not_involving_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> IslResult<Self> {
                 if count == 0 {
                     let part = crate::cow::new(RelationCore::universe(LocalSpace::from(
                         self.space().clone(),
                     )));
-                    return Self::from_core(crate::cow::new(UnionCore::singleton(
+                    return Ok(Self::from_core(crate::cow::new(UnionCore::singleton(
                         self.space().clone(),
                         part,
-                    )));
+                    ))));
                 }
                 structural_columns(
                     self.space(),
@@ -3466,14 +3527,14 @@ macro_rules! union_structural_methods {
                 let core = UnionCore::make_mut(&mut self.core);
                 for part in &mut core.disjuncts {
                     *part = $basic::from_core(part.clone())
-                        .drop_constraints_not_involving_dims(dim, first, count)
+                        .try_drop_constraints_not_involving_dims(dim, first, count)?
                         .into_core();
                 }
                 if core.disjuncts.len() > 1 {
                     core.flags
                         .set(UnionMapFlags(core.flags.get().0 & !UnionMapFlags::DISJOINT));
                 }
-                self
+                Ok(self)
             }
 
             /// Flatten parameters, tuples, and local divisions into a set tuple.
@@ -4081,15 +4142,25 @@ mod tests {
         Context::with(|ctx| {
             let basic =
                 BasicSet::from_local_space(LocalSpace::from(ctx.set_space(1, 1)).add_unknown());
-            let known =
-                F::FINAL | F::RATIONAL | F::EMPTY | F::COORDINATE_FACTS | F::CONSTRAINT_FACTS;
+            let known = F::FINAL
+                | F::RATIONAL
+                | F::EMPTY
+                | F::NORMALIZED_DIVS
+                | F::COORDINATE_FACTS
+                | F::CONSTRAINT_FACTS;
             basic.core.data.flags.set(BasicMapFlags(known));
             *basic.core.data.sample.borrow_mut() = Some(vec![]);
             let sibling = basic.clone();
             let moved = basic.move_dims((SetDim::Param, 0), (SetDim::Set, 0), 1);
             assert_eq!(
                 moved.core.data.flags.get(),
-                BasicMapFlags(F::RATIONAL | F::EMPTY | F::CONSTRAINT_FACTS)
+                BasicMapFlags(
+                    F::RATIONAL
+                        | F::EMPTY
+                        | F::NORMALIZED_DIVS
+                        | F::CONSTRAINT_FACTS
+                        | F::REDUCED_COEFFICIENTS
+                )
             );
             assert!(moved.core.data.sample.borrow().is_none());
             assert_eq!(sibling.core.data.flags.get(), BasicMapFlags(known));
@@ -4099,7 +4170,10 @@ mod tests {
                 sibling.clone().remove_params(..),
                 sibling.remove_local_divs(..),
             ] {
-                assert_eq!(dropped.core.data.flags.get(), BasicMapFlags(F::RATIONAL));
+                assert_eq!(
+                    dropped.core.data.flags.get(),
+                    BasicMapFlags(F::RATIONAL | F::NORMALIZED_DIVS)
+                );
                 assert!(dropped.core.data.sample.borrow().is_none());
             }
         });
@@ -4112,7 +4186,12 @@ mod tests {
             let mut core = RelationCore::universe(LocalSpace::from(ctx.set_space(0, 1)));
             let data = core.data_mut();
             data.ineq.push_zero_row();
-            let all = F::FINAL | F::RATIONAL | F::EMPTY | F::COORDINATE_FACTS | F::CONSTRAINT_FACTS;
+            let all = F::FINAL
+                | F::RATIONAL
+                | F::EMPTY
+                | F::NORMALIZED_DIVS
+                | F::COORDINATE_FACTS
+                | F::CONSTRAINT_FACTS;
             data.flags.set(BasicMapFlags(all));
             *data.sample.borrow_mut() = Some(vec![Int::one(), Int::zero()]);
             data.inequality_to_equality(0);

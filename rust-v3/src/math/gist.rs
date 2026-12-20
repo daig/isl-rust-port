@@ -414,13 +414,19 @@ fn basic_gist(
     let mut eq = algebra::overlying(eq.core, map.core.clone(), tick)?;
     let data = RelationCore::make_mut(&mut eq).data_mut();
     gist_strides(data, context.core.data(), tick)?;
-    let mut ctx_data = context.core.data.clone();
-    simplify::drop_constraints_involving_unknown_divs(&mut ctx_data, tick)?;
-    simplify::remove_unknown_divs(&mut ctx_data, &mut *tick)?;
-    simplify::order_divs(&mut ctx_data, &mut *tick)?;
-    simplify::align_divs(data, &ctx_data, &mut *tick)?;
-    simplify::align_divs(&mut ctx_data, data, &mut *tick)?;
-    simplify::drop_shifted_inequalities(data, &ctx_data, tick)?;
+    if data.ineq.rows() != 0 && context.core.data.ineq.rows() != 0 {
+        let mut ctx_data = context.core.data.clone();
+        simplify::drop_constraints_involving_unknown_divs(&mut ctx_data, tick)?;
+        simplify::remove_unknown_divs(&mut ctx_data, &mut *tick)?;
+        simplify::order_divs(&mut ctx_data, &mut *tick)?;
+        simplify::align_divs(data, &ctx_data, &mut *tick)?;
+        simplify::align_divs(&mut ctx_data, data, &mut *tick)?;
+        // Remove shifted rows in the underlying space, then restore division bounds.
+        let mut underlying = BasicMap::from_core(eq.clone()).underlying_set();
+        let data = RelationCore::make_mut(&mut underlying.core).data_mut();
+        simplify::drop_shifted_inequalities(data, &ctx_data, tick)?;
+        eq = algebra::overlying(underlying.core, eq, tick)?;
+    }
     let ineq = algebra::overlying(ineq.core, map.core, tick)?;
     let mut result = algebra::intersect(ineq, eq, None, tick)?;
     let data = RelationCore::make_mut(&mut result).data_mut();

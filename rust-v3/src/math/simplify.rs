@@ -1297,6 +1297,7 @@ pub(crate) fn reduce_coefficients(
         return Ok(());
     }
     let t2 = t2.expect("requested inverse");
+    data.clear_flags(F::FINAL);
     if reduce_inequalities(data, &t, &t2, &mut tick)? {
         data.clear_flags(F::NO_REDUNDANT);
         let mut progress = false;
