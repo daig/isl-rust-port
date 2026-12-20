@@ -567,21 +567,7 @@ pub enum AstNodeView<'a> {
     },
 }
 
-/// AST print configuration associated with a context.
-#[derive(Clone, Debug)]
-pub struct AstPrintOptions(Context);
-
-impl AstPrintOptions {
-    #[must_use]
-    pub fn new(ctx: &Context) -> Self {
-        Self(ctx.clone())
-    }
-
-    #[must_use]
-    pub fn ctx(&self) -> &Context {
-        &self.0
-    }
-}
+pub use crate::printer::AstPrintOptions;
 
 #[cfg(test)]
 mod tests {

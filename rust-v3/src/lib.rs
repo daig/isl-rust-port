@@ -69,6 +69,7 @@ mod math;
     doc = include_str!("../tests/ui/context/polynomial/fail/removed_positional_polynomial_accessors.md")
 )]
 mod polynomial;
+mod printer;
 mod relation;
 mod schedule;
 mod space;
@@ -107,6 +108,7 @@ pub use polynomial::{
     FoldKind, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, Term,
     UnionPwQPolynomial, UnionPwQPolynomialFold,
 };
+pub use printer::{OutputFormat, Printer, YamlStyle};
 pub use relation::{BasicMap, BasicSet, LpResult, Map, Point, Set};
 pub use schedule::{
     AstLoopType, Schedule, ScheduleConstraints, ScheduleConstraintsData, ScheduleNode,

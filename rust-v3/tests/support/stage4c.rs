@@ -571,7 +571,10 @@ fn schedule_constraints_apply_preserves_tags() {
     assert!(lines.next().is_none());
 }
 
-fn read_constraints(ctx: &Context, lines: &mut std::str::Lines<'_>) -> ScheduleConstraints {
+pub(super) fn read_constraints(
+    ctx: &Context,
+    lines: &mut std::str::Lines<'_>,
+) -> ScheduleConstraints {
     ScheduleConstraints::new(ScheduleConstraintsData {
         domain: union_set(ctx, lines),
         context: set(ctx, lines),

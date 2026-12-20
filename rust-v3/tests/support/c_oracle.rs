@@ -157,6 +157,22 @@ fn build_oracle() -> PathBuf {
     )
     .expect("write upstream AST fixtures");
 
+    let output_start = upstream_tests.find("const char *output_tests[]").unwrap();
+    let output_end = upstream_tests.find("int test_sample(isl_ctx").unwrap();
+    let ast_print_start = upstream_tests.find("static int test_ast(isl_ctx").unwrap();
+    let ast_print_end = upstream_tests
+        .find("static int test_ast_build(isl_ctx")
+        .unwrap();
+    fs::write(
+        target.join("stage5a_upstream.inc"),
+        format!(
+            "{}\n{}",
+            &upstream_tests[output_start..output_end],
+            &upstream_tests[ast_print_start..ast_print_end]
+        ),
+    )
+    .expect("write upstream printer fixtures");
+
     let mut compiler = Command::new(env::var_os("CC").unwrap_or_else(|| OsString::from("cc")));
     compiler
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])

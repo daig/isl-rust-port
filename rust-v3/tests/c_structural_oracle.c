@@ -46,6 +46,7 @@ typedef isl_basic_set public_isl_basic_set;
 #include <isl/ast_build.h>
 #include <isl/flow.h>
 #include <isl_ast_build_private.h>
+#include <isl_ast_private.h>
 #include <isl/vertices.h>
 #include <isl_vertices_private.h>
 #include <isl/fixed_box.h>
@@ -9422,7 +9423,35 @@ static void stage4d_node(isl_ast_node *node)
 	isl_ast_node_free(node);
 }
 
-static void stage4d_benchmark(const char *path)
+/* Encode the complete printer buffer, including trailing whitespace and newlines. */
+static void stage5a_text(isl_printer *p)
+{
+	char *text = p ? isl_printer_get_str(p) : NULL;
+	const unsigned char *at = (const unsigned char *) text;
+	if (!at)
+		puts("-");
+	else {
+		putchar('+');
+		for (; *at; ++at)
+			printf("%02x", (unsigned) *at);
+		putchar('\n');
+	}
+	free(text);
+	isl_printer_free(p);
+}
+
+static void stage5a_ast(isl_ctx *ctx, isl_ast_node *node)
+{
+	isl_printer *p = isl_printer_to_str(ctx);
+	p = isl_printer_set_output_format(p, ISL_FORMAT_C);
+	stage5a_text(isl_printer_print_ast_node(p, node));
+	stage5a_text(isl_ast_node_print_macros(node, isl_printer_to_str(ctx)));
+	stage5a_text(isl_printer_print_ast_node(isl_printer_to_str(ctx), node));
+	p = isl_printer_set_yaml_style(isl_printer_to_str(ctx), ISL_YAML_STYLE_BLOCK);
+	stage5a_text(isl_printer_print_ast_node(p, node));
+}
+
+static void stage4d_benchmark(const char *path, int print_ast)
 {
 	isl_ctx *ctx = isl_ctx_alloc();
 	isl_ast_build *build;
@@ -9433,6 +9462,8 @@ static void stage4d_benchmark(const char *path)
 
 	require_ptr(file, path);
 	isl_options_set_ast_build_detect_min_max(ctx, 1);
+	if (print_ast)
+		isl_options_set_ast_print_outermost_block(ctx, 0);
 	stream = isl_stream_new_file(ctx, file);
 	obj = isl_stream_read_obj(stream);
 	require_ptr(obj.v, path);
@@ -9458,8 +9489,13 @@ static void stage4d_benchmark(const char *path)
 		exit(2);
 	}
 	require_ptr(node, path);
-	stage4d_node(node);
-	putchar('\n');
+	if (print_ast) {
+		stage5a_ast(ctx, node);
+		isl_ast_node_free(node);
+	} else {
+		stage4d_node(node);
+		putchar('\n');
+	}
 	isl_ast_build_free(build);
 	isl_stream_free(stream);
 	fclose(file);
@@ -9606,9 +9642,428 @@ static int run_stage4d(int argc, char **argv)
 	if (strcmp(argv[2], "benchmarks"))
 		return argc >= 6 ? stage4d_case(argc, argv) : 2;
 	for (i = 3; i < argc; ++i)
-		stage4d_benchmark(argv[i]);
+		stage4d_benchmark(argv[i], 0);
 
 	return 0;
+}
+
+#include "stage5a_upstream.inc"
+
+static isl_printer *stage5a_configure(isl_ctx *ctx, int format, int style, int decorated)
+{
+	isl_printer *p = isl_printer_to_str(ctx);
+	p = isl_printer_set_output_format(p, format);
+	p = isl_printer_set_yaml_style(p, style);
+	if (decorated) {
+		p = isl_printer_set_indent(p, 3);
+		p = isl_printer_set_indent_prefix(p, "|");
+		p = isl_printer_set_prefix(p, ">");
+		p = isl_printer_set_suffix(p, "<");
+		p = isl_printer_set_isl_int_width(p, 4);
+	}
+	return p;
+}
+
+#define STAGE5A_MATRIX(TYPE, INIT, PRINT) do { \
+	isl_##TYPE *value = (INIT); \
+	int format, style, decorated; \
+	require_ptr(value, #TYPE); \
+	for (format = 0; format <= ISL_FORMAT_EXT_POLYLIB; ++format) \
+		for (style = 0; style < 2; ++style) \
+			for (decorated = 0; decorated < 2; ++decorated) { \
+				isl_printer *p = stage5a_configure(ctx, format, style, decorated); \
+				stage5a_text(PRINT(p, value)); \
+			} \
+	isl_##TYPE##_free(value); \
+	return 0; \
+} while (0)
+
+#define MATRIX(TYPE) \
+	if (!strcmp(type, #TYPE)) \
+		STAGE5A_MATRIX(TYPE, isl_##TYPE##_read_from_str(ctx, text), isl_printer_print_##TYPE)
+
+/* The public file reader delegates to this isl YAML stream reader. */
+isl_union_access_info *isl_stream_read_union_access_info(isl_stream *stream);
+
+static isl_union_access_info *stage5a_read_access(isl_ctx *ctx, const char *text)
+{
+	isl_stream *stream = isl_stream_new_str(ctx, text);
+	isl_union_access_info *value = isl_stream_read_union_access_info(stream);
+	isl_stream_free(stream);
+	return value;
+}
+
+static isl_printer *stage5a_print_schedule_node(isl_printer *p, isl_schedule_node *node)
+{
+	/* A failed payload printer in isl 0.27 leaves a null printer before
+	 * printing the marked implicit leaf in block style. Probe the format
+	 * in flow style to handle unsupported formats without dereferencing it. */
+	int format = isl_printer_get_output_format(p);
+	if (format != ISL_FORMAT_ISL && isl_printer_get_yaml_style(p) == ISL_YAML_STYLE_BLOCK) {
+		isl_printer *probe = isl_printer_to_str(isl_printer_get_ctx(p));
+		probe = isl_printer_set_output_format(probe, format);
+		probe = isl_printer_print_schedule_node(probe, node);
+		if (!probe)
+			return isl_printer_free(p);
+		isl_printer_free(probe);
+	}
+	return isl_printer_print_schedule_node(p, node);
+}
+
+static int stage5a_matrix(isl_ctx *ctx, const char *type, const char *text, const char *arg)
+{
+	MATRIX(val);
+	MATRIX(multi_id);
+	MATRIX(multi_val);
+	MATRIX(space);
+	MATRIX(basic_set);
+	MATRIX(basic_map);
+	MATRIX(set);
+	MATRIX(map);
+	MATRIX(aff);
+	MATRIX(pw_aff);
+	MATRIX(multi_aff);
+	MATRIX(pw_multi_aff);
+	MATRIX(multi_pw_aff);
+	MATRIX(union_set);
+	MATRIX(union_map);
+	MATRIX(union_pw_aff);
+	MATRIX(union_pw_multi_aff);
+	MATRIX(multi_union_pw_aff);
+	MATRIX(fixed_box);
+	MATRIX(schedule);
+	MATRIX(schedule_constraints);
+	if (!strcmp(type, "union_flow"))
+		STAGE5A_MATRIX(union_flow, isl_union_access_info_compute_flow(stage5a_read_access(ctx, text)), isl_printer_print_union_flow);
+	if (!strcmp(type, "union_access_info"))
+		STAGE5A_MATRIX(union_access_info, stage5a_read_access(ctx, text), isl_printer_print_union_access_info);
+	MATRIX(pw_qpolynomial);
+	MATRIX(pw_qpolynomial_fold);
+	MATRIX(union_pw_qpolynomial);
+	if (!strcmp(type, "id"))
+		STAGE5A_MATRIX(id, isl_id_alloc(ctx, text, NULL), isl_printer_print_id);
+	if (!strcmp(type, "vec")) {
+		isl_vec *vec = isl_vec_alloc(ctx, 3);
+		vec = isl_vec_set_element_si(vec, 0, 9);
+		vec = isl_vec_set_element_si(vec, 1, -2);
+		vec = isl_vec_set_element_si(vec, 2, 1337);
+		STAGE5A_MATRIX(vec, vec, isl_printer_print_vec);
+	}
+	if (!strcmp(type, "local_space")) {
+		isl_basic_set *set = isl_basic_set_read_from_str(ctx, text);
+		isl_local_space *local = isl_basic_set_get_local_space(set);
+		isl_basic_set_free(set);
+		STAGE5A_MATRIX(local_space, local, isl_printer_print_local_space);
+	}
+	if (!strcmp(type, "constraint")) {
+		isl_basic_set *set = isl_basic_set_read_from_str(ctx, text);
+		isl_constraint_list *list = isl_basic_set_get_constraint_list((public_isl_basic_set *) set);
+		isl_constraint *constraint = isl_constraint_list_get_at(list, 0);
+		isl_constraint_list_free(list);
+		isl_basic_set_free(set);
+		STAGE5A_MATRIX(constraint, constraint, isl_printer_print_constraint);
+	}
+	if (!strcmp(type, "point"))
+		STAGE5A_MATRIX(point, isl_set_sample_point(isl_set_read_from_str(ctx, text)), isl_printer_print_point);
+	if (!strcmp(type, "qpolynomial")) {
+		isl_pw_qpolynomial *pw = isl_pw_qpolynomial_read_from_str(ctx, text);
+		isl_qpolynomial *poly = isl_qpolynomial_copy(pw->p[0].qp);
+		isl_pw_qpolynomial_free(pw);
+		STAGE5A_MATRIX(qpolynomial, poly, isl_printer_print_qpolynomial);
+	}
+	if (!strcmp(type, "qpolynomial_fold")) {
+		isl_pw_qpolynomial_fold *pw = isl_pw_qpolynomial_fold_read_from_str(ctx, text);
+		isl_qpolynomial_fold *fold = isl_qpolynomial_fold_copy(pw->p[0].fold);
+		isl_pw_qpolynomial_fold_free(pw);
+		STAGE5A_MATRIX(qpolynomial_fold, fold, isl_printer_print_qpolynomial_fold);
+	}
+	if (!strcmp(type, "schedule_node") && arg) {
+		isl_schedule *schedule = isl_schedule_read_from_str(ctx, text);
+		isl_schedule_node *node = isl_schedule_get_root(schedule);
+		for (; *arg; ++arg)
+			node = isl_schedule_node_child(node, *arg - '0');
+		isl_schedule_free(schedule);
+		STAGE5A_MATRIX(schedule_node, node, stage5a_print_schedule_node);
+	}
+	if (!strcmp(type, "ast_expr") || !strcmp(type, "ast_node")) {
+		isl_stream *stream = isl_stream_new_str(ctx, text);
+		if (!strcmp(type, "ast_expr")) {
+			isl_ast_expr *expr = isl_stream_read_ast_expr(stream);
+			isl_stream_free(stream);
+			STAGE5A_MATRIX(ast_expr, expr, isl_printer_print_ast_expr);
+		} else {
+			isl_ast_node *node = isl_stream_read_ast_node(stream);
+			isl_stream_free(stream);
+			STAGE5A_MATRIX(ast_node, node, isl_printer_print_ast_node);
+		}
+	}
+	return 2;
+}
+
+#undef MATRIX
+#undef STAGE5A_MATRIX
+
+#define STAGE5A_EQUAL(TYPE, EQUAL) do { \
+	isl_##TYPE *a = isl_##TYPE##_read_from_str(ctx, original); \
+	isl_##TYPE *b = isl_##TYPE##_read_from_str(ctx, printed); \
+	isl_bool eq = EQUAL(a, b); \
+	isl_##TYPE##_free(a); \
+	isl_##TYPE##_free(b); \
+	return eq == isl_bool_true; \
+} while (0)
+
+static isl_stat stage5a_zero_polynomial(isl_pw_qpolynomial *piece, void *user)
+{
+	int *zero = user;
+	*zero = *zero && isl_pw_qpolynomial_is_zero(piece) == isl_bool_true;
+	isl_pw_qpolynomial_free(piece);
+	return isl_stat_ok;
+}
+
+static int stage5a_equal_polynomial(isl_union_pw_qpolynomial *a, isl_union_pw_qpolynomial *b)
+{
+	isl_union_set *domain_a = isl_union_pw_qpolynomial_domain(isl_union_pw_qpolynomial_copy(a));
+	isl_union_set *domain_b = isl_union_pw_qpolynomial_domain(isl_union_pw_qpolynomial_copy(b));
+	isl_union_pw_qpolynomial *diff;
+	int zero = 1;
+	int equal = isl_union_set_is_equal(domain_a, domain_b) == isl_bool_true;
+	diff = isl_union_pw_qpolynomial_sub(isl_union_pw_qpolynomial_copy(a), isl_union_pw_qpolynomial_copy(b));
+	diff = isl_union_pw_qpolynomial_gist(diff, domain_a);
+	equal = equal && isl_union_pw_qpolynomial_foreach_pw_qpolynomial(diff, &stage5a_zero_polynomial, &zero) >= 0 && zero;
+	isl_union_pw_qpolynomial_free(diff);
+	isl_union_set_free(domain_b);
+	return equal;
+}
+
+static int stage5a_roundtrip(isl_ctx *ctx, const char *type, const char *original, const char *printed)
+{
+	if (!strcmp(type, "union_set"))
+		STAGE5A_EQUAL(union_set, isl_union_set_is_equal);
+	if (!strcmp(type, "union_map"))
+		STAGE5A_EQUAL(union_map, isl_union_map_is_equal);
+	if (!strcmp(type, "union_pw_aff"))
+		STAGE5A_EQUAL(union_pw_aff, isl_union_pw_aff_plain_is_equal);
+	if (!strcmp(type, "union_pw_multi_aff"))
+		STAGE5A_EQUAL(union_pw_multi_aff, isl_union_pw_multi_aff_plain_is_equal);
+	if (!strcmp(type, "multi_union_pw_aff"))
+		STAGE5A_EQUAL(multi_union_pw_aff, isl_multi_union_pw_aff_plain_is_equal);
+	if (!strcmp(type, "schedule"))
+		STAGE5A_EQUAL(schedule, isl_schedule_plain_is_equal);
+	if (!strcmp(type, "union_pw_qpolynomial"))
+		STAGE5A_EQUAL(union_pw_qpolynomial, stage5a_equal_polynomial);
+	if (!strcmp(type, "union_pw_qpolynomial_fold")) {
+		isl_union_pw_qpolynomial_fold *a = stage4a_read_union_fold(ctx, original);
+		isl_union_pw_qpolynomial_fold *b = stage4a_read_union_fold(ctx, printed);
+		isl_bool equal = isl_union_pw_qpolynomial_fold_plain_is_equal(a, b);
+		isl_union_pw_qpolynomial_fold_free(a);
+		isl_union_pw_qpolynomial_fold_free(b);
+		return equal == isl_bool_true;
+	}
+	return 0;
+}
+
+#undef STAGE5A_EQUAL
+
+/* isl 0.27 exposes the union flow fields through YAML, but has no flow reader. */
+static int stage5a_flow_fields(isl_ctx *ctx, const char *text, isl_union_flow *flow)
+{
+	const char *keys[] = { "must_dependence", "may_dependence", "must_no_source", "may_no_source" };
+	isl_union_map *maps[] = {
+		isl_union_flow_get_full_must_dependence(flow),
+		isl_union_flow_get_full_may_dependence(flow),
+		isl_union_flow_get_must_no_source(flow),
+		isl_union_flow_get_may_no_source(flow),
+	};
+	isl_stream *stream = isl_stream_new_str(ctx, text);
+	unsigned seen = 0;
+	isl_bool more;
+	int valid = 1;
+	unsigned i;
+
+	if (isl_stream_yaml_read_start_mapping(stream) < 0)
+		exit(3);
+	while ((more = isl_stream_yaml_next(stream)) == isl_bool_true) {
+		char *key = stage4b_token(stream);
+		if (isl_stream_yaml_next(stream) < 0)
+			exit(3);
+		char *value = stage4b_token(stream);
+		isl_union_map *map = isl_union_map_read_from_str(ctx, value);
+		for (i = 0; i < 4 && strcmp(key, keys[i]); ++i)
+			;
+		if (i == 4 || isl_union_map_is_equal(map, maps[i]) != isl_bool_true)
+			valid = 0;
+		else
+			seen |= 1u << i;
+		isl_union_map_free(map);
+		free(key);
+		free(value);
+	}
+	for (i = 0; i < 4; ++i)
+		isl_union_map_free(maps[i]);
+	valid = valid && more >= 0 && seen == 15 && isl_stream_yaml_read_end_mapping(stream) >= 0;
+	isl_stream_free(stream);
+	return valid;
+}
+
+static int stage5a_flow_roundtrip(isl_ctx *ctx, const char *original, const char *access, const char *flow)
+{
+	isl_union_flow *a = isl_union_access_info_compute_flow(stage5a_read_access(ctx, original));
+	isl_union_flow *b = isl_union_access_info_compute_flow(stage5a_read_access(ctx, access));
+	int equal = a && b && stage5a_flow_fields(ctx, flow, a) && stage5a_flow_fields(ctx, flow, b);
+	isl_union_flow_free(a);
+	isl_union_flow_free(b);
+	return equal;
+}
+
+static int stage5a_constraints_roundtrip(isl_ctx *ctx, const char *original, const char *printed)
+{
+	isl_schedule_constraints *a = isl_schedule_constraints_read_from_str(ctx, original);
+	isl_schedule_constraints *b = isl_schedule_constraints_read_from_str(ctx, printed);
+	isl_union_set *a_domain = isl_schedule_constraints_get_domain(a);
+	isl_union_set *b_domain = isl_schedule_constraints_get_domain(b);
+	isl_set *a_context = isl_schedule_constraints_get_context(a);
+	isl_set *b_context = isl_schedule_constraints_get_context(b);
+	int equal = isl_union_set_is_equal(a_domain, b_domain) == isl_bool_true &&
+		isl_set_is_equal(a_context, b_context) == isl_bool_true;
+	isl_union_set_free(a_domain);
+	isl_union_set_free(b_domain);
+	isl_set_free(a_context);
+	isl_set_free(b_context);
+#define CHECK_CONSTRAINT(NAME) do { \
+	isl_union_map *left = isl_schedule_constraints_get_##NAME(a); \
+	isl_union_map *right = isl_schedule_constraints_get_##NAME(b); \
+	equal = equal && isl_union_map_is_equal(left, right) == isl_bool_true; \
+	isl_union_map_free(left); \
+	isl_union_map_free(right); \
+} while (0)
+	CHECK_CONSTRAINT(validity);
+	CHECK_CONSTRAINT(proximity);
+	CHECK_CONSTRAINT(coincidence);
+	CHECK_CONSTRAINT(conditional_validity);
+	CHECK_CONSTRAINT(conditional_validity_condition);
+#undef CHECK_CONSTRAINT
+	isl_schedule_constraints_free(a);
+	isl_schedule_constraints_free(b);
+	return equal;
+}
+
+static isl_printer *stage5a_print_user(isl_printer *p, isl_ast_print_options *options,
+	isl_ast_node *node, void *user)
+{
+	isl_ast_expr *expr = isl_ast_node_user_get_expr(node);
+	(void) user;
+	p = isl_printer_start_line(p);
+	p = isl_printer_print_str(p, "emit(");
+	p = isl_printer_print_ast_expr(p, expr);
+	p = isl_printer_print_str(p, ");");
+	p = isl_printer_end_line(p);
+	isl_ast_expr_free(expr);
+	isl_ast_print_options_free(options);
+	return p;
+}
+
+static isl_printer *stage5a_print_for(isl_printer *p, isl_ast_print_options *options,
+	isl_ast_node *node, void *user)
+{
+	(void) user;
+	p = isl_printer_start_line(p);
+	p = isl_printer_print_str(p, "// loop");
+	p = isl_printer_end_line(p);
+	return isl_ast_node_for_print(node, p, options);
+}
+
+static void stage5a_ast_options(isl_ctx *ctx, const char *text)
+{
+	isl_stream *stream = isl_stream_new_str(ctx, text);
+	isl_ast_node *node = isl_stream_read_ast_node(stream);
+	isl_ast_print_options *options = isl_ast_print_options_alloc(ctx);
+	isl_printer *p = stage5a_configure(ctx, ISL_FORMAT_C, ISL_YAML_STYLE_FLOW, 1);
+	isl_stream_free(stream);
+	require_ptr(node, "configured AST");
+	isl_options_set_ast_iterator_type(ctx, "long");
+	isl_options_set_ast_print_outermost_block(ctx, 0);
+	isl_options_set_ast_always_print_block(ctx, 1);
+	isl_options_set_ast_print_macro_once(ctx, 1);
+	p = isl_ast_op_type_set_print_name(p, isl_ast_expr_op_min, "imin");
+	p = isl_ast_op_type_set_print_name(p, isl_ast_expr_op_fdiv_q, "divide_floor");
+	p = isl_ast_node_print_macros(node, p);
+	p = isl_ast_node_print_macros(node, p);
+	options = isl_ast_print_options_set_print_user(options, &stage5a_print_user, NULL);
+	options = isl_ast_print_options_set_print_for(options, &stage5a_print_for, NULL);
+	stage5a_text(isl_ast_node_print(node, p, options));
+	isl_ast_node_free(node);
+}
+
+static void stage5a_primitives(isl_ctx *ctx)
+{
+	isl_printer *p = stage5a_configure(ctx, ISL_FORMAT_ISL, ISL_YAML_STYLE_BLOCK, 1);
+	double values[] = { -0.0, 123456.7, 0.00009999995, 0.0000123456, 1.0e75, -1.2345, 999999.9 };
+	unsigned i;
+	p = isl_printer_start_line(p);
+	p = isl_printer_yaml_start_mapping(p);
+	p = isl_printer_print_str(p, "empty");
+	p = isl_printer_yaml_next(p);
+	p = isl_printer_yaml_start_sequence(p);
+	p = isl_printer_yaml_end_sequence(p);
+	p = isl_printer_yaml_next(p);
+	p = isl_printer_print_str(p, "numbers");
+	p = isl_printer_yaml_next(p);
+	p = isl_printer_yaml_start_sequence(p);
+	for (i = 0; i < ARRAY_SIZE(values); ++i) {
+		p = isl_printer_print_double(p, values[i]);
+		p = isl_printer_yaml_next(p);
+	}
+	p = isl_printer_print_int(p, -42);
+	p = isl_printer_yaml_end_sequence(p);
+	p = isl_printer_yaml_end_mapping(p);
+	stage5a_text(p);
+}
+
+static int run_stage5a(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	int i, status = 0;
+	if (argc < 3)
+		return 2;
+	if (!strcmp(argv[2], "codegen")) {
+		for (i = 3; i < argc; ++i)
+			stage4d_benchmark(argv[i], 1);
+		return 0;
+	}
+	ctx = isl_ctx_alloc();
+	isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+	if (!strcmp(argv[2], "matrix") && argc >= 5)
+		status = stage5a_matrix(ctx, argv[3], argv[4], argc > 5 ? argv[5] : NULL);
+	else if (!strcmp(argv[2], "ast-options") && argc == 4)
+		stage5a_ast_options(ctx, argv[3]);
+	else if (!strcmp(argv[2], "primitives") && argc == 3)
+		stage5a_primitives(ctx);
+	else if (!strcmp(argv[2], "roundtrip") && argc == 6)
+		printf("%d\n", stage5a_roundtrip(ctx, argv[3], argv[4], argv[5]));
+	else if (!strcmp(argv[2], "flow-roundtrip") && argc == 6)
+		printf("%d\n", stage5a_flow_roundtrip(ctx, argv[3], argv[4], argv[5]));
+	else if (!strcmp(argv[2], "constraints-roundtrip") && argc == 5)
+		printf("%d\n", stage5a_constraints_roundtrip(ctx, argv[3], argv[4]));
+	else if (!strcmp(argv[2], "set-input") && argc == 4)
+		stage4b_set(isl_set_read_from_str(ctx, argv[3]));
+	else if (!strcmp(argv[2], "pw-aff-input") && argc == 4)
+		stage4d_pw_aff(isl_pw_aff_read_from_str(ctx, argv[3]));
+	else if (!strcmp(argv[2], "tree-input") && argc == 4) {
+		isl_schedule *schedule = isl_schedule_read_from_str(ctx, argv[3]);
+		stage4c_tree(schedule);
+		isl_schedule_free(schedule);
+	} else if (!strcmp(argv[2], "constraints-input") && argc == 4) {
+		isl_schedule_constraints *constraints = isl_schedule_constraints_read_from_str(ctx, argv[3]);
+		stage4c_constraints(constraints);
+		isl_schedule_constraints_free(constraints);
+	} else if (!strcmp(argv[2], "upstream")) {
+		status = test_output(ctx) || test_ast(ctx);
+		for (i = 0; i < (int) ARRAY_SIZE(output_tests); ++i)
+			puts(output_tests[i]);
+	} else
+		status = 2;
+	isl_ctx_free(ctx);
+	return status;
 }
 
 int main(int argc, char **argv) {
@@ -9618,6 +10073,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE5A"))
+		return run_stage5a(argc, argv);
 	if (!strcmp(argv[1], "STAGE4D"))
 		return run_stage4d(argc, argv);
 	if (!strcmp(argv[1], "STAGE4C"))

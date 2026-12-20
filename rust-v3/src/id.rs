@@ -261,6 +261,10 @@ impl Id {
         self.0.token
     }
 
+    pub(crate) fn allocation_key(&self) -> NonZeroU64 {
+        self.0.allocation
+    }
+
     /// Compare identifiers using the order of `isl_id_cmp`.
     ///
     /// Named identifiers precede anonymous ones, with names compared lexicographically.

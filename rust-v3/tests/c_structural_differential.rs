@@ -13645,7 +13645,7 @@ mod stage4a {
     use num_bigint::{BigInt, Sign};
     use std::str::Lines;
 
-    fn oracle(op: &str, input: &str, other: &[&str]) -> String {
+    pub(super) fn oracle(op: &str, input: &str, other: &[&str]) -> String {
         let mut args = ["STAGE4A", op, input].map(str::to_owned).to_vec();
         args.extend(other.iter().map(ToString::to_string));
         run_oracle(&args)
@@ -13739,7 +13739,7 @@ mod stage4a {
         result
     }
 
-    fn read_pwqp(ctx: &Context, lines: &mut Lines<'_>) -> PwQPolynomial {
+    pub(super) fn read_pwqp(ctx: &Context, lines: &mut Lines<'_>) -> PwQPolynomial {
         let domain = space(ctx, lines);
         let len = lines.next().unwrap().parse::<usize>().unwrap();
         let mut result = PwQPolynomial::empty(domain.clone());
@@ -13765,7 +13765,7 @@ mod stage4a {
         (fold_kind(kind), len.parse().unwrap())
     }
 
-    fn read_fold(ctx: &Context, lines: &mut Lines<'_>) -> PwQPolynomialFold {
+    pub(super) fn read_fold(ctx: &Context, lines: &mut Lines<'_>) -> PwQPolynomialFold {
         let domain = space(ctx, lines);
         let (kind, len) = fold_header(lines);
         let mut result = PwQPolynomialFold::empty(kind, domain.clone());
@@ -13781,7 +13781,7 @@ mod stage4a {
         result
     }
 
-    fn read_union(ctx: &Context, lines: &mut Lines<'_>) -> UnionPwQPolynomial {
+    pub(super) fn read_union(ctx: &Context, lines: &mut Lines<'_>) -> UnionPwQPolynomial {
         let space = stage3c_space(ctx, lines.next().unwrap());
         let mut result = UnionPwQPolynomial::empty(space);
         for _ in 0..lines.next().unwrap().parse::<usize>().unwrap() {
@@ -13794,7 +13794,7 @@ mod stage4a {
         read_union(ctx, &mut oracle("union-input", text, &[]).lines())
     }
 
-    fn read_union_fold(ctx: &Context, lines: &mut Lines<'_>) -> UnionPwQPolynomialFold {
+    pub(super) fn read_union_fold(ctx: &Context, lines: &mut Lines<'_>) -> UnionPwQPolynomialFold {
         let space = stage3c_space(ctx, lines.next().unwrap());
         let (kind, len) = fold_header(lines);
         let mut result = UnionPwQPolynomialFold::empty(kind, space);
@@ -14395,3 +14395,6 @@ mod stage4c;
 
 #[path = "support/stage4d.rs"]
 mod stage4d;
+
+#[path = "support/stage5a.rs"]
+mod stage5a;

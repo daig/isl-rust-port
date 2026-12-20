@@ -203,7 +203,7 @@ impl Tree {
     }
 }
 
-fn input(ctx: &Context, lines: &mut Lines<'_>) -> UnionAccessInfo {
+pub(super) fn input(ctx: &Context, lines: &mut Lines<'_>) -> UnionAccessInfo {
     assert_eq!(next(lines), "sink");
     let sink = union_map(ctx, lines);
     let order = match next(lines) {

@@ -205,7 +205,7 @@ impl BasicSet {
         if first > dim_size(self.space(), dim) || n > dim_size(self.space(), dim) - first {
             return Err(invalid("invalid sign query dimension range"));
         }
-        let data = self.polynomial_relation_data();
+        let data = self.relation_data();
         let mut tab = Tab::from_basic_map(data, false, tick)?;
         let snapshot = tab.snap();
         let mut row = vec![Int::zero(); data.layout().constraint_width()];
@@ -243,7 +243,7 @@ impl BasicSet {
             return Err(invalid("invalid bound pair dimension"));
         }
         let column = 1 + dim_offset(self.space(), dim) + pos;
-        let data = self.polynomial_relation_data();
+        let data = self.relation_data();
         for i in 0..data.eq.rows() {
             ctx.check_tick()?;
             let row = data.eq.row(i);
@@ -339,7 +339,7 @@ impl BasicSet {
     ) -> IslResult<(Self, BoundRows<'_>, BoundRows<'_>)> {
         let ctx = self.ctx();
         ctx.check_tick()?;
-        let data = self.polynomial_relation_data();
+        let data = self.relation_data();
         let local = self
             .local_space()
             .clone()

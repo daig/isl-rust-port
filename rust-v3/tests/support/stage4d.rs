@@ -99,7 +99,7 @@ fn node(output: &mut String, ast: &AstNode) {
     }
 }
 
-fn collect_paths(root: &Path, paths: &mut Vec<PathBuf>) {
+pub(super) fn collect_paths(root: &Path, paths: &mut Vec<PathBuf>) {
     for entry in root.read_dir().unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {

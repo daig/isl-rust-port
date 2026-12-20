@@ -2198,7 +2198,7 @@ pub(super) fn set_involves_dims(
     let start = 1 + dim_offset(domain.space(), dim) + first;
     for basic in domain.basic_sets() {
         domain.ctx().check_tick()?;
-        let data = basic.polynomial_relation_data();
+        let data = basic.relation_data();
         for rows in [&data.eq, &data.ineq] {
             for i in 0..rows.rows() {
                 domain.ctx().check_tick()?;

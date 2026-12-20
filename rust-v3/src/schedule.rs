@@ -601,6 +601,13 @@ impl ScheduleNode {
         self.resolved().child_count()
     }
 
+    pub(crate) fn explicit_child_count(&self) -> usize {
+        match self.resolved() {
+            ResolvedNode::Explicit(tree) => children_of(&tree.kind).count(),
+            ResolvedNode::ImplicitLeaf => 0,
+        }
+    }
+
     #[must_use]
     pub fn has_parent(&self) -> bool {
         self.0.path.is_some()

@@ -82,7 +82,7 @@ fn vertex_rows(vertex: &BasicSet) -> IslResult<Vec<&[Int]>> {
     let ctx = vertex.ctx();
     let n_param = vertex.space().n_param();
     let n_var = dim_size(vertex.space(), SetDim::Set);
-    let eq = &vertex.polynomial_relation_data().eq;
+    let eq = &vertex.relation_data().eq;
     let mut rows = vec![None; n_var];
     for i in 0..eq.rows() {
         ctx.check_tick()?;
