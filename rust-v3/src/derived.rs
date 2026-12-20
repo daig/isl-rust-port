@@ -663,19 +663,19 @@ fn validate_activity_domain(source: &Space, domain: &Space) {
 mod tests {
     use super::*;
     use crate::test_support::assert_panics;
-    use crate::{Constraint, IntoVal, LocalSpace, MapSpace, SetSpace, SpaceDim};
+    use crate::{Constraint, IntoVal, LocalSpace, SetSpace, SpaceDim};
     use std::fmt::Write;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn set_space(ctx: &Context, dimensions: usize) -> SetSpace {
-        SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
+        ctx.set_space(0, dimensions)
     }
 
     #[test]
     fn fixed_box_accepts_parameter_free_sizes_and_nan_offsets() {
         Context::with(|ctx| {
             let domain = crate::LocalSpace::from(ctx.set_space(1, 1));
-            let space = ctx.map_space(1, 1, 1);
+            let space = ctx.map_space(1, 1, 1).into_space();
             let offset =
                 MultiAff::new_in_space(space.clone(), vec![Aff::zero_on_domain(domain.clone())]);
             let size = MultiVal::zero(set_space(&ctx, 1));
@@ -751,13 +751,12 @@ mod tests {
     fn describe_box_and_stride_fixtures(ctx: &Context, result: &mut String) {
         let space = ctx
             .map_space(1, 1, 1)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "p")
             .set_tuple_name(SpaceTuple::In, "D")
             .set_tuple_name(SpaceTuple::Out, "R");
         let local = LocalSpace::from(space.clone().domain_raw());
-        let size_space =
-            SetSpace::try_from_space(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "R"))
-                .unwrap();
+        let size_space = ctx.set_space(0, 1).set_tuple_name("R");
         let bounded = FixedBox::new(
             MultiAff::new_in_space(
                 space.clone(),
@@ -809,7 +808,10 @@ mod tests {
         Context::with(|ctx| {
             let mut result = String::new();
             describe_box_and_stride_fixtures(&ctx, &mut result);
-            let square = ctx.set_space(1, 2).set_dim_name(SpaceDim::Param, 0, "p");
+            let square = ctx
+                .set_space(1, 2)
+                .into_space()
+                .set_dim_name(SpaceDim::Param, 0, "p");
             let local = LocalSpace::from(square.clone());
             let source = BasicSet::from_constraints(
                 local.clone(),
@@ -899,7 +901,7 @@ mod tests {
         Context::with(|ctx| {
             let domain_local = crate::LocalSpace::from(ctx.set_space(0, 1));
             let offset_element = Aff::zero_on_domain(domain_local.clone());
-            let offset_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+            let offset_space = ctx.map_space(0, 1, 1);
             let offset = MultiAff::new(offset_space, vec![offset_element.clone()]);
             let size = MultiVal::new(set_space(&ctx, 1), vec![ctx.val(4)]);
             let fixed_box = FixedBox::new(offset, size);
@@ -945,23 +947,17 @@ mod tests {
         Context::with(|ctx| {
             let local = crate::LocalSpace::from(ctx.set_space(1, 1));
             let offset = MultiAff::new(
-                MapSpace::try_from_space(ctx.map_space(1, 1, 1)).expect("map space"),
+                ctx.map_space(1, 1, 1),
                 vec![Aff::zero_on_domain(local.clone())],
             );
-            let wrongly_parameterized =
-                MultiVal::zero(SetSpace::try_from_space(ctx.set_space(1, 1)).unwrap());
+            let wrongly_parameterized = MultiVal::zero(ctx.set_space(1, 1));
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
                     let _ = FixedBox::new(offset.clone(), wrongly_parameterized);
                 }))
                 .is_err()
             );
-            let wrong_range = MultiVal::zero(
-                SetSpace::try_from_space(
-                    ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "Other"),
-                )
-                .unwrap(),
-            );
+            let wrong_range = MultiVal::zero(ctx.set_space(0, 1).set_tuple_name("Other"));
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
                     let _ = FixedBox::new(offset, wrong_range);
@@ -978,9 +974,10 @@ mod tests {
     #[test]
     fn vertex_and_cell_activity_domains_require_parameter_space() {
         Context::with(|ctx| {
-            let source_space = ctx
-                .set_space(1, 1)
-                .set_dim_name(crate::SpaceDim::Param, 0, "p");
+            let source_space =
+                ctx.set_space(1, 1)
+                    .into_space()
+                    .set_dim_name(crate::SpaceDim::Param, 0, "p");
             let source_local = crate::LocalSpace::from(source_space.clone());
             let vertex = BasicSet::from_constraints(
                 source_local.clone(),

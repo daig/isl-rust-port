@@ -4,8 +4,8 @@ error[E0277]: `Rc<isl::val::ValInner>` cannot be sent between threads safely
 6 |     assert_send::<Val>();
   |                   ^^^ `Rc<isl::val::ValInner>` cannot be sent between threads safely
   |
-  = help: within `Val`, the trait `Send` is not implemented for `Rc<isl::val::ValInner>`
-note: required because it appears within the type `Val`
+  = help: within `isl::Val`, the trait `Send` is not implemented for `Rc<isl::val::ValInner>`
+note: required because it appears within the type `isl::Val`
  --> src/val.rs
   |
   | pub struct Val(Rc<ValInner>);

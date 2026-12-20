@@ -540,7 +540,10 @@ mod tests {
     #[test]
     fn compression_projects_parameters_and_variables_and_restores_coordinates() {
         Context::with(|ctx| {
-            let space = ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p");
+            let space = ctx
+                .set_space(1, 1)
+                .into_space()
+                .set_dim_name(SpaceDim::Param, 0, "p");
             let local = LocalSpace::from(space);
             let set = BasicSet::from_constraints(
                 local.clone(),

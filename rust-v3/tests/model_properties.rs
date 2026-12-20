@@ -28,11 +28,11 @@ fn hash<T: Hash>(value: &T) -> u64 {
 }
 
 fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace {
-    SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
+    ctx.set_space(parameters, dimensions)
 }
 
 fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
-    MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
+    ctx.map_space(parameters, input, output)
 }
 
 fn dimension_ids(space: &Space, dimension: SpaceDim) -> Vec<Option<Id>> {
@@ -43,7 +43,7 @@ fn dimension_ids(space: &Space, dimension: SpaceDim) -> Vec<Option<Id>> {
 }
 
 fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> Space {
-    let mut space = ctx.map_space(parameters, input, output);
+    let mut space = ctx.map_space(parameters, input, output).into_space();
     for (dimension, size, prefix) in [
         (SpaceDim::Param, parameters, "p"),
         (SpaceDim::In, input, "i"),
@@ -187,7 +187,7 @@ proptest! {
 
         let parameter_position = usize::from(insert_controls[0]) % (parameters + 1);
         let parameter_count = usize::from(insert_controls[1]) % 3;
-        let mut nested = ctx.map_space(parameters, 1, 1);
+        let mut nested = ctx.map_space(parameters, 1, 1).into_space();
         for position in 0..parameters {
             nested = nested.set_dim_id(
                 SpaceDim::Param,
@@ -195,7 +195,7 @@ proptest! {
                 base.dim_id(SpaceDim::Param, position).expect("named parameter"),
             );
         }
-        let mut wrapped = ctx.set_space(parameters, 2);
+        let mut wrapped = ctx.set_space(parameters, 2).into_space();
         for position in 0..parameters {
             wrapped = wrapped.set_dim_id(
                 SpaceDim::Param,
@@ -313,7 +313,7 @@ proptest! {
         denominator in 1i64..10,
     ) {
         Context::with(|ctx| {
-        let mut source = ctx.set_space(parameter_count, set_count);
+        let mut source = ctx.set_space(parameter_count, set_count).into_space();
         for position in 0..parameter_count {
             source = source.set_dim_name(SpaceDim::Param, position, format!("p{position}"));
         }
@@ -429,12 +429,12 @@ proptest! {
             }
         }
 
-        let mut first = ctx.set_space(parameters, dimensions);
+        let mut first = ctx.set_space(parameters, dimensions).into_space();
         for position in 0..parameters {
             first = first.set_dim_name(SpaceDim::Param, position, format!("p{position}"));
         }
-        let mut second = ctx.set_space(parameters, dimensions);
-        let mut third = ctx.set_space(parameters, dimensions);
+        let mut second = ctx.set_space(parameters, dimensions).into_space();
+        let mut third = ctx.set_space(parameters, dimensions).into_space();
         for position in 0..parameters {
             let id = first
                 .dim_id(SpaceDim::Param, position)
@@ -456,7 +456,7 @@ proptest! {
         prop_assert_eq!(&typed_first, &typed_second);
         prop_assert_eq!(hash(&typed_first), hash(&typed_second));
 
-        let anonymous = ctx.map_space(parameters, dimensions, dimensions);
+        let anonymous = ctx.map_space(parameters, dimensions, dimensions).into_space();
         let anonymous_clone = anonymous.clone();
         let typed_map = MapSpace::try_from_space(anonymous).expect("map space");
         let typed_map_clone = MapSpace::try_from_space(anonymous_clone)
@@ -528,7 +528,7 @@ proptest! {
             i64::from(values[5]) + 1
         );
 
-        let space = ctx.set_space(parameters, dimensions);
+        let space = ctx.set_space(parameters, dimensions).into_space();
         let retained_space = space.clone();
         let invalid_space = catch_unwind(AssertUnwindSafe(|| {
             let _ = space.clone().insert_dims(SpaceDim::Set, dimensions + 1, 1);

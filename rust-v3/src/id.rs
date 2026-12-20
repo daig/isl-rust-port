@@ -36,6 +36,85 @@ fn record_id_allocation() {
     ID_ALLOCATIONS.with(|allocations| allocations.set(allocations.get() + 1));
 }
 
+/// Application data indexed by token identity, independent of identifier names.
+#[derive(Clone, Debug)]
+pub struct IdMap<V>(HashMap<IdToken, V>);
+impl<V> Default for IdMap<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V> IdMap<V> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(HashMap::with_capacity(capacity))
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn insert_token(&mut self, value: V) -> IdToken {
+        let token = IdToken::fresh();
+        self.0.insert(token, value);
+        token
+    }
+
+    pub fn bind<'name>(&mut self, ctx: &Context, name: impl IntoName<'name>, value: V) -> Id {
+        ctx.id_with_token(name, self.insert_token(value))
+    }
+
+    pub fn bind_anonymous(&mut self, ctx: &Context, value: V) -> Id {
+        ctx.anonymous_id_with_token(self.insert_token(value))
+    }
+
+    /// # Panics
+    /// Panics if the identifier has no token.
+    #[track_caller]
+    pub fn insert_for_id(&mut self, id: &Id, value: V) -> Option<V> {
+        self.0
+            .insert(id.token().expect("identifier has no token"), value)
+    }
+
+    #[must_use]
+    pub fn get_by_token(&self, token: IdToken) -> Option<&V> {
+        self.0.get(&token)
+    }
+
+    #[must_use]
+    pub fn get(&self, id: &Id) -> Option<&V> {
+        self.get_by_token(id.token()?)
+    }
+
+    pub fn get_mut(&mut self, id: &Id) -> Option<&mut V> {
+        self.0.get_mut(&id.token()?)
+    }
+
+    pub fn remove(&mut self, id: &Id) -> Option<V> {
+        self.0.remove(&id.token()?)
+    }
+
+    #[must_use]
+    pub fn contains(&self, id: &Id) -> bool {
+        self.get(id).is_some()
+    }
+}
 #[derive(Default)]
 pub(crate) struct IdTable {
     plain: HashMap<Rc<str>, Weak<IdInner>>,

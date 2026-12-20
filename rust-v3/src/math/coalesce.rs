@@ -200,7 +200,7 @@ impl Info {
         self.tab.update_basic_map(&mut data, tick)?;
         simplify::gauss(&mut data, &mut *tick)?;
         simplify::finalize(&mut data, &mut *tick)?;
-        let space = ctx.set_space(0, total);
+        let space = ctx.set_space(0, total).into_space();
         Ok(Set::from_basic_set(BasicSet::from_core(
             RelationCore::from_data(space, data),
         )))

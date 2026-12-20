@@ -3,8 +3,7 @@ use super::{
 };
 use crate::relation::check_named_alignment;
 use crate::{
-    IslError, IslResult, MultiUnionPwAff, Set, SetSpace, Space, SpaceDim, UnionMap,
-    UnionPwMultiAff, UnionSet,
+    IslError, IslResult, MultiUnionPwAff, Set, SetSpace, Space, UnionMap, UnionPwMultiAff, UnionSet,
 };
 use std::rc::Rc;
 
@@ -663,9 +662,7 @@ impl ScheduleNode {
                 }
                 let domain = graft.domain_set();
                 let space = SetSpace::set_from_params(domain.parameter_space().clone())
-                    .into_space()
-                    .insert_dims(SpaceDim::Set, 0, self.try_schedule_depth()?);
-                let space = SetSpace::try_from_space(space).expect("schedule coordinates");
+                    .add_set_dims(self.try_schedule_depth()?);
                 UnionMap::try_from_domain_and_range(
                     UnionSet::from_set(Set::universe(space)),
                     domain.clone(),

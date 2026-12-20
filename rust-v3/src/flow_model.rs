@@ -410,10 +410,8 @@ mod tests {
 
     fn dynamic_relation(ctx: &Context, name: &str) -> UnionMap {
         let parameters = ctx.params_space(0);
-        let space = ctx
-            .map_space(0, 1, 1)
-            .set_tuple_name(crate::SpaceTuple::In, name);
-        let space = MapSpace::try_from_space(space).expect("map-shaped space");
+        let space = ctx.map_space(0, 1, 1).set_domain_tuple_name(name);
+
         UnionMap::empty(parameters).add_map(Map::universe(space))
     }
 
@@ -519,12 +517,9 @@ mod tests {
     }
 
     fn statement_space(ctx: &Context, name: &str, n: usize) -> SetSpace {
-        SetSpace::try_from_space(
-            ctx.set_space(1, n)
-                .set_dim_name(SpaceDim::Param, 0, "p")
-                .set_tuple_name(SpaceTuple::Set, name),
-        )
-        .expect("set-shaped space")
+        ctx.set_space(1, n)
+            .set_dim_name(crate::SetDim::Param, 0, "p")
+            .set_tuple_name(name)
     }
 
     fn access_space(ctx: &Context, sink: &str, data: &str) -> MapSpace {

@@ -226,7 +226,7 @@ fn remove_stride(
     } else {
         map.into_set()
     };
-    let set_space = SetSpace::try_from_space(set.space().clone()).expect("set space");
+    let set_space = set.set_space();
     let local = LocalSpace::from(set.space().clone());
     let mut row = eq[..output.end].to_vec();
     let col = output.start + pos;
@@ -483,8 +483,7 @@ fn plug_output(map: Map, pos: usize, affine: Aff, tick: &mut Tick<'_>) -> IslRes
             SetSpace::try_from_space(domain.clone()).expect("domain"),
         )?;
         let scalar = scalar_expression_space(domain);
-        let product = MapSpace::try_from_space(identity.space().clone())
-            .expect("identity map")
+        let product = MapSpace::from_known_shape(identity.space().clone())
             .range_product(MapSpace::try_from_space(scalar).expect("scalar map"));
         let mut coordinates: Vec<_> = identity.iter().cloned().collect();
         coordinates.push(affine);

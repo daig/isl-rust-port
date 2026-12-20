@@ -19,8 +19,8 @@ use crate::math::tab::Tab;
 use crate::math::{Tick, equalities, lp, seq, simplify};
 use crate::storage::{DenseRows, RowLayout};
 use crate::{
-    ConvexHullAlgorithm, IslError, IslResult, LocalSpace, MapDim, SetDim, SetSpace, Space,
-    SpaceDim, UnionMap, UnionSet,
+    ConvexHullAlgorithm, IslError, IslResult, LocalSpace, MapDim, SetDim, Space, SpaceDim,
+    UnionMap, UnionSet,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -496,10 +496,6 @@ impl UnionSet {
     }
 }
 
-fn set_space(space: &Space) -> SetSpace {
-    SetSpace::try_from_space(space.clone()).expect("set space")
-}
-
 fn pure_data(dim: usize) -> Data {
     let data = Data::new(RowLayout::for_set(0, dim, 0), DenseRows::empty(dim + 2));
     data.set_flags(F::RATIONAL);
@@ -529,13 +525,13 @@ fn basic_preimage(
         transform,
         tick,
     )?;
-    let space = set.ctx().set_space(0, transform.columns() - 1);
+    let space = set.ctx().set_space(0, transform.columns() - 1).into_space();
     RelationCore::replace_space(&mut set.core, space);
     Ok(set)
 }
 
 fn set_preimage(set: &Set, transform: &RawMat, tick: &mut Tick<'_>) -> IslResult<Set> {
-    let mut result = Set::empty(set_space(&set.ctx().set_space(0, transform.columns() - 1)));
+    let mut result = Set::empty(set.ctx().set_space(0, transform.columns() - 1));
     for part in set.basic_sets() {
         tick()?;
         result = result.add_basic_set(basic_preimage(part, transform, tick)?);
@@ -544,7 +540,7 @@ fn set_preimage(set: &Set, transform: &RawMat, tick: &mut Tick<'_>) -> IslResult
 }
 
 fn convex_hull_0d(set: &Set) -> IslResult<BasicSet> {
-    let space = set_space(set.space());
+    let space = set.set_space();
     Ok(if set.try_is_empty()? {
         BasicSet::empty(space)
     } else {
@@ -596,7 +592,7 @@ fn convex_hull_1d(set: &Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
         }
     }
     let Some(bounds) = bounds else {
-        return Ok(BasicSet::empty(set_space(set.space())));
+        return Ok(BasicSet::empty(set.set_space()));
     };
     let mut hull = pure_data(1);
     for row in bounds.into_iter().flatten() {
@@ -863,11 +859,11 @@ fn uset_convex_hull_wrap(mut set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSe
 fn uset_convex_hull_wrap_bounded(set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
     let dim = set.space().total_dim();
     if dim == 0 {
-        return Ok(BasicSet::universe(set_space(set.space())).set_rational(true));
+        return Ok(BasicSet::universe(set.set_space()).set_rational(true));
     }
     let set = rationalize(set, tick)?.try_coalesce()?;
     match (set.core.disjuncts.as_slice(), dim) {
-        ([], _) => Ok(BasicSet::empty(set_space(set.space()))),
+        ([], _) => Ok(BasicSet::empty(set.set_space())),
         ([part], _) => BasicSet::from_core(part.clone()).try_remove_redundancies(),
         (_, 1) => convex_hull_1d(&set, tick),
         _ => uset_convex_hull_wrap(set, tick),
@@ -905,7 +901,7 @@ fn convex_hull_pair_elim(
         hull.eq.prepend_row(row);
     }
     BasicSet::from_core(RelationCore::from_data(
-        ctx.set_space(0, 3 * width - 1),
+        ctx.set_space(0, 3 * width - 1).into_space(),
         hull,
     ))
     .try_remove_dims(SetDim::Set, dim, 2 * width)?
@@ -1112,7 +1108,7 @@ fn uset_convex_hull_unbounded(set: &Set, tick: &mut Tick<'_>) -> IslResult<Basic
         }
         parts.push(hull);
         if lin.n_equality() < dim {
-            let mut set = Set::empty(set_space(set.space()));
+            let mut set = Set::empty(set.set_space());
             for part in parts {
                 tick()?;
                 set = set.add_basic_set(part);
@@ -1129,7 +1125,7 @@ fn uset_convex_hull(set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
     }
     let set = rationalize(set.try_coalesce()?, tick)?;
     match (set.core.disjuncts.as_slice(), dim) {
-        ([], _) => return Ok(BasicSet::empty(set_space(set.space()))),
+        ([], _) => return Ok(BasicSet::empty(set.set_space())),
         ([part], _) => return Ok(BasicSet::from_core(part.clone())),
         (_, 1) => return convex_hull_1d(&set, tick),
         _ => {}
@@ -1167,7 +1163,7 @@ mod tests {
     use crate::{Constraint, Context, ContextOptions};
 
     fn set_with_rows(ctx: &Context, parts: &[&[[i64; 3]]]) -> Set {
-        let space = set_space(&ctx.set_space(0, 2));
+        let space = ctx.set_space(0, 2);
         let local = LocalSpace::from(space.clone().into_space());
         parts.iter().fold(Set::empty(space), |set, rows| {
             let constraints = rows
@@ -1240,8 +1236,8 @@ mod tests {
         ctx.resume();
         assert!(set.try_convex_hull().is_ok());
 
-        let empty = Set::empty(set_space(&ctx.set_space(0, 1)));
-        let basic = BasicSet::universe(set_space(empty.space()));
+        let empty = Set::empty(ctx.set_space(0, 1));
+        let basic = BasicSet::universe(empty.set_space());
         let map = Map::empty(crate::MapSpace::anonymous(&ctx, 0, 1, 1));
         assert!(matches!(
             empty.try_dim_is_bounded(SetDim::Set, 1),

@@ -8,7 +8,7 @@ description = "Safe pure-Rust port of the Integer Set Library (isl 0.27) for pol
 publish = false
 
 [features]
-default = []
+default = ["polynomial", "stream"]
 polynomial = []
 stream = []
 

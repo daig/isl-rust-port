@@ -10,7 +10,7 @@ help: there is a method `pieces` with a similar name, but with different argumen
   |     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, Aff)> + '_ {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error[E0599]: no method named `piece` found for reference `&PwMultiAff` in the current scope
+error[E0599]: no method named `piece` found for reference `&isl::PwMultiAff` in the current scope
   --> tests/ui/context/fail/removed_positional_expression_accessors.rs:10:29
    |
 10 |     let _ = piecewise_multi.piece(0);

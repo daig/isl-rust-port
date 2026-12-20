@@ -1,4 +1,4 @@
-use isl::{Context, SpaceTuple};
+use isl::Context;
 use std::cmp::Ordering;
 
 fn main() {
@@ -17,8 +17,8 @@ fn main() {
             assert_ne!(outer_id, inner.id("S"));
             assert_eq!(outer_space, inner.set_space(0, 2));
             assert_ne!(
-                outer_space.clone().set_tuple_name(SpaceTuple::Set, "S"),
-                inner.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "S"),
+                outer_space.clone().set_tuple_name("S"),
+                inner.set_space(0, 2).set_tuple_name("S"),
             );
         });
 

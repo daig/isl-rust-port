@@ -195,16 +195,11 @@ const LOOP_TYPES: [(AstLoopType, &str); 3] = [
 
 fn loop_type_space(parameters: &Space, name: &str, isolate: bool) -> SetSpace {
     let range = SetSpace::set_from_params(parameters.clone())
-        .insert_set_dims(0, 1)
-        .into_space()
-        .set_tuple_name(SpaceTuple::Set, name);
-    let range = SetSpace::try_from_space(range).expect("loop type set space");
+        .add_set_dims(1)
+        .set_tuple_name(name);
     if isolate {
-        let map = MapSpace::from_range(range)
-            .into_space()
-            .set_tuple_name(SpaceTuple::In, "isolate");
-        MapSpace::try_from_space(map)
-            .expect("loop type map space")
+        MapSpace::from_range(range)
+            .set_domain_tuple_name("isolate")
             .wrap()
     } else {
         range
@@ -1822,9 +1817,9 @@ fn validate_constraint_relation(parameters: &Space, relation: &UnionMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UnionPwAff;
     use crate::cow::{outer_allocations, reset_outer_allocations};
     use crate::test_support::assert_panics;
-    use crate::{MapSpace, UnionPwAff};
 
     fn reset_cursor_costs() {
         CURRENT_SUBTREE_READS.with(|reads| reads.set(0));
@@ -1847,14 +1842,12 @@ mod tests {
     }
 
     fn zero_set(ctx: &Context) -> Set {
-        Set::universe(
-            SetSpace::try_from_space(ctx.set_space(0, 0)).expect("zero-dimensional set space"),
-        )
+        Set::universe(ctx.set_space(0, 0))
     }
 
     fn partial_schedule(ctx: &Context) -> MultiUnionPwAff {
         let params = parameters(ctx);
-        let range = SetSpace::try_from_space(ctx.set_space(0, 1)).expect("band range space");
+        let range = ctx.set_space(0, 1);
         MultiUnionPwAff::new(range, vec![UnionPwAff::empty(params)], None)
     }
 
@@ -2065,8 +2058,7 @@ mod tests {
         Context::with(|ctx| {
             let base = schedule(&ctx);
             let original = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
-            let zero_range =
-                SetSpace::try_from_space(ctx.set_space(0, 0)).expect("zero-member band range");
+            let zero_range = ctx.set_space(0, 0);
             let zero_partial = MultiUnionPwAff::new(
                 zero_range,
                 Vec::new(),
@@ -2105,16 +2097,7 @@ mod tests {
                 AstLoopType::Atomic
             );
 
-            let isolate = Set::universe(
-                SetSpace::try_from_space(
-                    MapSpace::try_from_space(ctx.map_space(0, 0, 1))
-                        .expect("map space")
-                        .wrap()
-                        .into_space()
-                        .set_tuple_name(SpaceTuple::Set, "isolate"),
-                )
-                .expect("wrapped isolate option space"),
-            );
+            let isolate = Set::universe(ctx.map_space(0, 0, 1).wrap().set_tuple_name("isolate"));
             let options = UnionSet::empty(parameters(&ctx)).add_set(isolate);
             let anchored = changed.clone().band_set_ast_build_options(options);
             assert!(anchored.is_subtree_anchored());
@@ -2267,7 +2250,7 @@ mod tests {
         Context::with(|ctx| {
             let base = schedule(&ctx);
             let partial = MultiUnionPwAff::new(
-                SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap(),
+                ctx.set_space(0, 4),
                 vec![UnionPwAff::empty(parameters(&ctx)); 4],
                 None,
             );
@@ -2314,7 +2297,7 @@ mod tests {
         Context::with(|ctx| {
             let base = schedule(&ctx);
             let p = parameters(&ctx);
-            let range = SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap();
+            let range = ctx.set_space(0, 4);
             let partial = MultiUnionPwAff::new(range, vec![UnionPwAff::empty(p.clone()); 4], None);
             let band = leaf(&base).insert_partial_schedule(partial);
             let option = |name, isolate| Set::universe(loop_type_space(&p, name, isolate));
@@ -2437,8 +2420,7 @@ mod tests {
             });
 
             let mismatched_parameters = ctx.params_space(1);
-            let mismatched_range =
-                SetSpace::try_from_space(ctx.set_space(1, 1)).expect("band range");
+            let mismatched_range = ctx.set_space(1, 1);
             let mismatched_partial = MultiUnionPwAff::new(
                 mismatched_range,
                 vec![UnionPwAff::empty(mismatched_parameters)],
@@ -2504,8 +2486,7 @@ mod tests {
             });
             assert!(preserved.proximity().is_empty());
 
-            let non_parameter_context =
-                Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space"));
+            let non_parameter_context = Set::universe(ctx.set_space(0, 1));
             let still_preserved = preserved.clone();
             assert_panics(|| {
                 let _ = preserved.set_context(non_parameter_context);

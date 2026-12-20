@@ -7,11 +7,11 @@ use isl::{
 };
 
 fn set_space(ctx: &Context, dims: usize) -> SetSpace {
-    SetSpace::try_from_space(ctx.set_space(0, dims)).unwrap()
+    ctx.set_space(0, dims)
 }
 
 fn map_space(ctx: &Context) -> MapSpace {
-    MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap()
+    ctx.map_space(0, 1, 1)
 }
 
 fn local_space(ctx: &Context) -> LocalSpace {
@@ -84,7 +84,7 @@ rejects_foreign! {
     }
 
     fn mix_id_space(left, right) {
-        let _ = left.set_space(0, 1).set_tuple_id(SpaceTuple::Set, right.id("S"));
+        let _ = left.set_space(0, 1).into_space().set_tuple_id(SpaceTuple::Set, right.id("S"));
     }
 
     fn mix_spaces(left, right) {
@@ -559,14 +559,14 @@ foreign_stage3a_lifting!(
 foreign_stage3a_lifting!(
     stage3a_multi_aff_checks_context_before_cancellation,
     stage3a_multi_aff_checks_context_before_quota,
-    |ctx: &Context| MultiAff::zero(ctx.set_space(0, 1)),
+    |ctx: &Context| MultiAff::zero(ctx.set_space(0, 1).into_space()),
     MultiUnionPwAff::try_multi_aff_on_domain
 );
 
 foreign_stage3a_lifting!(
     stage3a_pw_multi_aff_checks_context_before_cancellation,
     stage3a_pw_multi_aff_checks_context_before_quota,
-    |ctx: &Context| PwMultiAff::from_multi_aff(MultiAff::zero(ctx.set_space(0, 1))),
+    |ctx: &Context| PwMultiAff::from_multi_aff(MultiAff::zero(ctx.set_space(0, 1).into_space())),
     MultiUnionPwAff::try_pw_multi_aff_on_domain
 );
 
@@ -593,7 +593,7 @@ rejects_foreign! {
     }
 
     fn stage4b_restriction_context_precedes_cancellation(left, right) {
-        let zero = MapSpace::try_from_space(left.map_space(0, 0, 0)).unwrap();
+        let zero = left.map_space(0, 0, 0);
         let token = left.cancel_token();
         let foreign = universe(right, 0);
         let input = isl::AccessInfo::new(Map::universe(zero.clone()), 1, |a, b| usize::from(a < b))
@@ -631,7 +631,7 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
     }
 
     let ctx = Context::new();
-    let zero = MapSpace::try_from_space(ctx.map_space(0, 0, 0)).unwrap();
+    let zero = ctx.map_space(0, 0, 0);
     let access = Map::universe(zero);
     let accesses = UnionMap::from_map(access.clone());
     let tree = Schedule::from_domain(accesses.clone().domain());

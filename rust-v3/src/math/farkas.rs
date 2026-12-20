@@ -41,7 +41,7 @@ fn space_coefficients(space: &Space, tick: &mut Tick<'_>) -> IslResult<Space> {
         return Err(IslError::Invalid("not a proper set space".into()));
     }
     let n_param = space.n_param();
-    let mut domain = space.ctx().set_space(0, 1 + n_param);
+    let mut domain = space.ctx().set_space(0, 1 + n_param).into_space();
     domain = domain.set_dim_name(SpaceDim::Set, 0, "c_cst");
     for i in 0..n_param {
         tick()?;
@@ -406,6 +406,7 @@ mod tests {
         let ctx = Context::new();
         let space = ctx
             .map_space(1, 1, 1)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "p")
             .set_dim_name(SpaceDim::In, 0, "x")
             .set_dim_name(SpaceDim::Out, 0, "y")
@@ -487,12 +488,14 @@ mod tests {
 
         let coeff_a = ctx
             .map_space(0, 1, 1)
+            .into_space()
             .set_dim_name(SpaceDim::In, 0, "c_cst")
             .set_tuple_name(SpaceTuple::Out, "A")
             .wrap()
             .set_tuple_name(SpaceTuple::Set, "coefficients");
         let coeff_b = ctx
             .map_space(0, 2, 1)
+            .into_space()
             .set_dim_name(SpaceDim::In, 0, "c_cst")
             .set_dim_name(SpaceDim::In, 1, "c_q")
             .set_tuple_name(SpaceTuple::Out, "B")

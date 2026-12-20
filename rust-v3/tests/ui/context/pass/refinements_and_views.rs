@@ -1,5 +1,5 @@
 use isl::{
-    AstExpr, AstExprView, AstNode, AstNodeView, Context, Schedule, ScheduleNode, Set, SetSpace,
+    AstExpr, AstExprView, AstNode, AstNodeView, Context, Schedule, ScheduleNode, Set,
     UnionSet,
 };
 
@@ -24,7 +24,7 @@ fn main() {
         assert!(matches!(node.view(), AstNodeView::User { .. }));
 
         let set = Set::universe(
-            SetSpace::try_from_space(ctx.set_space(0, 0)).unwrap(),
+            ctx.set_space(0, 0),
         );
         let schedule = Schedule::from_domain(UnionSet::empty(ctx.params_space(0)).add_set(set));
         let root = schedule.root();

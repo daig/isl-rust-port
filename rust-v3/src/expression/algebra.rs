@@ -404,7 +404,7 @@ enum ScalarTest {
 impl ScalarTest {
     fn select(self, domain: Set, value: Aff) -> IslResult<Set> {
         if value.is_nan() {
-            return Ok(Set::empty(set_space(domain.space())));
+            return Ok(Set::empty(domain.set_space()));
         }
         let rational = domain.basic_sets().any(|part| part.is_rational());
         let kind = match self {
@@ -496,7 +496,7 @@ impl PwAff {
         if domain.space() != value.local_space().space() {
             return Err(invalid("affine piece has a different domain space"));
         }
-        Ok(Self::empty(set_space(domain.space())).add_piece(domain, value))
+        Ok(Self::empty(domain.set_space()).add_piece(domain, value))
     }
 
     /// Construct an affine constant restricted to a domain.
@@ -805,7 +805,7 @@ impl Set {
     unary!(indicator_function, try_indicator_function, PwAff, |set| {
         let complement = set.clone().try_complement()?;
         let local = LocalSpace::from(set.space().clone());
-        Ok(PwAff::empty(set_space(set.space()))
+        Ok(PwAff::empty(set.set_space())
             .add_piece(set, Aff::val_on_domain(local.clone(), 1))
             .add_piece(complement, Aff::val_on_domain(local, 0)))
     });
@@ -1038,8 +1038,8 @@ impl PwMultiAff {
             return Err(invalid("range product domains differ"));
         }
         let space = if left.space().is_map() && right.space().is_map() {
-            let left_space = MapSpace::try_from_space(left.space().clone()).expect("map space");
-            let right_space = MapSpace::try_from_space(right.space().clone()).expect("map space");
+            let left_space = MapSpace::from_known_shape(left.space().clone());
+            let right_space = MapSpace::from_known_shape(right.space().clone());
             let product = left_space.range_product(right_space);
             if flat {
                 product.flatten_range().into_space()
@@ -1552,8 +1552,7 @@ impl Map {
         check_named_alignment(self.space(), bound.space())?;
         let map = self.align_params_to(bound.space());
         let bound = bound.align_params(map.space());
-        let space = MapSpace::try_from_space(map.space().clone())
-            .map_err(|_| invalid("bounds require a map space"))?;
+        let space = map.map_space();
         if map.space() != bound.space() {
             return Err(invalid("bound mapping space differs from map space"));
         }
@@ -1664,9 +1663,13 @@ mod tests {
         };
         let positive = half([0, 1, 1]);
         let negative = half([-1, -1, -1]);
-        let left = PwMultiAff::zero(ctx.map_space(0, 2, 1)).intersect_domain(positive);
-        let right = PwMultiAff::zero(ctx.map_space(0, 2, 1).set_tuple_name(SpaceTuple::Out, "R"))
-            .intersect_domain(negative);
+        let left = PwMultiAff::zero(ctx.map_space(0, 2, 1).into_space()).intersect_domain(positive);
+        let right = PwMultiAff::zero(
+            ctx.map_space(0, 2, 1)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Out, "R"),
+        )
+        .intersect_domain(negative);
         assert_eq!(
             crate::UnionPwMultiAff::from_pw_multi_aff(left)
                 .try_add_pw_multi_aff(right)

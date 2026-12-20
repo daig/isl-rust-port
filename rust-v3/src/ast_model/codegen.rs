@@ -244,14 +244,14 @@ impl AstBuild {
             Set::space,
         )? {
             build.ctx().check_tick()?;
-            let universe = Set::universe(set_space(domain.space())?);
+            let universe = Set::universe(domain.set_space());
             let mut maps = executed
                 .clone()
                 .try_intersect_domain(UnionSet::from_set(universe))?;
             maps = order_executed(maps, count)?;
             let outer = !build.context().space().is_params();
             let additional_space = if outer {
-                let wrapped = set_space(domain.space())?;
+                let wrapped = domain.set_space();
                 if !wrapped.is_wrapping() {
                     return Err(invalid("nested AST schedule must be wrapped"));
                 }
@@ -544,10 +544,9 @@ impl AstBuild {
                 grafts.extend(self.statement(map)?);
             } else {
                 let range = map.clone().try_range()?;
-                let identity = Map::try_from_multi_aff(MultiAff::try_identity_on_domain(
-                    set_space(range.space())?,
-                )?)?
-                .try_intersect_domain(range)?;
+                let identity =
+                    Map::try_from_multi_aff(MultiAff::try_identity_on_domain(range.set_space())?)?
+                        .try_intersect_domain(range)?;
                 let extended = map.try_domain_product(identity)?;
                 grafts.extend(self.generate_code(UnionMap::from_map(extended), true)?);
             }

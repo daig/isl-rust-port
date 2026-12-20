@@ -74,10 +74,7 @@ impl Map {
     /// Returns an error if the context interrupts the conversion.
     pub fn try_wrap(self) -> IslResult<Set> {
         self.ctx().check_tick()?;
-        let space = MapSpace::try_from_space(self.space().clone())
-            .map_err(|_| invalid("expected a map space"))?
-            .wrap()
-            .into_space();
+        let space = self.map_space().wrap().into_space();
         reset_shape(self.core, space).map(Set::from_core)
     }
 }
@@ -545,7 +542,7 @@ impl Map {
         if !self.space().can_zip() {
             return Err(invalid("map cannot be zipped"));
         }
-        let space = map_space(self.space());
+        let space = self.map_space();
         let domain = space.clone().domain().unwrap();
         let range = space.clone().range().unwrap();
         let a = domain.as_space().dim(SpaceDim::In).unwrap_or(0);
@@ -683,10 +680,10 @@ impl UnionSet {
         let mut result = UnionPwMultiAff::empty(self.parameter_space().clone());
         for set in self.entries() {
             self.ctx().check_tick()?;
-            let proper = SetSpace::try_from_space(set.space().clone())
-                .ok()
-                .filter(SetSpace::is_proper_set)
-                .ok_or_else(|| invalid("not a proper set space"))?;
+            let proper = set.set_space();
+            if !proper.is_proper_set() {
+                return Err(invalid("not a proper set space"));
+            }
             let identity = MultiAff::try_identity_on_domain(proper)?;
             result = result.try_add_pw_multi_aff(PwMultiAff::try_from_piece(set, identity)?)?;
         }
@@ -840,8 +837,7 @@ impl UnionSet {
         UnionMap,
         add_map,
         |set: Set| {
-            let map =
-                Map::try_from_multi_aff(MultiAff::try_identity_on_domain(set_space(set.space()))?)?;
+            let map = Map::try_from_multi_aff(MultiAff::try_identity_on_domain(set.set_space())?)?;
             map.try_intersect_domain(set)
         },
         Space::is_proper_set
@@ -979,7 +975,7 @@ macro_rules! map_shape {
             Self,
             add_map,
             |map: Map| {
-                let space = map_space(map.space()).$space().into_space();
+                let space = map.map_space().$space().into_space();
                 reset_shape(map.core, space).map(Map::from_core)
             },
             Space::$filter
@@ -1647,7 +1643,7 @@ fn distinct_fixed_ranges(maps: Vec<Map>, first: usize) -> bool {
 }
 
 fn mirror_wrapped(map: Map, side: SpaceTuple) -> IslResult<Map> {
-    let space = map_space(map.space());
+    let space = map.map_space();
     let left = side == SpaceTuple::In;
     let tuple = if left {
         space.clone().domain()

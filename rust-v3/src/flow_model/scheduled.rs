@@ -2,8 +2,8 @@ use super::access::{domain_space, range_space};
 use super::{AccessInfo, ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
 use crate::relation::check_named_alignment;
 use crate::{
-    Context, IslResult, Map, MapDim, MapSpace, ScheduleNode, ScheduleNodeKind, Space, SpaceTuple,
-    UnionMap, Val,
+    Context, IslResult, Map, MapDim, ScheduleNode, ScheduleNodeKind, Space, SpaceTuple, UnionMap,
+    Val,
 };
 use std::cmp::Ordering;
 
@@ -297,9 +297,7 @@ impl Results {
                 .clone()
                 .add_map(flow.try_no_source(false)?.try_domain_factor_range()?);
             flow.try_foreach(|dep, must, _| {
-                let curried = MapSpace::try_from_space(dep.space().clone())
-                    .expect("dependence space")
-                    .range_curry();
+                let curried = dep.map_space().range_curry();
                 let dep = dep
                     .try_reset_space(curried.into_space())?
                     .try_factor_range()?;

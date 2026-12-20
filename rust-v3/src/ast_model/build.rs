@@ -80,7 +80,7 @@ impl AstBuild {
         let iterators = default_iterators(&context)?;
         let depth = iterators.len();
         let options = UnionMap::empty(context.space().clone().params());
-        let pending = Set::universe(set_space(context.space())?);
+        let pending = Set::universe(context.set_space());
         Ok(Self(Rc::new(AstBuildState {
             generated: context.clone(),
             context,
@@ -139,7 +139,7 @@ impl AstBuild {
         }
         let depth = iterators.len();
         iterators.extend_from_slice(&self.iterators()[self.0.depth..]);
-        let pending = Set::universe(set_space(context.space()).expect("AST build set space"));
+        let pending = Set::universe(context.set_space());
         let inner = crate::cow::make_mut(&mut self.0);
         inner.depth = depth;
         inner.outer_pos = 0;

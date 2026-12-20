@@ -270,7 +270,10 @@ fn underlying_gist(
             data.ineq.row_mut(i)[0] -= &remainder;
         }
     }
-    let compressed_space = space.ctx().set_space(0, transform.columns() - 1);
+    let compressed_space = space
+        .ctx()
+        .set_space(0, transform.columns() - 1)
+        .into_space();
     let mut relevant = vec![false; data.layout().variable_width()];
     involved(&data.eq, &mut relevant, tick)?;
     involved(&data.ineq, &mut relevant, tick)?;

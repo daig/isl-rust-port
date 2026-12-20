@@ -116,8 +116,7 @@ fn band_properties_hold(
         };
         let permutable = !node.band_is_permutable()
             || distances(validity.clone()).entries().all(|set| {
-                let mut nonnegative =
-                    isl::Set::universe(isl::SetSpace::try_from_space(set.space().clone()).unwrap());
+                let mut nonnegative = isl::Set::universe(set.set_space());
                 for i in 0..node.band_n_member() {
                     nonnegative = nonnegative.lower_bound_val(isl::SetDim::Set, i, 0);
                 }
@@ -127,9 +126,7 @@ fn band_properties_hold(
             && distances(constraints.coincidence().clone())
                 .entries()
                 .all(|set| {
-                    let mut equal = isl::Set::universe(
-                        isl::SetSpace::try_from_space(set.space().clone()).unwrap(),
-                    );
+                    let mut equal = isl::Set::universe(set.set_space());
                     for i in 0..node.band_n_member() {
                         if node.band_member_is_coincident(i) {
                             equal = equal.fix_val(isl::SetDim::Set, i, 0);

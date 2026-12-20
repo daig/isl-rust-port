@@ -82,10 +82,8 @@ impl Grouping {
         let domain = node.try_domain()?;
         let universe = domain.clone().try_universe()?;
         let (space, contraction, expansion) = if depth == 0 {
-            let space = SetSpace::set_from_params(domain.parameter_space().clone())
-                .into_space()
-                .set_tuple_id(SpaceTuple::Set, id);
-            let space = SetSpace::try_from_space(space).expect("group tuple");
+            let space =
+                SetSpace::set_from_params(domain.parameter_space().clone()).set_tuple_id(id);
             let target = UnionSet::from_set(Set::universe(space.clone()));
             let graph = UnionMap::try_from_domain_and_range(domain.clone(), target)?;
             let contraction = UnionPwMultiAff::try_from_union_map(graph.clone().try_universe()?)?;
@@ -94,7 +92,7 @@ impl Grouping {
             let prefix = node
                 .try_prefix_schedule_multi_union_pw_aff()?
                 .set_tuple_id(SpaceTuple::Set, id);
-            let space = SetSpace::try_from_space(prefix.space().clone()).expect("group tuple");
+            let space = prefix.set_space();
             let contraction = UnionPwMultiAff::try_from_multi_union_pw_aff(prefix)?
                 .try_intersect_domain(universe.clone())?;
             let expansion = UnionMap::try_from_union_pw_multi_aff(contraction.clone())?

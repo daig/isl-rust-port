@@ -76,11 +76,9 @@ impl PwAff {
     /// Panics if the affine domain is not set-shaped.
     #[must_use]
     pub fn from_aff(value: Aff) -> Self {
-        let checked = SetSpace::try_from_space(value.local_space().space().clone())
-            .expect("affine domain must be set-shaped");
+        let checked = SetSpace::from_known_shape(value.local_space().space().clone());
         let domain = Set::universe(checked);
-        let space = SetSpace::try_from_space(value.local_space().space().clone())
-            .expect("affine domain must be set-shaped");
+        let space = SetSpace::from_known_shape(value.local_space().space().clone());
         Self::empty(space).add_piece(domain, value)
     }
 
@@ -427,6 +425,12 @@ impl UnionSet {
     }
 }
 
+impl Extend<crate::Set> for UnionSet {
+    fn extend<I: IntoIterator<Item = crate::Set>>(&mut self, iter: I) {
+        *self = iter.into_iter().fold(self.clone(), Self::add_set);
+    }
+}
+
 impl fmt::Debug for UnionSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UnionSet")
@@ -471,6 +475,12 @@ impl UnionMap {
         Self {
             core: self.core.insert_merging(map),
         }
+    }
+}
+
+impl Extend<crate::Map> for UnionMap {
+    fn extend<I: IntoIterator<Item = crate::Map>>(&mut self, iter: I) {
+        *self = iter.into_iter().fold(self.clone(), Self::add_map);
     }
 }
 
@@ -621,6 +631,12 @@ pub struct MultiUnionPwAff {
 }
 
 impl MultiUnionPwAff {
+    /// Returns the statically known set space.
+    #[must_use]
+    pub fn set_space(&self) -> SetSpace {
+        SetSpace::from_known_shape(self.space().clone())
+    }
+
     multi_methods!();
 
     multi_metadata_methods!();
@@ -1351,7 +1367,7 @@ mod tests {
     fn piecewise_affine_normalization_matches_c_fixture() {
         let fixture = include_str!("../tests/fixtures/piecewise_semantics.txt");
         Context::with(|ctx| {
-            let runtime = ctx.set_space(0, 1);
+            let runtime = ctx.set_space(0, 1).into_space();
             let domain_space = set_space(runtime.clone());
             let p0 = singleton_set(&ctx, runtime.clone(), 0);
             let p2 = singleton_set(&ctx, runtime.clone(), 2);
@@ -1393,7 +1409,7 @@ mod tests {
                 fixture.lines().next().unwrap(),
             );
 
-            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+            let map_space = ctx.map_space(0, 1, 1);
             let multi = MultiAff::new(map_space.clone(), vec![value]);
             let split = PwMultiAff::empty(map_space.clone(), None)
                 .add_piece(p0.clone(), multi.clone())
@@ -1480,11 +1496,18 @@ mod tests {
     #[test]
     fn domain_and_tuple_validators_reject_each_independent_mismatch() {
         Context::with(|ctx| {
-            let set_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+            let set_runtime = ctx
+                .set_space(0, 1)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "S");
             let same_set_runtime = set_runtime.clone();
-            let other_set_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "other");
+            let other_set_runtime = ctx
+                .set_space(0, 1)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "other");
             let map_space = ctx
                 .map_space(0, 1, 1)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, "R");
             assert!(set_tuple_key_matches(&set_runtime, &same_set_runtime));
@@ -1505,33 +1528,30 @@ mod tests {
                     .set_tuple_name(SpaceTuple::Out, "other-range")
             ));
 
-            let domain = Set::universe(set_space(ctx.set_space(0, 1)));
-            let other_domain = Set::empty(set_space(ctx.set_space(0, 1)));
+            let domain = Set::universe(ctx.set_space(0, 1));
+            let other_domain = Set::empty(ctx.set_space(0, 1));
             assert!(option_set_equal(Some(&domain), Some(&domain)));
             assert!(!option_set_equal(Some(&domain), Some(&other_domain)));
             assert!(option_set_equal(None, None));
             assert!(!option_set_equal(Some(&domain), None));
             assert!(!option_set_equal(None, Some(&domain)));
 
-            let zero_result = ctx.map_space(0, 1, 0);
+            let zero_result = ctx.map_space(0, 1, 0).into_space();
             validate_explicit_domain(&zero_result, Some(&domain));
             assert_panics(|| {
                 validate_explicit_domain(&zero_result, None);
             });
             assert_panics(|| {
-                validate_explicit_domain(
-                    &zero_result,
-                    Some(&Set::universe(set_space(ctx.set_space(0, 2)))),
-                );
+                validate_explicit_domain(&zero_result, Some(&Set::universe(ctx.set_space(0, 2))));
             });
-            let one_result = ctx.map_space(0, 1, 1);
+            let one_result = ctx.map_space(0, 1, 1).into_space();
             validate_explicit_domain(&one_result, None);
             assert_panics(|| {
                 validate_explicit_domain(&one_result, Some(&domain));
             });
 
             assert_panics(|| {
-                validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1));
+                validate_union_parameters(&ctx.params_space(0), &ctx.set_space(1, 1).into_space());
             });
         });
     }
@@ -1543,7 +1563,7 @@ mod tests {
             let elements = (0..4)
                 .map(|_| UnionPwAff::empty(parameters.clone()))
                 .collect();
-            let value = MultiUnionPwAff::new(set_space(ctx.set_space(0, 4)), elements, None);
+            let value = MultiUnionPwAff::new(ctx.set_space(0, 4), elements, None);
             let dropped = value.drop_range_dims(1..3);
             assert_eq!(dropped.len(), 2);
             assert_eq!(dropped.space().tuple_dim(SpaceTuple::Set), Some(2));
@@ -1554,10 +1574,7 @@ mod tests {
                     Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]))
                 })
                 .collect();
-            let multi = MultiAff::new(
-                MapSpace::try_from_space(ctx.map_space(0, 1, 4)).expect("map-shaped space"),
-                affines,
-            );
+            let multi = MultiAff::new(ctx.map_space(0, 1, 4), affines);
             let piecewise = PwMultiAff::from_multi_aff(multi);
             let dropped = piecewise.clone().drop_range_dims(1..3);
             assert!(dropped.explicit_domain().is_none());
@@ -1582,7 +1599,7 @@ mod tests {
             let local = LocalSpace::from(ctx.set_space(0, 1));
             let make_aff =
                 |constant| Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]));
-            let domain_space = set_space(ctx.set_space(0, 1));
+            let domain_space = ctx.set_space(0, 1);
             let domain = Set::universe(domain_space.clone());
             let piecewise = PwAff::empty(domain_space.clone())
                 .add_piece(domain.clone(), make_aff(0))
@@ -1606,7 +1623,7 @@ mod tests {
             assert_eq!(pieces.count(), 2);
             assert_eq!(iterator_items(), 3);
 
-            let one_result = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+            let one_result = ctx.map_space(0, 1, 1);
             let multi_value = MultiAff::new(one_result.clone(), vec![make_aff(0)]);
             let piecewise_multi = PwMultiAff::empty(one_result, None)
                 .add_piece(domain.clone(), multi_value.clone())
@@ -1623,7 +1640,7 @@ mod tests {
             assert_eq!(iterator_items(), 3);
 
             let multi_piecewise = MultiPwAff::new(
-                MapSpace::try_from_space(ctx.map_space(0, 1, 3)).expect("map space"),
+                ctx.map_space(0, 1, 3),
                 vec![piecewise.clone(), piecewise.clone(), piecewise],
                 None,
             );
@@ -1641,11 +1658,7 @@ mod tests {
     #[test]
     fn owned_union_expression_iterators_construct_only_yielded_handles() {
         Context::with(|ctx| {
-            let make_set = |name| {
-                Set::universe(set_space(
-                    ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
-                ))
-            };
+            let make_set = |name| Set::universe(ctx.set_space(0, 1).set_tuple_name(name));
             let union_set = ["A", "B", "C"]
                 .into_iter()
                 .fold(UnionSet::empty(ctx.params_space(0)), |union, name| {
@@ -1662,12 +1675,9 @@ mod tests {
 
             let make_map = |domain_name, range_name| {
                 crate::Map::universe(
-                    MapSpace::try_from_space(
-                        ctx.map_space(0, 1, 1)
-                            .set_tuple_name(SpaceTuple::In, domain_name)
-                            .set_tuple_name(SpaceTuple::Out, range_name),
-                    )
-                    .expect("map space"),
+                    ctx.map_space(0, 1, 1)
+                        .set_domain_tuple_name(domain_name)
+                        .set_range_tuple_name(range_name),
                 )
             };
             let union_map = [("A", "X"), ("A", "Y"), ("B", "Z")].into_iter().fold(
@@ -1685,7 +1695,7 @@ mod tests {
 
             let make_pw_aff = |name| {
                 PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
-                    ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
+                    ctx.set_space(0, 1).set_tuple_name(name),
                 )))
             };
             let union_pw_aff = ["A", "B", "C"]
@@ -1709,7 +1719,7 @@ mod tests {
         Context::with(|ctx| {
             let make_pw_aff = |name| {
                 PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
-                    ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name),
+                    ctx.set_space(0, 1).set_tuple_name(name),
                 )))
             };
             let union_pw_aff = ["A", "B", "C"]
@@ -1718,12 +1728,10 @@ mod tests {
                     union.add_pw_aff(make_pw_aff(name))
                 });
             let make_pw_multi_aff = |domain_name, range_name, point| {
-                let space = MapSpace::try_from_space(
-                    ctx.map_space(0, 1, 1)
-                        .set_tuple_name(SpaceTuple::In, domain_name)
-                        .set_tuple_name(SpaceTuple::Out, range_name),
-                )
-                .expect("map space");
+                let space = ctx
+                    .map_space(0, 1, 1)
+                    .set_domain_tuple_name(domain_name)
+                    .set_range_tuple_name(range_name);
                 let domain_space = expression_domain_space(space.as_space());
                 let affine = Aff::zero_on_domain(LocalSpace::from(domain_space.clone()));
                 let domain = singleton_set(&ctx, domain_space, point);
@@ -1754,7 +1762,7 @@ mod tests {
             assert_eq!(iterator_items(), 3);
 
             let multi_union = MultiUnionPwAff::new(
-                set_space(ctx.set_space(0, 3)),
+                ctx.set_space(0, 3),
                 vec![union_pw_aff.clone(), union_pw_aff.clone(), union_pw_aff],
                 None,
             );
@@ -1784,6 +1792,7 @@ mod tests {
                 .map(|position| {
                     let space = ctx
                         .set_space(0, 1)
+                        .into_space()
                         .set_tuple_id(SpaceTuple::Set, ctx.id(format!("set-{position}")));
                     Set::universe(set_space(space))
                 })
@@ -1803,6 +1812,7 @@ mod tests {
                 .map(|position| {
                     let space = ctx
                         .map_space(0, 1, 1)
+                        .into_space()
                         .set_tuple_id(SpaceTuple::In, ctx.id(format!("map-in-{position}")))
                         .set_tuple_id(SpaceTuple::Out, ctx.id("map-out"));
                     crate::Map::universe(MapSpace::try_from_space(space).expect("map space"))
@@ -1823,7 +1833,7 @@ mod tests {
                 .map(|position| {
                     PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
                         ctx.set_space(0, 1)
-                            .set_tuple_id(SpaceTuple::Set, ctx.id(format!("aff-{position}"))),
+                            .set_tuple_id(ctx.id(format!("aff-{position}"))),
                     )))
                 })
                 .collect::<Vec<_>>();
@@ -1842,18 +1852,14 @@ mod tests {
             let domain_id = ctx.id("group-domain");
             let domain_runtime = ctx
                 .set_space(0, 1)
+                .into_space()
                 .set_tuple_id(SpaceTuple::Set, domain_id.clone());
             let multi_affines = (0..COUNT)
                 .map(|position| {
-                    let map = MapSpace::try_from_space(
-                        ctx.map_space(0, 1, 0)
-                            .set_tuple_id(SpaceTuple::In, domain_id.clone())
-                            .set_tuple_id(
-                                SpaceTuple::Out,
-                                ctx.id(format!("group-range-{position}")),
-                            ),
-                    )
-                    .expect("map space");
+                    let map = ctx
+                        .map_space(0, 1, 0)
+                        .set_domain_tuple_id(domain_id.clone())
+                        .set_range_tuple_id(ctx.id(format!("group-range-{position}")));
                     PwMultiAff::empty(
                         map,
                         Some(singleton_set(
@@ -1883,10 +1889,10 @@ mod tests {
         Context::with(|ctx| {
             with_forced_tuple_key_collisions(|| {
                 let set_for = |dimensions| {
-                    Set::universe(set_space(
+                    Set::universe(
                         ctx.set_space(0, dimensions)
-                            .set_tuple_id(SpaceTuple::Set, ctx.id(format!("set-{dimensions}"))),
-                    ))
+                            .set_tuple_id(ctx.id(format!("set-{dimensions}"))),
+                    )
                 };
                 let set_union = UnionSet::empty(ctx.params_space(0))
                     .add_set(set_for(1))
@@ -1895,12 +1901,9 @@ mod tests {
 
                 let map_for = |dimensions| {
                     crate::Map::universe(
-                        MapSpace::try_from_space(
-                            ctx.map_space(0, dimensions, 1)
-                                .set_tuple_id(SpaceTuple::In, ctx.id(format!("map-{dimensions}")))
-                                .set_tuple_id(SpaceTuple::Out, ctx.id("range")),
-                        )
-                        .expect("map space"),
+                        ctx.map_space(0, dimensions, 1)
+                            .set_domain_tuple_id(ctx.id(format!("map-{dimensions}")))
+                            .set_range_tuple_id(ctx.id("range")),
                     )
                 };
                 let map_union = UnionMap::empty(ctx.params_space(0))
@@ -1911,7 +1914,7 @@ mod tests {
                 let affine_for = |dimensions| {
                     PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
                         ctx.set_space(0, dimensions)
-                            .set_tuple_id(SpaceTuple::Set, ctx.id(format!("aff-{dimensions}"))),
+                            .set_tuple_id(ctx.id(format!("aff-{dimensions}"))),
                     )))
                 };
                 let affine_union = UnionPwAff::empty(ctx.params_space(0))
@@ -1921,15 +1924,12 @@ mod tests {
 
                 let multi_for = |dimensions| {
                     let domain_id = ctx.id(format!("multi-{dimensions}"));
-                    let map = MapSpace::try_from_space(
-                        ctx.map_space(0, dimensions, 1)
-                            .set_tuple_id(SpaceTuple::In, domain_id.clone())
-                            .set_tuple_id(SpaceTuple::Out, ctx.id("multi-range")),
-                    )
-                    .expect("map space");
+                    let map = ctx
+                        .map_space(0, dimensions, 1)
+                        .set_domain_tuple_id(domain_id.clone())
+                        .set_range_tuple_id(ctx.id("multi-range"));
                     let affine = Aff::zero_on_domain(LocalSpace::from(
-                        ctx.set_space(0, dimensions)
-                            .set_tuple_id(SpaceTuple::Set, domain_id),
+                        ctx.set_space(0, dimensions).set_tuple_id(domain_id),
                     ));
                     PwMultiAff::from_multi_aff(MultiAff::new(map, vec![affine]))
                 };
@@ -1948,7 +1948,7 @@ mod tests {
             let witness = ctx
                 .params_space(1)
                 .set_dim_id(SpaceDim::Param, 0, parameter);
-            let empty_set = Set::empty(set_space(ctx.set_space(2, 1)));
+            let empty_set = Set::empty(ctx.set_space(2, 1));
             let union = UnionSet::empty(witness.clone());
             let sibling = union.clone();
             reset_outer_allocations();
@@ -1956,7 +1956,7 @@ mod tests {
             assert_eq!(outer_allocations(), 0);
             assert!(unchanged.plain_is_equal(&sibling));
 
-            let empty_aff = PwAff::empty(set_space(ctx.set_space(2, 1)));
+            let empty_aff = PwAff::empty(ctx.set_space(2, 1));
             let affine_union = UnionPwAff::empty(witness);
             let affine_sibling = affine_union.clone();
             reset_outer_allocations();
@@ -1964,14 +1964,8 @@ mod tests {
             assert_eq!(outer_allocations(), 0);
             assert!(affine_unchanged.plain_is_equal(&affine_sibling));
 
-            let first = Set::universe(set_space(
-                ctx.set_space(0, 1)
-                    .set_tuple_id(SpaceTuple::Set, ctx.id("first")),
-            ));
-            let second = Set::universe(set_space(
-                ctx.set_space(0, 1)
-                    .set_tuple_id(SpaceTuple::Set, ctx.id("second")),
-            ));
+            let first = Set::universe(ctx.set_space(0, 1).set_tuple_id(ctx.id("first")));
+            let second = Set::universe(ctx.set_space(0, 1).set_tuple_id(ctx.id("second")));
             let shared = UnionSet::empty(ctx.params_space(0)).add_set(first);
             let preserved = shared.clone();
             reset_outer_allocations();
@@ -1980,11 +1974,8 @@ mod tests {
             assert_eq!(preserved.len(), 1);
             assert_eq!(changed.len(), 2);
 
-            let explicit_domain = Set::universe(set_space(ctx.set_space(0, 1)));
-            let zero_result = PwMultiAff::empty(
-                MapSpace::try_from_space(ctx.map_space(0, 1, 0)).expect("map space"),
-                Some(explicit_domain),
-            );
+            let explicit_domain = Set::universe(ctx.set_space(0, 1));
+            let zero_result = PwMultiAff::empty(ctx.map_space(0, 1, 0), Some(explicit_domain));
             assert!(!zero_result.is_empty());
             let zero_union =
                 UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(zero_result);
@@ -2076,10 +2067,12 @@ mod tests {
             };
             let set = || {
                 ctx.set_space(1, 1)
+                    .into_space()
                     .set_dim_id(SpaceDim::Param, 0, dropped.clone())
             };
             let map = || {
                 ctx.map_space(1, 1, 1)
+                    .into_space()
                     .set_dim_id(SpaceDim::Param, 0, dropped.clone())
             };
             let sets = UnionSet::empty(params())
@@ -2101,12 +2094,9 @@ mod tests {
                 1,
                 "a stale key retained the dropped parameter"
             );
-            assert!(
-                sets.plain_is_equal(
-                    &UnionSet::empty(ctx.params_space(0))
-                        .add_set(Set::universe(set_space(ctx.set_space(0, 1))))
-                )
-            );
+            assert!(sets.plain_is_equal(
+                &UnionSet::empty(ctx.params_space(0)).add_set(Set::universe(ctx.set_space(0, 1)))
+            ));
             assert!(
                 affines.plain_is_equal(&UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(
                     PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1))))
@@ -2115,7 +2105,7 @@ mod tests {
             assert!(multi_affines.plain_is_equal(
                 &UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(
                     PwMultiAff::from_multi_aff(MultiAff::new(
-                        MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap(),
+                        ctx.map_space(0, 1, 1),
                         vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1)))]
                     ))
                 )
@@ -2129,6 +2119,7 @@ mod tests {
             let multi_for = |domain, range, point| {
                 let space = ctx
                     .map_space(0, 1, 0)
+                    .into_space()
                     .set_tuple_name(SpaceTuple::In, domain)
                     .set_tuple_name(SpaceTuple::Out, range);
                 let set = singleton_set(&ctx, expression_domain_space(&space), point);
@@ -2191,12 +2182,12 @@ mod tests {
             let left_params = parameters(["p", "q"]);
             let right_params = parameters(["q", "p"]);
             let set_for = |names: [&str; 2], name: &str| {
-                Set::universe(set_space(
+                Set::universe(
                     ctx.set_space(2, 1)
-                        .set_dim_name(SpaceDim::Param, 0, names[0])
-                        .set_dim_name(SpaceDim::Param, 1, names[1])
-                        .set_tuple_name(SpaceTuple::Set, name),
-                ))
+                        .set_param_name(0, names[0])
+                        .set_param_name(1, names[1])
+                        .set_tuple_name(name),
+                )
             };
             let left = UnionSet::empty(left_params.clone())
                 .add_set(set_for(["p", "q"], "A"))
@@ -2222,10 +2213,7 @@ mod tests {
     fn union_multi_rejects_overlapping_domains_with_different_ranges() {
         Context::with(|ctx| {
             let multi_for = |name| {
-                let space = MapSpace::try_from_space(
-                    ctx.map_space(0, 1, 1).set_tuple_name(SpaceTuple::Out, name),
-                )
-                .unwrap();
+                let space = ctx.map_space(0, 1, 1).set_range_tuple_name(name);
                 PwMultiAff::from_multi_aff(MultiAff::new(
                     space,
                     vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1)))],
@@ -2244,7 +2232,10 @@ mod tests {
     #[test]
     fn semantic_union_same_key_insertion_uses_family_policy() {
         Context::with(|ctx| {
-            let set_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+            let set_runtime = ctx
+                .set_space(0, 1)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "S");
             let make_pw_aff = |point| {
                 let domain = singleton_set(&ctx, set_runtime.clone(), point);
                 let value = Aff::zero_on_domain(LocalSpace::from(set_runtime.clone()));
@@ -2268,6 +2259,7 @@ mod tests {
 
             let map_runtime = ctx
                 .map_space(0, 1, 1)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, "R");
             let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
@@ -2306,6 +2298,7 @@ mod tests {
                 .set_dim_id(SpaceDim::Param, 0, p.clone());
             let source_set = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, q.clone())
                 .set_dim_id(SpaceDim::Param, 1, p.clone())
                 .set_tuple_id(SpaceTuple::Set, tuple.clone());
@@ -2335,6 +2328,7 @@ mod tests {
 
             let source_map = ctx
                 .map_space(2, 1, 1)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, q)
                 .set_dim_id(SpaceDim::Param, 1, p)
                 .set_tuple_id(SpaceTuple::In, tuple)
@@ -2373,7 +2367,7 @@ mod tests {
     #[test]
     fn nan_bearing_union_alias_equality_matches_c() {
         Context::with(|ctx| {
-            let map_runtime = ctx.map_space(0, 1, 1);
+            let map_runtime = ctx.map_space(0, 1, 1).into_space();
             let map_space = MapSpace::try_from_space(map_runtime.clone()).expect("map space");
             let domain_runtime = expression_domain_space(&map_runtime);
             let nan = Aff::nan_on_domain(LocalSpace::from(domain_runtime));
@@ -2579,6 +2573,7 @@ mod optimization_tests {
         Context::with(|ctx| {
             let result = ctx
                 .set_space(1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "p")
                 .set_tuple_name(SpaceTuple::Set, "Result");
             let domain = result.clone().params();

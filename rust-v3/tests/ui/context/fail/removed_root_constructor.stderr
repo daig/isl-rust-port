@@ -1,14 +1,14 @@
-error[E0599]: no associated function or constant named `from_i64` found for struct `Val` in the current scope
+error[E0599]: no associated function or constant named `from_i64` found for struct `isl::Val` in the current scope
  --> tests/ui/context/fail/removed_root_constructor.rs:4:18
   |
 4 |     let _ = Val::from_i64(ctx, 1);
-  |                  ^^^^^^^^ associated function or constant not found in `Val`
+  |                  ^^^^^^^^ associated function or constant not found in `isl::Val`
   |
-note: if you're trying to build a new `Val` consider using one of the following associated functions:
-      isl::stream::objects::<impl Val>::try_read_from_str
-      isl::stream::objects::<impl Val>::read_from_str
-      isl::stream::objects::<impl Val>::try_read_from
-      isl::stream::objects::<impl Val>::read_from
+note: if you're trying to build a new `isl::Val` consider using one of the following associated functions:
+      isl::stream::objects::<impl isl::Val>::try_read_from_str
+      isl::stream::objects::<impl isl::Val>::read_from_str
+      isl::stream::objects::<impl isl::Val>::try_read_from
+      isl::stream::objects::<impl isl::Val>::read_from
  --> src/stream/objects.rs
   |
   |             pub fn try_read_from_str(ctx: &Context, input: &str) -> IslResult<Self> {

@@ -1042,7 +1042,7 @@ impl Map {
             return Err(IslError::Invalid("expected map space".into()));
         };
         let map = self.try_compute_divs()?.try_coalesce()?;
-        let target = MapSpace::from_range(map_space(map.space()).wrap())
+        let target = MapSpace::from_range(map.map_space().wrap())
             .into_space()
             .add_dims(SpaceDim::In, 1)
             .set_dim_name(SpaceDim::In, 0, "k");
@@ -1318,10 +1318,10 @@ fn union_floyd_warshall_on_list(
     let mut grid = Vec::with_capacity(sets.len());
     for domain in &sets {
         let mut row = Vec::with_capacity(sets.len());
-        let domain = SetSpace::try_from_space(domain.space().clone()).expect("group domain");
+        let domain = domain.set_space();
         for range in &sets {
             params.ctx().check_tick()?;
-            let range = SetSpace::try_from_space(range.space().clone()).expect("group range");
+            let range = range.set_space();
             row.push(Map::empty(MapSpace::from_domain_and_range(
                 domain.clone(),
                 range,
@@ -1496,7 +1496,7 @@ mod tests {
     fn projected_impure_deltas_keep_disjoint_existential_locals() {
         let ctx = Context::new();
         // [n] -> { [x] -> [x + 3n] : n >= 2 and n mod 2 = 0 }
-        let s1 = ctx.map_space(1, 1, 1);
+        let s1 = ctx.map_space(1, 1, 1).into_space();
         let ls1 = LocalSpace::from(s1).add_division(2, ctx.int_vec([0, 1, 0, 0]));
         let m1 = Map::from_basic_map(BasicMap::from_constraints(
             ls1.clone(),

@@ -584,6 +584,7 @@ impl Val {
     }
 
     /// Extract a finite integer for storage element setters.
+    #[track_caller]
     pub(crate) fn into_storage_integer(self) -> Int {
         match &self.0.kind {
             ValKind::Finite(value) if value.denominator == 1 => {}
@@ -1013,9 +1014,30 @@ impl IntoVal for &Val {
     }
 }
 
+macro_rules! scalar_lhs {
+    ($type:ty,$trait:ident,$method:ident) => {
+        impl $trait<Val> for $type {
+            type Output = Val;
+            fn $method(self, rhs: Val) -> Val {
+                self.into_val(rhs.ctx()).$method(rhs)
+            }
+        }
+        impl $trait<&Val> for $type {
+            type Output = Val;
+            fn $method(self, rhs: &Val) -> Val {
+                self.into_val(rhs.ctx()).$method(rhs)
+            }
+        }
+    };
+}
 macro_rules! impl_integer_into_val {
     ($($type:ty),+ $(,)?) => {
         $(
+            scalar_lhs!($type, Add, add);
+            scalar_lhs!($type, Sub, sub);
+            scalar_lhs!($type, Mul, mul);
+            scalar_lhs!($type, Div, div);
+
             impl IntoVal for $type {
                 fn into_val(self, ctx: &Context) -> Val {
                     Val::from_integer(ctx, Int::from(self))

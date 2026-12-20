@@ -543,7 +543,7 @@ macro_rules! piecewise_operations {
                     && (domain.plain_is_equal(&context) || domain.try_is_equal(&context)?)
                 {
                     let item = item.try_gist(context.clone())?;
-                    let universe = Set::universe(set_space(domain.space().clone()));
+                    let universe = Set::universe(domain.set_space());
                     return Ok(Self { core: PwCore::empty(result.space().clone(), result.meta().clone()).add_piece(universe, item) });
                 }
                 let intersection = if params {
@@ -1292,11 +1292,9 @@ impl UnionPwQPolynomial {
     }
 }
 
-impl std::ops::Add<PwQPolynomial> for UnionPwQPolynomial {
-    type Output = Self;
-
-    fn add(self, rhs: PwQPolynomial) -> Self::Output {
-        Self::add_piece(self, rhs)
+impl Extend<crate::PwQPolynomial> for UnionPwQPolynomial {
+    fn extend<I: IntoIterator<Item = crate::PwQPolynomial>>(&mut self, iter: I) {
+        *self = iter.into_iter().fold(self.clone(), Self::add_piece);
     }
 }
 
@@ -1342,7 +1340,7 @@ impl PwQPolynomial {
         if domain.space() != qp.domain_space() {
             return Err(invalid("piece and polynomial domain spaces differ"));
         }
-        Ok(Self::empty(set_space(domain.space().clone())).add_piece(domain, qp))
+        Ok(Self::empty(domain.set_space()).add_piece(domain, qp))
     }
 
     #[must_use]
@@ -2134,7 +2132,7 @@ fn multiplicative(
     };
     if let Some(value) = constant {
         let domain = domain.try_params()?;
-        let value = QPolynomial::val_on_domain(set_space(domain.space().clone()), value);
+        let value = QPolynomial::val_on_domain(domain.set_space(), value);
         return PwQPolynomial::try_from_piece(Set::from_basic_set(domain), value);
     }
     if domain.n_equality() == 0 {

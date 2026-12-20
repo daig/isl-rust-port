@@ -9,11 +9,11 @@ use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace {
-    SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set-shaped space")
+    ctx.set_space(parameters, dimensions)
 }
 
 fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
-    MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map-shaped space")
+    ctx.map_space(parameters, input, output)
 }
 
 fn hash<T: Hash>(value: &T) -> u64 {
@@ -247,7 +247,7 @@ fn dense_storage_is_copy_on_write_and_validates_shapes() {
 #[test]
 fn spaces_preserve_c_equality_nesting_and_typed_views() {
     Context::with(|ctx| {
-        let anonymous = ctx.set_space(0, 2);
+        let anonymous = ctx.set_space(0, 2).into_space();
 
         let ordinary_ids = anonymous
             .clone()
@@ -258,7 +258,7 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
 
         let named = anonymous.clone().set_tuple_name(SpaceTuple::Set, "S");
         Context::with(|other_ctx| {
-            let foreign_anonymous = other_ctx.set_space(0, 2);
+            let foreign_anonymous = other_ctx.set_space(0, 2).into_space();
             assert_eq!(anonymous, foreign_anonymous);
             assert_eq!(hash(&anonymous), hash(&foreign_anonymous));
             let foreign_named = foreign_anonymous.set_tuple_name(SpaceTuple::Set, "S");
@@ -267,6 +267,7 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
 
         let map = ctx
             .map_space(0, 1, 1)
+            .into_space()
             .set_tuple_name(SpaceTuple::In, "D")
             .set_tuple_name(SpaceTuple::Out, "R");
         assert_ne!(
@@ -279,24 +280,37 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
         );
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
-                let _ = ctx
-                    .set_space(0, 4)
-                    .move_dims(SpaceDim::Set, 1, SpaceDim::Set, 0, 2);
+                let _ = ctx.set_space(0, 4).into_space().move_dims(
+                    SpaceDim::Set,
+                    1,
+                    SpaceDim::Set,
+                    0,
+                    2,
+                );
             }))
             .is_err()
         );
 
-        let parameter = ctx.set_space(1, 0).set_dim_name(SpaceDim::Param, 0, "n");
+        let parameter = ctx
+            .set_space(1, 0)
+            .into_space()
+            .set_dim_name(SpaceDim::Param, 0, "n");
         Context::with(|other_ctx| {
-            let foreign_parameter = other_ctx
-                .set_space(1, 0)
-                .set_dim_name(SpaceDim::Param, 0, "n");
+            let foreign_parameter =
+                other_ctx
+                    .set_space(1, 0)
+                    .into_space()
+                    .set_dim_name(SpaceDim::Param, 0, "n");
             assert_ne!(parameter, foreign_parameter);
         });
 
-        let nested = ctx.map_space(1, 1, 1).set_dim_name(SpaceDim::Param, 0, "n");
+        let nested = ctx
+            .map_space(1, 1, 1)
+            .into_space()
+            .set_dim_name(SpaceDim::Param, 0, "n");
         let wrapped = ctx
             .set_space(1, 2)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "n")
             .set_nested(SpaceTuple::Set, nested);
         let wrapped =
@@ -323,7 +337,7 @@ fn spaces_preserve_c_equality_nesting_and_typed_views() {
         );
 
         assert!(SetSpace::try_from_space(anonymous).is_ok());
-        assert!(MapSpace::try_from_space(ctx.set_space(0, 0)).is_err());
+        assert!(MapSpace::try_from_space(ctx.set_space(0, 0).into_space()).is_err());
     });
 }
 #[test]

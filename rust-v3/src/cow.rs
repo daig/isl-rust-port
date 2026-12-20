@@ -63,12 +63,12 @@ pub(crate) fn iterator_items() -> usize {
 mod tests {
     use super::{outer_allocations, reset_outer_allocations};
     use crate::{
-        Aff, BasicSet, Context, LocalSpace, LocalSpaceDim, MapSpace, MultiAff, PwAff, PwMultiAff,
-        Set, SetSpace, SpaceDim, SpaceTuple,
+        Aff, BasicSet, Context, LocalSpace, LocalSpaceDim, MultiAff, PwAff, PwMultiAff, Set,
+        SetSpace, SpaceDim, SpaceTuple,
     };
 
     fn set_space(ctx: &Context) -> SetSpace {
-        SetSpace::try_from_space(ctx.set_space(1, 2)).expect("set-shaped space")
+        ctx.set_space(1, 2)
     }
 
     #[test]
@@ -179,7 +179,8 @@ mod tests {
         Context::with(|ctx| {
             let space = ctx
                 .set_space(1, 2)
-                .set_nested(SpaceTuple::Set, ctx.map_space(1, 1, 1));
+                .into_space()
+                .set_nested(SpaceTuple::Set, ctx.map_space(1, 1, 1).into_space());
             reset_outer_allocations();
             let space = space
                 .insert_dims(SpaceDim::Param, 1, 1)
@@ -219,7 +220,7 @@ mod tests {
             );
 
             let multi = MultiAff::new(
-                MapSpace::try_from_space(ctx.map_space(1, 1, 1)).expect("map space"),
+                ctx.map_space(1, 1, 1),
                 vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 1)))],
             );
             reset_outer_allocations();
@@ -240,14 +241,10 @@ mod tests {
                 "only the piece domain's internally shared space witness forks"
             );
 
-            let piecewise_multi = PwMultiAff::empty(
-                MapSpace::try_from_space(ctx.map_space(1, 2, 1)).expect("map space"),
-                None,
-            )
-            .add_piece(
+            let piecewise_multi = PwMultiAff::empty(ctx.map_space(1, 2, 1), None).add_piece(
                 Set::universe(set_space(&ctx)),
                 MultiAff::new(
-                    MapSpace::try_from_space(ctx.map_space(1, 2, 1)).expect("map space"),
+                    ctx.map_space(1, 2, 1),
                     vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(1, 2)))],
                 ),
             );
@@ -267,7 +264,8 @@ mod tests {
         Context::with(|ctx| {
             let original = ctx
                 .set_space(1, 2)
-                .set_nested(SpaceTuple::Set, ctx.map_space(1, 1, 1));
+                .into_space()
+                .set_nested(SpaceTuple::Set, ctx.map_space(1, 1, 1).into_space());
             let preserved = original.clone();
 
             reset_outer_allocations();

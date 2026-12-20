@@ -2880,7 +2880,7 @@ mod arithmetic_tests {
     #[test]
     fn nested_floors_merge_duplicate_dependencies() {
         let ctx = Context::new();
-        let space = ctx.set_space(0, 1);
+        let space = ctx.set_space(0, 1).into_space();
         let local = LocalSpace::from(space).add_division(2, ctx.int_vec([0, 1]));
         let left = local
             .clone()

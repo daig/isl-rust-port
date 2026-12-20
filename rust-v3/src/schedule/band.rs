@@ -99,7 +99,7 @@ fn map_coordinates(
         coordinates.push(f(coordinate)?);
     }
     Ok(MultiUnionPwAff::new(
-        set_space(partial.space().clone()),
+        partial.set_space(),
         coordinates,
         partial.explicit_domain().cloned(),
     ))

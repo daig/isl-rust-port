@@ -1,4 +1,4 @@
-use isl::{Context, Set, SetSpace, Val};
+use isl::{Context, Set, Val};
 use std::rc::Rc;
 
 struct ApplicationState {
@@ -7,7 +7,7 @@ struct ApplicationState {
 }
 
 fn build(ctx: &Context) -> Result<ApplicationState, ()> {
-    let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+    let space = ctx.set_space(0, 1);
     let values = [1, 2, 3].into_iter().map(|value| ctx.val(value)).collect();
     Ok(ApplicationState {
         values,

@@ -242,7 +242,7 @@ fn stage5a_printer_matrix() {
     });
     let point = singleton.sample_point();
     matrix(&ctx, "point", equality, None, |p| p.try_print_point(&point));
-    let void = isl::Point::void(isl::SetSpace::try_from_space(point.space().clone()).unwrap());
+    let void = isl::Point::void(point.set_space());
     matrix(&ctx, "point", "{ [i] : false }", None, |p| {
         p.try_print_point(&void)
     });

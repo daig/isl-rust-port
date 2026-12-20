@@ -364,13 +364,15 @@ impl Context {
     }
 
     #[must_use]
-    pub fn set_space(&self, parameters: usize, dimensions: usize) -> Space {
+    pub fn set_space(&self, parameters: usize, dimensions: usize) -> SetSpace {
         self.record_op();
-        Space(crate::cow::new(SpaceInner {
-            ctx: self.clone(),
-            params: SparseIds::anonymous(parameters),
-            kind: SpaceKind::Set(TupleRepr::anonymous(dimensions)),
-        }))
+        SetSpace {
+            space: Space(crate::cow::new(SpaceInner {
+                ctx: self.clone(),
+                params: SparseIds::anonymous(parameters),
+                kind: SpaceKind::Set(TupleRepr::anonymous(dimensions)),
+            })),
+        }
     }
 
     #[must_use]
@@ -379,16 +381,18 @@ impl Context {
         parameters: usize,
         input_dimensions: usize,
         output_dimensions: usize,
-    ) -> Space {
+    ) -> MapSpace {
         self.record_op();
-        Space(crate::cow::new(SpaceInner {
-            ctx: self.clone(),
-            params: SparseIds::anonymous(parameters),
-            kind: SpaceKind::Map {
-                domain: TupleRepr::anonymous(input_dimensions),
-                range: TupleRepr::anonymous(output_dimensions),
-            },
-        }))
+        MapSpace {
+            space: Space(crate::cow::new(SpaceInner {
+                ctx: self.clone(),
+                params: SparseIds::anonymous(parameters),
+                kind: SpaceKind::Map {
+                    domain: TupleRepr::anonymous(input_dimensions),
+                    range: TupleRepr::anonymous(output_dimensions),
+                },
+            })),
+        }
     }
 }
 
@@ -1050,7 +1054,7 @@ impl Space {
             })
             .and_then(|total| total.checked_add(n_div))
             .expect("dimension count overflow");
-        self.ctx().set_space(0, dimensions)
+        self.ctx().set_space(0, dimensions).into_space()
     }
 
     // C represents absent input/output tuples using the static isl_id_none.
@@ -1273,6 +1277,15 @@ impl Space {
             params,
             kind: SpaceKind::Set(domain),
         }))
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub(crate) fn result_set_space(&self) -> SetSpace {
+        match SetSpace::try_from(self.clone()) {
+            Ok(set) => set,
+            Err(map) => MapSpace::from_known_shape(map).range(),
+        }
     }
 
     #[must_use]
@@ -1857,13 +1870,118 @@ impl Hash for SetSpace {
     }
 }
 
+impl From<SetSpace> for Space {
+    fn from(value: SetSpace) -> Self {
+        value.into_space()
+    }
+}
+
+impl AsRef<Space> for SetSpace {
+    fn as_ref(&self) -> &Space {
+        self.as_space()
+    }
+}
+
+impl TryFrom<Space> for SetSpace {
+    type Error = Space;
+    fn try_from(space: Space) -> Result<Self, Space> {
+        Self::try_from_space(space)
+    }
+}
+
+impl From<SetDim> for SpaceDim {
+    fn from(dim: SetDim) -> Self {
+        match dim {
+            SetDim::Param => Self::Param,
+            SetDim::Set => Self::Set,
+        }
+    }
+}
+
 impl SetSpace {
+    pub(crate) fn from_known_shape(space: Space) -> Self {
+        Self::try_from_space(space).expect("expected set space")
+    }
+
+    #[must_use]
+    pub fn n_param(&self) -> usize {
+        self.space.n_param()
+    }
+
+    #[must_use]
+    pub fn add_params(self, count: usize) -> Self {
+        Self {
+            space: self.space.add_dims(SpaceDim::Param, count),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_param_name<'a>(self, pos: usize, name: impl IntoName<'a>) -> Self {
+        self.set_dim_name(SetDim::Param, pos, name)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
+        Self {
+            space: self.space.set_dim_name(dim.into(), pos, name),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_param_id<'a>(self, pos: usize, id: impl IntoIdArg<'a>) -> Self {
+        self.set_dim_id(SetDim::Param, pos, id)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_id<'a>(self, dim: SetDim, pos: usize, id: impl IntoIdArg<'a>) -> Self {
+        Self {
+            space: self.space.set_dim_id(dim.into(), pos, id),
+        }
+    }
+
+    #[must_use]
+    pub fn n_set(&self) -> usize {
+        self.space.dim(SpaceDim::Set).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn add_set_dims(self, count: usize) -> Self {
+        Self {
+            space: self.space.add_dims(SpaceDim::Set, count),
+        }
+    }
+
+    #[must_use]
+    pub fn reset_tuple_id(self) -> Self {
+        Self {
+            space: self.space.reset_tuple_id(SpaceTuple::Set),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_tuple_name<'a>(self, name: impl IntoName<'a>) -> Self {
+        Self {
+            space: self.space.set_tuple_name(SpaceTuple::Set, name),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_tuple_id<'a>(self, id: impl IntoIdArg<'a>) -> Self {
+        Self {
+            space: self.space.set_tuple_id(SpaceTuple::Set, id),
+        }
+    }
+
     /// Anonymous set space with complete parameter and set counts.
     #[must_use]
     pub fn anonymous(ctx: &Context, n_params: usize, n_set: usize) -> Self {
-        Self {
-            space: ctx.set_space(n_params, n_set),
-        }
+        ctx.set_space(n_params, n_set)
     }
 
     /// # Errors
@@ -2104,13 +2222,154 @@ impl Hash for MapSpace {
     }
 }
 
+impl From<MapSpace> for Space {
+    fn from(value: MapSpace) -> Self {
+        value.into_space()
+    }
+}
+
+impl AsRef<Space> for MapSpace {
+    fn as_ref(&self) -> &Space {
+        self.as_space()
+    }
+}
+
+impl TryFrom<Space> for MapSpace {
+    type Error = Space;
+    fn try_from(space: Space) -> Result<Self, Space> {
+        Self::try_from_space(space)
+    }
+}
+
+impl From<MapDim> for SpaceDim {
+    fn from(dim: MapDim) -> Self {
+        match dim {
+            MapDim::Param => Self::Param,
+            MapDim::In => Self::In,
+            MapDim::Out => Self::Out,
+        }
+    }
+}
+
 impl MapSpace {
+    pub(crate) fn from_known_shape(space: Space) -> Self {
+        Self::try_from_space(space).expect("expected map space")
+    }
+
+    #[must_use]
+    pub fn n_param(&self) -> usize {
+        self.space.n_param()
+    }
+
+    #[must_use]
+    pub fn add_params(self, count: usize) -> Self {
+        Self {
+            space: self.space.add_dims(SpaceDim::Param, count),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_param_name<'a>(self, pos: usize, name: impl IntoName<'a>) -> Self {
+        self.set_dim_name(MapDim::Param, pos, name)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_name<'a>(self, dim: MapDim, pos: usize, name: impl IntoName<'a>) -> Self {
+        Self {
+            space: self.space.set_dim_name(dim.into(), pos, name),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_param_id<'a>(self, pos: usize, id: impl IntoIdArg<'a>) -> Self {
+        self.set_dim_id(MapDim::Param, pos, id)
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_dim_id<'a>(self, dim: MapDim, pos: usize, id: impl IntoIdArg<'a>) -> Self {
+        Self {
+            space: self.space.set_dim_id(dim.into(), pos, id),
+        }
+    }
+
+    #[must_use]
+    pub fn n_domain(&self) -> usize {
+        self.space.dim(SpaceDim::In).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn add_domain_dims(self, count: usize) -> Self {
+        Self {
+            space: self.space.add_dims(SpaceDim::In, count),
+        }
+    }
+
+    #[must_use]
+    pub fn reset_domain_tuple_id(self) -> Self {
+        Self {
+            space: self.space.reset_tuple_id(SpaceTuple::In),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_domain_tuple_name<'a>(self, name: impl IntoName<'a>) -> Self {
+        Self {
+            space: self.space.set_tuple_name(SpaceTuple::In, name),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_domain_tuple_id<'a>(self, id: impl IntoIdArg<'a>) -> Self {
+        Self {
+            space: self.space.set_tuple_id(SpaceTuple::In, id),
+        }
+    }
+
+    #[must_use]
+    pub fn n_range(&self) -> usize {
+        self.space.dim(SpaceDim::Out).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn add_range_dims(self, count: usize) -> Self {
+        Self {
+            space: self.space.add_dims(SpaceDim::Out, count),
+        }
+    }
+
+    #[must_use]
+    pub fn reset_range_tuple_id(self) -> Self {
+        Self {
+            space: self.space.reset_tuple_id(SpaceTuple::Out),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_range_tuple_name<'a>(self, name: impl IntoName<'a>) -> Self {
+        Self {
+            space: self.space.set_tuple_name(SpaceTuple::Out, name),
+        }
+    }
+
+    #[must_use]
+    #[track_caller]
+    pub fn set_range_tuple_id<'a>(self, id: impl IntoIdArg<'a>) -> Self {
+        Self {
+            space: self.space.set_tuple_id(SpaceTuple::Out, id),
+        }
+    }
+
     /// Anonymous map space with complete parameter, domain, and range counts.
     #[must_use]
     pub fn anonymous(ctx: &Context, n_params: usize, n_domain: usize, n_range: usize) -> Self {
-        Self {
-            space: ctx.map_space(n_params, n_domain, n_range),
-        }
+        ctx.map_space(n_params, n_domain, n_range)
     }
 
     /// Refines a general space to a map space.
@@ -2863,7 +3122,10 @@ mod tests {
         Context::with(|ctx| {
             let parameters = ctx.params_space(2).set_dim_name(SpaceDim::Param, 0, "p");
             let other = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "q");
-            let proper = ctx.set_space(2, 0).set_dim_name(SpaceDim::Param, 0, "p");
+            let proper = ctx
+                .set_space(2, 0)
+                .into_space()
+                .set_dim_name(SpaceDim::Param, 0, "p");
             assert!(parameters.is_set());
             assert!(SetSpace::try_from_space(parameters.clone()).is_ok());
             assert_eq!(parameters.dim(SpaceDim::Set), Some(0));
@@ -2918,8 +3180,8 @@ mod tests {
             for arity in [0, 1, 1_024, 1_000_000] {
                 reset_metadata_bytes();
                 let params = ctx.params_space(arity);
-                let set = ctx.set_space(arity, arity);
-                let map = ctx.map_space(arity, arity, arity);
+                let set = ctx.set_space(arity, arity).into_space();
+                let map = ctx.map_space(arity, arity, arity).into_space();
                 assert_eq!(params.n_param(), arity);
                 assert_eq!(set.tuple_dim(SpaceTuple::Set), Some(arity));
                 assert_eq!(map.tuple_dim(SpaceTuple::In), Some(arity));
@@ -2934,9 +3196,11 @@ mod tests {
             let mut one_name_bytes = None;
             for arity in [1, 1_024, 1_000_000] {
                 reset_metadata_bytes();
-                let named = ctx
-                    .set_space(0, arity)
-                    .set_dim_name(SpaceDim::Set, arity - 1, "last");
+                let named = ctx.set_space(0, arity).into_space().set_dim_name(
+                    SpaceDim::Set,
+                    arity - 1,
+                    "last",
+                );
                 assert_eq!(
                     named.dim_id(SpaceDim::Set, arity - 1).and_then(Id::name),
                     Some("last")
@@ -2955,6 +3219,7 @@ mod tests {
 
             let sparse = ctx
                 .set_space(0, 6)
+                .into_space()
                 .set_dim_name(SpaceDim::Set, 0, "first")
                 .set_dim_name(SpaceDim::Set, 3, "middle")
                 .set_dim_name(SpaceDim::Set, 5, "last")
@@ -2977,8 +3242,9 @@ mod tests {
 
             let nested = ctx
                 .set_space(0, 2)
+                .into_space()
                 .set_tuple_name(SpaceTuple::Set, "wrapped")
-                .set_nested(SpaceTuple::Set, ctx.map_space(0, 1, 1))
+                .set_nested(SpaceTuple::Set, ctx.map_space(0, 1, 1).into_space())
                 .insert_dims(SpaceDim::Set, 1, 0);
             assert!(nested.nested(SpaceTuple::Set).is_none());
             assert!(nested.tuple_id(SpaceTuple::Set).is_none());
@@ -2995,19 +3261,21 @@ mod tests {
             let output = ctx.id("y");
             let inner = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, parameter.clone())
                 .set_tuple_id(SpaceTuple::In, ctx.id("InnerDomain"))
                 .set_tuple_id(SpaceTuple::Out, ctx.id("InnerRange"))
                 .set_dim_id(SpaceDim::In, 0, input.clone())
                 .set_dim_id(SpaceDim::Out, 0, output.clone());
             let wrapped_id = ctx.id("Wrapped");
-            let wrapped = SetSpace::try_from_space(
+            let wrapped = SetSpace::try_from(
                 ctx.set_space(1, 2)
-                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
-                    .set_tuple_id(SpaceTuple::Set, wrapped_id.clone())
+                    .set_dim_id(SetDim::Param, 0, parameter.clone())
+                    .set_tuple_id(wrapped_id.clone())
+                    .into_space()
                     .set_nested(SpaceTuple::Set, inner.clone()),
             )
-            .expect("wrapping set");
+            .unwrap();
 
             let retained = wrapped.clone();
             let retained_core = Rc::as_ptr(&retained.space.0);
@@ -3027,12 +3295,13 @@ mod tests {
             );
             assert!(retained.is_wrapping());
 
-            let unique = SetSpace::try_from_space(
+            let unique = SetSpace::try_from(
                 ctx.set_space(0, 2)
-                    .set_tuple_name(SpaceTuple::Set, "UniqueWrapped")
-                    .set_nested(SpaceTuple::Set, ctx.map_space(0, 1, 1)),
+                    .set_tuple_name("UniqueWrapped")
+                    .into_space()
+                    .set_nested(SpaceTuple::Set, ctx.map_space(0, 1, 1).into_space()),
             )
-            .expect("unique wrapping set");
+            .unwrap();
             let unique_core = Rc::as_ptr(&unique.space.0);
             let unique = unique.flatten();
             assert_eq!(Rc::as_ptr(&unique.space.0), unique_core);
@@ -3044,23 +3313,26 @@ mod tests {
             let range_output = ctx.id("v");
             let range_nested = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, parameter.clone())
                 .set_dim_id(SpaceDim::In, 0, range_input.clone())
                 .set_dim_id(SpaceDim::Out, 0, range_output.clone());
-            let domain = SetSpace::try_from_space(
+            let domain = SetSpace::try_from(
                 ctx.set_space(1, 2)
-                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
-                    .set_tuple_id(SpaceTuple::Set, domain_id.clone())
+                    .set_dim_id(SetDim::Param, 0, parameter.clone())
+                    .set_tuple_id(domain_id.clone())
+                    .into_space()
                     .set_nested(SpaceTuple::Set, inner),
             )
-            .expect("domain wrapping set");
-            let range = SetSpace::try_from_space(
+            .unwrap();
+            let range = SetSpace::try_from(
                 ctx.set_space(1, 2)
-                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
-                    .set_tuple_id(SpaceTuple::Set, range_id.clone())
+                    .set_dim_id(SetDim::Param, 0, parameter.clone())
+                    .set_tuple_id(range_id.clone())
+                    .into_space()
                     .set_nested(SpaceTuple::Set, range_nested),
             )
-            .expect("range wrapping set");
+            .unwrap();
             let map = MapSpace::from_domain_and_range(domain, range);
 
             let flat_domain = map.clone().flatten_domain();
@@ -3095,22 +3367,19 @@ mod tests {
             );
 
             let plain_id = ctx.id("Plain");
-            let plain = SetSpace::try_from_space(
-                ctx.set_space(0, 0)
-                    .set_tuple_id(SpaceTuple::Set, plain_id.clone()),
-            )
-            .expect("plain set");
+            let plain = ctx.set_space(0, 0).set_tuple_id(plain_id.clone());
             let plain_core = Rc::as_ptr(&plain.space.0);
             let plain = plain.flatten();
             assert_eq!(Rc::as_ptr(&plain.space.0), plain_core);
             assert_eq!(plain.as_space().tuple_id(SpaceTuple::Set), Some(&plain_id));
 
-            let zero = SetSpace::try_from_space(
+            let zero = SetSpace::try_from(
                 ctx.set_space(0, 0)
-                    .set_tuple_name(SpaceTuple::Set, "ZeroWrap")
-                    .set_nested(SpaceTuple::Set, ctx.map_space(0, 0, 0)),
+                    .set_tuple_name("ZeroWrap")
+                    .into_space()
+                    .set_nested(SpaceTuple::Set, ctx.map_space(0, 0, 0).into_space()),
             )
-            .expect("zero-dimensional wrapping set")
+            .unwrap()
             .flatten();
             assert_eq!(zero.as_space().dim(SpaceDim::Set), Some(0));
             assert!(zero.as_space().tuple_id(SpaceTuple::Set).is_none());
@@ -3118,18 +3387,16 @@ mod tests {
 
             let left_id = ctx.id("left");
             let right_id = ctx.id("right");
-            let left = SetSpace::try_from_space(
-                ctx.set_space(0, 1)
-                    .set_tuple_name(SpaceTuple::Set, "Left")
-                    .set_dim_id(SpaceDim::Set, 0, left_id.clone()),
-            )
-            .expect("left set");
-            let right = SetSpace::try_from_space(
-                ctx.set_space(0, 1)
-                    .set_tuple_name(SpaceTuple::Set, "Right")
-                    .set_dim_id(SpaceDim::Set, 0, right_id.clone()),
-            )
-            .expect("right set");
+            let left = ctx.set_space(0, 1).set_tuple_name("Left").set_dim_id(
+                SetDim::Set,
+                0,
+                left_id.clone(),
+            );
+            let right = ctx.set_space(0, 1).set_tuple_name("Right").set_dim_id(
+                SetDim::Set,
+                0,
+                right_id.clone(),
+            );
             let product = left.clone().product(right.clone());
             assert_eq!(product.clone().factor_domain(), left);
             assert_eq!(product.clone().factor_range(), right);
@@ -3156,22 +3423,27 @@ mod tests {
         Context::with(|ctx| {
             let parameters = ctx
                 .set_space(2, 0)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             assert!(parameters_equal(&parameters, &parameters));
             assert!(!parameters_equal(
                 &parameters,
-                &ctx.set_space(1, 0).set_dim_name(SpaceDim::Param, 0, "a")
+                &ctx.set_space(1, 0)
+                    .into_space()
+                    .set_dim_name(SpaceDim::Param, 0, "a")
             ));
             assert!(!parameters_equal(
                 &parameters,
                 &ctx.set_space(2, 0)
+                    .into_space()
                     .set_dim_name(SpaceDim::Param, 0, "a")
                     .set_dim_name(SpaceDim::Param, 1, "other")
             ));
 
             let map = ctx
                 .map_space(0, 1, 1)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, "R");
             assert!(space_kind_eq(&map.0.kind, &map.0.kind));
@@ -3190,8 +3462,11 @@ mod tests {
                     .kind
             ));
 
-            let nested = ctx.map_space(0, 1, 1);
-            let plain = ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "S");
+            let nested = ctx.map_space(0, 1, 1).into_space();
+            let plain = ctx
+                .set_space(0, 2)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "S");
             let wrapped = plain.clone().set_nested(SpaceTuple::Set, nested);
             assert!(!space_kind_eq(&plain.0.kind, &wrapped.0.kind));
         });
@@ -3202,10 +3477,12 @@ mod tests {
         Context::with(|ctx| {
             let nested = ctx
                 .map_space(2, 1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let outer = ctx
                 .map_space(2, 2, 2)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b")
                 .set_nested(SpaceTuple::Out, nested);
@@ -3244,6 +3521,7 @@ mod tests {
 
             assert_panics(|| {
                 ctx.set_space(0, 5)
+                    .into_space()
                     .move_dims(SpaceDim::Set, 3, SpaceDim::Set, 1, 2)
             });
         });
@@ -3257,12 +3535,14 @@ mod tests {
             let range = ctx.id("R");
             let left_nested = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, p.clone())
                 .set_tuple_id(SpaceTuple::In, domain.clone())
                 .set_tuple_id(SpaceTuple::Out, range.clone())
                 .set_dim_name(SpaceDim::In, 0, "left-input");
             let right_nested = ctx
                 .map_space(2, 1, 1)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, q.clone())
                 .set_dim_id(SpaceDim::Param, 1, p.clone())
                 .set_tuple_id(SpaceTuple::In, domain.clone())
@@ -3270,10 +3550,12 @@ mod tests {
                 .set_dim_name(SpaceDim::In, 0, "right-input");
             let left = ctx
                 .set_space(1, 2)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, p.clone())
                 .set_nested(SpaceTuple::Set, left_nested);
             let right = ctx
                 .set_space(2, 2)
+                .into_space()
                 .set_dim_id(SpaceDim::Param, 0, q)
                 .set_dim_id(SpaceDim::Param, 1, p)
                 .set_nested(SpaceTuple::Set, right_nested);
@@ -3298,10 +3580,14 @@ mod tests {
 
             let map = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "ignored")
                 .set_tuple_id(SpaceTuple::In, domain.clone())
                 .set_tuple_id(SpaceTuple::Out, ctx.id("map-range"));
-            let set = ctx.set_space(0, 1).set_tuple_id(SpaceTuple::Set, domain);
+            let set = ctx
+                .set_space(0, 1)
+                .into_space()
+                .set_tuple_id(SpaceTuple::Set, domain);
             assert!(map.domain_tuple_key() == set.tuple_key());
             assert_eq!(hash(&map.domain_tuple_key()), hash(&set.tuple_key()));
         });
@@ -3312,11 +3598,13 @@ mod tests {
         Context::with(|ctx| {
             let left = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "param")
                 .set_dim_name(SpaceDim::In, 0, "left-input")
                 .set_dim_name(SpaceDim::Out, 0, "left-output");
             let right = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "param")
                 .set_dim_name(SpaceDim::In, 0, "right-input")
                 .set_dim_name(SpaceDim::Out, 0, "right-output");
@@ -3342,6 +3630,7 @@ mod tests {
         Context::with(|ctx| {
             let left = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "p")
                 .wrap();
             let mut right = left.clone();
@@ -3376,6 +3665,7 @@ mod tests {
         Context::with(|ctx| {
             let base = ctx
                 .map_space(1, 1, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "p")
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, "R")
@@ -3393,14 +3683,17 @@ mod tests {
             // Same order as run_space_helpers in c_structural_oracle.c.
             let spaces = [
                 ctx.params_space(0),
-                ctx.set_space(0, 0),
-                ctx.map_space(0, 0, 0),
-                ctx.map_space(0, 0, 0).set_tuple_name(SpaceTuple::In, "Z"),
+                ctx.set_space(0, 0).into_space(),
+                ctx.map_space(0, 0, 0).into_space(),
+                ctx.map_space(0, 0, 0)
+                    .into_space()
+                    .set_tuple_name(SpaceTuple::In, "Z"),
                 base.clone(),
                 base.clone().insert_dims(SpaceDim::Param, 1, 1),
                 base.clone().set_dim_name(SpaceDim::In, 0, "z"),
                 wrapped.clone(),
                 ctx.set_space(1, 2)
+                    .into_space()
                     .set_dim_name(SpaceDim::Param, 0, "p")
                     .set_dim_name(SpaceDim::Set, 0, "x")
                     .set_dim_name(SpaceDim::Set, 1, "y"),
@@ -3408,7 +3701,9 @@ mod tests {
                 ctx.params_space(2).set_dim_name(SpaceDim::Param, 0, "p"),
                 ctx.params_space(2).set_dim_name(SpaceDim::Param, 1, "p"),
                 base.set_tuple_name(SpaceTuple::Out, "S").wrap(),
-                ctx.set_space(0, 0).set_tuple_name(SpaceTuple::Set, "Z"),
+                ctx.set_space(0, 0)
+                    .into_space()
+                    .set_tuple_name(SpaceTuple::Set, "Z"),
             ];
 
             let mut result = String::from("CMP\n");
@@ -3434,7 +3729,7 @@ mod tests {
                 for (index, space) in spaces.iter().enumerate() {
                     let flattened = space.clone().underlying(n_div);
                     let dimensions = flattened.dim(SpaceDim::Set).unwrap();
-                    let anonymous = ctx.set_space(0, dimensions);
+                    let anonymous = ctx.set_space(0, dimensions).into_space();
                     write!(
                         result,
                         "{}{dimensions}:{}",
@@ -3523,10 +3818,8 @@ mod tests {
             // map product / zip
             let left = MapSpace::from_domain_and_range(a.clone(), b.clone());
             let right = MapSpace::from_domain_and_range(
-                SetSpace::try_from_space(ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "X"))
-                    .unwrap(),
-                SetSpace::try_from_space(ctx.set_space(0, 3).set_tuple_name(SpaceTuple::Set, "Y"))
-                    .unwrap(),
+                ctx.set_space(0, 2).set_tuple_name("X"),
+                ctx.set_space(0, 3).set_tuple_name("Y"),
             );
             let prod_map = left.product(right);
             assert!(prod_map.is_product());
@@ -3538,10 +3831,12 @@ mod tests {
             // align_params named
             let s1 = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "n")
                 .set_dim_name(SpaceDim::Param, 1, "m");
             let s2 = ctx
                 .set_space(2, 0)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "m")
                 .set_dim_name(SpaceDim::Param, 1, "n");
             let aligned = s1.clone().align_params(&s2);

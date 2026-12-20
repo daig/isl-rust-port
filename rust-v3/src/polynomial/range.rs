@@ -576,7 +576,7 @@ mod tests {
             .add_division(3, ctx.int_vec([3, 0, -1, 1]))
             .add_unknown();
         let lifted = local.lift_basic_set(BasicSet::universe(domain)).unwrap();
-        let space = set_space(lifted.space().clone());
+        let space = lifted.set_space();
         assert_eq!(space.as_space().n_param(), 1);
         assert_eq!(dim_size(space.as_space(), SetDim::Set), 4);
         assert_eq!(lifted.local_space().n_div(), 0);
@@ -615,11 +615,7 @@ mod tests {
         for parameter in -3..=2 {
             let mut matches = 0;
             for (lower, region) in &regions {
-                let point = Point::new(
-                    set_space(region.space().clone()),
-                    1,
-                    ctx.int_vec([parameter]),
-                );
+                let point = Point::new(region.set_space(), 1, ctx.int_vec([parameter]));
                 if region.try_contains_point(&point).unwrap() {
                     matches += 1;
                     let row = lower.coefficients();

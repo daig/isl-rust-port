@@ -45,13 +45,26 @@ struct LocalSpaceInner {
 #[derive(Clone)]
 pub struct LocalSpace(Rc<LocalSpaceInner>);
 
-impl LocalSpace {
-    #[must_use]
-    pub fn from(space: Space) -> Self {
+impl From<SetSpace> for LocalSpace {
+    fn from(space: SetSpace) -> Self {
+        space.into_space().into()
+    }
+}
+
+impl From<MapSpace> for LocalSpace {
+    fn from(space: MapSpace) -> Self {
+        space.into_space().into()
+    }
+}
+
+impl From<Space> for LocalSpace {
+    fn from(space: Space) -> Self {
         let columns = 2 + space.total_dim();
         Self::from_parts(space, DenseRows::empty(columns))
     }
+}
 
+impl LocalSpace {
     pub(crate) fn from_parts(space: Space, divisions: DenseRows) -> Self {
         assert_eq!(
             divisions.columns(),
@@ -1468,8 +1481,8 @@ mod tests {
             let tuple = ctx.id("S");
             let local = LocalSpace::from(
                 ctx.set_space(1, 2)
-                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
-                    .set_dim_id(SpaceDim::Set, 0, coordinate.clone()),
+                    .set_dim_id(crate::SetDim::Param, 0, parameter.clone())
+                    .set_dim_id(crate::SetDim::Set, 0, coordinate.clone()),
             )
             .set_tuple_id(SpaceTuple::Set, tuple.clone());
             assert!(local.ctx().same_context(&ctx));
@@ -1545,7 +1558,7 @@ mod tests {
         assert_eq!(Int::from(-6).div_floor(&Int::from(2)), -3);
 
         Context::with(|ctx| {
-            let map = ctx.map_space(1, 2, 3);
+            let map = ctx.map_space(1, 2, 3).into_space();
             assert_eq!(coefficient_column(&map, SpaceDim::Param, 0, 2), 1);
             assert_eq!(coefficient_column(&map, SpaceDim::In, 1, 2), 3);
             assert_eq!(coefficient_column(&map, SpaceDim::Out, 2, 2), 6);
@@ -1580,6 +1593,7 @@ mod tests {
 
             let source = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let model = ctx
@@ -1680,8 +1694,7 @@ mod tests {
                     .plain_is_equal(&anonymous)
             );
 
-            let named =
-                LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "named"));
+            let named = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name("named"));
             let inserted = named.clone().insert_dims(LocalSpaceDim::Set, 1, 0);
             assert_eq!(inserted.space().tuple_name(SpaceTuple::Set), None);
             let moved_identity =
@@ -1786,9 +1799,10 @@ mod tests {
             assert_eq!(retained.div_matrix_i64(), source_matrix);
             assert!(retained.space().is_map());
 
-            let nested = ctx.map_space(0, 1, 1);
+            let nested = ctx.map_space(0, 1, 1).into_space();
             let flatten_source = LocalSpace::from(
                 ctx.map_space(0, 2, 2)
+                    .into_space()
                     .set_tuple_name(SpaceTuple::In, "Domain")
                     .set_tuple_name(SpaceTuple::Out, "Range")
                     .set_nested(SpaceTuple::In, nested.clone())
@@ -1843,6 +1857,7 @@ mod tests {
         Context::with(|ctx| {
             let source = ctx
                 .set_space(2, 2)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let model = ctx

@@ -1,7 +1,7 @@
 mod algebra;
 
 use crate::int::Int;
-use crate::local_space::move_coefficients;
+use crate::local_space::{LocalSpaceDim, move_coefficients};
 use crate::math::seq;
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, IntVec, realign_values};
@@ -28,11 +28,126 @@ struct ConstraintInner {
     coefficients: Vec<Int>,
 }
 
-/// A low-level affine equality or nonnegative inequality.
+/// An affine equality or nonnegative inequality with integer coefficients.
 #[derive(Clone)]
 pub struct Constraint(Rc<ConstraintInner>);
 
 impl Constraint {
+    fn zero(local_space: LocalSpace, kind: ConstraintKind) -> Self {
+        let coefficients = vec![Int::from(0); local_space.layout().constraint_width()];
+        Self(crate::cow::new(ConstraintInner {
+            local_space,
+            kind,
+            coefficients,
+        }))
+    }
+
+    #[must_use]
+    pub fn equality_zero(local_space: impl Into<LocalSpace>) -> Self {
+        Self::zero(local_space.into(), ConstraintKind::Equality)
+    }
+
+    #[must_use]
+    pub fn inequality_zero(local_space: impl Into<LocalSpace>) -> Self {
+        Self::zero(local_space.into(), ConstraintKind::Inequality)
+    }
+
+    #[must_use]
+    pub fn is_equality(&self) -> bool {
+        self.kind() == ConstraintKind::Equality
+    }
+
+    #[must_use]
+    pub fn is_inequality(&self) -> bool {
+        self.kind() == ConstraintKind::Inequality
+    }
+
+    #[must_use]
+    pub fn constant(&self) -> Val {
+        Val::from_integer(self.ctx(), self.0.coefficients[0].clone())
+    }
+
+    #[track_caller]
+    fn index(&self, dim: LocalSpaceDim, pos: usize) -> usize {
+        let local = self.local_space();
+        assert!(pos < local.dim(dim), "constraint dimension out of bounds");
+        let category = match dim {
+            LocalSpaceDim::Param => CoeffCategory::Param,
+            LocalSpaceDim::In => CoeffCategory::In,
+            LocalSpaceDim::Out | LocalSpaceDim::Set => CoeffCategory::Out,
+            LocalSpaceDim::Div => CoeffCategory::Local,
+        };
+        local.layout().range(category, 1).start + pos
+    }
+
+    /// # Panics
+    /// Panics for an invalid dimension or position.
+    #[must_use]
+    #[track_caller]
+    pub fn coefficient(&self, dim: LocalSpaceDim, pos: usize) -> Val {
+        Val::from_integer(
+            self.ctx(),
+            self.0.coefficients[self.index(dim, pos)].clone(),
+        )
+    }
+
+    #[track_caller]
+    fn with_entry(mut self, index: usize, value: impl IntoVal) -> Self {
+        let integer = value.into_val(self.ctx()).into_storage_integer();
+        crate::cow::make_mut(&mut self.0).coefficients[index] = integer;
+        self
+    }
+
+    /// # Panics
+    /// Panics unless the value is a finite integer in this context.
+    #[must_use]
+    #[track_caller]
+    pub fn set_constant(self, value: impl IntoVal) -> Self {
+        self.with_entry(0, value)
+    }
+
+    /// # Panics
+    /// Panics for an invalid dimension or position, a non-integer, or a context mismatch.
+    #[must_use]
+    #[track_caller]
+    pub fn set_coefficient(self, dim: LocalSpaceDim, pos: usize, value: impl IntoVal) -> Self {
+        let index = self.index(dim, pos);
+        self.with_entry(index, value)
+    }
+
+    // The normalized denominator is positive, so only the numerator matters.
+    #[track_caller]
+    fn from_aff(aff: &Aff, kind: ConstraintKind) -> Self {
+        let AffRepr::Finite { coefficients, .. } = &aff.core.repr else {
+            panic!("NaN cannot define a constraint")
+        };
+        Self(crate::cow::new(ConstraintInner {
+            local_space: aff.local_space().clone(),
+            kind,
+            coefficients: coefficients.clone(),
+        }))
+    }
+
+    /// Enforce `aff == 0`.
+    ///
+    /// # Panics
+    /// Panics for a NaN expression.
+    #[must_use]
+    #[track_caller]
+    pub fn equality_from_aff(aff: impl std::borrow::Borrow<Aff>) -> Self {
+        Self::from_aff(aff.borrow(), ConstraintKind::Equality)
+    }
+
+    /// Enforce `aff >= 0`.
+    ///
+    /// # Panics
+    /// Panics for a NaN expression.
+    #[must_use]
+    #[track_caller]
+    pub fn inequality_from_aff(aff: impl std::borrow::Borrow<Aff>) -> Self {
+        Self::from_aff(aff.borrow(), ConstraintKind::Inequality)
+    }
+
     #[must_use]
     #[track_caller]
     /// # Panics
@@ -891,6 +1006,12 @@ pub struct MultiVal {
 }
 
 impl MultiVal {
+    /// Returns the result tuple space, including the range of a map-shaped value.
+    #[must_use]
+    pub fn set_space(&self) -> SetSpace {
+        self.space().result_set_space()
+    }
+
     multi_methods!();
 
     multi_metadata_methods!();
@@ -1175,6 +1296,12 @@ pub struct MultiId {
 }
 
 impl MultiId {
+    /// Returns the result tuple space, including the range of a map-shaped value.
+    #[must_use]
+    pub fn set_space(&self) -> SetSpace {
+        self.space().result_set_space()
+    }
+
     multi_methods!();
 
     multi_metadata_methods!();
@@ -1421,10 +1548,7 @@ mod tests {
                         Aff::from_coefficients(local.clone(), 1_i64, ctx.int_vec([constant, 0]))
                     })
                     .collect();
-                MultiAff::new(
-                    MapSpace::try_from_space(ctx.map_space(0, 1, 3)).expect("map space"),
-                    elements,
-                )
+                MultiAff::new(ctx.map_space(0, 1, 3), elements)
             };
 
             let multi = build();
@@ -1471,14 +1595,12 @@ mod tests {
         Context::with(|ctx| {
             let parameter = ctx.id("p");
             let first = ctx.id("x");
-            let range = SetSpace::try_from_space(
-                ctx.set_space(1, 2)
-                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
-                    .set_tuple_name(SpaceTuple::Set, "R")
-                    .set_dim_id(SpaceDim::Set, 0, first.clone())
-                    .set_dim_name(SpaceDim::Set, 1, "y"),
-            )
-            .expect("set range");
+            let range = ctx
+                .set_space(1, 2)
+                .set_dim_id(crate::SetDim::Param, 0, parameter.clone())
+                .set_tuple_name("R")
+                .set_dim_id(crate::SetDim::Set, 0, first.clone())
+                .set_dim_name(crate::SetDim::Set, 1, "y");
             let source = MultiVal::new(range.clone(), vec![ctx.val(3), ctx.val(5)]);
             let shared_core = source.core.allocation_ptr();
             let retained = source.clone();
@@ -1498,12 +1620,10 @@ mod tests {
             );
             assert_eq!(converted.clone().add_constant(2).at(1).to_i64(), Some(7));
             assert!(converted.clone().add_constant(2).space().is_map());
-            let tail_range = SetSpace::try_from_space(
-                ctx.set_space(1, 1)
-                    .set_dim_id(SpaceDim::Param, 0, parameter.clone())
-                    .set_tuple_name(SpaceTuple::Set, "T"),
-            )
-            .expect("tail range");
+            let tail_range = ctx
+                .set_space(1, 1)
+                .set_dim_id(crate::SetDim::Param, 0, parameter.clone())
+                .set_tuple_name("T");
             let product = converted
                 .clone()
                 .range_product(MultiVal::new(tail_range.clone(), vec![ctx.val(11)]).from_range());
@@ -1805,10 +1925,10 @@ mod tests {
             assert_eq!(retained.at(0).to_i64(), Some(3));
             assert_eq!(retained.at(1).to_i64(), Some(5));
 
-            let left_space =
-                SetSpace::try_from_space(ctx.set_space(1, 2).set_dim_name(SpaceDim::Param, 0, "p"))
-                    .expect("set space");
-            let right_space = SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space");
+            let left_space = ctx
+                .set_space(1, 2)
+                .set_dim_name(crate::SetDim::Param, 0, "p");
+            let right_space = ctx.set_space(2, 1);
             let left = MultiVal::new(left_space, vec![ctx.val(1), ctx.val(2)]);
             let right = MultiVal::new(right_space, vec![ctx.val(10)]);
             let retained_left = left.clone();

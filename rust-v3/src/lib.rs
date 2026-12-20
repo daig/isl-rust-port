@@ -78,7 +78,8 @@
 //! Use `Display` for the default text representation and [`Printer`] to select
 //! an output format or YAML style.
 //!
-//! The `polynomial` Cargo feature enables quasi-polynomials and folds. The
+//! Both Cargo features are enabled by default.
+//! The `polynomial` feature enables quasi-polynomials and folds. The
 //! `stream` feature exposes incremental text and YAML reading with `Stream`
 //! and `Context::stream_str`.
 
@@ -135,7 +136,7 @@ pub use flow_model::{
     UnionAccessInfoData, UnionFlow,
 };
 pub use graph::{component_sccs_by, sccs_by, try_component_sccs_by, try_sccs_by};
-pub use id::{Id, IdArg, IdToken, IntoIdArg, IntoName};
+pub use id::{Id, IdArg, IdMap, IdToken, IntoIdArg, IntoName};
 pub use local_space::{LocalSpace, LocalSpaceDim};
 #[cfg(feature = "polynomial")]
 pub use polynomial::{
@@ -154,3 +155,6 @@ pub use val::{IntoVal, Val};
 
 #[cfg(feature = "stream")]
 pub use stream::{Stream, StreamObj, Token, TokenKind};
+
+#[cfg(test)]
+mod typed_api_tests;

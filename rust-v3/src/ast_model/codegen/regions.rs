@@ -95,7 +95,7 @@ impl AstBuild {
         let only_after =
             !remainder.try_is_disjoint_from(&after)? && remainder.try_is_disjoint_from(&before)?;
         let (before, after, other) = if only_after {
-            let empty = Set::empty(set_space(remainder.space())?);
+            let empty = Set::empty(remainder.set_space());
             (empty.clone(), remainder, empty)
         } else {
             let other = remainder
@@ -219,7 +219,7 @@ impl AstBuild {
             let part = Set::from_basic_set(part)
                 .try_intersect(class.clone())?
                 .try_intersect(domain.clone())?;
-            let mut used = Set::empty(set_space(domain.space())?);
+            let mut used = Set::empty(domain.set_space());
             for bounds in self.unroll_regions(part)? {
                 let bounds = Set::from_basic_set(bounds);
                 used = used.try_union(bounds.clone())?;
@@ -311,7 +311,7 @@ impl AstBuild {
         {
             return Ok(domain);
         }
-        let empty = Set::empty(set_space(domain.space())?);
+        let empty = Set::empty(domain.set_space());
         let mut core = empty.clone();
         let mut normalized = empty.clone();
         let mut fixed = Vec::new();

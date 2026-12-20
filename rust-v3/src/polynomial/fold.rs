@@ -348,11 +348,9 @@ impl UnionPwQPolynomialFold {
     }
 }
 
-impl std::ops::Add<PwQPolynomialFold> for UnionPwQPolynomialFold {
-    type Output = Self;
-
-    fn add(self, rhs: PwQPolynomialFold) -> Self::Output {
-        Self::add_piece(self, rhs)
+impl Extend<crate::PwQPolynomialFold> for UnionPwQPolynomialFold {
+    fn extend<I: IntoIterator<Item = crate::PwQPolynomialFold>>(&mut self, iter: I) {
+        *self = iter.into_iter().fold(self.clone(), Self::add_piece);
     }
 }
 
@@ -1212,7 +1210,7 @@ impl PwQPolynomialFold {
         if domain.space() != fold.domain_space() {
             return Err(invalid("piece and polynomial fold spaces differ"));
         }
-        Ok(Self::empty(fold.kind(), set_space(domain.space().clone())).add_piece(domain, fold))
+        Ok(Self::empty(fold.kind(), domain.set_space()).add_piece(domain, fold))
     }
 
     #[must_use]
@@ -1738,8 +1736,7 @@ impl Map {
         check_named_alignment(self.space(), fold.space())?;
         let map = self.align_params(fold.space().clone());
         let fold = fold.try_align_params(map.space())?;
-        let space = crate::MapSpace::try_from_space(map.space().clone())
-            .map_err(|_| invalid("expected map space"))?;
+        let space = map.map_space();
         if space.clone().range().as_space() != fold.domain_space() {
             return Err(invalid("map range and polynomial fold domain differ"));
         }
@@ -1794,9 +1791,7 @@ impl UnionMap {
         let mut tight = true;
         for part in map.entries() {
             ctx.check_tick()?;
-            let range = crate::MapSpace::try_from_space(part.space().clone())
-                .map_err(|_| invalid("expected map space"))?
-                .range();
+            let range = part.map_space().range();
             for entry in fold.entries() {
                 ctx.check_tick()?;
                 if entry.domain_space() == range.as_space() {

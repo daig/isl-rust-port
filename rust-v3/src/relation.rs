@@ -634,6 +634,20 @@ pub struct BasicSet {
 }
 
 impl BasicSet {
+    /// Returns the statically known set space.
+    #[must_use]
+    pub fn set_space(&self) -> SetSpace {
+        SetSpace::from_known_shape(self.space().clone())
+    }
+
+    /// # Panics
+    /// Panics if the constraint has the wrong space shape.
+    #[must_use]
+    #[track_caller]
+    pub fn from_constraint(constraint: Constraint) -> Self {
+        Self::from_local_space(constraint.local_space().clone()).add_constraint(constraint)
+    }
+
     pub(crate) fn relation_data(&self) -> &BasicRelationData {
         self.core.data()
     }
@@ -912,6 +926,20 @@ pub struct BasicMap {
 }
 
 impl BasicMap {
+    /// Returns the statically known map space.
+    #[must_use]
+    pub fn map_space(&self) -> MapSpace {
+        MapSpace::from_known_shape(self.space().clone())
+    }
+
+    /// # Panics
+    /// Panics if the constraint has the wrong space shape.
+    #[must_use]
+    #[track_caller]
+    pub fn from_constraint(constraint: Constraint) -> Self {
+        Self::from_local_space(constraint.local_space().clone()).add_constraint(constraint)
+    }
+
     pub(crate) fn try_simplify_parsed(mut self) -> IslResult<Self> {
         let ctx = self.ctx().clone();
         let data = RelationCore::make_mut(&mut self.core).data_mut();
@@ -1299,6 +1327,12 @@ pub struct Set {
 }
 
 impl Set {
+    /// Returns the statically known set space.
+    #[must_use]
+    pub fn set_space(&self) -> SetSpace {
+        SetSpace::from_known_shape(self.space().clone())
+    }
+
     pub(crate) fn from_core(core: Rc<UnionCore>) -> Self {
         assert!(core.space.is_set(), "set requires set-shaped core");
         Self { core }
@@ -1679,6 +1713,12 @@ pub struct Map {
 }
 
 impl Map {
+    /// Returns the statically known map space.
+    #[must_use]
+    pub fn map_space(&self) -> MapSpace {
+        MapSpace::from_known_shape(self.space().clone())
+    }
+
     pub(crate) fn from_core(core: Rc<UnionCore>) -> Self {
         Self { core }
     }
@@ -2013,6 +2053,12 @@ pub struct Point {
 }
 
 impl Point {
+    /// Returns the statically known set space.
+    #[must_use]
+    pub fn set_space(&self) -> SetSpace {
+        SetSpace::from_known_shape(self.space().clone())
+    }
+
     pub(crate) fn rational_coordinates(&self) -> Option<(&Int, &[Int])> {
         match &self.core.repr {
             PointRepr::Void => None,
@@ -2133,7 +2179,7 @@ impl Point {
     /// Panics if this is a void point.
     pub fn coordinates(&self) -> MultiVal {
         assert!(!self.is_void(), "void point has no coordinates");
-        let space = SetSpace::try_from_space(self.space().clone()).expect("point set space");
+        let space = self.set_space();
         let arity = self
             .space()
             .tuple_dim(SpaceTuple::Set)
@@ -3801,9 +3847,8 @@ mod tests {
         let second = Context::new();
         let first_set = BasicSet::universe(one_dimensional_set_space(&first));
         let second_set = BasicSet::universe(one_dimensional_set_space(&second));
-        let first_map =
-            BasicMap::universe(MapSpace::try_from_space(first.map_space(0, 1, 1)).unwrap());
-        let second_map_space = MapSpace::try_from_space(second.map_space(0, 1, 1)).unwrap();
+        let first_map = BasicMap::universe(first.map_space(0, 1, 1));
+        let second_map_space = second.map_space(0, 1, 1);
         let second_map = BasicMap::universe(second_map_space.clone());
         let objective = Aff::zero_on_domain(second_set.local_space().clone());
         let transform = crate::MultiAff::new(second_map_space, vec![objective.clone()]);
@@ -3863,7 +3908,7 @@ mod tests {
     }
 
     fn one_dimensional_set_space(ctx: &Context) -> SetSpace {
-        SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set space")
+        ctx.set_space(0, 1)
     }
     #[test]
     fn context_free_relation_rows_match_c_fixture() {
@@ -4271,7 +4316,7 @@ mod tests {
             assert_eq!(unique_core, Rc::as_ptr(&unique.core));
             assert!(unique.is_disjoint());
 
-            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+            let map_space = ctx.map_space(0, 1, 1);
             let basic_map = BasicMap::universe(map_space);
             let map = Map::from_basic_map(basic_map.clone()).add_basic_map(basic_map);
             assert!(!map.is_disjoint());
@@ -4322,6 +4367,7 @@ mod tests {
         Context::with(|ctx| {
             let source = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let local_space = LocalSpace::from(source);
@@ -4377,7 +4423,7 @@ mod tests {
             assert_eq!(numerators[1], 5);
 
             let point = Point::new(
-                SetSpace::try_from_space(ctx.set_space(2, 3)).expect("point space"),
+                ctx.set_space(2, 3),
                 1_i64,
                 ctx.int_vec([10, 20, 30, 40, 50]),
             );
@@ -4412,7 +4458,7 @@ mod tests {
             drop(set);
             assert!(first.is_universe());
 
-            let map_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+            let map_space = ctx.map_space(0, 1, 1);
             let basic_map = BasicMap::universe(map_space);
             let map = Map::from_basic_map(basic_map.clone())
                 .add_basic_map(basic_map.clone())
@@ -4437,6 +4483,7 @@ mod tests {
         Context::with(|ctx| {
             let runtime = ctx
                 .set_space(2, 2)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "a")
                 .set_dim_name(SpaceDim::Param, 1, "b");
             let local = LocalSpace::from(runtime);
@@ -4465,6 +4512,7 @@ mod tests {
         Context::with(|ctx| {
             let space = ctx
                 .map_space(1, 2, 2)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "Domain")
                 .set_dim_name(SpaceDim::In, 0, "i")
                 .set_dim_name(SpaceDim::In, 1, "j");

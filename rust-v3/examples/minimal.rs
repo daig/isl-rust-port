@@ -4,8 +4,8 @@
 //! Run: `cargo run --manifest-path rust-v3/Cargo.toml --example minimal`
 
 use isl::{
-    Aff, AstBuild, BasicSet, Constraint, Context, LocalSpace, PwAff, Schedule, ScheduleConstraints,
-    Set, SetSpace, SpaceDim, SpaceTuple, UnionAccessInfo, UnionSet,
+    Aff, AstBuild, BasicSet, Constraint, Context, LocalSpace, LocalSpaceDim, PwAff, Schedule,
+    ScheduleConstraints, Set, SetDim, SpaceDim, SpaceTuple, UnionAccessInfo, UnionSet,
 };
 
 fn main() {
@@ -19,24 +19,25 @@ fn build_model(ctx: &Context) {
     // Parameters that participate in unions must be identified by Id, not
     // only by a display name: UnionSet aligns members by parameter identity.
     let n = ctx.id("n");
-    let space = ctx
+    let set_space = ctx
         .set_space(1, 2)
-        .set_dim_id(SpaceDim::Param, 0, n.clone())
-        .set_tuple_name(SpaceTuple::Set, "S")
-        .set_dim_name(SpaceDim::Set, 0, "i")
-        .set_dim_name(SpaceDim::Set, 1, "j");
-    let set_space = SetSpace::try_from_space(space).expect("set-shaped");
-    let local = LocalSpace::from(set_space.clone().into_space());
-
-    // Constraint row layout for a set local space:
-    //   [ constant, params..., set dims..., local divs... ]
-    // here: [ c, n, i, j ]
-    //
-    // An inequality row is the nonnegative form  expr >= 0.
-    let n_ge_0 = Constraint::inequality(local.clone(), ctx.int_vec([0, 1, 0, 0])); // n >= 0
-    let i_ge_0 = Constraint::inequality(local.clone(), ctx.int_vec([0, 0, 1, 0])); // i >= 0
-    let i_lt_n = Constraint::inequality(local.clone(), ctx.int_vec([-1, 1, -1, 0])); // n-i-1 >= 0
-    let j_eq_i = Constraint::equality(local.clone(), ctx.int_vec([0, 0, 1, -1])); // i - j == 0
+        .set_param_id(0, n.clone())
+        .set_tuple_name("S")
+        .set_dim_name(SetDim::Set, 0, "i")
+        .set_dim_name(SetDim::Set, 1, "j");
+    let local = LocalSpace::from(set_space);
+    let nonnegative = Constraint::inequality_zero(local.clone());
+    let n_ge_0 = nonnegative
+        .clone()
+        .set_coefficient(LocalSpaceDim::Param, 0, 1);
+    let i_ge_0 = nonnegative.set_coefficient(LocalSpaceDim::Set, 0, 1);
+    let i_lt_n = n_ge_0
+        .clone()
+        .set_coefficient(LocalSpaceDim::Set, 0, -1)
+        .set_constant(-1);
+    let j_eq_i = Constraint::equality_zero(local.clone())
+        .set_coefficient(LocalSpaceDim::Set, 0, 1)
+        .set_coefficient(LocalSpaceDim::Set, 1, -1);
 
     let basic = BasicSet::from_constraints(local.clone(), vec![n_ge_0, i_ge_0, i_lt_n, j_eq_i]);
     let set = Set::from_basic_set(basic);

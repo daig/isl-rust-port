@@ -6,11 +6,11 @@ use isl::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn set_space(ctx: &Context, parameters: usize, dimensions: usize) -> SetSpace {
-    SetSpace::try_from_space(ctx.set_space(parameters, dimensions)).expect("set space")
+    ctx.set_space(parameters, dimensions)
 }
 
 fn map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
-    MapSpace::try_from_space(ctx.map_space(parameters, input, output)).expect("map space")
+    ctx.map_space(parameters, input, output)
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn multi_families_enforce_arity_and_keep_zero_result_spaces() {
 #[test]
 fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
     Context::with(|ctx| {
-        let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S"));
+        let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name("S"));
         let affine = Aff::from_coefficients(local.clone(), 2_i64, ctx.int_vec([1, 3]));
         let piecewise = PwAff::from_aff(affine.clone());
         assert_eq!(piecewise.len(), 1);
@@ -62,8 +62,7 @@ fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
         assert!(value.plain_is_equal(&affine));
         assert_eq!(piecewise.pieces().count(), 1);
 
-        let empty =
-            PwAff::empty(SetSpace::try_from_space(local.space().clone()).expect("set space"));
+        let empty = PwAff::empty(SetSpace::try_from(local.space().clone()).unwrap());
         assert!(empty.is_empty());
         assert!(empty.is_disjoint());
         assert_eq!(empty.domain_space(), local.space());
@@ -82,12 +81,14 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
             .set_dim_id(SpaceDim::Param, 0, p.clone());
         let source_space = ctx
             .set_space(2, 1)
+            .into_space()
             .set_dim_id(SpaceDim::Param, 0, q.clone())
             .set_dim_id(SpaceDim::Param, 1, p.clone())
             .set_tuple_id(SpaceTuple::Set, tuple.clone())
             .set_dim_name(SpaceDim::Set, 0, "first-name");
         let aligned_space = ctx
             .set_space(2, 1)
+            .into_space()
             .set_dim_id(SpaceDim::Param, 0, p.clone())
             .set_dim_id(SpaceDim::Param, 1, q.clone())
             .set_tuple_id(SpaceTuple::Set, tuple)
@@ -131,7 +132,7 @@ fn semantic_unions_align_parameters_merge_tuple_keys_and_omit_empty_members() {
 fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
     Context::with(|ctx| {
         let parameters = ctx.params_space(0);
-        let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A"));
+        let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name("A"));
         let pw_aff = PwAff::from_aff(Aff::zero_on_domain(local));
         let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
         assert_eq!(union.len(), 1);
@@ -150,15 +151,12 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         assert!(duplicate.is_err());
 
         let make_pw_multi = |domain: &str, range: &str| {
-            let space = MapSpace::try_from_space(
-                ctx.map_space(0, 1, 1)
-                    .set_tuple_name(SpaceTuple::In, domain)
-                    .set_tuple_name(SpaceTuple::Out, range),
-            )
-            .expect("map space");
-            let affine = Aff::zero_on_domain(LocalSpace::from(
-                ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, domain),
-            ));
+            let space = ctx
+                .map_space(0, 1, 1)
+                .set_domain_tuple_name(domain)
+                .set_range_tuple_name(range);
+            let affine =
+                Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(domain)));
             PwMultiAff::from_multi_aff(MultiAff::new(space, vec![affine]))
         };
         let first = make_pw_multi("A", "X");
@@ -546,8 +544,8 @@ fn assert_union_aff_surgery(ctx: &Context, piecewise: PwAff, piecewise_multi: Pw
 #[test]
 fn affine_lattice_dimension_surgery_updates_every_containing_family() {
     Context::with(|ctx| {
-        let runtime_map = ctx.map_space(2, 2, 2);
-        let runtime_domain = ctx.set_space(2, 2);
+        let runtime_map = ctx.map_space(2, 2, 2).into_space();
+        let runtime_domain = ctx.set_space(2, 2).into_space();
         let affine = Aff::from_coefficients(
             LocalSpace::from(runtime_domain.clone()),
             1_i64,

@@ -1,7 +1,7 @@
 use isl::{
     AstExpr, AstExprKind, AstExprView, AstNode, AstNodeKind, AstNodeView, AstOp, Context,
-    ExecutionOrder, Id, IdToken, Map, MapSpace, Schedule, ScheduleNodeView, Set, SetSpace,
-    UnionAccessInfo, UnionMap, UnionSet,
+    ExecutionOrder, Id, IdToken, Map, Schedule, ScheduleNodeView, Set, UnionAccessInfo, UnionMap,
+    UnionSet,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -333,13 +333,13 @@ fn ast_node_matrix_covers_views_optional_states_and_cow() {
 
 fn typed_map(ctx: &Context) -> UnionMap {
     let parameters = ctx.params_space(0);
-    let space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).expect("map space");
+    let space = ctx.map_space(0, 1, 1);
     UnionMap::empty(parameters).add_map(Map::universe(space))
 }
 
 fn statement_schedule(ctx: &Context) -> Schedule {
     let parameters = ctx.params_space(0);
-    let statement_space = SetSpace::try_from_space(ctx.set_space(0, 1)).expect("set-shaped space");
+    let statement_space = ctx.set_space(0, 1);
     let domain = UnionSet::empty(parameters).add_set(Set::universe(statement_space));
     Schedule::from_domain(domain)
 }

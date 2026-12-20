@@ -242,7 +242,7 @@ fn signed(value: &Int, sign: i32) -> Int {
 
 fn coalescing_gist(delta: &Set, statement: &Statement) -> IslResult<Set> {
     let ctx = delta.ctx().clone();
-    let space = super::set_space(delta.space().clone());
+    let space = delta.set_space();
     let local = LocalSpace::from(space.as_space().clone());
     let mut bounds = BasicSet::universe(space);
     for (i, size) in statement.sizes.iter().enumerate() {
@@ -260,7 +260,7 @@ fn coalescing_gist(delta: &Set, statement: &Statement) -> IslResult<Set> {
             }
         }
     }
-    let mut result = Set::empty(super::set_space(delta.space().clone()));
+    let mut result = Set::empty(delta.set_space());
     for part in delta.basic_sets() {
         ctx.check_tick()?;
         result = result.try_union(Set::from_basic_set(part.try_plain_gist(bounds.clone())?))?;
@@ -597,7 +597,7 @@ fn collect_carry_groups<'a>(
 }
 
 fn lineality_equivalence(lineality: BasicSet) -> IslResult<Map> {
-    let domain = super::set_space(lineality.space().clone());
+    let domain = lineality.set_space();
     let ctx = domain.ctx();
     let local = LocalSpace::from(domain.as_space().clone());
     let core = lineality.into_core();

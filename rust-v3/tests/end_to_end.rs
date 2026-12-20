@@ -1,6 +1,6 @@
 use isl::{
     AstBuild, AstNode, Context, IslError, MultiVal, OutputFormat, Printer, ScheduleConstraints,
-    ScheduleNodeKind, SetSpace, UnionAccessInfo, YamlStyle,
+    ScheduleNodeKind, UnionAccessInfo, YamlStyle,
 };
 
 #[test]
@@ -34,8 +34,7 @@ fn recurrence_dependences_to_tiled_c_and_yaml() {
     assert_eq!(band.kind(), ScheduleNodeKind::Band);
     assert_eq!(band.band_n_member(), 1);
 
-    let tile_space =
-        SetSpace::try_from_space(band.band_partial_schedule().space().clone()).unwrap();
+    let tile_space = band.band_partial_schedule().set_space();
     let values = |text| MultiVal::new(tile_space.clone(), vec![ctx.read_val(text)]);
     let total = values("3") + values("2");
     let one = values("1");

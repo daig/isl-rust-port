@@ -1550,6 +1550,7 @@ fn lifted_space(space: Space, locals: usize) -> Space {
     let local = space
         .ctx()
         .set_space(space.n_param(), locals)
+        .into_space()
         .set_tuple_name(SpaceTuple::Set, "local");
     let mut local = local;
     local.replace_param_ids(&space);
@@ -1607,9 +1608,7 @@ fn parameter_compute_divs(
             parameter_compute_divs(projected_core.space(), projected_core.data().clone(), tick)?;
         let result = reset_parameter_result(result, projected_core.space());
         // The inverse morphism also restores the parameter equalities.
-        let mut extended = Set::empty(
-            SetSpace::try_from_space(morph.ran.space().clone()).expect("morphism range is a set"),
-        );
+        let mut extended = Set::empty(SetSpace::from_known_shape(morph.ran.space().clone()));
         for part in result.basic_sets() {
             tick()?;
             let expanded = part.add_set_dims(count);
@@ -1672,7 +1671,7 @@ fn compute_basic_divs(basic: BasicMap, tick: &mut Tick<'_>) -> IslResult<Map> {
         }
     }
     let parameters = space.total_dim() + known;
-    let parameter_space = space.ctx().set_space(parameters, 0);
+    let parameter_space = space.ctx().set_space(parameters, 0).into_space();
     let mut definitions = data.div.clone();
     definitions.drop_rows(known, definitions.rows() - known);
     definitions.drop_columns(2 + parameters, definitions.columns() - 2 - parameters);
@@ -2709,7 +2708,7 @@ mod tests {
     #[test]
     fn branch_and_cut_observes_quota_and_active_cancellation() {
         let ctx = Context::new();
-        let space = ctx.map_space(0, 1, 1);
+        let space = ctx.map_space(0, 1, 1).into_space();
         let local = LocalSpace::from(space);
         let basic = BasicMap::from_constraints(
             local.clone(),

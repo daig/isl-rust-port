@@ -15,7 +15,7 @@ impl Graft {
     pub(super) fn new(node: AstNode, guard: Set) -> IslResult<Self> {
         node.ctx().assert_same(guard.ctx());
         node.ctx().check_tick()?;
-        let enforced = BasicSet::universe(set_space(guard.space())?);
+        let enforced = BasicSet::universe(guard.set_space());
         Ok(Self {
             node,
             guard,
@@ -283,7 +283,7 @@ pub(super) fn insert_pending_guards(build: &AstBuild, grafts: Vec<Graft>) -> Isl
         }
         let complement = if single_if && i + 1 < n {
             Some(
-                intersect_domain(Set::universe(set_space(original.space())?), parent.clone())?
+                intersect_domain(Set::universe(original.set_space()), parent.clone())?
                     .try_subtract(original.clone())?,
             )
         } else {

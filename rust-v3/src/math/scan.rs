@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn scan_zero_dimensional_sets() {
         let ctx = Context::new();
-        for space in [ctx.set_space(0, 0), ctx.params_space(0)] {
+        for space in [ctx.set_space(0, 0).into_space(), ctx.params_space(0)] {
             let typed = SetSpace::try_from_space(space.clone()).unwrap();
             let empty = BasicSet::empty(typed.clone());
             assert_eq!(empty.count_val(), ctx.val(0));
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn scan_observes_cancellation_from_its_callback() {
         let ctx = Context::new();
-        let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+        let space = ctx.set_space(0, 1);
         let interval = BasicSet::universe(space)
             .lower_bound_si(SetDim::Set, 0, 0)
             .upper_bound_si(SetDim::Set, 0, 10);

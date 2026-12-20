@@ -3,7 +3,7 @@ use crate::math::{raw_mat::RawMat, seq};
 use crate::{Context, IntoVal, IslResult, MatrixError, Val};
 use core::cmp::Ordering;
 use core::fmt;
-use std::ops::{Add, Neg, Range};
+use std::ops::{Add, Neg, Range, Sub};
 use std::rc::Rc;
 
 #[cfg(test)]
@@ -376,20 +376,80 @@ impl fmt::Debug for IntVec {
     }
 }
 
+macro_rules! vector_binary {
+    ($trait:ident, $method:ident, $op:tt) => {
+        impl $trait<&IntVec> for IntVec {
+            type Output = IntVec;
+
+            #[track_caller]
+            fn $method(mut self, other: &IntVec) -> IntVec {
+                self.ctx().assert_same(other.ctx());
+                assert_eq!(self.len(), other.len(), "vector length mismatch");
+                self.ctx().record_op();
+                let left = &mut crate::cow::make_mut(&mut self.0).values;
+                for (dst, src) in left.iter_mut().zip(other.values()) {
+                    *dst $op src;
+                }
+                self
+            }
+        }
+
+        impl $trait for &IntVec {
+            type Output = IntVec;
+
+            #[track_caller]
+            fn $method(self, other: Self) -> IntVec {
+                self.clone().$method(other)
+            }
+        }
+    };
+}
+
+vector_binary!(Add, add, +=);
+vector_binary!(Sub, sub, -=);
+
 impl Add for IntVec {
     type Output = Self;
 
     #[track_caller]
-    fn add(mut self, other: Self) -> Self::Output {
-        self.ctx().assert_same(other.ctx());
-        assert_eq!(self.len(), other.len(), "vector length mismatch");
-        self.ctx().record_op();
-        let right = other.into_values();
-        let left = &mut crate::cow::make_mut(&mut self.0).values;
-        for (dst, src) in left.iter_mut().zip(right) {
-            *dst += &src;
+    fn add(self, other: Self) -> Self {
+        if Rc::strong_count(&self.0) > 1 && Rc::strong_count(&other.0) == 1 {
+            other + &self
+        } else {
+            self + &other
         }
-        self
+    }
+}
+
+impl Sub for IntVec {
+    type Output = Self;
+
+    #[track_caller]
+    fn sub(self, other: Self) -> Self {
+        self - &other
+    }
+}
+
+impl Add<IntVec> for &IntVec {
+    type Output = IntVec;
+    #[track_caller]
+    fn add(self, other: IntVec) -> IntVec {
+        other + self
+    }
+}
+
+impl Sub<IntVec> for &IntVec {
+    type Output = IntVec;
+    #[track_caller]
+    fn sub(self, other: IntVec) -> IntVec {
+        self - &other
+    }
+}
+
+impl Neg for &IntVec {
+    type Output = IntVec;
+    fn neg(self) -> IntVec {
+        -self.clone()
     }
 }
 

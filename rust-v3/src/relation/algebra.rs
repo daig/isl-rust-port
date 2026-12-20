@@ -885,7 +885,7 @@ impl BasicMap {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         let layout = self.core.data.layout();
-        let space = MapSpace::try_from_space(self.space().clone()).expect("basic map space");
+        let space = self.map_space();
         let result = if range {
             space.clone().range()
         } else {
@@ -2263,7 +2263,7 @@ impl Map {
     }
 
     fn try_tuple_map(mut self, range: bool) -> IslResult<Self> {
-        let space = MapSpace::try_from_space(self.space().clone()).expect("map space");
+        let space = self.map_space();
         for_each_part(&mut self.core, false, |part| {
             *part = BasicMap { core: part.clone() }.try_tuple_map(range)?.core;
             Ok(())
@@ -3898,7 +3898,11 @@ pub(crate) fn apply_basic_morph(
     affine: &MultiAff,
     tick: &mut Tick<'_>,
 ) -> IslResult<Rc<RelationCore>> {
-    let space = set.space.ctx().set_space(0, set.space.total_dim());
+    let space = set
+        .space
+        .ctx()
+        .set_space(0, set.space.total_dim())
+        .into_space();
     RelationCore::replace_space(&mut set, space);
     let mut preimage = preimage_affine(
         &set,
@@ -3917,7 +3921,11 @@ pub(crate) fn apply_union_morph(
     affine: MultiAff,
     tick: &mut Tick<'_>,
 ) -> IslResult<Rc<UnionCore>> {
-    let space = set.space.ctx().set_space(0, set.space.total_dim());
+    let space = set
+        .space
+        .ctx()
+        .set_space(0, set.space.total_dim())
+        .into_space();
     reset_union_space(&mut set, space, tick)?;
     let mut preimage = preimage_union(set, SpaceTuple::Set, affine, tick)?;
     reset_union_space(&mut preimage, range.space.clone(), tick)?;

@@ -296,7 +296,7 @@ impl AstBuild {
         let iterator = self.iterators()[self.0.depth].clone();
         if let Some(value) = &sub.0.value {
             let init = self.lower_pw_aff(value.clone())?;
-            let universe = BasicSet::universe(set_space(bounds.space())?);
+            let universe = BasicSet::universe(bounds.set_space());
             return Ok((AstNode::degenerate_for(iterator, init, body), universe));
         }
         let geometry = sub
@@ -346,7 +346,7 @@ impl AstBuild {
         offset: &Aff,
     ) -> IslResult<LoopBounds> {
         let depth = self.0.depth;
-        let space = set_space(bounds.space())?;
+        let space = bounds.set_space();
         let local = bounds.local_space();
         let column = 1 + local.space().n_param() + depth;
         let mut lower = Vec::new();

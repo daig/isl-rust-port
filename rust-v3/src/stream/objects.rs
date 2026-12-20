@@ -540,10 +540,7 @@ impl Stream<'_> {
     fn parse_basic_map(&mut self) -> IslResult<BasicMap> {
         let map = self.try_read_map()?;
         match map.n_basic_map() {
-            0 => Ok(BasicMap::empty(
-                MapSpace::try_from_space(map.space().clone())
-                    .map_err(|_| self.error("expected map space"))?,
-            )),
+            0 => Ok(BasicMap::empty(map.map_space())),
             1 => map
                 .basic_maps()
                 .next()
@@ -625,7 +622,7 @@ impl Stream<'_> {
             }
             constraints.push((row_type, values));
         }
-        let space = self.ctx.map_space(param, input, out);
+        let space = self.ctx.map_space(param, input, out).into_space();
         let mut ls = LocalSpace::from(space.clone());
         if local > 4096 {
             return Err(col.error("too many local matrix dimensions"));

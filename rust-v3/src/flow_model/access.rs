@@ -440,7 +440,7 @@ fn sort_indices(
 }
 
 fn space(map: &Map) -> MapSpace {
-    MapSpace::try_from_space(map.space().clone()).expect("access map space")
+    map.map_space()
 }
 
 pub(super) fn domain_space(map: &Map) -> crate::SetSpace {
@@ -722,9 +722,7 @@ impl<T> Search<'_, T> {
         let ctx = self.sink.ctx();
         // Process the innermost levels first. The remaining sinks are split
         // between those with no known source and those with only may sources.
-        let mut may_do = Set::empty(
-            crate::SetSpace::try_from_space(must_do.space().clone()).expect("wrapped sink space"),
-        );
+        let mut may_do = Set::empty(must_do.set_space());
         for level in (1..=depth(self.sink.space())).rev() {
             ctx.check_tick()?;
             if must_do.plain_is_empty() && may_do.plain_is_empty() {

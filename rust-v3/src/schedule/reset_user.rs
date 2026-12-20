@@ -5,40 +5,40 @@ use crate::{
 };
 
 impl Schedule {
-    /// Reset user data on tuple and parameter identifiers throughout the schedule.
+    /// Strip [`crate::IdToken`]s from tuple and parameter identifiers throughout the schedule.
     ///
     /// # Panics
     ///
     /// Panics if resetting identifiers fails or the computation is interrupted.
     #[must_use]
-    pub fn reset_user(self) -> Self {
-        self.try_reset_user()
+    pub fn strip_id_tokens(self) -> Self {
+        self.try_strip_id_tokens()
             .expect("cannot reset schedule identifiers")
     }
 
-    /// Reset user data on tuple and parameter identifiers throughout the schedule.
+    /// Strip [`crate::IdToken`]s from tuple and parameter identifiers throughout the schedule.
     ///
     /// # Errors
     ///
     /// Returns an error if the computation fails or is interrupted.
-    pub fn try_reset_user(self) -> IslResult<Self> {
+    pub fn try_strip_id_tokens(self) -> IslResult<Self> {
         let mut reset = ResetUser::default();
         self.try_map_schedule_node_bottom_up(|node| reset.node(node))
     }
 }
 
 impl ScheduleNode {
-    /// Reset user data on tuple and parameter identifiers in this node.
+    /// Strip [`crate::IdToken`]s from tuple and parameter identifiers in this node.
     ///
     /// # Panics
     ///
     /// Panics if resetting identifiers fails or the computation is interrupted.
-    pub fn reset_user(self) -> Self {
-        self.try_reset_user()
+    pub fn strip_id_tokens(self) -> Self {
+        self.try_strip_id_tokens()
             .expect("cannot reset schedule node identifiers")
     }
 
-    /// Reset user data on tuple and parameter identifiers in this node.
+    /// Strip [`crate::IdToken`]s from tuple and parameter identifiers in this node.
     ///
     /// # Errors
     ///
@@ -47,7 +47,7 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if the tree contains an internally inconsistent expression space.
-    pub fn try_reset_user(self) -> IslResult<Self> {
+    pub fn try_strip_id_tokens(self) -> IslResult<Self> {
         ResetUser::default().node(self)
     }
 }
@@ -181,21 +181,19 @@ impl ResetUser {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        Context, IdToken, MultiUnionPwAff, Schedule, Set, SetSpace, SpaceTuple, UnionMap, UnionSet,
-    };
+    use crate::{Context, IdToken, MultiUnionPwAff, Schedule, Set, SpaceTuple, UnionMap, UnionSet};
 
     #[test]
-    fn resetting_schedule_ids_preserves_tuple_identity_across_payloads() {
+    fn stripping_id_tokens_preserves_tuple_identity_across_payloads() {
         let ctx = Context::new();
         let id = ctx.anonymous_id_with_token(IdToken::fresh());
-        let space = ctx.set_space(0, 1).set_tuple_id(SpaceTuple::Set, id);
-        let domain = UnionSet::from_set(Set::universe(SetSpace::try_from_space(space).unwrap()));
+        let space = ctx.set_space(0, 1).set_tuple_id(id);
+        let domain = UnionSet::from_set(Set::universe(space));
         let identity =
             UnionMap::from_union_pw_multi_aff(domain.clone().identity_union_pw_multi_aff());
         let schedule = Schedule::from_domain(domain)
             .insert_partial_schedule(MultiUnionPwAff::from_union_map(identity))
-            .reset_user();
+            .strip_id_tokens();
         assert!(schedule.map().domain().is_equal(schedule.domain()));
         let band = schedule.root().first_child();
         assert!(

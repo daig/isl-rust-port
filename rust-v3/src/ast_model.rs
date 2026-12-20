@@ -582,19 +582,12 @@ mod tests {
     use crate::test_support::assert_panics;
     use crate::{
         BasicSet, LocalSpace, Map, MapSpace, MultiUnionPwAff, Schedule, ScheduleNode,
-        ScheduleNodeKind, Set, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap, UnionPwAff,
-        UnionSet,
+        ScheduleNodeKind, Set, SetDim, SpaceTuple, UnionMap, UnionPwAff, UnionSet,
     };
 
-    fn set_space(space: Space) -> SetSpace {
-        SetSpace::try_from_space(space).expect("set space")
-    }
-
     fn option(ctx: &Context, name: &str) -> UnionMap {
-        let space = ctx
-            .map_space(0, 0, 1)
-            .set_tuple_id(SpaceTuple::Out, ctx.id(name));
-        let map = Map::universe(MapSpace::try_from_space(space).expect("map space"));
+        let space = ctx.map_space(0, 0, 1).set_range_tuple_id(ctx.id(name));
+        let map = Map::universe(space);
         UnionMap::empty(ctx.params_space(0)).add_map(map)
     }
 
@@ -631,15 +624,13 @@ mod tests {
     #[test]
     fn ast_build_accepts_unrestricted_option_maps() {
         Context::with(|ctx| {
-            let context = Set::universe(set_space(ctx.set_space(0, 1)));
-            let range = MapSpace::try_from_space(ctx.map_space(0, 1, 1))
-                .unwrap()
+            let context = Set::universe(ctx.set_space(0, 1));
+            let range = ctx
+                .map_space(0, 1, 1)
                 .wrap()
-                .into_space()
-                .set_tuple_name(SpaceTuple::Set, "separation_class");
-            let separation =
-                MapSpace::from_domain_and_range(set_space(ctx.set_space(0, 1)), set_space(range));
-            let arbitrary = MapSpace::try_from_space(ctx.map_space(0, 1, 2)).unwrap();
+                .set_tuple_name("separation_class");
+            let separation = MapSpace::from_domain_and_range(ctx.set_space(0, 1), range);
+            let arbitrary = ctx.map_space(0, 1, 2);
             let options = option(&ctx, "unknown")
                 .add_map(Map::universe(separation))
                 .add_map(Map::universe(arbitrary));
@@ -662,15 +653,15 @@ mod tests {
             let named = ctx.id("outer");
             let context_space = ctx
                 .set_space(1, 2)
-                .set_dim_id(SpaceDim::Param, 0, ctx.id("c1"))
-                .set_dim_id(SpaceDim::Set, 0, named.clone());
-            let context = Set::universe(set_space(context_space));
+                .set_dim_id(SetDim::Param, 0, ctx.id("c1"))
+                .set_dim_id(SetDim::Set, 0, named.clone());
+            let context = Set::universe(context_space);
             let build = AstBuild::from_context(context);
             assert_eq!(build.iterators().len(), 2);
             assert_eq!(build.iterators()[0], named);
             assert_eq!(build.iterators()[1].name(), Some("c1_0"));
 
-            let unnamed = AstBuild::from_context(Set::universe(set_space(ctx.set_space(0, 2))));
+            let unnamed = AstBuild::from_context(Set::universe(ctx.set_space(0, 2)));
             assert_eq!(unnamed.iterators()[0].name(), Some("c0"));
             assert_eq!(unnamed.iterators()[1].name(), Some("c1"));
 
@@ -691,11 +682,11 @@ mod tests {
             assert_eq!(build.iterators().len(), 2);
             assert!(build.options().is_empty());
 
-            let replacement = Set::universe(set_space(
+            let replacement = Set::universe(
                 ctx.set_space(1, 1)
-                    .set_dim_name(SpaceDim::Param, 0, "c1")
-                    .set_dim_name(SpaceDim::Set, 0, "replacement"),
-            ));
+                    .set_dim_name(SetDim::Param, 0, "c1")
+                    .set_dim_name(SetDim::Set, 0, "replacement"),
+            );
             let rebased = configured.clone().set_context(replacement);
             assert_eq!(
                 rebased.context().space().tuple_dim(SpaceTuple::Set),
@@ -710,12 +701,11 @@ mod tests {
             let schedule = Schedule::from_domain(UnionSet::empty(parameters.clone()));
             let range = build
                 .context()
-                .space()
-                .clone()
-                .drop_dims(SpaceDim::Set, 0, 2)
-                .insert_dims(SpaceDim::Set, 0, 1);
+                .set_space()
+                .drop_set_dims(0, 2)
+                .add_set_dims(1);
             let partial_schedule =
-                MultiUnionPwAff::new(set_space(range), vec![UnionPwAff::empty(parameters)], None);
+                MultiUnionPwAff::new(range, vec![UnionPwAff::empty(parameters)], None);
             let band = schedule
                 .root()
                 .child(0)

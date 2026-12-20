@@ -539,10 +539,7 @@ impl AstBuild {
     pub(super) fn lower_set(&self, set: &Set) -> IslResult<AstExpr> {
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
-        let mut domain = intersect_domain(
-            Set::universe(set_space(set.space())?),
-            self.context().clone(),
-        )?;
+        let mut domain = intersect_domain(Set::universe(set.set_space()), self.context().clone())?;
         let mut expression = self.integer(Int::zero());
         let mut basics = set.basic_sets().peekable();
         let mut initial = true;

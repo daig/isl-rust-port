@@ -403,7 +403,7 @@ fn same_source_qpolynomial_folds_and_coefficient_match_c() {
 
     let c = run_oracle(&["QPFOLD".into()]);
     Context::with(|ctx| {
-        let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+        let space = ctx.set_space(0, 1);
         let local = LocalSpace::from(space.as_space().clone());
         let one = QPolynomial::constant(local.clone(), ctx.val(1));
         let variable = QPolynomial::variable(local.clone(), 0);
@@ -428,10 +428,7 @@ fn same_source_qpolynomial_folds_and_coefficient_match_c() {
         let changed = make_fold(FoldKind::Max, &space, &different);
         let list = make_fold(FoldKind::List, &space, &reordered);
         let empty1 = QPolynomialFold::empty(FoldKind::Min, space);
-        let empty2 = QPolynomialFold::empty(
-            FoldKind::Max,
-            SetSpace::try_from_space(ctx.set_space(0, 2)).unwrap(),
-        );
+        let empty2 = QPolynomialFold::empty(FoldKind::Max, ctx.set_space(0, 2));
         let collapsed = left
             .clone()
             .add_piece(nan.clone())
@@ -486,6 +483,7 @@ fn same_source_flow_defaults_and_results_match_rust_fixture() {
         let parameters = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
         let space = ctx
             .map_space(1, 0, 1)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "p")
             .set_tuple_name(SpaceTuple::In, "Rmust")
             .set_tuple_name(SpaceTuple::Out, "A");
@@ -647,15 +645,15 @@ struct SurgeryCase {
     count: usize,
 }
 
-fn named_map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> Space {
+fn named_map_space(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
     let mut space = ctx
         .map_space(parameters, input, output)
-        .set_tuple_name(SpaceTuple::In, "D")
-        .set_tuple_name(SpaceTuple::Out, "R");
+        .set_domain_tuple_name("D")
+        .set_range_tuple_name("R");
     for (dimension, size, prefix) in [
-        (SpaceDim::Param, parameters, "p"),
-        (SpaceDim::In, input, "i"),
-        (SpaceDim::Out, output, "o"),
+        (MapDim::Param, parameters, "p"),
+        (MapDim::In, input, "i"),
+        (MapDim::Out, output, "o"),
     ] {
         for position in 0..size {
             space = space.set_dim_name(dimension, position, format!("{prefix}{position}"));
@@ -701,9 +699,7 @@ fn named_set_space(
     prefix: &str,
     parameter_style: usize,
 ) -> SetSpace {
-    let mut space = ctx
-        .set_space(parameters, dimensions)
-        .set_tuple_name(SpaceTuple::Set, tuple);
+    let mut space = ctx.set_space(parameters, dimensions).set_tuple_name(tuple);
     if parameter_style != 2 {
         for position in 0..parameters {
             let label = if parameter_style == 1 {
@@ -711,13 +707,13 @@ fn named_set_space(
             } else {
                 position
             };
-            space = space.set_dim_name(SpaceDim::Param, position, format!("p{label}"));
+            space = space.set_dim_name(SetDim::Param, position, format!("p{label}"));
         }
     }
     for position in 0..dimensions {
-        space = space.set_dim_name(SpaceDim::Set, position, format!("{prefix}{position}"));
+        space = space.set_dim_name(SetDim::Set, position, format!("{prefix}{position}"));
     }
-    SetSpace::try_from_space(space).expect("named set space")
+    space
 }
 
 #[test]
@@ -2042,22 +2038,16 @@ fn surgery_cases() -> Vec<SurgeryCase> {
 #[allow(clippy::too_many_lines)]
 fn same_source_flatten_tuple_metadata_matches_c() {
     fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
-        MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
-            .expect("named map")
+        named_map_space(ctx, parameters, input, output)
     }
 
     fn rename_set(set: SetSpace, name: &str) -> SetSpace {
-        SetSpace::try_from_space(set.into_space().set_tuple_name(SpaceTuple::Set, name))
-            .expect("renamed set")
+        set.set_tuple_name(name)
     }
 
     fn rename_map(map: MapSpace, domain: &str, range: &str) -> MapSpace {
-        MapSpace::try_from_space(
-            map.into_space()
-                .set_tuple_name(SpaceTuple::In, domain)
-                .set_tuple_name(SpaceTuple::Out, range),
-        )
-        .expect("renamed map")
+        map.set_domain_tuple_name(domain)
+            .set_range_tuple_name(range)
     }
 
     fn build(ctx: &Context, kind: usize) -> Space {
@@ -2099,11 +2089,12 @@ fn same_source_flatten_tuple_metadata_matches_c() {
             }
             6 => ctx
                 .set_space(1, 2)
+                .into_space()
                 .set_tuple_name(SpaceTuple::Set, "PlainSet")
                 .set_dim_name(SpaceDim::Param, 0, "p0")
                 .set_dim_name(SpaceDim::Set, 0, "s0")
                 .set_dim_name(SpaceDim::Set, 1, "s1"),
-            7 => named_map_space(ctx, 1, 2, 3),
+            7 => named_map_space(ctx, 1, 2, 3).into_space(),
             _ => unreachable!("known flatten fixture"),
         }
     }
@@ -2169,54 +2160,47 @@ fn transform_set(
     tuple: &str,
     prefix: &str,
 ) -> SetSpace {
-    let mut space = ctx
-        .set_space(parameters, dimensions)
-        .set_tuple_name(SpaceTuple::Set, tuple);
+    let mut space = ctx.set_space(parameters, dimensions).set_tuple_name(tuple);
     for position in 0..parameters {
-        space = space.set_dim_name(SpaceDim::Param, position, format!("p{position}"));
+        space = space.set_dim_name(SetDim::Param, position, format!("p{position}"));
     }
     for position in 0..dimensions {
-        space = space.set_dim_name(SpaceDim::Set, position, format!("{prefix}{position}"));
+        space = space.set_dim_name(SetDim::Set, position, format!("{prefix}{position}"));
     }
-    SetSpace::try_from_space(space).expect("set transform fixture")
+    space
 }
 
 fn transform_fixture(ctx: &Context, kind: usize) -> Space {
-    let rename_set = |set: SetSpace, name: &str| {
-        SetSpace::try_from_space(set.into_space().set_tuple_name(SpaceTuple::Set, name))
-            .expect("renamed transform set")
-    };
+    let rename_set = |set: SetSpace, name: &str| set.set_tuple_name(name);
     match kind {
-        0 => MapSpace::try_from_space(named_map_space(ctx, 1, 1, 2))
-            .expect("map")
+        0 => named_map_space(ctx, 1, 1, 2)
             .wrap()
             .into_space()
             .set_tuple_name(SpaceTuple::Set, "Wrapped"),
         1 => {
-            let inner = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 2)).expect("inner map");
+            let inner = named_map_space(ctx, 1, 1, 2);
             let range = rename_set(inner.clone().range(), "OuterRange");
             let domain = rename_set(inner.wrap(), "OuterDomain");
             MapSpace::from_domain_and_range(domain, range).into_space()
         }
         2 => {
-            let inner = MapSpace::try_from_space(named_map_space(ctx, 1, 2, 1)).expect("inner map");
+            let inner = named_map_space(ctx, 1, 2, 1);
             let domain = rename_set(inner.clone().domain(), "OuterDomain");
             let range = rename_set(inner.wrap(), "OuterRange");
             MapSpace::from_domain_and_range(domain, range).into_space()
         }
         3 => {
-            let inner = MapSpace::try_from_space(named_map_space(ctx, 2, 1, 1)).expect("inner map");
+            let inner = named_map_space(ctx, 2, 1, 1);
             let domain = rename_set(inner.clone().wrap(), "DomainWrap");
             let range = rename_set(inner.wrap(), "RangeWrap");
             MapSpace::from_domain_and_range(domain, range).into_space()
         }
-        4 => MapSpace::try_from_space(named_map_space(ctx, 0, 0, 0))
-            .expect("zero map")
+        4 => named_map_space(ctx, 0, 0, 0)
             .wrap()
             .into_space()
             .set_tuple_name(SpaceTuple::Set, "ZeroWrap"),
         5 => {
-            let inner = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 1)).expect("inner map");
+            let inner = named_map_space(ctx, 1, 1, 1);
             let range = inner.clone().range();
             let domain = inner.wrap();
             MapSpace::from_domain_and_range(domain, range)
@@ -2230,59 +2214,46 @@ fn transform_fixture(ctx: &Context, kind: usize) -> Space {
                 .set_tuple_name(SpaceTuple::Set, "TopWrap")
         }
         6 => transform_set(ctx, 1, 2, "PlainSet", "s").into_space(),
-        7 => named_map_space(ctx, 1, 2, 3),
+        7 => named_map_space(ctx, 1, 2, 3).into_space(),
         _ => panic!("unknown transform fixture"),
     }
 }
 
 fn transform_right_map(ctx: &Context) -> MapSpace {
-    MapSpace::try_from_space(
-        named_map_space(ctx, 1, 2, 1)
-            .set_tuple_name(SpaceTuple::In, "E")
-            .set_tuple_name(SpaceTuple::Out, "F")
-            .set_dim_name(SpaceDim::In, 0, "e0")
-            .set_dim_name(SpaceDim::In, 1, "e1")
-            .set_dim_name(SpaceDim::Out, 0, "f0"),
-    )
-    .expect("right transform map")
+    named_map_space(ctx, 1, 2, 1)
+        .set_domain_tuple_name("E")
+        .set_range_tuple_name("F")
+        .set_dim_name(MapDim::In, 0, "e0")
+        .set_dim_name(MapDim::In, 1, "e1")
+        .set_dim_name(MapDim::Out, 0, "f0")
 }
 
 fn transform_domain_product_right(ctx: &Context) -> MapSpace {
-    MapSpace::try_from_space(
-        named_map_space(ctx, 1, 2, 3)
-            .set_tuple_name(SpaceTuple::In, "E")
-            .set_dim_name(SpaceDim::In, 0, "e0")
-            .set_dim_name(SpaceDim::In, 1, "e1"),
-    )
-    .expect("domain-product right map")
+    named_map_space(ctx, 1, 2, 3)
+        .set_domain_tuple_name("E")
+        .set_dim_name(MapDim::In, 0, "e0")
+        .set_dim_name(MapDim::In, 1, "e1")
 }
 
 fn transform_range_product_right(ctx: &Context) -> MapSpace {
-    MapSpace::try_from_space(
-        named_map_space(ctx, 1, 2, 1)
-            .set_tuple_name(SpaceTuple::Out, "F")
-            .set_dim_name(SpaceDim::Out, 0, "f0"),
-    )
-    .expect("range-product right map")
+    named_map_space(ctx, 1, 2, 1)
+        .set_range_tuple_name("F")
+        .set_dim_name(MapDim::Out, 0, "f0")
 }
 
 fn transform_join_right(ctx: &Context) -> MapSpace {
-    MapSpace::try_from_space(
-        named_map_space(ctx, 1, 3, 1)
-            .set_tuple_name(SpaceTuple::In, "R")
-            .set_tuple_name(SpaceTuple::Out, "Q")
-            .set_dim_name(SpaceDim::In, 0, "o0")
-            .set_dim_name(SpaceDim::In, 1, "o1")
-            .set_dim_name(SpaceDim::In, 2, "o2")
-            .set_dim_name(SpaceDim::Out, 0, "q0"),
-    )
-    .expect("join transform map")
+    named_map_space(ctx, 1, 3, 1)
+        .set_domain_tuple_name("R")
+        .set_range_tuple_name("Q")
+        .set_dim_name(MapDim::In, 0, "o0")
+        .set_dim_name(MapDim::In, 1, "o1")
+        .set_dim_name(MapDim::In, 2, "o2")
+        .set_dim_name(MapDim::Out, 0, "q0")
 }
 
 fn transform_range_curry_fixture(ctx: &Context) -> MapSpace {
     let nested = MapSpace::try_from_space(transform_fixture(ctx, 1)).expect("nested map");
-    let domain = MapSpace::try_from_space(named_map_space(ctx, 1, 1, 1))
-        .expect("outer source")
+    let domain = named_map_space(ctx, 1, 1, 1)
         .domain()
         .into_space()
         .set_tuple_name(SpaceTuple::Set, "OuterA")
@@ -2301,7 +2272,7 @@ fn transform_range_curry_fixture(ctx: &Context) -> MapSpace {
 fn rust_space_transform(ctx: &Context, operation: &str, kind: usize) -> Space {
     match operation {
         "product_map" | "domain_product" | "range_product" | "factor_domain" | "factor_range" => {
-            let left = MapSpace::try_from_space(named_map_space(ctx, 1, 2, 3)).expect("left map");
+            let left = named_map_space(ctx, 1, 2, 3);
             let right = match operation {
                 "domain_product" => transform_domain_product_right(ctx),
                 "range_product" => transform_range_product_right(ctx),
@@ -2319,8 +2290,7 @@ fn rust_space_transform(ctx: &Context, operation: &str, kind: usize) -> Space {
         "product_set" => transform_set(ctx, 1, 2, "L", "l")
             .product(transform_set(ctx, 1, 3, "R", "r"))
             .into_space(),
-        "join" => MapSpace::try_from_space(named_map_space(ctx, 1, 2, 3))
-            .expect("join left")
+        "join" => named_map_space(ctx, 1, 2, 3)
             .join(transform_join_right(ctx))
             .into_space(),
         "map_from_domain_range" => MapSpace::from_domain_and_range(
@@ -2545,7 +2515,10 @@ fn same_source_space_and_relation_surgery_match_c() {
             let c_space = run_oracle(&oracle_surgery_arguments(
                 "SPACE", parameters, input, output, case,
             ));
-            let rust_space = apply_space(named_map_space(&ctx, parameters, input, output), case);
+            let rust_space = apply_space(
+                named_map_space(&ctx, parameters, input, output).into_space(),
+                case,
+            );
             assert_eq!(canonical_space(&rust_space), c_space, "space case {case:?}");
 
             if case.operation != "D" {
@@ -2571,7 +2544,7 @@ fn same_source_space_and_relation_surgery_match_c() {
                 count: 0,
             };
             let c_space = run_oracle(&oracle_surgery_arguments("SPACE", 0, 0, 0, case));
-            let rust_space = apply_space(named_map_space(&ctx, 0, 0, 0), case);
+            let rust_space = apply_space(named_map_space(&ctx, 0, 0, 0).into_space(), case);
             assert_eq!(canonical_space(&rust_space), c_space, "zero case {case:?}");
         }
     });
@@ -2610,7 +2583,8 @@ fn same_source_parameter_reordering_matches_c() {
                 // The incoming part's parameters take priority during union insertion.
                 // Use an unrelated map on the model space to align the existing entry.
                 let dummy = Map::universe(
-                    MapSpace::try_from_space(ctx.map_space(0, 0, 0).align_params(&model)).unwrap(),
+                    MapSpace::try_from(ctx.map_space(0, 0, 0).into_space().align_params(&model))
+                        .unwrap(),
                 );
                 let aligned = UnionMap::empty(ctx.params_space(0))
                     .add_map(Map::from_basic_map(source))
@@ -2632,14 +2606,14 @@ fn repeated_source_parameters_absent_from_model_match_c_alignment() {
     let c = run_oracle(&["ALIGNDUP".to_owned()]);
     Context::with(|ctx| {
         let space = named_map_space(&ctx, 2, 1, 1)
-            .set_dim_name(SpaceDim::Param, 0, "x")
-            .set_dim_name(SpaceDim::Param, 1, "x");
+            .set_dim_name(MapDim::Param, 0, "x")
+            .set_dim_name(MapDim::Param, 1, "x");
         let local = LocalSpace::from(space);
         let constraint = Constraint::equality(local.clone(), ctx.int_vec([7, 101, 102, 201, 301]));
         let source = BasicMap::from_constraints(local, vec![constraint]);
         let model = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "m");
         let dummy = Map::universe(
-            MapSpace::try_from_space(ctx.map_space(0, 0, 0).align_params(&model)).unwrap(),
+            MapSpace::try_from(ctx.map_space(0, 0, 0).into_space().align_params(&model)).unwrap(),
         );
         let aligned = UnionMap::empty(ctx.params_space(0))
             .add_map(Map::from_basic_map(source))
@@ -2706,8 +2680,7 @@ fn same_source_rational_point_construction_matches_c() {
 
         Context::with(|ctx| {
             let point = Point::new(
-                SetSpace::try_from_space(ctx.set_space(parameters, dimensions))
-                    .expect("set-shaped space"),
+                ctx.set_space(parameters, dimensions),
                 denominator,
                 ctx.int_vec(numerators),
             );
@@ -2849,11 +2822,8 @@ fn same_source_semantic_union_insertion_matches_c() {
         let mut union_multi = UnionPwMultiAff::empty(ctx.params_space(0));
         for position in 0..COUNT {
             let set_id = ctx.id(format!("S{position}"));
-            let set_space = ctx
-                .set_space(0, 1)
-                .set_tuple_id(SpaceTuple::Set, set_id.clone());
-            let set =
-                Set::universe(SetSpace::try_from_space(set_space.clone()).expect("set space"));
+            let set_space = ctx.set_space(0, 1).set_tuple_id(set_id.clone());
+            let set = Set::universe(set_space.clone());
             if position == 0 {
                 union_set = union_set.add_set(set.clone());
             }
@@ -2862,10 +2832,9 @@ fn same_source_semantic_union_insertion_matches_c() {
             let domain_id = ctx.id(format!("D{position}"));
             let map_runtime = ctx
                 .map_space(0, 1, 1)
-                .set_tuple_id(SpaceTuple::In, domain_id.clone())
-                .set_tuple_id(SpaceTuple::Out, ctx.id("R"));
-            let map =
-                Map::universe(MapSpace::try_from_space(map_runtime.clone()).expect("map space"));
+                .set_domain_tuple_id(domain_id.clone())
+                .set_range_tuple_id(ctx.id("R"));
+            let map = Map::universe(map_runtime.clone());
             if position == 0 {
                 union_map = union_map.add_map(map.clone());
             }
@@ -2875,37 +2844,25 @@ fn same_source_semantic_union_insertion_matches_c() {
             union_aff = union_aff.add_pw_aff(PwAff::from_aff(affine));
 
             let map_affine = Aff::zero_on_domain(LocalSpace::from(
-                ctx.set_space(0, 1).set_tuple_id(SpaceTuple::Set, domain_id),
+                ctx.set_space(0, 1).set_tuple_id(domain_id),
             ));
-            let multi = MultiAff::new(
-                MapSpace::try_from_space(map_runtime).expect("map space"),
-                vec![map_affine],
-            );
+            let multi = MultiAff::new(map_runtime, vec![map_affine]);
             union_multi = union_multi.add_pw_multi_aff(PwMultiAff::from_multi_aff(multi));
         }
 
         let empty_set_runtime = ctx
             .set_space(0, 1)
-            .set_tuple_id(SpaceTuple::Set, ctx.id(format!("S{COUNT}")));
-        union_set = union_set.add_set(Set::empty(
-            SetSpace::try_from_space(empty_set_runtime.clone()).expect("set space"),
-        ));
-        union_aff = union_aff.add_pw_aff(PwAff::empty(
-            SetSpace::try_from_space(empty_set_runtime).expect("set space"),
-        ));
+            .set_tuple_id(ctx.id(format!("S{COUNT}")));
+        union_set = union_set.add_set(Set::empty(empty_set_runtime.clone()));
+        union_aff = union_aff.add_pw_aff(PwAff::empty(empty_set_runtime));
         let empty_map_runtime = ctx
             .map_space(0, 1, 1)
-            .set_tuple_id(SpaceTuple::In, ctx.id(format!("D{COUNT}")))
-            .set_tuple_id(SpaceTuple::Out, ctx.id("R"));
-        union_map = union_map.add_map(Map::empty(
-            MapSpace::try_from_space(empty_map_runtime.clone()).expect("map space"),
-        ));
-        union_multi = union_multi.add_pw_multi_aff(PwMultiAff::empty(
-            MapSpace::try_from_space(empty_map_runtime).expect("map space"),
-            None,
-        ));
+            .set_domain_tuple_id(ctx.id(format!("D{COUNT}")))
+            .set_range_tuple_id(ctx.id("R"));
+        union_map = union_map.add_map(Map::empty(empty_map_runtime.clone()));
+        union_multi = union_multi.add_pw_multi_aff(PwMultiAff::empty(empty_map_runtime, None));
 
-        let domain_runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "D");
+        let domain_runtime = ctx.set_space(0, 1).set_tuple_name("D");
         let point_domain = |point: i64| {
             let local = LocalSpace::from(domain_runtime.clone());
             let equality = Constraint::equality(local.clone(), ctx.int_vec([-point, 1]));
@@ -2914,12 +2871,9 @@ fn same_source_semantic_union_insertion_matches_c() {
         let point_pw_multi_aff = |range: &str, point: i64| {
             let runtime = ctx
                 .map_space(0, 1, 0)
-                .set_tuple_name(SpaceTuple::In, "D")
-                .set_tuple_name(SpaceTuple::Out, range);
-            PwMultiAff::empty(
-                MapSpace::try_from_space(runtime).expect("map space"),
-                Some(point_domain(point)),
-            )
+                .set_domain_tuple_name("D")
+                .set_range_tuple_name(range);
+            PwMultiAff::empty(runtime, Some(point_domain(point)))
         };
         let merged_multi = UnionPwMultiAff::empty(ctx.params_space(0))
             .add_pw_multi_aff(point_pw_multi_aff("R", 0))
@@ -2951,18 +2905,18 @@ fn same_source_union_equality_matches_c() {
         .map(|value| value == "1")
         .collect::<Vec<_>>();
     Context::with(|ctx| {
-        fn parameterize(space: Space, names: [&str; 2]) -> Space {
-            space
-                .set_dim_name(SpaceDim::Param, 0, names[0])
-                .set_dim_name(SpaceDim::Param, 1, names[1])
-        }
-        let set_for = |names, name| {
-            parameterize(ctx.set_space(2, 1), names).set_tuple_name(SpaceTuple::Set, name)
+        let set_for = |[p, q]: [&str; 2], name| {
+            ctx.set_space(2, 1)
+                .set_param_name(0, p)
+                .set_param_name(1, q)
+                .set_tuple_name(name)
         };
-        let map_for = |names, domain, range, n_out| {
-            parameterize(ctx.map_space(2, 1, n_out), names)
-                .set_tuple_name(SpaceTuple::In, domain)
-                .set_tuple_name(SpaceTuple::Out, range)
+        let map_for = |[p, q]: [&str; 2], domain, range, n_out| {
+            ctx.map_space(2, 1, n_out)
+                .set_param_name(0, p)
+                .set_param_name(1, q)
+                .set_domain_tuple_name(domain)
+                .set_range_tuple_name(range)
         };
         let left_names = ["p", "q"];
         let right_names = ["q", "p"];
@@ -2970,18 +2924,14 @@ fn same_source_union_equality_matches_c() {
             order
                 .into_iter()
                 .fold(UnionSet::empty(ctx.params_space(0)), |union, name| {
-                    union.add_set(Set::universe(
-                        SetSpace::try_from_space(set_for(names, name)).unwrap(),
-                    ))
+                    union.add_set(Set::universe(set_for(names, name)))
                 })
         };
         let maps = |names, order: [(&'static str, &'static str); 2]| {
             order.into_iter().fold(
                 UnionMap::empty(ctx.params_space(0)),
                 |union, (domain, range)| {
-                    union.add_map(Map::universe(
-                        MapSpace::try_from_space(map_for(names, domain, range, 1)).unwrap(),
-                    ))
+                    union.add_map(Map::universe(map_for(names, domain, range, 1)))
                 },
             )
         };
@@ -3014,7 +2964,7 @@ fn same_source_union_equality_matches_c() {
                     let set =
                         Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]));
                     union.add_pw_multi_aff(PwMultiAff::empty(
-                        MapSpace::try_from_space(map_for(names, domain, range, 0)).unwrap(),
+                        map_for(names, domain, range, 0),
                         Some(set),
                     ))
                 },
@@ -3165,11 +3115,13 @@ fn same_source_union_alignment_and_insertion_policy_matches_c() {
         let p = ctx.params_space(1).set_dim_name(SpaceDim::Param, 0, "p");
         let space = ctx
             .set_space(2, 1)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "q")
             .set_dim_name(SpaceDim::Param, 1, "p")
             .set_tuple_name(SpaceTuple::Set, "B");
         let map = ctx
             .map_space(2, 1, 1)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "q")
             .set_dim_name(SpaceDim::Param, 1, "p")
             .set_tuple_name(SpaceTuple::In, "B")
@@ -3206,9 +3158,10 @@ fn same_source_union_alignment_and_insertion_policy_matches_c() {
         let point_multi = |range: &str, point: i64| {
             let runtime = ctx
                 .map_space(0, 1, 0)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "D")
                 .set_tuple_name(SpaceTuple::Out, range);
-            let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "D"));
+            let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name("D"));
             let equality = Constraint::equality(local.clone(), ctx.int_vec([-point, 1]));
             let set = Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]));
             PwMultiAff::empty(MapSpace::try_from_space(runtime).unwrap(), Some(set))
@@ -3235,9 +3188,13 @@ fn same_source_union_dropped_params_matches_c() {
     Context::with(|ctx| {
         let build = |with_param: bool| {
             let count = usize::from(with_param);
-            let mut set = ctx.set_space(count, 1).set_tuple_name(SpaceTuple::Set, "A");
+            let mut set = ctx
+                .set_space(count, 1)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "A");
             let mut map = ctx
                 .map_space(count, 1, 1)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "A")
                 .set_tuple_name(SpaceTuple::Out, "X");
             if with_param {
@@ -3281,8 +3238,8 @@ fn same_source_pw_multi_aff_dimension_surgery_matches_c() {
     let c = run_oracle(&["UNIONSEM".into(), "pw_surgery".into()]);
     Context::with(|ctx| {
         let make = |names: &[Option<&str>], input, coefficients: &[i64]| {
-            let mut domain = ctx.set_space(names.len(), input);
-            let mut space = ctx.map_space(names.len(), input, 1);
+            let mut domain = ctx.set_space(names.len(), input).into_space();
+            let mut space = ctx.map_space(names.len(), input, 1).into_space();
             for (position, name) in names.iter().enumerate() {
                 if let Some(name) = name {
                     let id = ctx.id(*name);
@@ -3350,14 +3307,19 @@ fn same_source_multi_union_affine_alignment_and_equality_match_c() {
                 )
             };
             let domain = |name| {
-                LocalSpace::from(named(ctx.set_space(2, 1)).set_tuple_name(SpaceTuple::Set, name))
+                LocalSpace::from(
+                    named(ctx.set_space(2, 1).into_space()).set_tuple_name(SpaceTuple::Set, name),
+                )
             };
             let mut union = UnionPwAff::empty(named(ctx.params_space(2)));
             for name in names {
                 let aff = Aff::from_coefficients(domain(name), 1_i64, ctx.int_vec(coefficients));
                 union = union.add_pw_aff(PwAff::from_aff(aff));
             }
-            let result = SetSpace::try_from_space(named(ctx.set_space(2, 1))).unwrap();
+            let result = ctx
+                .set_space(2, 1)
+                .set_param_name(0, first)
+                .set_param_name(1, second);
             MultiUnionPwAff::new(result, vec![union], None)
         };
         let left = make(["p", "q"], ["A", "B"], [0, 2, 0, 1]);
@@ -3368,7 +3330,7 @@ fn same_source_multi_union_affine_alignment_and_equality_match_c() {
         let zero_reordered = reordered.clone().drop_range_dims(..);
         let zero_aligned = zero.clone().align_params(zero_reordered.space());
         let zero_empty = MultiUnionPwAff::new(
-            SetSpace::try_from_space(zero.space().clone()).unwrap(),
+            zero.set_space(),
             Vec::new(),
             Some(UnionSet::empty(zero.space().clone().params())),
         );
@@ -3418,10 +3380,7 @@ fn same_source_union_nan_alias_matches_c() {
         let part = PwAff::from_aff(nan.clone());
         let a1 = UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(part.clone());
         let a2 = UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(part);
-        let multi = PwMultiAff::from_multi_aff(MultiAff::new(
-            MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap(),
-            vec![nan],
-        ));
+        let multi = PwMultiAff::from_multi_aff(MultiAff::new(ctx.map_space(0, 1, 1), vec![nan]));
         let ma1 = UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(multi.clone());
         let ma2 = UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(multi);
         // The last four fields are also asserted by the polynomial union NaN unit test.
@@ -3474,7 +3433,10 @@ fn schedule_loop_option(
     isolate: bool,
     interval: Option<(i64, i64)>,
 ) -> Set {
-    let mut space = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name);
+    let mut space = ctx
+        .set_space(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, name);
     if isolate {
         space = MapSpace::try_from_space(
             MapSpace::from_range(SetSpace::try_from_space(space).unwrap())
@@ -3508,8 +3470,8 @@ fn write_schedule_band_fixture(ctx: &Context, p: Space, band: ScheduleNode, rust
     use std::fmt::Write;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let anchor_space = MapSpace::try_from_space(ctx.map_space(0, 0, 1))
-        .unwrap()
+    let anchor_space = ctx
+        .map_space(0, 0, 1)
         .wrap()
         .into_space()
         .set_tuple_name(SpaceTuple::Set, "isolate");
@@ -3585,7 +3547,10 @@ fn same_source_schedule_invariants_and_loop_options_match_c() {
     let c = run_oracle(&["SCHEDULE_INVARIANTS".into()]);
     Context::with(|ctx| {
         let p = ctx.params_space(0);
-        let domain_space = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+        let domain_space = ctx
+            .set_space(0, 1)
+            .into_space()
+            .set_tuple_name(SpaceTuple::Set, "S");
         let typed_domain = SetSpace::try_from_space(domain_space.clone()).unwrap();
         let domain = UnionSet::empty(p.clone()).add_set(Set::universe(typed_domain.clone()));
         let base = Schedule::from_domain(domain);
@@ -3600,7 +3565,7 @@ fn same_source_schedule_invariants_and_loop_options_match_c() {
         }))
         .is_err();
         let partial = MultiUnionPwAff::new(
-            SetSpace::try_from_space(ctx.set_space(0, 4)).unwrap(),
+            ctx.set_space(0, 4),
             vec![UnionPwAff::empty(p.clone()); 4],
             None,
         );
@@ -3678,10 +3643,7 @@ fn same_source_ast_option_acceptance_matches_c() {
 
     Context::with(|ctx| {
         let context = Set::universe(SetSpace::anonymous(&ctx, 0, 1));
-        let simple_option = |name| {
-            MapSpace::try_from_space(ctx.map_space(0, 1, 1).set_tuple_name(SpaceTuple::Out, name))
-                .unwrap()
-        };
+        let simple_option = |name| ctx.map_space(0, 1, 1).set_range_tuple_name(name);
         let separation = MapSpace::from_domain_and_range(
             SetSpace::anonymous(&ctx, 0, 1),
             SetSpace::try_from_space(
@@ -3692,12 +3654,10 @@ fn same_source_ast_option_acceptance_matches_c() {
             )
             .unwrap(),
         );
-        let arbitrary_params = MapSpace::try_from_space(
-            ctx.map_space(1, 1, 2)
-                .set_dim_name(SpaceDim::Param, 0, "q")
-                .set_tuple_name(SpaceTuple::Out, "strange"),
-        )
-        .unwrap();
+        let arbitrary_params = ctx
+            .map_space(1, 1, 2)
+            .set_dim_name(MapDim::Param, 0, "q")
+            .set_range_tuple_name("strange");
         for (script, space) in [
             ("{ [i] -> atomic[a] }", simple_option("atomic")),
             ("{ [i] -> unknown[a] }", simple_option("unknown")),
@@ -4667,26 +4627,25 @@ fn named_multi_val_set(
     prefix: &str,
     reverse_parameters: bool,
 ) -> SetSpace {
-    let mut space = ctx
-        .set_space(parameters, dimensions)
-        .set_tuple_name(SpaceTuple::Set, tuple);
+    let mut space = ctx.set_space(parameters, dimensions).set_tuple_name(tuple);
     for position in 0..parameters {
         let label = if reverse_parameters {
             parameters - 1 - position
         } else {
             position
         };
-        space = space.set_dim_name(SpaceDim::Param, position, format!("p{label}"));
+        space = space.set_dim_name(SetDim::Param, position, format!("p{label}"));
     }
     for position in 0..dimensions {
-        space = space.set_dim_name(SpaceDim::Set, position, format!("{prefix}{position}"));
+        space = space.set_dim_name(SetDim::Set, position, format!("{prefix}{position}"));
     }
-    SetSpace::try_from_space(space).expect("set space")
+    space
 }
 
 fn anonymous_metadata_set(ctx: &Context, dimensions: usize) -> SetSpace {
     let mut space = ctx
         .set_space(0, dimensions)
+        .into_space()
         .set_tuple_id(SpaceTuple::Set, ctx.anonymous_id());
     for position in 0..dimensions {
         space = space.set_dim_id(SpaceDim::Set, position, ctx.anonymous_id());
@@ -4897,12 +4856,8 @@ fn rust_multi_val_operation(ctx: &Context, operation: &str) -> MultiVal {
         "range_product_nested_inputs"
         | "flatten_range_nested_inputs"
         | "factor_range_nested_inputs" => {
-            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
-                .expect("map space")
-                .wrap();
-            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 2, 1))
-                .expect("map space")
-                .wrap();
+            let left_space = named_map_space(ctx, 0, 1, 2).wrap();
+            let right_space = named_map_space(ctx, 0, 2, 1).wrap();
             let product = multi_val_sequence(left_space, 1)
                 .range_product(multi_val_sequence(right_space, 10));
             match operation {
@@ -4968,12 +4923,8 @@ fn rust_multi_val_operation(ctx: &Context, operation: &str) -> MultiVal {
             left.range_splice(1, right)
         }
         "range_splice_nested_inputs" => {
-            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
-                .expect("map space")
-                .wrap();
-            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 1))
-                .expect("map space")
-                .wrap();
+            let left_space = named_map_space(ctx, 0, 1, 2).wrap();
+            let right_space = named_map_space(ctx, 0, 1, 1).wrap();
             multi_val_sequence(left_space, 1).range_splice(1, multi_val_sequence(right_space, 10))
         }
         "range_splice_map_end" => {
@@ -5149,14 +5100,8 @@ fn same_source_multi_val_operations_match_c() {
 #[test]
 fn multi_val_equal_anonymous_parameters_do_not_require_alignment() {
     Context::with(|ctx| {
-        let left = MultiVal::new(
-            SetSpace::try_from_space(ctx.set_space(2, 2)).expect("set space"),
-            vec![ctx.val(1), ctx.val(2)],
-        );
-        let right = MultiVal::new(
-            SetSpace::try_from_space(ctx.set_space(2, 2)).expect("set space"),
-            vec![ctx.val(10), ctx.val(20)],
-        );
+        let left = MultiVal::new(ctx.set_space(2, 2), vec![ctx.val(1), ctx.val(2)]);
+        let right = MultiVal::new(ctx.set_space(2, 2), vec![ctx.val(10), ctx.val(20)]);
         let sum = left.add(right);
         assert_eq!(sum.space().n_param(), 2);
         assert_eq!(
@@ -5631,12 +5576,8 @@ fn rust_multi_id_operation(ctx: &Context, operation: &str) -> MultiId {
         "range_product_nested_inputs"
         | "flatten_range_nested_inputs"
         | "factor_range_nested_inputs" => {
-            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
-                .expect("map space")
-                .wrap();
-            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 2, 1))
-                .expect("map space")
-                .wrap();
+            let left_space = named_map_space(ctx, 0, 1, 2).wrap();
+            let right_space = named_map_space(ctx, 0, 2, 1).wrap();
             let product = multi_id_sequence(left_space, "x")
                 .range_product(multi_id_sequence(right_space, "y"));
             match operation {
@@ -5693,12 +5634,8 @@ fn rust_multi_id_operation(ctx: &Context, operation: &str) -> MultiId {
             left.range_splice(1, right)
         }
         "range_splice_nested_inputs" => {
-            let left_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 2))
-                .expect("map space")
-                .wrap();
-            let right_space = MapSpace::try_from_space(named_map_space(ctx, 0, 1, 1))
-                .expect("map space")
-                .wrap();
+            let left_space = named_map_space(ctx, 0, 1, 2).wrap();
+            let right_space = named_map_space(ctx, 0, 1, 1).wrap();
             multi_id_sequence(left_space, "x").range_splice(1, multi_id_sequence(right_space, "y"))
         }
         "range_splice_map_end" => {
@@ -5778,14 +5715,8 @@ fn same_source_multi_id_operations_match_c() {
 #[test]
 fn multi_id_equal_anonymous_parameters_do_not_require_alignment() {
     Context::with(|ctx| {
-        let left = MultiId::new(
-            SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
-            vec![ctx.id("left")],
-        );
-        let right = MultiId::new(
-            SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
-            vec![ctx.id("right")],
-        );
+        let left = MultiId::new(ctx.set_space(2, 1), vec![ctx.id("left")]);
+        let right = MultiId::new(ctx.set_space(2, 1), vec![ctx.id("right")]);
         let product = left.range_product(right);
         assert_eq!(product.space().n_param(), 2);
         assert_eq!(
@@ -5880,18 +5811,8 @@ fn multi_factor_operations_reject_the_same_invalid_shapes_as_c() {
 #[test]
 fn multi_alignment_rejects_mismatched_unnamed_parameters() {
     Context::with(|ctx| {
-        let one_param = || {
-            MultiVal::new(
-                SetSpace::try_from_space(ctx.set_space(1, 1)).expect("set space"),
-                vec![ctx.val(1)],
-            )
-        };
-        let two_params = || {
-            MultiVal::new(
-                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
-                vec![ctx.val(2)],
-            )
-        };
+        let one_param = || MultiVal::new(ctx.set_space(1, 1), vec![ctx.val(1)]);
+        let two_params = || MultiVal::new(ctx.set_space(2, 1), vec![ctx.val(2)]);
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_param().add(two_params())
@@ -5899,18 +5820,8 @@ fn multi_alignment_rejects_mismatched_unnamed_parameters() {
             .is_err()
         );
 
-        let one_id_param = || {
-            MultiId::new(
-                SetSpace::try_from_space(ctx.set_space(1, 1)).expect("set space"),
-                vec![ctx.id("x")],
-            )
-        };
-        let two_id_params = || {
-            MultiId::new(
-                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
-                vec![ctx.id("y")],
-            )
-        };
+        let one_id_param = || MultiId::new(ctx.set_space(1, 1), vec![ctx.id("x")]);
+        let two_id_params = || MultiId::new(ctx.set_space(2, 1), vec![ctx.id("y")]);
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_id_param().range_product(two_id_params())
@@ -6476,8 +6387,7 @@ fn same_source_local_space_flatten_operations_match_c() {
     }
 
     fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
-        MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
-            .expect("named map space")
+        named_map_space(ctx, parameters, input, output)
     }
 
     fn fixture(ctx: &Context, operation: &str) -> Space {
@@ -6502,7 +6412,7 @@ fn same_source_local_space_flatten_operations_match_c() {
                 let range = rename_set(inner.wrap(), "RangeWrap");
                 MapSpace::from_domain_and_range(domain, range).into_space()
             }
-            "project_params" => named_map_space(ctx, 2, 1, 2),
+            "project_params" => named_map_space(ctx, 2, 1, 2).into_space(),
             _ => unreachable!("known local-space flatten operation"),
         }
     }
@@ -6759,9 +6669,9 @@ fn same_source_empty_relation_constraints_match_c() {
             Context::with(|ctx| {
                 let space = match shape {
                     "params" => ctx.params_space(2),
-                    "zero" => ctx.set_space(0, 0),
-                    "set" => ctx.set_space(1, 2),
-                    "map" => ctx.map_space(1, 2, 2),
+                    "zero" => ctx.set_space(0, 0).into_space(),
+                    "set" => ctx.set_space(1, 2).into_space(),
+                    "map" => ctx.map_space(1, 2, 2).into_space(),
                     _ => unreachable!(),
                 };
                 let local = LocalSpace::from(space.clone());
@@ -6994,13 +6904,16 @@ impl Stage2Basic<'_> {
     }
 
     fn basic_map(self, ctx: &Context) -> BasicMap {
-        let local = self.local(ctx.map_space(self.params, self.inputs, self.outputs));
+        let local = self.local(
+            ctx.map_space(self.params, self.inputs, self.outputs)
+                .into_space(),
+        );
         let constraints = self.constraints(&local);
         BasicMap::from_constraints(local, constraints).set_rational(self.rational)
     }
 
     fn basic_set(self, ctx: &Context) -> BasicSet {
-        let local = self.local(ctx.set_space(self.params, self.outputs));
+        let local = self.local(ctx.set_space(self.params, self.outputs).into_space());
         let constraints = self.constraints(&local);
         BasicSet::from_constraints(local, constraints).set_rational(self.rational)
     }
@@ -7532,7 +7445,7 @@ fn stage2_residue_classes_match_c() {
             format!("{},{}", stage2_value(&m), stage2_value(&r)),
             run_oracle(&args)
         );
-        let empty = Set::empty(ctx.set_space(0, 2).try_into_set().unwrap());
+        let empty = Set::empty(ctx.set_space(0, 2).into_space().try_into_set().unwrap());
         let (m, r) = empty.dim_residue_class(1);
         let args = ["RESIDUECLASS", "set", "1", "{ [i,j] : false }"].map(str::to_owned);
         assert_eq!(
@@ -7584,6 +7497,7 @@ fn stage2_tuple_transforms_and_aligned_disjoint_union_match_c() {
             .enumerate()
             .fold(
                 ctx.set_space(0, dimensions.len())
+                    .into_space()
                     .set_tuple_name(SpaceTuple::Set, name),
                 |space, (i, name)| space.set_dim_name(SpaceDim::Set, i, *name),
             )
@@ -7651,6 +7565,7 @@ fn stage2_tuple_transforms_and_aligned_disjoint_union_match_c() {
         }
         let params = ctx
             .set_space(1, 0)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "p")
             .params();
         for (op, set) in [
@@ -7680,6 +7595,7 @@ fn stage2_tuple_transforms_and_aligned_disjoint_union_match_c() {
         let part = |params: [&str; 2], eq: &[i64], ineq: &[i64]| {
             let space = ctx
                 .map_space(2, 1, 1)
+                .into_space()
                 .set_tuple_name(SpaceTuple::In, "A")
                 .set_tuple_name(SpaceTuple::Out, "B")
                 .set_dim_name(SpaceDim::In, 0, "i")
@@ -7713,7 +7629,7 @@ fn stage2_tuple_transforms_and_aligned_disjoint_union_match_c() {
             run_oracle(&["RELATIONTRANSFORMS".to_owned(), "union-disjoint".to_owned()])
         );
 
-        let local = LocalSpace::from(ctx.set_space(1, 2).set_dim_name(SpaceDim::Param, 0, "p"));
+        let local = LocalSpace::from(ctx.set_space(1, 2).set_dim_name(isl::SetDim::Param, 0, "p"));
         let fixed = Set::from_basic_set(BasicSet::from_constraints(
             local.clone(),
             vec![
@@ -7896,7 +7812,10 @@ fn stage2b_rational_lp_matches_c() {
 #[test]
 fn stage2b_affine_lp_merges_divisions_and_aligns_parameters() {
     Context::with(|ctx| {
-        let set_space = ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p");
+        let set_space = ctx
+            .set_space(1, 1)
+            .into_space()
+            .set_dim_name(SpaceDim::Param, 0, "p");
         let local = LocalSpace::from(set_space).add_division(3, ctx.int_vec([0, 1, 1]));
         let rows = [
             (ConstraintKind::Equality, [-1, 1, 0, 0]),
@@ -7911,7 +7830,10 @@ fn stage2b_affine_lp_merges_divisions_and_aligns_parameters() {
                 .map(|(kind, row)| Constraint::new(local.clone(), kind, ctx.int_vec(row)))
                 .collect(),
         );
-        let objective_space = ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "q");
+        let objective_space =
+            ctx.set_space(1, 1)
+                .into_space()
+                .set_dim_name(SpaceDim::Param, 0, "q");
         let objective_local =
             LocalSpace::from(objective_space).add_division(2, ctx.int_vec([1, 0, 1]));
         let objective = Aff::from_coefficients(objective_local, 1, ctx.int_vec([0, 0, 0, 1]));
@@ -8352,7 +8274,7 @@ fn stage2b_affine_preimage_matches_c() {
     };
     Context::with(|ctx| {
         let local = LocalSpace::from(ctx.set_space(0, 1));
-        let map = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+        let map = ctx.map_space(0, 1, 1);
         let half = MultiAff::new(
             map.clone(),
             vec![Aff::from_coefficients(
@@ -8556,7 +8478,7 @@ fn stage2b_union_algebra_matches_c() {
     };
     Context::with(|ctx| {
         let map = Map::from_basic_map(left.basic_map(&ctx)).add_basic_map(right.basic_map(&ctx));
-        let af_space = MapSpace::try_from_space(ctx.map_space(0, 1, 1)).unwrap();
+        let af_space = ctx.map_space(0, 1, 1);
         let local = LocalSpace::from(ctx.set_space(0, 1));
         let affine = MultiAff::new(
             af_space,
@@ -8641,7 +8563,7 @@ fn stage2b_preimage_aligns_component_divisions() {
         ..Stage2Basic::map(0, 2)
     };
     Context::with(|ctx| {
-        let space = MapSpace::try_from_space(ctx.map_space(0, 2, 2)).unwrap();
+        let space = ctx.map_space(0, 2, 2);
         let local = LocalSpace::from(ctx.set_space(0, 2));
         let even = local.clone().add_division(2, ctx.int_vec([0, 1, 0]));
         let third = local.add_division(3, ctx.int_vec([1, 0, 1]));
@@ -9234,7 +9156,10 @@ fn stage2c_union_optimization_matches_c_across_disjuncts() {
 #[test]
 fn stage2c_expression_optima_match_c() {
     Context::with(|ctx| {
-        let space = ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p");
+        let space = ctx
+            .set_space(1, 1)
+            .into_space()
+            .set_dim_name(SpaceDim::Param, 0, "p");
         let local = LocalSpace::from(space.clone());
         let constant = Aff::from_coefficients(local.clone(), 1, ctx.int_vec([2, 0, 0]));
         let variable = Aff::from_coefficients(local, 1, ctx.int_vec([3, -1, 1]));
@@ -9242,6 +9167,7 @@ fn stage2c_expression_optima_match_c() {
         let pb = PwAff::from_aff(variable.clone());
         let map_space = ctx
             .map_space(1, 1, 2)
+            .into_space()
             .set_dim_name(SpaceDim::Param, 0, "p")
             .try_into_map()
             .unwrap();
@@ -9325,13 +9251,15 @@ fn stage2c_parameter_intersections_and_domain_ids_match_c() {
             ineq: &[&[0, 1, 0]],
             ..Stage2Basic::map(0, 2)
         };
-        let map_shape = ctx
-            .map_space(0, 2, 1)
-            .set_dim_name(SpaceDim::In, 1, "retained");
+        let map_shape =
+            ctx.map_space(0, 2, 1)
+                .into_space()
+                .set_dim_name(SpaceDim::In, 1, "retained");
         let local = map.local(map_shape);
         let relation = BasicMap::from_constraints(local.clone(), map.constraints(&local));
         let domain_shape = ctx
             .set_space(0, 2)
+            .into_space()
             .set_dim_name(SpaceDim::Set, 0, "copied")
             .set_dim_name(SpaceDim::Set, 1, "ignored");
         let local = domain.local(domain_shape);
@@ -10386,10 +10314,11 @@ fn stage2e_map_gist_contexts_align_and_keep_the_other_tuple() {
         ineq: &[&[0, 1, 0, 0], &[0, 0, 1, 0], &[0, 0, 0, 1], &[0, 0, -1, 1]],
         ..Stage2Basic::map(1, 1)
     };
-    let local = map.local(
-        ctx.map_space(1, 1, 1)
-            .set_dim_name(SpaceDim::Param, 0, "p0"),
-    );
+    let local = map.local(ctx.map_space(1, 1, 1).into_space().set_dim_name(
+        SpaceDim::Param,
+        0,
+        "p0",
+    ));
     let map = Map::from_basic_map(BasicMap::from_constraints(
         local.clone(),
         map.constraints(&local),
@@ -10399,7 +10328,11 @@ fn stage2e_map_gist_contexts_align_and_keep_the_other_tuple() {
         ineq: &[&[0, 0, 1]],
         ..Stage2Basic::map(0, 1)
     };
-    let local = side.local(ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p0"));
+    let local = side.local(
+        ctx.set_space(1, 1)
+            .into_space()
+            .set_dim_name(SpaceDim::Param, 0, "p0"),
+    );
     let side = Set::from_basic_set(BasicSet::from_constraints(
         local.clone(),
         side.constraints(&local),
@@ -10577,10 +10510,7 @@ fn stage2e_union_composition_and_predicates_match_c() {
     ] {
         stage2e_check_map(op, &text, &result.as_map());
     }
-    let local = LocalSpace::from(
-        ctx.map_space(0, 1, 1)
-            .set_tuple_name(SpaceTuple::Out, "other"),
-    );
+    let local = LocalSpace::from(ctx.map_space(0, 1, 1).set_range_tuple_name("other"));
     let different_target = Map::from_basic_map(BasicMap::from_constraints(
         local.clone(),
         b_data.constraints(&local),
@@ -10819,7 +10749,10 @@ fn stage2e_zero_output_conversion_retains_the_explicit_domain() {
 #[test]
 fn stage2e_set_bounds_apply_parameter_expressions() {
     let ctx = Context::new();
-    let space = ctx.set_space(1, 1).set_dim_name(SpaceDim::Param, 0, "p");
+    let space = ctx
+        .set_space(1, 1)
+        .into_space()
+        .set_dim_name(SpaceDim::Param, 0, "p");
     let local = LocalSpace::from(space.clone().params());
     let bound = Aff::var_on_domain(local, SetDim::Param, 0).scale_down_val(2);
     let value = isl::MultiPwAff::new_in_space(space.clone(), vec![PwAff::from_aff(bound)], None);
@@ -10884,9 +10817,9 @@ fn stage3_relation_rows(
         std::array::from_fn(|_| usize::try_from(tokens.next().unwrap()).unwrap());
     let space = space.unwrap_or_else(|| {
         if is_set {
-            ctx.set_space(params, outputs)
+            ctx.set_space(params, outputs).into_space()
         } else {
-            ctx.map_space(params, inputs, outputs)
+            ctx.map_space(params, inputs, outputs).into_space()
         }
     });
     let mut maps = Vec::new();
@@ -11871,10 +11804,22 @@ fn stage3a_union_affine_extraction_matches_c() {
     args.push("invalid".into());
     assert_eq!(run_oracle(&args), "invalid");
 
-    let a = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "A");
-    let b = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "B");
-    let x = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "X");
-    let y = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "Y");
+    let a = ctx
+        .set_space(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "A");
+    let b = ctx
+        .set_space(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "B");
+    let x = ctx
+        .set_space(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "X");
+    let y = ctx
+        .set_space(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "Y");
     let graph = |from: &Space, to: &Space| {
         let space = MapSpace::from_domain_and_range(
             SetSpace::try_from_space(from.clone()).unwrap(),
@@ -12110,9 +12055,10 @@ fn stage3b_upstream_dual_cones_match_c() {
     for input in coefficients {
         let mut args = stage3b_args(&ctx, "basic-coefficients", true, input);
         let set = stage3b_set(&ctx, &args, None);
-        let basic = set.basic_sets().next().unwrap_or_else(|| {
-            BasicSet::empty(SetSpace::try_from_space(set.space().clone()).unwrap())
-        });
+        let basic = set
+            .basic_sets()
+            .next()
+            .unwrap_or_else(|| BasicSet::empty(set.set_space()));
         let dual = basic
             .try_coefficients()
             .unwrap_or_else(|error| panic!("{input}: {error}"));
@@ -12293,8 +12239,14 @@ fn stage3b_lineality_and_hull_variants_match_c() {
 #[test]
 fn stage3b_union_hulls_match_c_by_tuple_space() {
     let ctx = Context::new();
-    let a = ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "A");
-    let b = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "B");
+    let a = ctx
+        .set_space(0, 2)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "A");
+    let b = ctx
+        .set_space(0, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Set, "B");
     let set_a = stage3b_set(
         &ctx,
         &stage3b_args(
@@ -12329,8 +12281,14 @@ fn stage3b_union_hulls_match_c_by_tuple_space() {
         assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
     }
 
-    let a = ctx.map_space(0, 1, 1).set_tuple_name(SpaceTuple::Out, "A");
-    let b = ctx.map_space(0, 1, 2).set_tuple_name(SpaceTuple::Out, "B");
+    let a = ctx
+        .map_space(0, 1, 1)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Out, "A");
+    let b = ctx
+        .map_space(0, 1, 2)
+        .into_space()
+        .set_tuple_name(SpaceTuple::Out, "B");
     let map_a = stage3b_map(
         &ctx,
         &stage3b_args(&ctx, "polyhedral", false, "{ [x] -> A[x]; [x] -> A[x+2] }"),
@@ -12366,6 +12324,7 @@ fn stage3b_set_and_union_duals_match_c() {
     let ctx = Context::new();
     let a = ctx
         .set_space(1, 1)
+        .into_space()
         .set_dim_name(SpaceDim::Param, 0, "p")
         .set_dim_name(SpaceDim::Set, 0, "x")
         .set_tuple_name(SpaceTuple::Set, "A");
@@ -12475,8 +12434,8 @@ fn stage3c_space(ctx: &Context, line: &str) -> Space {
         .map(|n| n.parse().unwrap());
     let [params, inputs, outputs] = std::array::from_fn(|_| dims.next().unwrap());
     let mut space = match kind {
-        "M" => ctx.map_space(params, inputs, outputs),
-        "S" => ctx.set_space(params, outputs),
+        "M" => ctx.map_space(params, inputs, outputs).into_space(),
+        "S" => ctx.set_space(params, outputs).into_space(),
         "P" => ctx.params_space(params),
         _ => panic!("unexpected space kind {kind}"),
     };
@@ -12976,13 +12935,11 @@ fn stage3c_check_slice(source: &BasicSet, cell: &isl::Cell, text: &str, compress
     for i in 0..source.space().n_param() {
         slice = slice.fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i));
     }
-    let mut vertices = Set::empty(SetSpace::try_from_space(source.space().clone()).unwrap());
+    let mut vertices = Set::empty(source.set_space());
     cell.foreach_vertex(|vertex| {
         let local = LocalSpace::from(source.space().clone());
         let expr = vertex.expr();
-        let mut point =
-            BasicSet::universe(SetSpace::try_from_space(source.space().clone()).unwrap())
-                .set_rational(true);
+        let mut point = BasicSet::universe(source.set_space()).set_rational(true);
         for i in 0..source.space().n_param() {
             point = point.fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i));
         }
@@ -13159,7 +13116,7 @@ fn stage3c_vertex_zero_dimensional_and_integral_activity() {
         );
     }
 
-    let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+    let space = ctx.set_space(0, 1);
     let empty = BasicSet::empty(space).compute_vertices();
     assert_eq!((empty.n_vertex(), empty.n_cell()), (0, 0));
     empty.foreach_vertex(|_| panic!("empty geometry has a vertex"));
@@ -13185,7 +13142,7 @@ fn stage3c_unknown_locals_large_counts_and_lower_dimensional_simplices() {
     points.sort_unstable();
     assert_eq!(points, [0, 1]);
 
-    let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
+    let space = ctx.set_space(0, 1);
     let large = ctx.val(1u128 << 100);
     let interval = BasicSet::universe(space.clone())
         .lower_bound_si(SetDim::Set, 0, 0)
@@ -14308,29 +14265,19 @@ mod stage4a {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let a = Context::new();
         let b = Context::new();
-        let make = |ctx: &Context| {
-            QPolynomial::var_on_domain(
-                SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap(),
-                SetDim::Set,
-                0,
-            )
-        };
+        let make = |ctx: &Context| QPolynomial::var_on_domain(ctx.set_space(0, 1), SetDim::Set, 0);
         let lhs = make(&a);
         let rhs = make(&b);
         let local = PwQPolynomial::from_qpolynomial(lhs.clone());
         let foreign = PwQPolynomial::from_qpolynomial(rhs.clone());
         let fold = PwQPolynomialFold::from_pw_qpolynomial(FoldKind::Max, local.clone());
         let other_fold = PwQPolynomialFold::from_pw_qpolynomial(FoldKind::Max, foreign.clone());
-        let set = Set::universe(SetSpace::try_from_space(a.set_space(0, 1)).unwrap());
-        let map = Map::universe(MapSpace::try_from_space(a.map_space(0, 1, 1)).unwrap());
+        let set = Set::universe(a.set_space(0, 1));
+        let map = Map::universe(a.map_space(0, 1, 1));
         let union_set = UnionSet::empty(a.params_space(0)).add_set(set.clone());
         let union_map = UnionMap::empty(a.params_space(0)).add_map(map.clone());
         let other_union_fold = other_fold.clone().to_union_pw_qpolynomial_fold();
-        let point = Point::new(
-            SetSpace::try_from_space(b.set_space(0, 1)).unwrap(),
-            1,
-            b.int_vec([0]),
-        );
+        let point = Point::new(b.set_space(0, 1), 1, b.int_vec([0]));
         let assert_first = |f: &dyn Fn()| {
             for cancelled in [false, true] {
                 a.with_max_operations(1, |ctx| {

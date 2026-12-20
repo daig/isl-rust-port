@@ -72,7 +72,7 @@ mod tests {
     use std::rc::Rc;
 
     fn set_space(ctx: &Context, dimensions: usize) -> SetSpace {
-        SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
+        ctx.set_space(0, dimensions)
     }
     fn piecewise_polynomial(space: Space, constant: i64) -> PwQPolynomial {
         let value = space.ctx().val(constant);
@@ -195,6 +195,7 @@ mod tests {
         Context::with(|ctx| {
             let original = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_name(crate::SpaceDim::Param, 0, "a")
                 .set_dim_name(crate::SpaceDim::Param, 1, "b");
             let model = ctx
@@ -347,7 +348,7 @@ mod tests {
     fn piecewise_polynomial_normalization_matches_c_fixture() {
         let fixture = include_str!("../tests/fixtures/piecewise_semantics.txt");
         Context::with(|ctx| {
-            let runtime = ctx.set_space(0, 1);
+            let runtime = ctx.set_space(0, 1).into_space();
             let space = SetSpace::try_from_space(runtime.clone()).unwrap();
             let p0 = singleton_domain(&ctx, runtime.clone(), 0);
             let p2 = singleton_domain(&ctx, runtime.clone(), 2);
@@ -485,7 +486,10 @@ mod tests {
     fn owned_polynomial_union_iterators_construct_only_yielded_handles() {
         Context::with(|ctx| {
             let make_union_values = |name, constant| {
-                let runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, name);
+                let runtime = ctx
+                    .set_space(0, 1)
+                    .into_space()
+                    .set_tuple_name(SpaceTuple::Set, name);
                 let typed = SetSpace::try_from_space(runtime.clone()).expect("set space");
                 let polynomial =
                     QPolynomial::constant(LocalSpace::from(runtime), ctx.val(constant));
@@ -545,6 +549,7 @@ mod tests {
         Context::with(|ctx| {
             let space = |names: [&str; 2], name: &str| {
                 ctx.set_space(2, 1)
+                    .into_space()
                     .set_dim_name(crate::SpaceDim::Param, 0, names[0])
                     .set_dim_name(crate::SpaceDim::Param, 1, names[1])
                     .set_tuple_name(SpaceTuple::Set, name)
@@ -571,7 +576,10 @@ mod tests {
     #[test]
     fn polynomial_union_same_key_insertion_uses_family_merge_policy() {
         Context::with(|ctx| {
-            let runtime = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "S");
+            let runtime = ctx
+                .set_space(0, 1)
+                .into_space()
+                .set_tuple_name(SpaceTuple::Set, "S");
             let polynomial_union = UnionPwQPolynomial::empty(ctx.params_space(0))
                 .add_piece(piecewise_polynomial_on_point(&ctx, runtime.clone(), 0, 3));
             assert!(
@@ -628,7 +636,7 @@ mod tests {
             let polynomials = (0..COUNT)
                 .map(|position| {
                     piecewise_polynomial(
-                        ctx.set_space(0, 1).set_tuple_id(
+                        ctx.set_space(0, 1).into_space().set_tuple_id(
                             SpaceTuple::Set,
                             ctx.id(format!("polynomial-{position}")),
                         ),
@@ -652,6 +660,7 @@ mod tests {
                 .map(|position| {
                     piecewise_fold(
                         ctx.set_space(0, 1)
+                            .into_space()
                             .set_tuple_id(SpaceTuple::Set, ctx.id(format!("fold-{position}"))),
                         1,
                     )
@@ -672,11 +681,13 @@ mod tests {
             with_forced_tuple_key_collisions(|| {
                 let first = piecewise_polynomial(
                     ctx.set_space(0, 1)
+                        .into_space()
                         .set_tuple_id(SpaceTuple::Set, ctx.id("collision-a")),
                     1,
                 );
                 let second = piecewise_polynomial(
                     ctx.set_space(0, 2)
+                        .into_space()
                         .set_tuple_id(SpaceTuple::Set, ctx.id("collision-b")),
                     2,
                 );
@@ -687,11 +698,13 @@ mod tests {
 
                 let first_fold = piecewise_fold(
                     ctx.set_space(0, 1)
+                        .into_space()
                         .set_tuple_id(SpaceTuple::Set, ctx.id("fold-collision-a")),
                     1,
                 );
                 let second_fold = piecewise_fold(
                     ctx.set_space(0, 2)
+                        .into_space()
                         .set_tuple_id(SpaceTuple::Set, ctx.id("fold-collision-b")),
                     2,
                 );
@@ -710,9 +723,7 @@ mod tests {
             let witness = ctx
                 .params_space(1)
                 .set_dim_id(crate::SpaceDim::Param, 0, ctx.id("p"));
-            let empty = PwQPolynomial::empty(
-                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
-            );
+            let empty = PwQPolynomial::empty(ctx.set_space(2, 1));
             let union = UnionPwQPolynomial::empty(witness.clone());
             let sibling = union.clone();
             reset_outer_allocations();
@@ -720,10 +731,7 @@ mod tests {
             assert_eq!(outer_allocations(), 0);
             assert!(unchanged.plain_is_equal(&sibling));
 
-            let empty_wrong_kind = PwQPolynomialFold::empty(
-                FoldKind::Min,
-                SetSpace::try_from_space(ctx.set_space(2, 1)).expect("set space"),
-            );
+            let empty_wrong_kind = PwQPolynomialFold::empty(FoldKind::Min, ctx.set_space(2, 1));
             let fold_union = UnionPwQPolynomialFold::empty(FoldKind::Max, witness);
             let fold_sibling = fold_union.clone();
             reset_outer_allocations();
@@ -733,11 +741,13 @@ mod tests {
 
             let first = piecewise_polynomial(
                 ctx.set_space(0, 1)
+                    .into_space()
                     .set_tuple_id(SpaceTuple::Set, ctx.id("first")),
                 1,
             );
             let second = piecewise_polynomial(
                 ctx.set_space(0, 1)
+                    .into_space()
                     .set_tuple_id(SpaceTuple::Set, ctx.id("second")),
                 2,
             );
@@ -756,6 +766,7 @@ mod tests {
         Context::with(|ctx| {
             let before = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_name(SpaceDim::Param, 0, "q")
                 .set_dim_name(SpaceDim::Param, 1, "p");
             let after = before.clone().drop_dims(SpaceDim::Param, 1, 1);
@@ -821,6 +832,7 @@ mod tests {
                 .set_dim_id(crate::SpaceDim::Param, 0, p.clone());
             let source = ctx
                 .set_space(2, 1)
+                .into_space()
                 .set_dim_id(crate::SpaceDim::Param, 0, q.clone())
                 .set_dim_id(crate::SpaceDim::Param, 1, p.clone())
                 .set_tuple_id(SpaceTuple::Set, tuple);
@@ -935,12 +947,10 @@ mod tests {
             let param_p = ctx.id("p");
             let param_q = ctx.id("q");
             let tuple_a = ctx.id("A");
-            let single_param = SetSpace::try_from_space(
-                ctx.set_space(1, 1)
-                    .set_dim_id(crate::SpaceDim::Param, 0, param_p.clone())
-                    .set_tuple_id(SpaceTuple::Set, tuple_a.clone()),
-            )
-            .unwrap();
+            let single_param = ctx
+                .set_space(1, 1)
+                .set_dim_id(SetDim::Param, 0, param_p.clone())
+                .set_tuple_id(tuple_a.clone());
             let p_var = QPolynomial::var_on_domain(single_param.clone(), crate::SetDim::Param, 0);
             let x_var = QPolynomial::var_on_domain(single_param, crate::SetDim::Set, 0);
             let pw_p = PwQPolynomial::from_qpolynomial(p_var + x_var);
@@ -948,24 +958,18 @@ mod tests {
             let union_p = UnionPwQPolynomial::from_pw_qpolynomial(pw_p.clone());
             let union_fold_p = UnionPwQPolynomialFold::from_pw_qpolynomial_fold(pw_fold_p.clone());
 
-            let two_params = SetSpace::try_from_space(
-                ctx.set_space(2, 1)
-                    .set_dim_id(crate::SpaceDim::Param, 0, param_q)
-                    .set_dim_id(crate::SpaceDim::Param, 1, param_p)
-                    .set_tuple_id(SpaceTuple::Set, tuple_a.clone()),
-            )
-            .unwrap();
+            let two_params = ctx
+                .set_space(2, 1)
+                .set_dim_id(SetDim::Param, 0, param_q)
+                .set_dim_id(SetDim::Param, 1, param_p)
+                .set_tuple_id(tuple_a.clone());
             let pt_extra = Point::new(two_params, 1, ctx.int_vec([100, 4, 6]));
             assert_eq!(pw_p.eval(&pt_extra), ctx.val(10));
             assert_eq!(pw_fold_p.eval(&pt_extra), ctx.val(10));
             assert_eq!(union_p.eval(&pt_extra), ctx.val(10));
             assert_eq!(union_fold_p.eval(&pt_extra), ctx.val(10));
 
-            let no_params = SetSpace::try_from_space(
-                ctx.set_space(0, 1)
-                    .set_tuple_id(SpaceTuple::Set, tuple_a.clone()),
-            )
-            .unwrap();
+            let no_params = ctx.set_space(0, 1).set_tuple_id(tuple_a.clone());
             let pt_missing = Point::new(no_params, 1, ctx.int_vec([6]));
             assert!(pw_p.try_eval(&pt_missing).is_err());
             assert!(pw_fold_p.try_eval(&pt_missing).is_err());
@@ -974,6 +978,7 @@ mod tests {
 
             let bad_arity = ctx
                 .map_space(0, 1, 2)
+                .into_space()
                 .set_tuple_id(SpaceTuple::In, tuple_a.clone());
             assert!(
                 union_p
@@ -987,6 +992,7 @@ mod tests {
             );
             let named_range = ctx
                 .map_space(0, 1, 1)
+                .into_space()
                 .set_tuple_id(SpaceTuple::In, tuple_a)
                 .set_tuple_name(SpaceTuple::Out, "V");
             assert!(

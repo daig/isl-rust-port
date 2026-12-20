@@ -958,7 +958,7 @@ impl MultiUnionPwAff {
             coordinates.push(coordinate);
         }
         let explicit = coordinates.is_empty().then_some(domain);
-        Ok(Self::new(set_space(value.space()), coordinates, explicit))
+        Ok(Self::new(value.set_space(), coordinates, explicit))
     }
 
     /// Evaluate a parametric tuple of affine expressions on a union domain.
@@ -1347,7 +1347,7 @@ enum Order {
 
 impl Order {
     fn compare(self, domain: Set, left: &MultiAff, right: &MultiAff) -> IslResult<Set> {
-        let mut result = Set::empty(set_space(domain.space()));
+        let mut result = Set::empty(domain.set_space());
         let mut prefix = domain;
         let strict = match self {
             Self::Less | Self::LessEqual => Some(ScalarOrder::Less),
@@ -1393,8 +1393,7 @@ impl UnionMap {
         }
         for member in relation.entries() {
             relation.ctx().check_tick()?;
-            let space = MapSpace::try_from_space(member.space().clone())
-                .map_err(|_| invalid("expected a map space"))?;
+            let space = member.map_space();
             let domain = space.clone().domain();
             let range = space.clone().range();
             let wrapped = space.wrap();

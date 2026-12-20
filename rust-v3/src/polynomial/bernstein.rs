@@ -152,7 +152,7 @@ fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> Is
         factorials.push(&factorials[i - 1] * &Int::from_i128(i as i128));
     }
     let guard = Set::from_basic_set(cell.domain().clone());
-    let space = set_space(guard.space().clone());
+    let space = guard.set_space();
     let empty = QPolynomialFold::empty(bounds.kind(), space);
     let mut coefficients = Coefficients {
         integral: &integral,

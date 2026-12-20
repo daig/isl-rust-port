@@ -1,4 +1,4 @@
-use isl::{Context, Schedule, Set, SetSpace, UnionSet, Val};
+use isl::{Context, Schedule, Set, UnionSet, Val};
 
 struct CompilerPass {
     ctx: Context,
@@ -10,7 +10,7 @@ fn assert_static<T: 'static>(_: &T) {}
 
 fn main() {
     let pass = Context::with(|ctx| {
-        let domain = Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap());
+        let domain = Set::universe(ctx.set_space(0, 1));
         let schedule =
             Schedule::from_domain(UnionSet::empty(ctx.params_space(0)).add_set(domain.clone()));
         CompilerPass { ctx, domain, schedule }

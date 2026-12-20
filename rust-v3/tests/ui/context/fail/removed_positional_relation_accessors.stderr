@@ -22,14 +22,14 @@ help: there is a method `basic_maps` with a similar name, but with different arg
    |     pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap> + '_ {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error[E0599]: no method named `entry` found for reference `&UnionSet` in the current scope
+error[E0599]: no method named `entry` found for reference `&isl::UnionSet` in the current scope
   --> tests/ui/context/fail/removed_positional_relation_accessors.rs:11:23
    |
 11 |     let _ = union_set.entry(0);
-   |                       ^^^^^ method not found in `&UnionSet`
+   |                       ^^^^^ method not found in `&isl::UnionSet`
 
-error[E0599]: no method named `entry` found for reference `&UnionMap` in the current scope
+error[E0599]: no method named `entry` found for reference `&isl::UnionMap` in the current scope
   --> tests/ui/context/fail/removed_positional_relation_accessors.rs:12:23
    |
 12 |     let _ = union_map.entry(0);
-   |                       ^^^^^ method not found in `&UnionMap`
+   |                       ^^^^^ method not found in `&isl::UnionMap`

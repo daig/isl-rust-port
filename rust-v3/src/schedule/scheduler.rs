@@ -115,7 +115,7 @@ impl Statement {
     fn new(domain: &Set, index: usize) -> IslResult<Self> {
         let ctx = domain.ctx();
         ctx.check_tick()?;
-        let space = set_space(domain.space().clone());
+        let space = domain.set_space();
         let n_parameter = if ctx.schedule_parametric() {
             domain.space().n_param()
         } else {

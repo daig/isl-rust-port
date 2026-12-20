@@ -607,7 +607,7 @@ impl fmt::Debug for CancelToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AstNode, Schedule, Set, SetSpace, UnionSet};
+    use crate::{AstNode, Schedule, Set, UnionSet};
     #[cfg(feature = "polynomial")]
     use crate::{LocalSpace, QPolynomial};
 
@@ -668,9 +668,7 @@ mod tests {
 
         Context::with(|ctx| assert_single_context_path(ctx, |ctx| ctx.val(1)));
         Context::with(|ctx| {
-            assert_single_context_path(ctx, |ctx| {
-                Set::universe(SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap())
-            });
+            assert_single_context_path(ctx, |ctx| Set::universe(ctx.set_space(0, 1)));
         });
         Context::with(|ctx| {
             assert_single_context_path(ctx, |ctx| UnionSet::empty(ctx.params_space(0)));
