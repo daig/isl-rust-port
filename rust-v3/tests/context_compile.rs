@@ -11,3 +11,9 @@ fn no_polynomial_option_surface_contracts() {
     let tests = trybuild::TestCases::new();
     tests.compile_fail("tests/ui/context/no_polynomial/fail/*.rs");
 }
+
+#[cfg(not(feature = "stream"))]
+#[test]
+fn no_stream_export() {
+    trybuild::TestCases::new().compile_fail("tests/ui/context/no_stream/fail/*.rs");
+}

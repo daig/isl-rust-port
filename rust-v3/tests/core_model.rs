@@ -43,6 +43,8 @@ fn ownership_threading_and_context_lifecycle_contracts() {
     assert_not_impl_any!(isl::AstBuild: Send, Sync);
     assert_not_impl_any!(isl::AstPrintOptions: Send, Sync);
     assert_not_impl_any!(isl::Printer: Send, Sync);
+    #[cfg(feature = "stream")]
+    assert_not_impl_any!(isl::Stream<'static>: Send, Sync);
     #[cfg(feature = "polynomial")]
     assert_not_impl_any!(isl::QPolynomial: Send, Sync);
     assert_impl_all!(isl::CancelToken: Send, Sync, Clone, std::fmt::Debug);

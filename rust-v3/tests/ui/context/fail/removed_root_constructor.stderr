@@ -4,5 +4,27 @@ error[E0599]: no associated function or constant named `from_i64` found for stru
 4 |     let _ = Val::from_i64(ctx, 1);
   |                  ^^^^^^^^ associated function or constant not found in `Val`
   |
+note: if you're trying to build a new `Val` consider using one of the following associated functions:
+      isl::stream::objects::<impl Val>::try_read_from_str
+      isl::stream::objects::<impl Val>::read_from_str
+      isl::stream::objects::<impl Val>::try_read_from
+      isl::stream::objects::<impl Val>::read_from
+ --> src/stream/objects.rs
+  |
+  |             pub fn try_read_from_str(ctx: &Context, input: &str) -> IslResult<Self> {
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  |             pub fn read_from_str(ctx: &Context, input: &str) -> Self {
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  |             pub fn try_read_from<R: BufRead>(ctx: &Context, reader: R) -> IslResult<Self> {
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  |             pub fn read_from<R: BufRead>(ctx: &Context, reader: R) -> Self {
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  | readers!(Val, try_read_val, read_val, Stream::parse_val);
+  | -------------------------------------------------------- in this macro invocation
 help: there is an associated function `from` with a similar name
  --> $RUST/core/src/convert/mod.rs
+  = note: this error originates in the macro `readers` (in Nightly builds, run with -Z macro-backtrace for more info)

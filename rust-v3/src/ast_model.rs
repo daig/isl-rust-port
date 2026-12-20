@@ -5,6 +5,7 @@ mod expr;
 mod graft;
 
 pub use build::AstBuild;
+pub(crate) use codegen::bucket_order;
 
 use crate::{Context, Id, Val};
 use core::fmt;
@@ -44,7 +45,14 @@ pub enum AstOp {
 impl AstOp {
     #[track_caller]
     fn validate_arity(self, arity: usize) {
-        let valid = match self {
+        assert!(
+            self.has_valid_arity(arity),
+            "invalid AST operation arity for {self:?}"
+        );
+    }
+
+    pub(crate) fn has_valid_arity(self, arity: usize) -> bool {
+        match self {
             Self::Minus | Self::AddressOf => arity == 1,
             Self::Conditional | Self::Select => arity == 3,
             Self::Max | Self::Min | Self::Call | Self::Access => arity >= 1,
@@ -66,8 +74,7 @@ impl AstOp {
             | Self::Ge
             | Self::Gt
             | Self::Member => arity == 2,
-        };
-        assert!(valid, "invalid AST operation arity for {self:?}");
+        }
     }
 }
 

@@ -912,6 +912,15 @@ pub struct BasicMap {
 }
 
 impl BasicMap {
+    pub(crate) fn try_simplify_parsed(mut self) -> IslResult<Self> {
+        let ctx = self.ctx().clone();
+        let data = RelationCore::make_mut(&mut self.core).data_mut();
+        let tick = &mut || ctx.check_tick();
+        simplify::simplify(data, &mut *tick)?;
+        simplify::finalize(data, tick)?;
+        Ok(self)
+    }
+
     pub(crate) fn relation_data(&self) -> &BasicRelationData {
         self.core.data()
     }

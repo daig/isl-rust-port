@@ -4,6 +4,7 @@ mod group;
 #[cfg(test)]
 mod interruption_tests;
 mod queries;
+mod read;
 mod reset_user;
 mod scheduler;
 mod transforms;

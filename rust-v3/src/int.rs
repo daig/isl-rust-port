@@ -119,6 +119,13 @@ impl Int {
         }
     }
 
+    pub(crate) fn pow(&self, exponent: u32) -> Self {
+        match &self.0 {
+            IntRepr::Small(value) => Self::from_bigint(BigInt::from(*value).pow(exponent)),
+            IntRepr::Big(value) => Self::from_bigint(value.pow(exponent)),
+        }
+    }
+
     pub(crate) fn abs(&self) -> Self {
         match &self.0 {
             IntRepr::Small(value) => Self(IntRepr::Small(value.abs())),

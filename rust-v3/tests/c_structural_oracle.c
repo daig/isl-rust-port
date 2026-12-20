@@ -9468,8 +9468,10 @@ static void stage4d_benchmark(const char *path, int print_ast)
 	obj = isl_stream_read_obj(stream);
 	require_ptr(obj.v, path);
 	if (obj.type == isl_obj_schedule) {
-		puts("tree");
-		stage4c_tree(obj.v);
+		if (print_ast != 2) {
+			puts("tree");
+			stage4c_tree(obj.v);
+		}
 		build = isl_ast_build_alloc(ctx);
 		node = isl_ast_build_node_from_schedule(build, obj.v);
 	} else if (obj.type == isl_obj_map || obj.type == isl_obj_union_map) {
@@ -9477,10 +9479,12 @@ static void stage4d_benchmark(const char *path, int print_ast)
 			isl_union_map_from_map(obj.v) : obj.v;
 		isl_set *context = (isl_set *) isl_stream_read_set(stream);
 		isl_union_map *options = isl_stream_read_union_map(stream);
-		puts("map");
-		stage4b_union(isl_union_map_copy(schedule));
-		stage4b_set(isl_set_copy(context));
-		stage4b_union(isl_union_map_copy(options));
+		if (print_ast != 2) {
+			puts("map");
+			stage4b_union(isl_union_map_copy(schedule));
+			stage4b_set(isl_set_copy(context));
+			stage4b_union(isl_union_map_copy(options));
+		}
 		build = isl_ast_build_from_context(context);
 		build = isl_ast_build_set_options(build, options);
 		node = isl_ast_build_node_from_schedule_map(build, schedule);
@@ -9489,7 +9493,12 @@ static void stage4d_benchmark(const char *path, int print_ast)
 		exit(2);
 	}
 	require_ptr(node, path);
-	if (print_ast) {
+	if (print_ast == 2) {
+		isl_printer *p = isl_printer_to_str(ctx);
+		p = isl_printer_set_output_format(p, ISL_FORMAT_C);
+		stage5a_text(isl_printer_print_ast_node(p, node));
+		isl_ast_node_free(node);
+	} else if (print_ast) {
 		stage5a_ast(ctx, node);
 		isl_ast_node_free(node);
 	} else {
@@ -10066,6 +10075,24 @@ static int run_stage5a(int argc, char **argv)
 	return status;
 }
 
+static int run_stage5b(int argc, char **argv)
+{
+	int i;
+	if (argc >= 4 && !strcmp(argv[2], "codegen")) {
+		for (i = 3; i < argc; ++i)
+			stage4d_benchmark(argv[i], 2);
+		return 0;
+	}
+	if (argc == 5 && !strcmp(argv[2], "polynomial")) {
+		isl_ctx *ctx = isl_ctx_alloc();
+		int equal = stage5a_roundtrip(ctx, "union_pw_qpolynomial", argv[3], argv[4]);
+		isl_ctx_free(ctx);
+		printf("%d\n", equal);
+		return equal < 0;
+	}
+	return 2;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -10073,6 +10100,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE5B"))
+		return run_stage5b(argc, argv);
 	if (!strcmp(argv[1], "STAGE5A"))
 		return run_stage5a(argc, argv);
 	if (!strcmp(argv[1], "STAGE4D"))

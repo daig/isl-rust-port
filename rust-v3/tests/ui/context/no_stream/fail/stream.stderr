@@ -1,0 +1,20 @@
+error[E0432]: unresolved import `isl::Stream`
+ --> tests/ui/context/no_stream/fail/stream.rs:1:5
+  |
+1 | use isl::Stream;
+  |     ^^^^^------
+  |          |
+  |          no `Stream` in the root
+  |
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(feature = "stream")]
+  |       ------------------ the item is gated behind the `stream` feature
+  | pub use stream::{Stream, StreamObj, Token, TokenKind};
+  |                  ^^^^^^
+help: a similar name exists in the module (notice the capitalization)
+  |
+1 - use isl::Stream;
+1 + use isl::stream;
+  |

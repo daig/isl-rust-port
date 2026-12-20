@@ -707,7 +707,7 @@ fn order_executed(executed: UnionMap, min_size: usize) -> IslResult<UnionMap> {
     ))
 }
 
-fn bucket_order<T>(
+pub(crate) fn bucket_order<T>(
     ctx: &Context,
     entries: Vec<T>,
     min_size: usize,

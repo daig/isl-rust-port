@@ -5,7 +5,7 @@ use super::{
 use isl::{Context, ScheduleAlgorithm, ScheduleConstraints, ScheduleConstraintsData};
 use std::path::{Path, PathBuf};
 
-fn configure(ctx: &Context, option: &str) {
+pub(super) fn configure(ctx: &Context, option: &str) {
     match option {
         "--schedule-whole-component" => ctx.set_schedule_whole_component(true),
         "--no-schedule-whole-component" => ctx.set_schedule_whole_component(false),

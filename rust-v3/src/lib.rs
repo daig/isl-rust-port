@@ -74,6 +74,7 @@ mod relation;
 mod schedule;
 mod space;
 mod storage;
+mod stream;
 mod template;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
@@ -117,3 +118,6 @@ pub use schedule::{
 pub use space::{AffCoeffDim, MapDim, MapSpace, SetDim, SetSpace, Space, SpaceDim, SpaceTuple};
 pub use storage::{IntMat, IntVec};
 pub use val::{IntoVal, Val};
+
+#[cfg(feature = "stream")]
+pub use stream::{Stream, StreamObj, Token, TokenKind};
