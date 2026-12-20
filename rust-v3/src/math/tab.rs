@@ -1495,6 +1495,7 @@ impl Tab {
         tab.rational = data.flags.get().contains(F::RATIONAL);
         tab.cone = true;
         for i in 0..data.eq.rows() {
+            tick()?;
             let mut row = data.eq.row(i)[offset..].to_vec();
             row[0] = Int::zero();
             if offset == 0 {
@@ -1504,6 +1505,7 @@ impl Tab {
             }
         }
         for i in 0..data.ineq.rows() {
+            tick()?;
             let mut row = data.ineq.row(i)[offset..].to_vec();
             row[0] = Int::zero();
             let id = tab.add_row(&row);

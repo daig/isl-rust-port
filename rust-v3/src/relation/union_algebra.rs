@@ -495,19 +495,10 @@ fn mark_params(core: &UnionCore, used: &mut [bool]) -> IslResult<()> {
     Ok(())
 }
 
-fn remove_divisions(mut core: Rc<UnionCore>) -> IslResult<Rc<UnionCore>> {
+pub(super) fn remove_divisions(mut core: Rc<UnionCore>) -> IslResult<Rc<UnionCore>> {
     let ctx = core.space.ctx().clone();
     UnionCore::for_each_basic(&mut core, |part| {
-        RelationCore::run_pass(part, &ctx, |data, tick| {
-            let count = data.div.rows();
-            let visible = data.layout().variable_width() - count;
-            simplify::eliminate_vars(data, visible, count, tick)?;
-            for index in (0..data.div.rows()).rev() {
-                tick()?;
-                simplify::drop_div(data, index);
-            }
-            simplify::finalize(data, tick)
-        })
+        RelationCore::run_pass(part, &ctx, simplify::remove_divs)
     })?;
     let core_mut = UnionCore::make_mut(&mut core);
     core_mut.invalidate_after_disjunct_change();

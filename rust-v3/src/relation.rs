@@ -1,8 +1,12 @@
 pub(crate) mod algebra;
 #[path = "math/coalesce.rs"]
 pub(crate) mod coalesce;
+#[path = "math/convex_hull.rs"]
+mod convex_hull;
 #[path = "math/extract_aff.rs"]
 mod extract_aff;
+#[path = "math/farkas.rs"]
+mod farkas;
 #[path = "math/gist.rs"]
 mod gist;
 pub(crate) mod integer;

@@ -29,6 +29,7 @@ typedef isl_basic_set public_isl_basic_set;
 #include <isl_polynomial_private.h>
 #include <isl/set.h>
 #include <isl/union_set.h>
+#include <isl_union_set_private.h>
 #include <isl/union_map.h>
 #include <isl/space.h>
 #include <isl/options.h>
@@ -7810,11 +7811,163 @@ static int run_stage3a_container(int argc, char **argv)
 	return argc == index ? 0 : 2;
 }
 
+/* These predicates are internal counterparts of the public set predicates. */
+isl_bool isl_basic_map_dim_is_bounded(isl_basic_map *map,
+	enum isl_dim_type type, unsigned pos);
+isl_bool isl_basic_map_dim_has_lower_bound(isl_basic_map *map,
+	enum isl_dim_type type, unsigned pos);
+isl_bool isl_basic_map_dim_has_upper_bound(isl_basic_map *map,
+	enum isl_dim_type type, unsigned pos);
+isl_bool isl_map_dim_is_bounded(isl_map *map,
+	enum isl_dim_type type, unsigned pos);
+
+static void stage3b_bounds(isl_map *input, int is_set,
+	enum isl_dim_type dim, unsigned pos)
+{
+	int i, bounded = 1;
+	if (is_set) {
+		bounded = isl_set_is_bounded(input);
+	} else {
+		for (i = 0; i < input->n && bounded == 1; ++i)
+			bounded = isl_basic_map_image_is_bounded(input->p[i]);
+	}
+	printf("%d %d", bounded, (int)isl_map_dim_is_bounded(input, dim, pos));
+	for (i = 0; i < input->n; ++i) {
+		isl_basic_map *part = input->p[i];
+		printf(" %d %d %d %d",
+			(int)(is_set ? isl_basic_set_is_bounded(part) :
+				isl_basic_map_image_is_bounded(part)),
+			(int)isl_basic_map_dim_is_bounded(part, dim, pos),
+			(int)isl_basic_map_dim_has_lower_bound(part, dim, pos),
+			(int)isl_basic_map_dim_has_upper_bound(part, dim, pos));
+	}
+	putchar('\n');
+}
+
+static int run_stage3b_union(isl_ctx *ctx, int argc, char **argv, int index,
+	const char *op, int is_set, const char *text)
+{
+	isl_union_map *input = is_set ? (isl_union_map *)isl_union_set_read_from_str(ctx, text)
+		: isl_union_map_read_from_str(ctx, text);
+	isl_union_map *result = NULL;
+	if (!strcmp(op, "union-polyhedral"))
+		result = is_set ? (isl_union_map *)isl_union_set_polyhedral_hull((isl_union_set *)input)
+			: isl_union_map_polyhedral_hull(input);
+	else if (!strcmp(op, "union-lineality"))
+		result = (isl_union_map *)isl_union_set_combined_lineality_space((isl_union_set *)input);
+	else if (!strcmp(op, "union-coefficients"))
+		result = (isl_union_map *)isl_union_set_coefficients((isl_union_set *)input);
+	else if (!strcmp(op, "union-solutions"))
+		result = (isl_union_map *)isl_union_set_solutions((isl_union_set *)input);
+	else
+		exit(2);
+	require_ptr(result, op);
+	printf("%d\n", (int)isl_union_map_n_map(result));
+	while (index < argc) {
+		const char *model = argv[index++];
+		isl_map *universe = is_set ? isl_set_read_from_str(ctx, model)
+			: isl_map_read_from_str(ctx, model);
+		isl_map *member = isl_union_map_extract_map(result, isl_map_get_space(universe));
+		isl_map_free(universe);
+		compare_stage2d_result(ctx, argv, &index, member, is_set);
+	}
+	isl_union_map_free(result);
+	return index;
+}
+
+static int run_stage3b(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	isl_map *input, *reference;
+	const char *op, *text;
+	int index = 2, is_set;
+	if (argc < 6)
+		return 2;
+	ctx = isl_ctx_alloc();
+	op = argv[index++];
+	is_set = (int)parse_long(argv[index++]);
+	ctx->opt->convex = (int)parse_long(argv[index++]);
+	text = argv[index++];
+	if (!strncmp(op, "union-", 6)) {
+		index = run_stage3b_union(ctx, argc, argv, index, op, is_set, text);
+		isl_ctx_free(ctx);
+		return index == argc ? 0 : 2;
+	}
+	if (!strcmp(op, "polylib")) {
+		FILE *file = fopen(text, "r");
+		isl_basic_set *first, *second;
+		require_ptr(file, "open polylib hull fixture");
+		first = isl_basic_set_read_from_file(ctx, file);
+		second = isl_basic_set_read_from_file(ctx, file);
+		input = isl_basic_set_union(first, second);
+		if (index < argc) {
+			isl_basic_set *expected = isl_basic_set_read_from_file(ctx, file);
+			isl_basic_set *hull = isl_set_convex_hull(isl_set_copy(input));
+			if (isl_basic_set_is_equal(hull, expected) != isl_bool_true)
+				exit(3);
+			isl_basic_set_free(expected);
+			isl_basic_set_free(hull);
+		}
+		fclose(file);
+	} else {
+		input = is_set ? isl_set_read_from_str(ctx, text)
+			: isl_map_read_from_str(ctx, text);
+	}
+	require_ptr(input, op);
+	if (!strcmp(op, "bounds") && index + 2 == argc) {
+		enum isl_dim_type dim = dim_type(parse_long(argv[index++]));
+		unsigned pos = (unsigned)parse_long(argv[index++]);
+		stage3b_bounds(input, is_set, dim, pos);
+		isl_map_free(input);
+	} else if (index == argc) {
+		print_stage3a_input(input);
+		isl_map_free(input);
+	} else {
+		if (!strcmp(op, "convex") || !strcmp(op, "polylib"))
+			reference = isl_map_from_basic_map(isl_map_convex_hull(input));
+		else if (!strcmp(op, "polyhedral"))
+			reference = isl_map_from_basic_map(isl_map_polyhedral_hull(input));
+		else if (!strcmp(op, "bounded-simple"))
+			reference = isl_set_from_basic_set(isl_set_bounded_simple_hull(input));
+		else if (!strcmp(op, "combined-lineality")) {
+			isl_basic_set *lin = isl_set_combined_lineality_space(
+				is_set ? input : (isl_set *)isl_map_wrap(input));
+			reference = isl_map_from_basic_map(is_set ? lin : isl_basic_set_unwrap((public_isl_basic_set *)lin));
+		}
+		else if (!strcmp(op, "lineality")) {
+			isl_basic_set *basic = is_set ? isl_basic_set_read_from_str(ctx, text)
+				: isl_basic_map_read_from_str(ctx, text);
+			isl_basic_set *lin = isl_basic_set_lineality_space(
+				is_set ? basic : (isl_basic_set *)isl_basic_map_wrap(basic));
+			reference = isl_map_from_basic_map(is_set ? lin : isl_basic_set_unwrap((public_isl_basic_set *)lin));
+			isl_map_free(input);
+		} else if (!strcmp(op, "basic-coefficients")) {
+			reference = isl_set_from_basic_set(isl_basic_set_coefficients(
+				isl_basic_set_read_from_str(ctx, text)));
+			isl_map_free(input);
+		} else if (!strcmp(op, "basic-solutions")) {
+			reference = isl_set_from_basic_set(isl_basic_set_solutions(
+				isl_basic_set_read_from_str(ctx, text)));
+			isl_map_free(input);
+		} else if (!strcmp(op, "coefficients"))
+			reference = isl_set_from_basic_set(isl_set_coefficients(input));
+		else if (!strcmp(op, "solutions"))
+			reference = isl_set_from_basic_set(isl_set_solutions(input));
+		else
+			exit(2);
+		compare_stage2d_result(ctx, argv, &index, reference, is_set);
+	}
+	isl_ctx_free(ctx);
+	return index == argc ? 0 : 2;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
 		return 2;
 	}
+	if (!strcmp(argv[1], "STAGE3B"))
+		return run_stage3b(argc, argv);
 	if (!strcmp(argv[1], "STAGE3A-CONTAINER"))
 		return run_stage3a_container(argc, argv);
 	if (!strcmp(argv[1], "STAGE3A"))

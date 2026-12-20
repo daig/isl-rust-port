@@ -1,10 +1,11 @@
 #[cfg(feature = "polynomial")]
 use isl::QPolynomial;
 use isl::{
-    Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, Id, IntMat, IntVec, LocalSpace,
-    LocalSpaceDim, Map, MapDim, MapSpace, MultiAff, MultiId, MultiVal, Point, PwAff, PwMultiAff,
-    Schedule, ScheduleNode, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple,
-    UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by, sccs_by,
+    Aff, BasicMap, BasicSet, Constraint, ConstraintKind, Context, ConvexHullAlgorithm, Id, IntMat,
+    IntVec, LocalSpace, LocalSpaceDim, Map, MapDim, MapSpace, MultiAff, MultiId, MultiVal, Point,
+    PwAff, PwMultiAff, Schedule, ScheduleNode, ScheduleNodeKind, Set, SetDim, SetSpace, Space,
+    SpaceDim, SpaceTuple, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet, component_sccs_by,
+    sccs_by,
 };
 use std::process::Command;
 
@@ -10847,17 +10848,27 @@ fn stage3a_input(
     args: &[String],
     is_set: bool,
 ) -> (Space, Vec<BasicMap>, Vec<BasicSet>) {
-    let output = run_oracle(args);
+    stage3_relation_rows(ctx, &run_oracle(args), is_set, None)
+}
+
+fn stage3_relation_rows(
+    ctx: &Context,
+    output: &str,
+    is_set: bool,
+    space: Option<Space>,
+) -> (Space, Vec<BasicMap>, Vec<BasicSet>) {
     let mut tokens = output
         .split_whitespace()
         .map(|token| token.parse::<i64>().unwrap());
     let [params, inputs, outputs, n] =
         std::array::from_fn(|_| usize::try_from(tokens.next().unwrap()).unwrap());
-    let space = if is_set {
-        ctx.set_space(params, outputs)
-    } else {
-        ctx.map_space(params, inputs, outputs)
-    };
+    let space = space.unwrap_or_else(|| {
+        if is_set {
+            ctx.set_space(params, outputs)
+        } else {
+            ctx.map_space(params, inputs, outputs)
+        }
+    });
     let mut maps = Vec::new();
     let mut sets = Vec::new();
     for _ in 0..n {
@@ -10884,10 +10895,12 @@ fn stage3a_input(
             eq: &eq,
             ineq: &ineq,
         };
+        let local = part.local(space.clone());
+        let constraints = part.constraints(&local);
         if is_set {
-            sets.push(part.basic_set(ctx));
+            sets.push(BasicSet::from_constraints(local, constraints).set_rational(part.rational));
         } else {
-            maps.push(part.basic_map(ctx));
+            maps.push(BasicMap::from_constraints(local, constraints).set_rational(part.rational));
         }
     }
     assert!(tokens.next().is_none());
@@ -11989,4 +12002,439 @@ fn stage3a_parameter_set_rejections_and_aff_div_merging() {
     let nested_gisted = nested.gist(y_zero);
     assert_eq!(nested_gisted.local_space().n_div(), 1);
     assert!(nested_gisted.plain_is_equal(&flat_expected));
+}
+
+fn stage3b_args(ctx: &Context, op: &str, is_set: bool, input: &str) -> Vec<String> {
+    vec![
+        "STAGE3B".into(),
+        op.into(),
+        u8::from(is_set).to_string(),
+        (ctx.convex_hull() as u8).to_string(),
+        input.into(),
+    ]
+}
+
+fn stage3b_set(ctx: &Context, args: &[String], space: Option<Space>) -> Set {
+    let (space, _, sets) = stage3_relation_rows(ctx, &run_oracle(args), true, space);
+    sets.into_iter().fold(
+        Set::empty(SetSpace::try_from_space(space).unwrap()),
+        Set::add_basic_set,
+    )
+}
+
+fn stage3b_map(ctx: &Context, args: &[String], space: Option<Space>) -> Map {
+    let (space, maps, _) = stage3_relation_rows(ctx, &run_oracle(args), false, space);
+    maps.into_iter().fold(
+        Map::empty(MapSpace::try_from_space(space).unwrap()),
+        Map::add_basic_map,
+    )
+}
+
+// Inputs from isl_test.c. The C oracle computes the reference hull on each input.
+const STAGE3B_CONVEX: [&str; 5] = [
+    "{ [i0, i1, i2] : (i2 = 1 and i0 = 0 and i1 >= 0) or
+        (i0 = 1 and i1 = 0 and i2 = 1) or (i0 = 0 and i1 = 0 and i2 = 0) }",
+    "[n] -> { [i0, i1, i0] : i0 <= -4 + n;
+        [i0, i0, i2] : n = 6 and i0 >= 0 and i2 <= 7 - i0 and i2 <= 5 and i2 >= 4;
+        [3, i1, 3] : n = 5 and i1 <= 2 and i1 >= 0 }",
+    "{ [x, y] : 3y <= 2x and y >= -2 + 2x and 2y >= 2 - x }",
+    "{ [x, y, z] : 0 <= x, y, z <= 10;
+        [x, y, 0] : x >= 0 and y > 0; [x, y, 0] : x >= 0 and y < 0 }",
+    "{ [a, b, c] : a <= 1 and -a < b <= 1 and 0 <= c <= 2 - a - b and c <= a;
+        [0, 2, 0]; [3, 1, 0] }",
+];
+
+#[test]
+fn stage3b_upstream_convex_hulls_match_c_with_both_algorithms() {
+    let ctx = Context::new();
+    let source = std::env::var_os("ISL_SOURCE_ROOT").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+        std::path::PathBuf::from,
+    );
+    for algorithm in [
+        ConvexHullAlgorithm::Wrap,
+        ConvexHullAlgorithm::FourierMotzkin,
+    ] {
+        ctx.set_convex_hull(algorithm);
+        for i in 0..16 {
+            let path = source.join(format!("test_inputs/convex{i}.polylib"));
+            stage3b_check_convex(&ctx, "polylib", path.to_str().unwrap());
+        }
+        for input in STAGE3B_CONVEX {
+            stage3b_check_convex(&ctx, "convex", input);
+        }
+    }
+}
+
+fn stage3b_check_convex(ctx: &Context, operation: &str, input: &str) {
+    let mut args = stage3b_args(ctx, operation, true, input);
+    let hull = stage3b_set(ctx, &args, None)
+        .try_convex_hull()
+        .unwrap_or_else(|error| panic!("{:?} {input}: {error}", ctx.convex_hull()));
+    stage2d_set(&mut args, &Set::from_basic_set(hull));
+    assert_eq!(run_oracle(&args), "1", "{args:?}");
+}
+
+#[test]
+fn stage3b_upstream_dual_cones_match_c() {
+    let ctx = Context::new();
+    let coefficients = [
+        "{ rat: [i] : 0 <= i <= 10 }",
+        "{ rat: [i] : FALSE }",
+        "{ rat: [i] : }",
+        "{ [0:,1,2:3] }",
+        "[M, N] -> { [x = (1 - N):-1, -4x:(M - 4x)] }",
+        "{ rat : [x, y] : 1 <= 2x <= 9 and 2 <= 3y <= 16 }",
+        "{ [x, y, z] : 3y <= 2x - 2 and y >= -2 + 2x and 2y >= 2 - x }",
+    ];
+    for input in coefficients {
+        let mut args = stage3b_args(&ctx, "basic-coefficients", true, input);
+        let set = stage3b_set(&ctx, &args, None);
+        let basic = set.basic_sets().next().unwrap_or_else(|| {
+            BasicSet::empty(SetSpace::try_from_space(set.space().clone()).unwrap())
+        });
+        let dual = basic
+            .try_coefficients()
+            .unwrap_or_else(|error| panic!("{input}: {error}"));
+        assert!(dual.is_rational());
+        stage2d_set(&mut args, &Set::from_basic_set(dual));
+        assert_eq!(run_oracle(&args), "1", "{args:?}");
+    }
+
+    let space = MapSpace::anonymous(&ctx, 0, 1, 1).wrap().into_space();
+    let solutions = [
+        "{ rat: coefficients[[cst] -> [a]] : cst >= 0 and 10a + cst >= 0 }",
+        "{ rat: coefficients[[cst] -> [a]] : FALSE }",
+        "{ rat: coefficients[[cst] -> [a]] }",
+    ];
+    for input in solutions {
+        let mut args = stage3b_args(&ctx, "basic-solutions", true, input);
+        let set = stage3b_set(&ctx, &args, Some(space.clone()));
+        let basic = set
+            .basic_sets()
+            .next()
+            .unwrap_or_else(|| BasicSet::empty(SetSpace::try_from_space(space.clone()).unwrap()));
+        let dual = basic
+            .try_solutions()
+            .unwrap_or_else(|error| panic!("{input}: {error}"));
+        assert!(dual.is_rational());
+        stage2d_set(&mut args, &Set::from_basic_set(dual));
+        assert_eq!(run_oracle(&args), "1", "{args:?}");
+    }
+}
+
+#[test]
+fn stage3b_boundedness_matches_c() {
+    let ctx = Context::new();
+    let sets = [
+        ("[p] -> { [x,y] : x = p and y >= 0 }", SetDim::Set, 1),
+        ("[p] -> { [x,y] : p <= x <= 2p and y = x }", SetDim::Set, 0),
+        ("[p] -> { [x] : p <= x <= p+3 }", SetDim::Param, 0),
+        ("{ [x] : x < 0; [x] : x > 10 }", SetDim::Set, 0),
+        ("{ [x] : x % 3 = 1 }", SetDim::Set, 0),
+        ("{ [x] : false }", SetDim::Set, 0),
+    ];
+    for (input, dim, pos) in sets {
+        let mut args = stage3b_args(&ctx, "bounds", true, input);
+        let set = stage3b_set(&ctx, &args, None);
+        let mut result = vec![set.is_bounded(), set.dim_is_bounded(dim, pos)];
+        for part in set.basic_sets() {
+            result.extend([
+                part.is_bounded(),
+                part.dim_is_bounded(dim, pos),
+                part.dim_has_lower_bound(dim, pos),
+                part.dim_has_upper_bound(dim, pos),
+            ]);
+        }
+        args.extend([
+            if dim == SetDim::Param { "0" } else { "2" }.into(),
+            pos.to_string(),
+        ]);
+        stage3b_compare_bounds(&args, result);
+    }
+    let maps = [
+        (
+            "[p] -> { [x] -> [y,z] : x <= y <= x+p and z = y }",
+            MapDim::Out,
+            0,
+        ),
+        ("{ [x] -> [y] : x <= y }", MapDim::Out, 0),
+        (
+            "{ [x] -> [y] : x >= 0 and y <= -x; [x] -> [y = x] : x < 0 }",
+            MapDim::In,
+            0,
+        ),
+        ("{ [x] -> [y] : (x+y) % 3 = 0 }", MapDim::Out, 0),
+        ("{ [x] -> [y] : false }", MapDim::Out, 0),
+    ];
+    for (input, dim, pos) in maps {
+        let mut args = stage3b_args(&ctx, "bounds", false, input);
+        let map = stage3b_map(&ctx, &args, None);
+        let mut result = vec![map.image_is_bounded(), map.dim_is_bounded(dim, pos)];
+        for part in map.basic_maps() {
+            result.extend([
+                part.image_is_bounded(),
+                part.dim_is_bounded(dim, pos),
+                part.dim_has_lower_bound(dim, pos),
+                part.dim_has_upper_bound(dim, pos),
+            ]);
+        }
+        let dim = match dim {
+            MapDim::Param => "0",
+            MapDim::In => "1",
+            MapDim::Out => "2",
+        };
+        args.extend([dim.into(), pos.to_string()]);
+        stage3b_compare_bounds(&args, result);
+    }
+}
+
+fn stage3b_compare_bounds(args: &[String], result: Vec<bool>) {
+    let expected = result
+        .into_iter()
+        .map(|bounded| if bounded { "1" } else { "0" })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(run_oracle(args), expected, "{args:?}");
+}
+
+#[test]
+fn stage3b_lineality_and_hull_variants_match_c() {
+    let ctx = Context::new();
+    for (op, input) in [
+        ("lineality", "[p] -> { [x,y] : (x-p) % 3 = 0 and y >= x-p }"),
+        (
+            "combined-lineality",
+            "{ [x,y,z] : x = 1 and z >= 2; [x,y,z] : y = 0 and z <= 0 }",
+        ),
+        ("combined-lineality", "{ [x,y] : false }"),
+        (
+            "polyhedral",
+            "{ [x] : (x % 2 = 0 and 0 <= x <= 6) or (x % 3 = 1 and 4 <= x <= 13) }",
+        ),
+        (
+            "bounded-simple",
+            "[p] -> { [x,y] : -10p <= x+10y <= 10p and -10p <= x-10y <= 10p;
+                                 [x,y] : -10p <= 10x+y <= 10p and -10p <= 10x-y <= 10p }",
+        ),
+    ] {
+        let mut args = stage3b_args(&ctx, op, true, input);
+        let set = stage3b_set(&ctx, &args, None);
+        let hull = match op {
+            "lineality" => set.basic_sets().next().unwrap().try_lineality_space(),
+            "combined-lineality" => set.try_combined_lineality_space(),
+            "polyhedral" => set.try_polyhedral_hull(),
+            "bounded-simple" => {
+                assert!(!set.clone().simple_hull().is_bounded());
+                let result = set.try_bounded_simple_hull();
+                assert!(
+                    result.as_ref().is_ok_and(BasicSet::is_bounded),
+                    "{result:?}"
+                );
+                result
+            }
+            _ => unreachable!(),
+        }
+        .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        stage2d_set(&mut args, &Set::from_basic_set(hull));
+        assert_eq!(run_oracle(&args), "1", "{args:?}");
+    }
+    for (op, input) in [
+        ("lineality", "[p] -> { [x] -> [y,z] : y = x+p and z >= y }"),
+        (
+            "combined-lineality",
+            "{ [x] -> [y,z] : x = 1 and z >= 2; [x] -> [y,z] : y = 0 and z <= 0 }",
+        ),
+        (
+            "convex",
+            "[p] -> { [x] -> [y] : y = x + floor(p/2); [x] -> [y] : y = x + floor(p/3) + 2 }",
+        ),
+        (
+            "polyhedral",
+            "{ [x] -> [y] : (y-x) % 3 = 0 and x <= y <= x+7;
+                           [x] -> [y] : (y-x) % 2 = 1 and x+2 <= y <= x+9 }",
+        ),
+    ] {
+        let mut args = stage3b_args(&ctx, op, false, input);
+        let map = stage3b_map(&ctx, &args, None);
+        let hull = match op {
+            "lineality" => map.basic_maps().next().unwrap().try_lineality_space(),
+            "combined-lineality" => map.try_combined_lineality_space(),
+            "convex" => map.try_convex_hull(),
+            "polyhedral" => map.try_polyhedral_hull(),
+            _ => unreachable!(),
+        }
+        .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        stage2d_map(&mut args, &Map::from_basic_map(hull));
+        assert_eq!(run_oracle(&args), "1", "{args:?}");
+    }
+}
+
+#[test]
+fn stage3b_union_hulls_match_c_by_tuple_space() {
+    let ctx = Context::new();
+    let a = ctx.set_space(0, 2).set_tuple_name(SpaceTuple::Set, "A");
+    let b = ctx.set_space(0, 1).set_tuple_name(SpaceTuple::Set, "B");
+    let set_a = stage3b_set(
+        &ctx,
+        &stage3b_args(
+            &ctx,
+            "convex",
+            true,
+            "{ A[x,y] : x = 0 and y >= 0; A[x,y] : x = 2 and y <= 2 }",
+        ),
+        Some(a.clone()),
+    );
+    let set_b = stage3b_set(
+        &ctx,
+        &stage3b_args(&ctx, "convex", true, "{ B[y] : y = 1; B[y] : y = 4 }"),
+        Some(b.clone()),
+    );
+    let union = UnionSet::from_set(set_a).add_set(set_b);
+    let input = "{ A[x,y] : x = 0 and y >= 0; A[x,y] : x = 2 and y <= 2;
+                   B[y] : y = 1; B[y] : y = 4 }";
+    for (op, result) in [
+        ("union-lineality", union.clone().combined_lineality_space()),
+        ("union-polyhedral", union.polyhedral_hull()),
+    ] {
+        let mut args = stage3b_args(&ctx, op, true, input);
+        for (model, space) in [("{ A[x,y] }", a.clone()), ("{ B[y] }", b.clone())] {
+            args.push(model.into());
+            stage2d_set(
+                &mut args,
+                &result.extract_set(SetSpace::try_from_space(space).unwrap()),
+            );
+        }
+        assert_eq!(result.len(), 2);
+        assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
+    }
+
+    let a = ctx.map_space(0, 1, 1).set_tuple_name(SpaceTuple::Out, "A");
+    let b = ctx.map_space(0, 1, 2).set_tuple_name(SpaceTuple::Out, "B");
+    let map_a = stage3b_map(
+        &ctx,
+        &stage3b_args(&ctx, "polyhedral", false, "{ [x] -> A[x]; [x] -> A[x+2] }"),
+        Some(a.clone()),
+    );
+    let map_b = stage3b_map(
+        &ctx,
+        &stage3b_args(
+            &ctx,
+            "polyhedral",
+            false,
+            "{ [x] -> B[y,z] : y >= x and z = 1; [x] -> B[y,z] : y >= 2x and z = 2 }",
+        ),
+        Some(b.clone()),
+    );
+    let result = UnionMap::from_map(map_a).add_map(map_b).polyhedral_hull();
+    let input = "{ [x] -> A[x]; [x] -> A[x+2];
+                   [x] -> B[y,z] : y >= x and z = 1; [x] -> B[y,z] : y >= 2x and z = 2 }";
+    let mut args = stage3b_args(&ctx, "union-polyhedral", false, input);
+    for (model, space) in [("{ [x] -> A[y] }", a), ("{ [x] -> B[y,z] }", b)] {
+        args.push(model.into());
+        stage2d_map(
+            &mut args,
+            &result.extract_map(MapSpace::try_from_space(space).unwrap()),
+        );
+    }
+    assert_eq!(result.len(), 2);
+    assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
+}
+
+#[test]
+fn stage3b_set_and_union_duals_match_c() {
+    let ctx = Context::new();
+    let a = ctx
+        .set_space(1, 1)
+        .set_dim_name(SpaceDim::Param, 0, "p")
+        .set_dim_name(SpaceDim::Set, 0, "x")
+        .set_tuple_name(SpaceTuple::Set, "A");
+    let b = a.clone().set_tuple_name(SpaceTuple::Set, "B");
+    let input_a = "[p] -> { rat: A[x] : p <= x <= p+2 }";
+    let input_b = "[p] -> { rat: B[x] : p+1 <= x <= p+3 }";
+    let set_a = stage3b_set(
+        &ctx,
+        &stage3b_args(&ctx, "coefficients", true, input_a),
+        Some(a.clone()),
+    );
+    let set_b = stage3b_set(
+        &ctx,
+        &stage3b_args(&ctx, "coefficients", true, input_b),
+        Some(b.clone()),
+    );
+    let union = UnionSet::from_set(set_a).add_set(set_b);
+    let coeff = union.clone().coefficients();
+    assert_eq!(coeff.parameter_space().n_param(), 0);
+    assert_eq!(coeff.len(), 2);
+    let mut args = stage3b_args(
+        &ctx,
+        "union-coefficients",
+        true,
+        "[p] -> { rat: A[x] : p <= x <= p+2; rat: B[x] : p+1 <= x <= p+3 }",
+    );
+    for (model, name) in [
+        ("{ coefficients[[c_cst, c_p] -> A[c_x]] }", "A"),
+        ("{ coefficients[[c_cst, c_p] -> B[c_x]] }", "B"),
+    ] {
+        args.push(model.into());
+        let entry = coeff
+            .entries()
+            .find(|entry| {
+                entry
+                    .space()
+                    .clone()
+                    .try_into_set()
+                    .unwrap()
+                    .unwrap()
+                    .range()
+                    .as_space()
+                    .tuple_name(SpaceTuple::Set)
+                    == Some(name)
+            })
+            .unwrap();
+        stage2d_set(&mut args, &entry);
+    }
+    assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
+
+    let solutions = coeff.solutions();
+    assert!(solutions.is_equal(&union));
+    let mut args = stage3b_args(
+        &ctx,
+        "union-solutions",
+        true,
+        "{ rat: coefficients[[c_cst,c_p] -> A[c_x]] : c_p+c_x = 0 and
+                c_cst >= 0 and c_cst+2c_x >= 0;
+           rat: coefficients[[c_cst,c_p] -> B[c_x]] : c_p+c_x = 0 and
+                c_cst+c_x >= 0 and c_cst+3c_x >= 0 }",
+    );
+    for (model, space) in [("[p] -> { A[x] }", a), ("[p] -> { B[x] }", b)] {
+        args.push(model.into());
+        stage2d_set(
+            &mut args,
+            &solutions.extract_set(SetSpace::try_from_space(space).unwrap()),
+        );
+    }
+    assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
+
+    let mut args = stage3b_args(
+        &ctx,
+        "coefficients",
+        true,
+        "{ [x] : 0 <= x <= 2; [x] : 4 <= x <= 5 }",
+    );
+    let result = stage3b_set(&ctx, &args, None).coefficients();
+    stage2d_set(&mut args, &Set::from_basic_set(result));
+    assert_eq!(run_oracle(&args), "1", "{args:?}");
+
+    let space = MapSpace::anonymous(&ctx, 0, 1, 1).wrap().into_space();
+    let mut args = stage3b_args(
+        &ctx,
+        "solutions",
+        true,
+        "{ [[c] -> [a]] : c >= 0 and a = 1;
+        [[c] -> [a]] : c >= 0 and a = -1 }",
+    );
+    let result = stage3b_set(&ctx, &args, Some(space)).solutions();
+    stage2d_set(&mut args, &Set::from_basic_set(result));
+    assert_eq!(run_oracle(&args), "1", "{args:?}");
 }

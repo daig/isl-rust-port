@@ -1805,6 +1805,17 @@ pub(crate) fn eliminate_vars(
     Ok(())
 }
 
+pub(crate) fn remove_divs(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> IslResult<()> {
+    let count = data.div.rows();
+    let visible = data.layout().variable_width() - count;
+    eliminate_vars(data, visible, count, tick)?;
+    for index in (0..data.div.rows()).rev() {
+        tick()?;
+        drop_div(data, index);
+    }
+    finalize(data, tick)
+}
+
 pub(crate) fn eliminate_divs_ineq(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
