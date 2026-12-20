@@ -55,12 +55,12 @@ fn denominator(poly: &QPolynomial) -> IslResult<Int> {
     })
 }
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     // isl has no standalone term printer. Use its polynomial syntax for a monomial.
     fn write_term(&mut self, term: &Term) -> IslResult<()> {
         let coefficient = term.coefficient();
         let space = term.local_space().space();
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
                 self.text("{ ")?;
@@ -112,7 +112,7 @@ impl Printer {
 
     fn write_qpolynomial(&mut self, poly: &QPolynomial) -> IslResult<()> {
         let space = poly.domain_space();
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
                 self.text("{ ")?;
@@ -231,7 +231,7 @@ impl Printer {
         if exp == 1 {
             return Ok(());
         }
-        if self.format == OutputFormat::C {
+        if self.state.format == OutputFormat::C {
             for _ in 1..exp {
                 self.ctx().check_tick()?;
                 self.text("*")?;
@@ -250,7 +250,7 @@ impl Printer {
             FoldKind::Max => "max",
             FoldKind::List => "",
         };
-        if self.format == OutputFormat::C {
+        if self.state.format == OutputFormat::C {
             for _ in 1..fold.len() {
                 if !name.is_empty() {
                     self.text(name)?;
@@ -281,7 +281,7 @@ impl Printer {
     }
 
     fn write_qpolynomial_fold(&mut self, fold: &QPolynomialFold) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl | OutputFormat::C => self.fold_body(fold, fold.domain_space()),
             _ => Err(self.unsupported("qpolynomial_fold")),
         }
@@ -289,7 +289,7 @@ impl Printer {
 
     fn write_pw_qpolynomial(&mut self, pw: &PwQPolynomial) -> IslResult<()> {
         let space = pw.domain_space();
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => self.piecewise_polynomial(space, pw.pieces(), Self::poly),
             OutputFormat::C => self.piecewise_polynomial_c(space, pw.pieces(), Self::poly_c),
             _ => Err(self.unsupported("pw_qpolynomial")),
@@ -298,7 +298,7 @@ impl Printer {
 
     fn write_pw_qpolynomial_fold(&mut self, pw: &PwQPolynomialFold) -> IslResult<()> {
         let space = pw.domain_space();
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => self.piecewise_polynomial(space, pw.pieces(), Self::fold_body),
             OutputFormat::C => self.piecewise_polynomial_c(space, pw.pieces(), Self::fold_body),
             _ => Err(self.unsupported("pw_qpolynomial_fold")),

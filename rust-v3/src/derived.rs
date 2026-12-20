@@ -659,6 +659,15 @@ fn validate_activity_domain(source: &Space, domain: &Space) {
     );
 }
 
+impl Vertices {
+    pub fn vertices(&self) -> impl ExactSizeIterator<Item = Vertex> + '_ {
+        (0..self.n_vertex()).map(|i| self.vertex(i))
+    }
+    pub fn cells(&self) -> impl ExactSizeIterator<Item = Cell> + '_ {
+        (0..self.n_cell()).map(|i| self.cell(i))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

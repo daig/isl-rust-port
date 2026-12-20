@@ -198,7 +198,8 @@ macro_rules! piecewise_operations {
         pub fn dim(&self, dim: SetDim) -> usize { dim_size(self.domain_space(), dim) }
 
         #[must_use]
-        pub fn has_equal_space(&self, other: &Self) -> bool {
+        pub fn has_equal_space(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             self.space() == other.space()
         }
@@ -255,25 +256,6 @@ macro_rules! piecewise_operations {
             Ok(false)
         }
 
-        pub fn foreach_piece(&self, mut f: impl FnMut(Set, $value)) {
-            self.try_foreach_piece(|domain, value| { f(domain, value); Ok(()) })
-                .expect("piecewise polynomial traversal failed");
-        }
-
-        /// Visit each domain and its associated expression.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-        pub fn try_foreach_piece(&self, mut f: impl FnMut(Set, $value) -> IslResult<()>) -> IslResult<()> {
-            self.ctx().check_tick()?;
-            for (domain, value) in self.pieces() {
-                self.ctx().check_tick()?;
-                f(domain, value)?;
-            }
-            Ok(())
-        }
-
         pub fn every_piece(&self, mut f: impl FnMut(Set, $value) -> bool) -> bool {
             self.try_every_piece(|domain, value| Ok(f(domain, value))).expect("piecewise polynomial traversal failed")
         }
@@ -305,7 +287,7 @@ macro_rules! piecewise_operations {
         ///
         /// Returns an error if the context interrupts the computation. Callback errors are propagated.
         pub fn try_foreach_lifted_piece(&self, mut f: impl FnMut(Set, $value) -> IslResult<()>) -> IslResult<()> {
-            self.try_foreach_piece(|domain, value| {
+            self.ctx().check_tick()?;self.pieces().try_for_each(|(domain, value)| { self.ctx().check_tick()?;
                 if domain.basic_sets().all(|basic| basic.local_space().n_div() == 0) {
                     return f(domain, value);
                 }
@@ -323,14 +305,15 @@ macro_rules! piecewise_operations {
             })
         }
 
-        operation!(add_disjoint, try_add_disjoint, Self, other: Self);
+        operation!(add_disjoint, try_add_disjoint, Self, other: impl std::borrow::Borrow<Self>);
 
         /// Combine expressions whose piece domains are disjoint.
         ///
         /// # Errors
         ///
         /// Returns an error if the domains overlap or the operand spaces are incompatible or the context interrupts the computation.
-        pub fn try_add_disjoint(self, other: Self) -> IslResult<Self> {
+        pub fn try_add_disjoint(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
             check_named_alignment(self.space(), other.space())?;
@@ -343,14 +326,14 @@ macro_rules! piecewise_operations {
             Ok(left)
         }
 
-        operation!(intersect_domain, try_intersect_domain, Self, domain: Set);
-        operation!(subtract_domain, try_subtract_domain, Self, domain: Set);
-        operation!(intersect_params, try_intersect_params, Self, domain: Set);
-        operation!(intersect_domain_wrapped_domain, try_intersect_domain_wrapped_domain, Self, domain: Set);
-        operation!(intersect_domain_wrapped_range, try_intersect_domain_wrapped_range, Self, domain: Set);
-        operation!(gist, try_gist, Self, context: Set);
-        operation!(gist_params, try_gist_params, Self, context: Set);
-        operation!(reset_domain_space, try_reset_domain_space, Self, space: Space);
+        operation!(intersect_domain, try_intersect_domain, Self, domain: impl std::borrow::Borrow<Set>);
+        operation!(subtract_domain, try_subtract_domain, Self, domain: impl std::borrow::Borrow<Set>);
+        operation!(intersect_params, try_intersect_params, Self, domain: impl std::borrow::Borrow<Set>);
+        operation!(intersect_domain_wrapped_domain, try_intersect_domain_wrapped_domain, Self, domain: impl std::borrow::Borrow<Set>);
+        operation!(intersect_domain_wrapped_range, try_intersect_domain_wrapped_range, Self, domain: impl std::borrow::Borrow<Set>);
+        operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
+        operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
+        operation!(reset_domain_space, try_reset_domain_space, Self, space: impl std::borrow::Borrow<Space>);
         operation!(project_domain_on_params, try_project_domain_on_params, Self);
 
         /// Restrict the expression to the given domain.
@@ -358,7 +341,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain(self, domain: Set) -> IslResult<Self> {
+        pub fn try_intersect_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             if value.domain_space() != domain.space() {
@@ -372,7 +356,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_subtract_domain(self, domain: Set) -> IslResult<Self> {
+        pub fn try_subtract_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             if value.domain_space() != domain.space() {
@@ -386,7 +371,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_params(self, params: Set) -> IslResult<Self> {
+        pub fn try_intersect_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
             let (value, params) = self.align_set(params)?;
             value.restrict(|domain| domain.try_intersect_params(params.clone()))
@@ -397,7 +383,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_domain(self, domain: Set) -> IslResult<Self> {
+        pub fn try_intersect_domain_wrapped_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             value.restrict(|set| restrict_wrapped(set, domain.clone(), false))
@@ -408,7 +395,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_range(self, domain: Set) -> IslResult<Self> {
+        pub fn try_intersect_domain_wrapped_range(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             value.restrict(|set| restrict_wrapped(set, domain.clone(), true))
@@ -485,7 +473,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist(self, context: Set) -> IslResult<Self> {
+        pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let context = context.borrow().clone();
             self.ctx().assert_same(context.ctx());
             self.gist_internal(context, false)
         }
@@ -495,7 +484,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist_params(self, context: Set) -> IslResult<Self> {
+        pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let context = context.borrow().clone();
             self.ctx().assert_same(context.ctx());
             self.gist_internal(context, true)
         }
@@ -583,7 +573,8 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-        pub fn try_reset_domain_space(self, space: Space) -> IslResult<Self> {
+        pub fn try_reset_domain_space(self, space:impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+            let space = space.borrow().clone();
             self.ctx().assert_same(space.ctx());
             self.ctx().check_tick()?;
             if !space.is_set() || space.n_param() != self.dim(SetDim::Param)
@@ -873,15 +864,15 @@ macro_rules! union_polynomial_domain {
             Ok(domain)
         }
 
-        operation!(intersect_domain, try_intersect_domain, Self, domain: UnionSet);
-        operation!(subtract_domain, try_subtract_domain, Self, domain: UnionSet);
-        operation!(gist, try_gist, Self, domain: UnionSet);
-        operation!(intersect_domain_space, try_intersect_domain_space, Self, space: Space);
-        operation!(subtract_domain_space, try_subtract_domain_space, Self, space: Space);
-        operation!(intersect_domain_wrapped_domain, try_intersect_domain_wrapped_domain, Self, domain: UnionSet);
-        operation!(intersect_domain_wrapped_range, try_intersect_domain_wrapped_range, Self, domain: UnionSet);
-        operation!(intersect_params, try_intersect_params, Self, params: Set);
-        operation!(gist_params, try_gist_params, Self, params: Set);
+        operation!(intersect_domain, try_intersect_domain, Self, domain: impl std::borrow::Borrow<UnionSet>);
+        operation!(subtract_domain, try_subtract_domain, Self, domain: impl std::borrow::Borrow<UnionSet>);
+        operation!(gist, try_gist, Self, domain: impl std::borrow::Borrow<UnionSet>);
+        operation!(intersect_domain_space, try_intersect_domain_space, Self, space: impl std::borrow::Borrow<Space>);
+        operation!(subtract_domain_space, try_subtract_domain_space, Self, space: impl std::borrow::Borrow<Space>);
+        operation!(intersect_domain_wrapped_domain, try_intersect_domain_wrapped_domain, Self, domain: impl std::borrow::Borrow<UnionSet>);
+        operation!(intersect_domain_wrapped_range, try_intersect_domain_wrapped_range, Self, domain: impl std::borrow::Borrow<UnionSet>);
+        operation!(intersect_params, try_intersect_params, Self, params: impl std::borrow::Borrow<Set>);
+        operation!(gist_params, try_gist_params, Self, params: impl std::borrow::Borrow<Set>);
         operation!(drop_unused_params, try_drop_unused_params, Self);
 
         /// Restrict the expression to the given domain.
@@ -889,7 +880,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain(self, domain: UnionSet) -> IslResult<Self> {
+        pub fn try_intersect_domain(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             if domain.is_params() {
@@ -903,7 +895,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_subtract_domain(self, domain: UnionSet) -> IslResult<Self> {
+        pub fn try_subtract_domain(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.match_domains(domain, true, <$entry>::try_subtract_domain)
         }
@@ -913,7 +906,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist(self, domain: UnionSet) -> IslResult<Self> {
+        pub fn try_gist(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             if domain.is_params() {
@@ -927,7 +921,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the space cannot be used as a domain or the context interrupts the computation.
-        pub fn try_intersect_domain_space(self, space: Space) -> IslResult<Self> {
+        pub fn try_intersect_domain_space(self, space: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+            let space = space.borrow().clone();
             self.ctx().assert_same(space.ctx());
             self.filter_space(space, true)
         }
@@ -937,7 +932,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the space cannot be used as a domain or the context interrupts the computation.
-        pub fn try_subtract_domain_space(self, space: Space) -> IslResult<Self> {
+        pub fn try_subtract_domain_space(self, space: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+            let space = space.borrow().clone();
             self.ctx().assert_same(space.ctx());
             self.filter_space(space, false)
         }
@@ -961,7 +957,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_domain(self, domain: UnionSet) -> IslResult<Self> {
+        pub fn try_intersect_domain_wrapped_domain(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.match_wrapped(domain, false)
         }
@@ -971,7 +968,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_range(self, domain: UnionSet) -> IslResult<Self> {
+        pub fn try_intersect_domain_wrapped_range(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.match_wrapped(domain, true)
         }
@@ -1022,7 +1020,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_params(self, params: Set) -> IslResult<Self> {
+        pub fn try_intersect_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
             self.with_params(params, <$entry>::try_intersect_params)
         }
@@ -1032,7 +1031,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist_params(self, params: Set) -> IslResult<Self> {
+        pub fn try_gist_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
             self.with_params(params, <$entry>::try_gist_params)
         }
@@ -1108,29 +1108,7 @@ macro_rules! union_polynomial_domain {
 }
 
 macro_rules! union_polynomial_visitors {
-    ($entry:ty, $foreach:ident, $try_foreach:ident, $every:ident, $try_every:ident) => {
-        pub fn $foreach(&self, mut f: impl FnMut($entry)) {
-            self.$try_foreach(|entry| {
-                f(entry);
-                Ok(())
-            })
-            .expect("union polynomial traversal failed");
-        }
-
-        /// Visit every member of the union.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-        pub fn $try_foreach(&self, mut f: impl FnMut($entry) -> IslResult<()>) -> IslResult<()> {
-            self.ctx().check_tick()?;
-            for entry in self.entries() {
-                self.ctx().check_tick()?;
-                f(entry)?;
-            }
-            Ok(())
-        }
-
+    ($entry:ty, $every:ident, $try_every:ident) => {
         pub fn $every(&self, mut f: impl FnMut($entry) -> bool) -> bool {
             self.$try_every(|entry| Ok(f(entry)))
                 .expect("union polynomial traversal failed")
@@ -1279,7 +1257,8 @@ impl UnionPwQPolynomial {
     ///
     /// Panics if parameter alignment is impossible or the union already contains an
     /// entry on the same domain space.
-    pub fn add_piece(self, value: PwQPolynomial) -> Self {
+    pub fn add_piece(self, value: impl std::borrow::Borrow<PwQPolynomial>) -> Self {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         Self {
             core: self.core.insert_separate_space(value),
@@ -1408,16 +1387,17 @@ impl PwQPolynomial {
         UnionPwQPolynomial::from_pw_qpolynomial(self)
     }
 
-    operation!(add, try_add, Self, other: Self);
-    operation!(sub, try_sub, Self, other: Self);
-    operation!(mul, try_mul, Self, other: Self);
+    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(mul, try_mul, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Add the expressions on their common domain and keep unmatched pieces.
     ///
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: Self) -> IslResult<Self> {
+    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.binary(other, true, |domain, left, right| {
             left.try_add(right)?.try_gist(domain.clone())
@@ -1429,7 +1409,8 @@ impl PwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_sub(self, other: Self) -> IslResult<Self> {
+    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.try_add(other.try_neg()?)
     }
@@ -1439,7 +1420,8 @@ impl PwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_mul(self, other: Self) -> IslResult<Self> {
+    pub fn try_mul(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.binary(other, false, |_, left, right| left.try_mul(right))
     }
@@ -1839,8 +1821,6 @@ impl UnionPwQPolynomial {
     });
     union_polynomial_visitors!(
         PwQPolynomial,
-        foreach_pw_qpolynomial,
-        try_foreach_pw_qpolynomial,
         every_pw_qpolynomial,
         try_every_pw_qpolynomial
     );
@@ -1869,10 +1849,10 @@ impl UnionPwQPolynomial {
         Self::zero(value.space().clone()).try_add_pw_qpolynomial(value)
     }
 
-    operation!(add_pw_qpolynomial, try_add_pw_qpolynomial, Self, value: PwQPolynomial);
-    operation!(add, try_add, Self, other: Self);
-    operation!(sub, try_sub, Self, other: Self);
-    operation!(mul, try_mul, Self, other: Self);
+    operation!(add_pw_qpolynomial, try_add_pw_qpolynomial, Self, value: impl std::borrow::Borrow<PwQPolynomial>);
+    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(mul, try_mul, Self, other: impl std::borrow::Borrow<Self>);
     operation!(neg, try_neg, Self);
     operation!(domain_reverse, try_domain_reverse, Self);
 
@@ -1881,7 +1861,11 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add_pw_qpolynomial(self, value: PwQPolynomial) -> IslResult<Self> {
+    pub fn try_add_pw_qpolynomial(
+        self,
+        value: impl std::borrow::Borrow<PwQPolynomial>,
+    ) -> IslResult<Self> {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         self.ctx().check_tick()?;
         if value.is_empty() {
@@ -1932,7 +1916,8 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: Self) -> IslResult<Self> {
+    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.parameter_space(), other.parameter_space())?;
@@ -1948,7 +1933,8 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_sub(self, other: Self) -> IslResult<Self> {
+    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.try_add(other.try_neg()?)
     }
@@ -1958,7 +1944,8 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_mul(self, other: Self) -> IslResult<Self> {
+    pub fn try_mul(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.parameter_space(), other.parameter_space())?;

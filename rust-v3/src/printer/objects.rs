@@ -2,21 +2,8 @@ use super::Printer;
 use crate::{Id, IntVec, IslResult, Val};
 
 macro_rules! printable {
-    ($type:ty, $try:ident, $print:ident, $write:ident, owned) => {
-        printable!(@impl $type, $try, $print, $write, owned);
-    };
     ($type:ty, $try:ident, $print:ident, $write:ident $(, $style:expr)?) => {
-        printable!(@impl $type, $try, $print, $write, borrowed $(, $style)?);
-    };
-    (@call $printer:ident, $write:ident, $value:ident, owned) => {
-        $printer.$write($value)
-    };
-    (@call $printer:ident, $write:ident, $value:ident, borrowed) => {{
-        $printer.$write($value)?;
-        Ok($printer)
-    }};
-    (@impl $type:ty, $try:ident, $print:ident, $write:ident, $mode:ident $(, $style:expr)?) => {
-        impl Printer {
+        impl<S: crate::printer::sealed::Sink> Printer<S> {
             /// Prints the object in the selected format.
             ///
             /// # Errors
@@ -26,11 +13,11 @@ macro_rules! printable {
             /// # Panics
             ///
             /// Panics if the object belongs to a different context.
-            #[allow(unused_mut)]
-            pub fn $try(mut self, value: &$type) -> IslResult<Self> {
+            pub fn $try(&mut self, value: &$type) -> IslResult<&mut Self> {
                 self.ctx().assert_same(value.ctx());
                 self.ctx().check_tick()?;
-                printable!(@call self, $write, value, $mode)
+                self.$write(value)?;
+                Ok(self)
             }
 
             /// Prints the object in the selected format.
@@ -38,7 +25,7 @@ macro_rules! printable {
             /// # Panics
             ///
             /// Panics if the object belongs to a different context or printing fails.
-            pub fn $print(self, value: &$type) -> Self {
+            pub fn $print(&mut self, value: &$type) -> &mut Self {
                 self.$try(value).expect("printing isl object")
             }
         }
@@ -50,8 +37,8 @@ macro_rules! printable {
             ///
             /// Returns an error if printing fails or the operation is interrupted.
             pub fn try_to_str(&self) -> IslResult<String> {
-                let printer = Printer::to_str(self.ctx());
-                $(let printer = printer.set_yaml_style($style);)?
+                let mut printer = Printer::to_str(self.ctx());
+                $(printer.set_yaml_style($style);)?
                 printer.$try(self)?.try_get_str()
             }
         }
@@ -71,7 +58,7 @@ printable!(Id, try_print_id, print_id, write_id);
 printable!(Val, try_print_val, print_val, write_val);
 printable!(IntVec, try_print_int_vec, print_int_vec, write_int_vec);
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     /// Prints a vector of isl integers.
     ///
     /// # Errors
@@ -81,7 +68,7 @@ impl Printer {
     /// # Panics
     ///
     /// Panics if the vector belongs to a different context.
-    pub fn try_print_vec(self, value: &IntVec) -> IslResult<Self> {
+    pub fn try_print_vec(&mut self, value: &IntVec) -> IslResult<&mut Self> {
         self.try_print_int_vec(value)
     }
 
@@ -90,7 +77,7 @@ impl Printer {
     /// # Panics
     ///
     /// Panics if the vector belongs to a different context or printing fails.
-    pub fn print_vec(self, value: &IntVec) -> Self {
+    pub fn print_vec(&mut self, value: &IntVec) -> &mut Self {
         self.print_int_vec(value)
     }
 

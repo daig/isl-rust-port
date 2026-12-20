@@ -2760,7 +2760,7 @@ fn same_source_pointer_fast_path_semantics_match_c() {
         #[cfg(feature = "polynomial")]
         let polynomial_nan_equal = {
             let polynomial_nan = QPolynomial::constant(local, ctx.val_nan());
-            polynomial_nan.plain_is_equal(&polynomial_nan.clone())
+            polynomial_nan.plain_is_equal(polynomial_nan.clone())
         };
         #[cfg(not(feature = "polynomial"))]
         let polynomial_nan_equal = false;
@@ -7323,7 +7323,7 @@ fn stage2_alignment_gist_and_predicates_match_c() {
             let mut args = vec!["BASICSTRUCTURE".to_owned(), "disjoint".to_owned()];
             a.args(&mut args);
             b.args(&mut args);
-            let result = a.basic_map(&ctx).plain_is_disjoint(&b.basic_map(&ctx));
+            let result = a.basic_map(&ctx).plain_is_disjoint(b.basic_map(&ctx));
             assert_eq!(u8::from(result).to_string(), run_oracle(&args), "{args:?}");
         }
         for fixture in [
@@ -10016,7 +10016,7 @@ fn stage2d_affine_composition_and_projection() {
         ..Stage2Basic::map(1, 1)
     };
     assert!(
-        Map::from_pw_multi_aff(reduced).is_equal(&Map::from_basic_map(expected.basic_map(&ctx)))
+        Map::from_pw_multi_aff(reduced).is_equal(Map::from_basic_map(expected.basic_map(&ctx)))
     );
 }
 
@@ -12959,7 +12959,7 @@ fn stage3c_check_slice(source: &BasicSet, cell: &isl::Cell, text: &str, compress
     let hull = vertices.convex_hull().set_rational(true);
     assert!(
         Set::from_basic_set(slice.clone().set_rational(!compressed))
-            .is_equal(&Set::from_basic_set(hull.clone().set_rational(!compressed))),
+            .is_equal(Set::from_basic_set(hull.clone().set_rational(!compressed))),
         "{text} at {:?}\nslice: {:?}\nhull: {:?}",
         (0..sample.space().n_param())
             .map(|i| sample.coordinate(SetDim::Param, i))

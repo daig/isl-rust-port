@@ -168,7 +168,7 @@ macro_rules! value_operation {
 
 macro_rules! affine_comparison {
     ($name:ident, $fallible:ident, $bound:ident, $reverse:literal) => {
-        operation!($name, $fallible, BasicSet, other: Self);
+        operation!($name, $fallible, BasicSet, other: impl std::borrow::Borrow<Self>);
 
         #[doc = concat!("Construct the points satisfying `", stringify!($name), "`.")]
         ///
@@ -179,7 +179,8 @@ macro_rules! affine_comparison {
         /// # Panics
         ///
         /// Panics if operands belong to different contexts.
-        pub fn $fallible(self, other: Self) -> IslResult<BasicSet> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<BasicSet> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let difference = if $reverse { other.try_sub(self)? } else { self.try_sub(other)? };
             difference.$bound()
@@ -189,7 +190,7 @@ macro_rules! affine_comparison {
 
 macro_rules! set_comparison {
     ($name:ident, $fallible:ident, $basic:ident) => {
-        operation!($name, $fallible, Set, other: Self);
+        operation!($name, $fallible, Set, other: impl std::borrow::Borrow<Self>);
 
         #[doc = concat!("Construct the points satisfying `", stringify!($name), "`.")]
         ///
@@ -200,7 +201,8 @@ macro_rules! set_comparison {
         /// # Panics
         ///
         /// Panics if operands belong to different contexts.
-        pub fn $fallible(self, other: Self) -> IslResult<Set> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Set> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.$basic(other).map(Set::from_basic_set)
         }
@@ -458,8 +460,8 @@ impl Aff {
         )
     }
 
-    operation!(add, try_add, Self, other: Self);
-    operation!(sub, try_sub, Self, other: Self);
+    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Add two affine expressions.
     ///
@@ -470,7 +472,8 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add(self, other: Self) -> IslResult<Self> {
+    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         let (mut left, mut right) = align_affines(self, other)?;
@@ -510,7 +513,8 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_sub(self, other: Self) -> IslResult<Self> {
+    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.try_add(other.neg())
     }
@@ -678,10 +682,10 @@ impl Aff {
         self.try_sub(divided.try_scale_val(value)?)
     }
 
-    operation!(pullback_aff, try_pullback_aff, Self, other: Self);
-    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, other: MultiAff);
-    operation!(gist, try_gist, Self, context: Set);
-    operation!(gist_params, try_gist_params, Self, context: Set);
+    operation!(pullback_aff, try_pullback_aff, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, other: impl std::borrow::Borrow<MultiAff>);
+    operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
+    operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
 
     /// Substitute a scalar affine mapping.
     ///
@@ -692,7 +696,8 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_pullback_aff(self, other: Self) -> IslResult<Self> {
+    pub fn try_pullback_aff(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.try_pullback_multi_aff(MultiAff::from_aff(other))
     }
@@ -706,7 +711,11 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_pullback_multi_aff(mut self, other: MultiAff) -> IslResult<Self> {
+    pub fn try_pullback_multi_aff(
+        mut self,
+        other: impl std::borrow::Borrow<MultiAff>,
+    ) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -737,7 +746,8 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_gist(mut self, context: Set) -> IslResult<Self> {
+    pub fn try_gist(mut self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.local_space().space(), context.space())?;
@@ -850,7 +860,8 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_gist_params(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let domain =
             Set::universe(set_space(self.local_space().space())).try_intersect_params(context)?;
@@ -942,7 +953,7 @@ impl Aff {
     set_comparison!(lt_set, try_lt_set, try_lt_basic_set);
     set_comparison!(ge_set, try_ge_set, try_ge_basic_set);
     set_comparison!(gt_set, try_gt_set, try_gt_basic_set);
-    operation!(ne_set, try_ne_set, Set, other: Self);
+    operation!(ne_set, try_ne_set, Set, other: impl std::borrow::Borrow<Self>);
 
     /// Return points where the expressions have unequal finite values.
     ///
@@ -953,7 +964,8 @@ impl Aff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_ne_set(self, other: Self) -> IslResult<Set> {
+    pub fn try_ne_set(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Set> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let diff = self.try_sub(other)?;
         Set::from_basic_set(diff.clone().try_pos_basic_set()?)
@@ -963,7 +975,7 @@ impl Aff {
 
 macro_rules! multi_comparison {
     ($name:ident, $fallible:ident, $reverse:literal, $strict:literal) => {
-        operation!($name, $fallible, Set, other: Self);
+        operation!($name, $fallible, Set, other: impl std::borrow::Borrow<Self>);
 
         #[doc = concat!("Construct the lexicographic comparison set for `", stringify!($name), "`.")]
         ///
@@ -974,7 +986,8 @@ macro_rules! multi_comparison {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $fallible(self, other: Self) -> IslResult<Set> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Set> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             if $reverse { other.lex_compare(self, $strict) } else { self.lex_compare(other, $strict) }
         }
@@ -1082,8 +1095,8 @@ impl MultiAff {
         Self::new_in_space(space, elements.into_iter().map(Aff::floor).collect())
     }
 
-    operation!(add, try_add, Self, other: Self);
-    operation!(sub, try_sub, Self, other: Self);
+    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Add corresponding coordinates.
     ///
@@ -1094,7 +1107,8 @@ impl MultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add(self, other: Self) -> IslResult<Self> {
+    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         let (left, right) = align_multis(self, other)?;
@@ -1120,7 +1134,8 @@ impl MultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_sub(self, other: Self) -> IslResult<Self> {
+    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.try_add(other.neg())
     }
@@ -1166,9 +1181,9 @@ impl MultiAff {
         self.transform(|a| a.try_scale_down_val(&value))
     }
 
-    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, other: Self);
-    operation!(gist, try_gist, Self, context: Set);
-    operation!(gist_params, try_gist_params, Self, context: Set);
+    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
+    operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
 
     /// Compose two multi-affine mappings.
     ///
@@ -1179,7 +1194,8 @@ impl MultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_pullback_multi_aff(self, other: Self) -> IslResult<Self> {
+    pub fn try_pullback_multi_aff(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         let (outer, inner) = align_multis(self, other)?;
@@ -1220,7 +1236,8 @@ impl MultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_gist(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.space(), context.space())?;
@@ -1241,7 +1258,8 @@ impl MultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_gist_params(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let domain = Set::universe(set_space(&expression_domain_space(self.space())))
             .try_intersect_params(context)?;

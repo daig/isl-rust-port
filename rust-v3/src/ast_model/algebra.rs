@@ -13,7 +13,8 @@ macro_rules! binary_builders {
             /// Panics if the operands belong to different contexts.
             #[must_use]
             #[track_caller]
-            pub fn $name(self, other: Self) -> Self {
+            pub fn $name(self, other: impl std::borrow::Borrow<Self>) -> Self {
+            let other = other.borrow().clone();
                 Self::operation(AstOp::$op, vec![self, other])
             }
         )*
@@ -97,7 +98,8 @@ impl AstExpr {
     /// # Panics
     ///
     /// Panics if the expressions belong to different contexts.
-    pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         if Rc::ptr_eq(&self.0, &other.0) {
@@ -131,7 +133,8 @@ impl AstExpr {
     /// Panics if the contexts differ or the comparison is interrupted.
     #[must_use]
     #[track_caller]
-    pub fn is_equal(&self, other: &Self) -> bool {
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.try_is_equal(other).expect("AST expression comparison")
     }
 

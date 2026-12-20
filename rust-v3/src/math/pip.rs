@@ -1363,7 +1363,7 @@ fn combine_solutions(
     };
     if chosen.is_some() {
         let full = domain_set(parent.clone(), domain_space, tick)?;
-        if full.try_is_subset(&a_domain.union_disjoint(b_domain))? {
+        if full.try_is_subset(a_domain.union_disjoint(b_domain))? {
             return Ok(chosen);
         }
     }
@@ -1958,9 +1958,9 @@ macro_rules! lexopt_direction {
      $pw:ident, $try_pw:ident, $partial_pw:ident, $try_partial_pw:ident,
      $dim:ident, $try_dim:ident) => {
         operation!($lex, $try_lex, $result);
-        operation!($partial, $try_partial, ($result, Set), domain: $dom);
+        operation!($partial, $try_partial, ($result, Set), domain: impl std::borrow::Borrow<$dom>);
         operation!($pw, $try_pw, PwMultiAff);
-        operation!($partial_pw, $try_partial_pw, (PwMultiAff, Set), domain: $dom);
+        operation!($partial_pw, $try_partial_pw, (PwMultiAff, Set), domain: impl std::borrow::Borrow<$dom>);
 
         /// Compute the lexicographic optimum over the relation domain.
         ///
@@ -1980,7 +1980,8 @@ macro_rules! lexopt_direction {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $try_partial(self, domain: $dom) -> IslResult<($result, Set)> {
+        pub fn $try_partial(self, domain: impl std::borrow::Borrow<$dom>) -> IslResult<($result, Set)> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (opt, empty) = self.$try_partial_pw(domain)?;
             Ok(($from_map(lexopt_graph(opt)?), empty))
@@ -2004,7 +2005,8 @@ macro_rules! lexopt_direction {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $try_partial_pw(self, domain: $dom) -> IslResult<(PwMultiAff, Set)> {
+        pub fn $try_partial_pw(self, domain: impl std::borrow::Borrow<$dom>) -> IslResult<(PwMultiAff, Set)> {
+            let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (opt, empty) = lexopt($to_map(self), Some($to_set(domain)), $max)?;
             Ok((opt, empty.expect("partial lexopt remainder")))

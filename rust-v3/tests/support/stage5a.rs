@@ -86,7 +86,7 @@ fn stage5a_all_upstream_ast_printers_match_c() {
                 .set_output_format(OutputFormat::C)
                 .print_ast_node(&ast)
                 .get_str();
-            let macros = ast.print_macros(Printer::to_str(&ctx)).get_str();
+            let macros = ast.print_macros(&mut Printer::to_str(&ctx)).get_str();
             let flow = ast.to_string();
             let block = Printer::to_str(&ctx)
                 .set_yaml_style(YamlStyle::Block)
@@ -122,7 +122,7 @@ fn matrix(
     kind: &str,
     repr: &str,
     arg: Option<&str>,
-    print: impl Fn(Printer) -> IslResult<Printer>,
+    print: impl Fn(&mut Printer) -> IslResult<&mut Printer>,
 ) {
     let mut args = vec!["matrix", kind, repr];
     args.extend(arg);
@@ -139,11 +139,10 @@ fn matrix(
     ] {
         for style in [YamlStyle::Block, YamlStyle::Flow] {
             for decorated in [false, true] {
-                let mut printer = Printer::to_str(ctx)
-                    .set_output_format(format)
-                    .set_yaml_style(style);
+                let mut printer = Printer::to_str(ctx);
+                printer.set_output_format(format).set_yaml_style(style);
                 if decorated {
-                    printer = printer
+                    printer
                         .set_indent(3)
                         .set_indent_prefix(Some("|"))
                         .set_prefix(Some(">"))
@@ -151,7 +150,7 @@ fn matrix(
                         .set_int_width(4);
                 }
                 let expected = expected.next().unwrap();
-                let actual = match print(printer) {
+                let actual = match print(&mut printer) {
                     Ok(printer) => Some(printer.get_str()),
                     Err(IslError::Unsupported(_)) => None,
                     Err(e) => panic!("{kind}: {e}"),
@@ -285,7 +284,11 @@ fn stage5a_operations_and_context_isolation() {
     let unrelated = foreign.id("note");
     let set = isl::Set::universe(isl::SetSpace::anonymous(&foreign, 0, 1));
     let node = AstNode::user(AstExpr::identifier(ctx.id("x")));
-    let printer = || Printer::to_str(&ctx).set_output_format(OutputFormat::C);
+    let printer = || {
+        let mut p = Printer::to_str(&ctx);
+        p.set_output_format(OutputFormat::C);
+        p
+    };
     let options = || AstPrintOptions::new(&ctx);
 
     ctx.reset_operations();
@@ -307,27 +310,25 @@ fn stage5a_operations_and_context_isolation() {
         let _ = printer().try_get_note(&unrelated);
     });
     panic_first(&|| {
-        let _ = node.try_print(Printer::to_str(&foreign), options());
+        let _ = node.try_print(&mut Printer::to_str(&foreign), &options());
     });
     panic_first(&|| {
-        let _ = node.try_print(printer(), AstPrintOptions::new(&foreign));
+        let _ = node.try_print(&mut printer(), &AstPrintOptions::new(&foreign));
     });
 
-    let foreign_options = options().set_print_user(move |_, options, _| {
+    let cancel = options().set_print_user(|_, options, _| {
         options.ctx().cancel_token().cancel();
-        Ok(Printer::to_str(&foreign))
+        Ok(())
     });
-    assert!(
-        catch_unwind(AssertUnwindSafe(
-            || node.try_print(printer(), foreign_options)
-        ))
-        .is_err()
-    );
+    assert!(matches!(
+        node.try_print(&mut printer(), &cancel),
+        Err(IslError::Aborted)
+    ));
     assert!(ctx.is_aborted());
     assert_eq!(node.try_to_c_str(), Err(IslError::Aborted));
     assert_eq!(node.try_to_str(), Err(IslError::Aborted));
     assert!(matches!(
-        printer().try_print_ast_node(&node),
+        printer().try_print_ast_node(&node).map(|_| ()),
         Err(IslError::Aborted)
     ));
     ctx.resume();
@@ -340,7 +341,7 @@ fn stage5a_operations_and_context_isolation() {
         Err(IslError::QuotaExceeded { max_operations: 1 })
     );
     assert!(matches!(
-        ctx.with_max_operations(1, |_| printer().try_print_ast_node(&node)),
+        ctx.with_max_operations(1, |_| printer().try_print_ast_node(&node).map(|_| ())),
         Err(IslError::QuotaExceeded { max_operations: 1 })
     ));
 }
@@ -436,7 +437,11 @@ fn stage5a_upstream_flow_roundtrips() {
         let access = super::stage4b::input(&ctx, &mut data.lines());
         let flow = access.clone().compute_flow();
         for style in [YamlStyle::Flow, YamlStyle::Block] {
-            let printer = || Printer::to_str(&ctx).set_yaml_style(style);
+            let printer = || {
+                let mut p = Printer::to_str(&ctx);
+                p.set_yaml_style(style);
+                p
+            };
             let ai = printer().print_union_access_info(&access).get_str();
             let result = printer().print_union_flow(&flow).get_str();
             assert_eq!(
@@ -522,43 +527,48 @@ fn stage5a_primitives_and_writer() {
 
     let ctx = Context::new();
     let expected = decode(&oracle(&["primitives"])).unwrap();
-    let emit = |p: Printer| {
-        let mut p = p
-            .set_yaml_style(YamlStyle::Block)
-            .set_indent(3)
-            .set_indent_prefix(Some("|"))
-            .set_prefix(Some(">"))
-            .set_suffix(Some("<"))
-            .set_int_width(4)
-            .start_line()
-            .yaml_start_mapping()
-            .print_str("empty")
-            .yaml_next()
-            .yaml_start_sequence()
-            .yaml_end_sequence()
-            .yaml_next()
-            .print_str("numbers")
-            .yaml_next()
-            .yaml_start_sequence();
-        for n in [
-            -0.0,
-            123_456.7,
-            0.000_099_999_95,
-            0.000_012_345_6,
-            1.0e75,
-            -1.2345,
-            999_999.9,
-        ] {
-            p = p.print_double(n).yaml_next();
-        }
-        p.print_int(-42).yaml_end_sequence().yaml_end_mapping()
-    };
-    let string = emit(Printer::to_str(&ctx));
+    macro_rules! emit {
+        ($p:expr) => {{
+            let p = &mut $p;
+            p.set_yaml_style(YamlStyle::Block)
+                .set_indent(3)
+                .set_indent_prefix(Some("|"))
+                .set_prefix(Some(">"))
+                .set_suffix(Some("<"))
+                .set_int_width(4)
+                .start_line()
+                .yaml_start_mapping()
+                .print_str("empty")
+                .yaml_next()
+                .yaml_start_sequence()
+                .yaml_end_sequence()
+                .yaml_next()
+                .print_str("numbers")
+                .yaml_next()
+                .yaml_start_sequence();
+            for n in [
+                -0.0,
+                123_456.7,
+                0.000_099_999_95,
+                0.000_012_345_6,
+                1.0e75,
+                -1.2345,
+                999_999.9,
+            ] {
+                p.print_double(n).yaml_next();
+            }
+            p.print_int(-42).yaml_end_sequence().yaml_end_mapping();
+        }};
+    }
+    let mut string = Printer::to_str(&ctx);
+    emit!(string);
     assert_eq!(string.get_str(), expected);
     assert_eq!(string.flush().get_str(), "");
     let sink = Sink::default();
-    let writer = emit(Printer::to_writer(&ctx, sink.clone())).flush();
-    assert!(matches!(writer.try_get_str(), Err(IslError::Invalid(_))));
+    let mut writer = Printer::to_writer(&ctx, sink.clone());
+    emit!(writer);
+    writer.flush();
+
     assert_eq!(*sink.0.borrow(), (expected.into_bytes(), 1));
     assert!(matches!(
         Printer::to_str(&ctx).try_yaml_next(),
@@ -566,7 +576,8 @@ fn stage5a_primitives_and_writer() {
     ));
     let key = ctx.id("key");
     let note = ctx.id("note");
-    let p = Printer::to_str(&ctx).set_note(key.clone(), note.clone());
+    let mut p = Printer::to_str(&ctx);
+    p.set_note(key.clone(), note.clone());
     assert!(p.has_note(&key));
     assert_eq!(p.get_note(&key), Some(note));
 }
@@ -601,7 +612,8 @@ fn stage5a_ast_callbacks_and_options() {
                 .try_print_str("emit(")?
                 .try_print_ast_expr(expr)?
                 .try_print_str(");")?
-                .try_end_line()
+                .try_end_line()?;
+            Ok(())
         })
         .set_print_for(|p, options, node| {
             node.try_for_print(
@@ -609,9 +621,11 @@ fn stage5a_ast_callbacks_and_options() {
                     .try_print_str("// loop")?
                     .try_end_line()?,
                 options,
-            )
+            )?;
+            Ok(())
         });
-    let printer = Printer::to_str(&ctx)
+    let mut output = Printer::to_str(&ctx);
+    let printer = output
         .set_output_format(OutputFormat::C)
         .set_indent(3)
         .set_indent_prefix(Some("|"))
@@ -621,7 +635,7 @@ fn stage5a_ast_callbacks_and_options() {
         .set_ast_op_print_name(AstOp::Min, "imin")
         .set_ast_op_print_name(AstOp::FloorDivQ, "divide_floor");
     let printer = root.print_macros(root.print_macros(printer));
-    assert_eq!(root.print(printer, options).get_str(), expected);
+    assert_eq!(root.print(printer, &options).get_str(), expected);
 }
 
 #[test]
@@ -709,7 +723,11 @@ fn stage5a_polynomial_matrix() {
     );
     let monomial = isl::QPolynomial::from_term(term.clone());
     assert_eq!(term.to_string(), monomial.to_string());
-    let c = || Printer::to_str(&ctx).set_output_format(OutputFormat::C);
+    let c = || {
+        let mut p = Printer::to_str(&ctx);
+        p.set_output_format(OutputFormat::C);
+        p
+    };
     assert_eq!(
         c().print_term(&term).get_str(),
         c().print_qpolynomial(&monomial).get_str()

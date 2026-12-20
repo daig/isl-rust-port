@@ -37,7 +37,7 @@ printable!(
     write_union_flow
 );
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     fn quoted_field<T>(
         &mut self,
         key: &str,
@@ -123,7 +123,7 @@ impl Printer {
     fn write_schedule_node(&mut self, node: &ScheduleNode) -> IslResult<()> {
         let mut cursor = node.clone();
         let mut path = Vec::with_capacity(node.depth());
-        if self.style == YamlStyle::Block {
+        if self.state.style == YamlStyle::Block {
             while cursor.has_parent() {
                 self.ctx().check_tick()?;
                 path.push(cursor.child_position());
@@ -135,7 +135,7 @@ impl Printer {
         }
         self.schedule_tree(
             &cursor,
-            (self.style == YamlStyle::Block).then_some(path.as_slice()),
+            (self.state.style == YamlStyle::Block).then_some(path.as_slice()),
         )
     }
 
@@ -229,15 +229,15 @@ impl Printer {
                 }
                 if coincident.contains(&true) {
                     self.yaml_key("coincident")?;
-                    let style = self.style;
-                    self.style = YamlStyle::Flow;
+                    let style = self.state.style;
+                    self.state.style = YamlStyle::Flow;
                     self.begin_sequence()?;
                     for &flag in coincident {
                         self.small_int(i32::from(flag))?;
                         self.next_yaml()?;
                     }
                     self.finish_sequence()?;
-                    self.style = style;
+                    self.state.style = style;
                     self.next_yaml()?;
                 }
                 if !ast_build_options.try_is_empty()? {

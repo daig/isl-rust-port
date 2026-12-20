@@ -39,16 +39,60 @@ pub enum YamlStyle {
     Flow,
 }
 
-enum Output {
-    String(String),
-    Writer(Box<dyn Write>),
+mod sealed {
+    use super::{IoWriter, IslResult, Write, write_error};
+    pub trait Sink {
+        fn emit(&mut self, text: &str) -> IslResult<()>;
+        fn flush_sink(&mut self) -> IslResult<()>;
+    }
+    impl Sink for String {
+        fn emit(&mut self, text: &str) -> IslResult<()> {
+            self.push_str(text);
+            Ok(())
+        }
+        fn flush_sink(&mut self) -> IslResult<()> {
+            self.clear();
+            Ok(())
+        }
+    }
+    impl<W: Write> Sink for IoWriter<W> {
+        fn emit(&mut self, text: &str) -> IslResult<()> {
+            self.0
+                .write_all(text.as_bytes())
+                .map_err(|e| write_error(&e))
+        }
+        fn flush_sink(&mut self) -> IslResult<()> {
+            self.0.flush().map_err(|e| write_error(&e))
+        }
+    }
+    impl Sink for &mut dyn Sink {
+        fn emit(&mut self, text: &str) -> IslResult<()> {
+            (**self).emit(text)
+        }
+        fn flush_sink(&mut self) -> IslResult<()> {
+            (**self).flush_sink()
+        }
+    }
 }
-
-/// A context-owned string or writer destination with isl formatting state.
-#[must_use]
-pub struct Printer {
+pub struct IoWriter<W>(W);
+pub type DynPrinter<'a> = Printer<&'a mut dyn sealed::Sink>;
+/// A printer with a statically chosen destination.
+///
+/// ```compile_fail
+/// let p = isl::Printer::to_writer(&isl::Context::new(), Vec::new());
+/// p.get_str();
+/// ```
+/// ```compile_fail
+/// let p = isl::Printer::to_writer(&isl::Context::new(), Vec::new());
+/// p.into_string();
+/// ```
+pub struct Printer<S = String> {
     ctx: Context,
-    output: Output,
+    output: S,
+    state: State,
+}
+#[derive(Default)]
+struct State {
     format: OutputFormat,
     style: YamlStyle,
     indent: usize,
@@ -62,13 +106,13 @@ pub struct Printer {
     printed_macros: HashSet<AstOp>,
 }
 
-impl fmt::Debug for Printer {
+impl<S> fmt::Debug for Printer<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Printer")
             .field("ctx", &self.ctx)
-            .field("format", &self.format)
-            .field("style", &self.style)
-            .field("indent", &self.indent)
+            .field("format", &self.state.format)
+            .field("style", &self.state.style)
+            .field("indent", &self.state.indent)
             .finish_non_exhaustive()
     }
 }
@@ -80,7 +124,7 @@ macro_rules! printer_action {
         /// # Errors
         ///
         /// Returns an error on cancellation, quota exhaustion, invalid state, or write failure.
-        pub fn $try(mut self, $($arg: $ty),*) -> IslResult<Self> {
+        pub fn $try(&mut self, $($arg: $ty),*) -> IslResult<&mut Self> {
             self.ctx.check_tick()?;
             self.$inner($($arg),*)?;
             Ok(self)
@@ -91,7 +135,7 @@ macro_rules! printer_action {
         /// # Panics
         ///
         /// Panics if the corresponding fallible operation fails.
-        pub fn $method(self, $($arg: $ty),*) -> Self {
+        pub fn $method(&mut self, $($arg: $ty),*) -> &mut Self {
             self.$try($($arg),*).expect("isl printer operation failed")
         }
     };
@@ -99,33 +143,52 @@ macro_rules! printer_action {
 
 use printer_action;
 
-impl Printer {
-    fn new(ctx: &Context, output: Output) -> Self {
+impl Printer<String> {
+    #[must_use]
+    pub fn to_str(ctx: &Context) -> Self {
+        Self::new(ctx, String::new())
+    }
+    pub fn to_writer<W: Write>(ctx: &Context, writer: W) -> Printer<IoWriter<W>> {
+        Printer::new(ctx, IoWriter(writer))
+    }
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.output
+    }
+    #[must_use]
+    pub fn get_str(&self) -> String {
+        self.output.clone()
+    }
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.output
+    }
+    /// # Errors
+    /// Returns cancellation or quota errors.
+    pub fn try_get_str(&self) -> IslResult<String> {
+        self.ctx.check_tick()?;
+        Ok(self.get_str())
+    }
+}
+impl<W> Printer<IoWriter<W>> {
+    pub fn writer(&self) -> &W {
+        &self.output.0
+    }
+    pub fn writer_mut(&mut self) -> &mut W {
+        &mut self.output.0
+    }
+    pub fn into_writer(self) -> W {
+        self.output.0
+    }
+}
+impl<S: crate::printer::sealed::Sink> Printer<S> {
+    fn new(ctx: &Context, output: S) -> Self {
         Self {
             ctx: ctx.clone(),
             output,
-            format: OutputFormat::Isl,
-            style: YamlStyle::Flow,
-            indent: 0,
-            indent_prefix: None,
-            prefix: None,
-            suffix: None,
-            int_width: 0,
-            yaml: Vec::new(),
-            notes: HashMap::new(),
-            op_names: HashMap::new(),
-            printed_macros: HashSet::new(),
+            state: State::default(),
         }
     }
-
-    pub fn to_str(ctx: &Context) -> Self {
-        Self::new(ctx, Output::String(String::new()))
-    }
-
-    pub fn to_writer(ctx: &Context, writer: impl Write + 'static) -> Self {
-        Self::new(ctx, Output::Writer(Box::new(writer)))
-    }
-
     #[must_use]
     pub fn ctx(&self) -> &Context {
         &self.ctx
@@ -133,56 +196,56 @@ impl Printer {
 
     #[must_use]
     pub fn output_format(&self) -> OutputFormat {
-        self.format
+        self.state.format
     }
 
-    pub fn set_output_format(mut self, format: OutputFormat) -> Self {
-        self.format = format;
+    pub fn set_output_format(&mut self, format: OutputFormat) -> &mut Self {
+        self.state.format = format;
         self
     }
 
     #[must_use]
     pub fn yaml_style(&self) -> YamlStyle {
-        self.style
+        self.state.style
     }
 
-    pub fn set_yaml_style(mut self, style: YamlStyle) -> Self {
-        self.style = style;
+    pub fn set_yaml_style(&mut self, style: YamlStyle) -> &mut Self {
+        self.state.style = style;
         self
     }
 
     #[must_use]
     pub fn indent_level(&self) -> usize {
-        self.indent
+        self.state.indent
     }
 
-    pub fn set_indent(mut self, indent: usize) -> Self {
-        self.indent = indent;
+    pub fn set_indent(&mut self, indent: usize) -> &mut Self {
+        self.state.indent = indent;
         self
     }
 
-    pub fn indent(mut self, delta: i32) -> Self {
+    pub fn indent(&mut self, delta: i32) -> &mut Self {
         self.adjust_indent(delta);
         self
     }
 
-    pub fn set_indent_prefix(mut self, prefix: Option<&str>) -> Self {
-        self.indent_prefix = prefix.map(str::to_owned);
+    pub fn set_indent_prefix(&mut self, prefix: Option<&str>) -> &mut Self {
+        self.state.indent_prefix = prefix.map(str::to_owned);
         self
     }
 
-    pub fn set_prefix(mut self, prefix: Option<&str>) -> Self {
-        self.prefix = prefix.map(str::to_owned);
+    pub fn set_prefix(&mut self, prefix: Option<&str>) -> &mut Self {
+        self.state.prefix = prefix.map(str::to_owned);
         self
     }
 
-    pub fn set_suffix(mut self, suffix: Option<&str>) -> Self {
-        self.suffix = suffix.map(str::to_owned);
+    pub fn set_suffix(&mut self, suffix: Option<&str>) -> &mut Self {
+        self.state.suffix = suffix.map(str::to_owned);
         self
     }
 
-    pub fn set_int_width(mut self, width: usize) -> Self {
-        self.int_width = width;
+    pub fn set_int_width(&mut self, width: usize) -> &mut Self {
+        self.state.int_width = width;
         self
     }
 
@@ -196,7 +259,7 @@ impl Printer {
     pub fn try_has_note(&self, id: &Id) -> IslResult<bool> {
         self.ctx.assert_same(id.ctx());
         self.ctx.check_tick()?;
-        Ok(self.notes.contains_key(&id.allocation_key()))
+        Ok(self.state.notes.contains_key(&id.allocation_key()))
     }
 
     /// # Panics
@@ -218,6 +281,7 @@ impl Printer {
         self.ctx.assert_same(id.ctx());
         self.ctx.check_tick()?;
         Ok(self
+            .state
             .notes
             .get(&id.allocation_key())
             .map(|(_, note)| note.clone()))
@@ -238,38 +302,19 @@ impl Printer {
     /// # Panics
     ///
     /// Panics if either identifier belongs to a different context.
-    pub fn try_set_note(mut self, id: Id, note: Id) -> IslResult<Self> {
+    pub fn try_set_note(&mut self, id: Id, note: Id) -> IslResult<&mut Self> {
         self.ctx.assert_same(id.ctx());
         self.ctx.assert_same(note.ctx());
         self.ctx.check_tick()?;
-        self.notes.insert(id.allocation_key(), (id, note));
+        self.state.notes.insert(id.allocation_key(), (id, note));
         Ok(self)
     }
 
     /// # Panics
     ///
     /// Panics if either identifier belongs to a different context or the operation fails.
-    pub fn set_note(self, id: Id, note: Id) -> Self {
+    pub fn set_note(&mut self, id: Id, note: Id) -> &mut Self {
         self.try_set_note(id, note).expect("setting printer note")
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error on a writer printer, cancellation, or quota exhaustion.
-    pub fn try_get_str(&self) -> IslResult<String> {
-        self.ctx.check_tick()?;
-        match &self.output {
-            Output::String(buffer) => Ok(buffer.clone()),
-            Output::Writer(_) => Err(IslError::Invalid("expected a string printer".into())),
-        }
-    }
-
-    /// # Panics
-    ///
-    /// Panics if the printer has no string output or the operation fails.
-    #[must_use]
-    pub fn get_str(&self) -> String {
-        self.try_get_str().expect("getting printer string")
     }
 
     printer_action!(try_start_line, start_line, begin_line);
@@ -280,21 +325,12 @@ impl Printer {
     printer_action!(try_flush, flush, flush_output);
 
     fn adjust_indent(&mut self, delta: i32) {
-        self.indent = self.indent.saturating_add_signed(delta as isize);
+        self.state.indent = self.state.indent.saturating_add_signed(delta as isize);
     }
 
-    fn write(output: &mut Output, text: &str) -> IslResult<()> {
-        match output {
-            Output::String(buffer) => {
-                buffer.push_str(text);
-                Ok(())
-            }
-            Output::Writer(writer) => writer
-                .write_all(text.as_bytes())
-                .map_err(|error| write_error(&error)),
-        }
+    fn write(output: &mut S, text: &str) -> IslResult<()> {
+        output.emit(text)
     }
-
     fn raw(&mut self, text: &str) -> IslResult<()> {
         Self::write(&mut self.output, text)
     }
@@ -311,14 +347,14 @@ impl Printer {
     fn begin_line(&mut self) -> IslResult<()> {
         Self::write(
             &mut self.output,
-            self.indent_prefix.as_deref().unwrap_or(""),
+            self.state.indent_prefix.as_deref().unwrap_or(""),
         )?;
-        self.spaces(self.indent)?;
-        Self::write(&mut self.output, self.prefix.as_deref().unwrap_or(""))
+        self.spaces(self.state.indent)?;
+        Self::write(&mut self.output, self.state.prefix.as_deref().unwrap_or(""))
     }
 
     fn finish_line(&mut self) -> IslResult<()> {
-        Self::write(&mut self.output, self.suffix.as_deref().unwrap_or(""))?;
+        Self::write(&mut self.output, self.state.suffix.as_deref().unwrap_or(""))?;
         self.raw("\n")
     }
 
@@ -334,7 +370,7 @@ impl Printer {
     fn integer(&mut self, value: &crate::int::Int) -> IslResult<()> {
         let number = value.to_string();
         self.enter_yaml(false)?;
-        self.spaces(self.int_width.saturating_sub(number.len()))?;
+        self.spaces(self.state.int_width.saturating_sub(number.len()))?;
         self.raw(&number)
     }
 
@@ -343,17 +379,10 @@ impl Printer {
     }
 
     fn flush_output(&mut self) -> IslResult<()> {
-        match &mut self.output {
-            Output::String(buffer) => {
-                buffer.clear();
-                Ok(())
-            }
-            Output::Writer(writer) => writer.flush().map_err(|error| write_error(&error)),
-        }
+        self.output.flush_sink()
     }
-
     fn unsupported(&self, object: &str) -> IslError {
-        IslError::Unsupported(format!("{:?} output for {object}", self.format))
+        IslError::Unsupported(format!("{:?} output for {object}", self.state.format))
     }
 }
 

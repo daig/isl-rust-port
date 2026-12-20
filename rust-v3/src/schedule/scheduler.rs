@@ -60,7 +60,11 @@ impl UnionSet {
     ///
     /// Panics if contexts differ, scheduling fails or the computation is interrupted.
     #[must_use]
-    pub fn compute_schedule(self, validity: UnionMap, proximity: UnionMap) -> Schedule {
+    pub fn compute_schedule(
+        self,
+        validity: impl std::borrow::Borrow<UnionMap>,
+        proximity: impl std::borrow::Borrow<UnionMap>,
+    ) -> Schedule {
         self.try_compute_schedule(validity, proximity)
             .expect("cannot compute schedule")
     }
@@ -76,9 +80,11 @@ impl UnionSet {
     /// Panics if either relation belongs to another context.
     pub fn try_compute_schedule(
         self,
-        validity: UnionMap,
-        proximity: UnionMap,
+        validity: impl std::borrow::Borrow<UnionMap>,
+        proximity: impl std::borrow::Borrow<UnionMap>,
     ) -> IslResult<Schedule> {
+        let validity = validity.borrow();
+        let proximity = proximity.borrow();
         self.ctx().assert_same(validity.ctx());
         self.ctx().assert_same(proximity.ctx());
         self.ctx().check_tick()?;

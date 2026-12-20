@@ -177,7 +177,12 @@ impl LocalSpace {
     /// # Panics
     ///
     /// Panics if coefficient widths differ, or the denominator is not a finite nonzero integer.
-    pub fn add_division(mut self, denominator: impl IntoVal, coefficients: IntVec) -> Self {
+    pub fn add_division(
+        mut self,
+        denominator: impl IntoVal,
+        coefficients: impl std::borrow::Borrow<IntVec>,
+    ) -> Self {
+        let coefficients = coefficients.borrow().clone();
         self.ctx().assert_same(coefficients.ctx());
         let denominator = denominator.into_val(self.ctx());
         let Some((numerator, unit)) = denominator.finite_parts() else {
@@ -248,7 +253,8 @@ impl LocalSpace {
     /// Whether both local spaces have known, identical division expressions.
     /// Returns false if either has any unknown divisions, even for the same handle.
     #[must_use]
-    pub fn is_equal(&self, other: &Self) -> bool {
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.divs_known() && other.divs_known() && self.plain_is_equal(other)
     }
 
@@ -765,7 +771,8 @@ impl LocalSpace {
     /// Panics if the local spaces belong to different contexts or have different spaces.
     #[must_use]
     #[track_caller]
-    pub fn intersect(self, other: Self) -> Self {
+    pub fn intersect(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         assert!(
             self.space() == other.space(),
@@ -1498,7 +1505,7 @@ mod tests {
             assert!(local.has_dim_name(LocalSpaceDim::Set, 0));
             assert_eq!(local.find_dim_by_name(LocalSpaceDim::Set, "x"), Some(0));
             assert_eq!(local.space().tuple_id(SpaceTuple::Set), Some(&tuple));
-            assert!(local.is_equal(&local.clone()));
+            assert!(local.is_equal(local.clone()));
 
             let renamed = local.clone().set_dim_name(LocalSpaceDim::Set, 1, "y");
             assert_eq!(renamed.dim_name(LocalSpaceDim::Set, 1), Some("y"));
@@ -1642,7 +1649,7 @@ mod tests {
 
             assert!(unknown.plain_is_equal(&same_unknown));
             assert!(!unknown.is_equal(&unknown));
-            assert!(!unknown.is_equal(&unknown.clone()));
+            assert!(!unknown.is_equal(unknown.clone()));
             assert!(!unknown.is_equal(&same_unknown));
             assert!(!unknown_chain.is_equal(&unknown_chain));
             assert!(!unknown.is_equal(&known));

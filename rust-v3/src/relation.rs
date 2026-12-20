@@ -14,6 +14,7 @@ mod gist;
 pub(crate) mod integer;
 #[path = "math/scan.rs"]
 mod scan;
+pub use scan::Points;
 #[path = "math/simple_hull.rs"]
 mod simple_hull;
 #[path = "math/stride.rs"]
@@ -679,7 +680,11 @@ impl BasicSet {
 
     #[must_use]
     #[track_caller]
-    pub fn from_constraints(local_space: LocalSpace, constraints: Vec<Constraint>) -> Self {
+    pub fn from_constraints(
+        local_space: impl std::borrow::Borrow<LocalSpace>,
+        constraints: Vec<Constraint>,
+    ) -> Self {
+        let local_space = local_space.borrow().clone();
         for constraint in &constraints {
             local_space.ctx().assert_same(constraint.ctx());
         }
@@ -773,7 +778,8 @@ impl BasicSet {
     }
 
     #[must_use]
-    pub fn add_constraint(mut self, constraint: Constraint) -> Self {
+    pub fn add_constraint(mut self, constraint: impl std::borrow::Borrow<Constraint>) -> Self {
+        let constraint = constraint.borrow().clone();
         self.ctx().assert_same(constraint.ctx());
         RelationCore::add_constraint(&mut self.core, constraint);
         self
@@ -886,7 +892,8 @@ impl BasicSet {
     /// Panics if the operands belong to different contexts.
     #[must_use]
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
@@ -983,7 +990,11 @@ impl BasicMap {
 
     #[must_use]
     #[track_caller]
-    pub fn from_constraints(local_space: LocalSpace, constraints: Vec<Constraint>) -> Self {
+    pub fn from_constraints(
+        local_space: impl std::borrow::Borrow<LocalSpace>,
+        constraints: Vec<Constraint>,
+    ) -> Self {
+        let local_space = local_space.borrow().clone();
         for constraint in &constraints {
             local_space.ctx().assert_same(constraint.ctx());
         }
@@ -1035,7 +1046,8 @@ impl BasicMap {
     }
 
     #[must_use]
-    pub fn add_constraint(mut self, constraint: Constraint) -> Self {
+    pub fn add_constraint(mut self, constraint: impl std::borrow::Borrow<Constraint>) -> Self {
+        let constraint = constraint.borrow().clone();
         self.ctx().assert_same(constraint.ctx());
         RelationCore::add_constraint(&mut self.core, constraint);
         self
@@ -1183,7 +1195,8 @@ impl BasicMap {
     /// Panics if the operands belong to different contexts.
     #[must_use]
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core) || self.core.plain_is_equal(&other.core)
     }
@@ -1416,7 +1429,8 @@ impl Set {
     /// # Panics
     ///
     /// Panics if `basic` has a different space.
-    pub fn add_basic_set(mut self, basic: BasicSet) -> Self {
+    pub fn add_basic_set(mut self, basic: impl std::borrow::Borrow<BasicSet>) -> Self {
+        let basic = basic.borrow().clone();
         self.ctx().assert_same(basic.ctx());
         assert_eq!(
             self.space(),
@@ -1621,7 +1635,8 @@ impl Set {
     /// Panics if the operands belong to different contexts.
     #[must_use]
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.try_plain_is_equal(other)
             .expect("relation normalization failed")
@@ -1801,7 +1816,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if `basic` has a different space.
-    pub fn add_basic_map(mut self, basic: BasicMap) -> Self {
+    pub fn add_basic_map(mut self, basic: impl std::borrow::Borrow<BasicMap>) -> Self {
+        let basic = basic.borrow().clone();
         self.ctx().assert_same(basic.ctx());
         assert_eq!(
             self.space(),
@@ -1988,7 +2004,8 @@ impl Map {
     /// Panics if the operands belong to different contexts.
     #[must_use]
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.try_plain_is_equal(other)
             .expect("relation normalization failed")
@@ -2332,7 +2349,8 @@ impl Point {
     ///
     /// Panics if the operands belong to different contexts.
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         if Rc::ptr_eq(&self.core, &other.core) {
             return true;
@@ -2592,7 +2610,8 @@ macro_rules! basic_structural_methods {
             /// # Errors
             ///
             /// Returns an error if the expansion is invalid or the context interrupts the computation.
-            pub fn try_expand_divs(mut self, local_space: LocalSpace, expansion: &[usize]) -> IslResult<Self> {
+            pub fn try_expand_divs(mut self, local_space: impl std::borrow::Borrow<LocalSpace>, expansion: &[usize]) -> IslResult<Self> {
+            let local_space = local_space.borrow().clone();
                 self.ctx().assert_same(local_space.ctx());
                 let ctx = self.ctx().clone();
                 let (space, div) = local_space.into_parts();
@@ -2609,7 +2628,8 @@ macro_rules! basic_structural_methods {
             ///
             /// Panics if the operands have different contexts or spaces, or gist fails.
             #[must_use]
-            pub fn plain_gist(self, context: Self) -> Self {
+            pub fn plain_gist(self, context: impl std::borrow::Borrow<Self>) -> Self {
+            let context = context.borrow();
                 self.ctx().assert_same(context.ctx());
                 self.try_plain_gist(context).expect("cannot compute plain gist")
             }
@@ -2619,7 +2639,8 @@ macro_rules! basic_structural_methods {
             /// # Errors
             ///
             /// Returns an error if the model has a different space or unknown divisions, or the context interrupts the computation.
-            pub fn try_plain_gist(mut self, context: Self) -> IslResult<Self> {
+            pub fn try_plain_gist(mut self, context: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let context = context.borrow().clone();
                 self.ctx().assert_same(context.ctx());
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
@@ -2678,7 +2699,8 @@ macro_rules! basic_structural_methods {
             ///
             /// Panics if the operands have different contexts or spaces.
             #[must_use]
-            pub fn plain_is_disjoint(&self, other: &Self) -> bool {
+            pub fn plain_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+            let other = other.borrow();
                 self.ctx().assert_same(other.ctx());
                 assert_eq!(self.space(), other.space(), "relation spaces do not match");
                 simplify::plain_is_disjoint(self.core.data(), other.core.data())
@@ -2709,7 +2731,8 @@ macro_rules! basic_structural_methods {
             ///
             /// Panics if the operands belong to different contexts, a parameter is unnamed, or alignment fails.
             #[must_use]
-            pub fn align_params(mut self, space: Space) -> Self {
+            pub fn align_params(mut self, space: impl std::borrow::Borrow<Space>) -> Self {
+            let space = space.borrow().clone();
                 self.ctx().assert_same(space.ctx());
                 assert!(space.has_named_params() && self.space().has_named_params(), "parameter alignment requires named parameters");
                 RelationCore::align_params(&mut self.core, &space);
@@ -2722,7 +2745,8 @@ macro_rules! basic_structural_methods {
             ///
             /// Panics if the operands have different contexts or spaces.
             #[must_use]
-            pub fn union(self, other: Self) -> $union {
+            pub fn union(self, other: impl std::borrow::Borrow<Self>) -> $union {
+            let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 assert_eq!(self.space(), other.space(), "relation spaces do not match");
                 let mut core = UnionCore::empty(self.space().clone());
@@ -3242,7 +3266,8 @@ impl BasicMap {
 
     /// Use a basic set as the domain of a map with a zero-dimensional range.
     #[must_use]
-    pub fn from_domain(set: BasicSet) -> Self {
+    pub fn from_domain(set: impl std::borrow::Borrow<BasicSet>) -> Self {
+        let set = set.borrow().clone();
         Self::from_range(set).reverse()
     }
 
@@ -3411,7 +3436,8 @@ macro_rules! union_structural_methods {
             ///
             /// Panics if the operands belong to different contexts, a parameter is unnamed, or alignment fails.
             #[must_use]
-            pub fn align_params(mut self, space: Space) -> Self {
+            pub fn align_params(mut self, space: impl std::borrow::Borrow<Space>) -> Self {
+                let space = space.borrow().clone();
                 self.ctx().assert_same(space.ctx());
                 assert!(
                     space.has_named_params() && self.space().has_named_params(),
@@ -3427,7 +3453,8 @@ macro_rules! union_structural_methods {
             ///
             /// Panics if the operands have different contexts or incompatible spaces.
             #[must_use]
-            pub fn union_disjoint(self, other: Self) -> Self {
+            pub fn union_disjoint(self, other: impl std::borrow::Borrow<Self>) -> Self {
+                let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 Self::from_core(UnionCore::union_disjoint(self.core, other.core))
             }
@@ -3495,8 +3522,8 @@ macro_rules! union_structural_methods {
 
             /// Remove the constraints present in the basic context from every disjunct.
             #[must_use]
-            pub fn $gist(self, context: $basic) -> Self {
-                self.ctx().assert_same(context.ctx());
+            pub fn $gist(self, context: impl std::borrow::Borrow<$basic>) -> Self {
+                self.ctx().assert_same(context.borrow().ctx());
                 self.$try_gist(context).expect("cannot compute plain gist")
             }
 
@@ -3505,7 +3532,11 @@ macro_rules! union_structural_methods {
             /// # Errors
             ///
             /// Returns an error if the model has a different space or unknown divisions, or the context interrupts the computation.
-            pub fn $try_gist(mut self, context: $basic) -> IslResult<Self> {
+            pub fn $try_gist(
+                mut self,
+                context: impl std::borrow::Borrow<$basic>,
+            ) -> IslResult<Self> {
+                let context = context.borrow().clone();
                 self.ctx().assert_same(context.ctx());
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
@@ -3798,7 +3829,8 @@ impl Map {
 
     /// Use a set as the domain of a map with a zero-dimensional range.
     #[must_use]
-    pub fn from_domain(set: Set) -> Self {
+    pub fn from_domain(set: impl std::borrow::Borrow<Set>) -> Self {
+        let set = set.borrow().clone();
         Self::from_range(set).reverse()
     }
 

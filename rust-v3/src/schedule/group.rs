@@ -132,7 +132,7 @@ impl Grouping {
                 *filter = filter.clone().try_union(self.group_universe.clone())?;
             }
             Tree::Domain { domain: outer, .. } => {
-                if !self.domain.try_is_subset(outer)? {
+                if !self.domain.try_is_subset(&*outer)? {
                     return Err(IslError::Internal(
                         "grouped domain should be part of outer domain".into(),
                     ));

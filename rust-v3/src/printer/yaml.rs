@@ -13,7 +13,7 @@ pub(super) enum State {
     Item,
 }
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     printer_action!(try_yaml_start_mapping, yaml_start_mapping, begin_mapping);
     printer_action!(try_yaml_end_mapping, yaml_end_mapping, finish_mapping);
     printer_action!(try_yaml_start_sequence, yaml_start_sequence, begin_sequence);
@@ -21,7 +21,7 @@ impl Printer {
     printer_action!(try_yaml_next, yaml_next, next_yaml);
 
     pub(super) fn enter_yaml(&mut self, end_of_line: bool) -> IslResult<()> {
-        let Some(state) = self.yaml.last().copied() else {
+        let Some(state) = self.state.yaml.last().copied() else {
             return Ok(());
         };
         let next = match state {
@@ -31,7 +31,7 @@ impl Printer {
             }
             State::FirstKey => State::Key,
             State::NextKey => {
-                if self.style == YamlStyle::Flow {
+                if self.state.style == YamlStyle::Flow {
                     self.raw(", ")?;
                 } else {
                     self.finish_line()?;
@@ -40,7 +40,7 @@ impl Printer {
                 State::Key
             }
             State::FirstItem | State::NextItem => {
-                if self.style == YamlStyle::Block {
+                if self.state.style == YamlStyle::Block {
                     self.finish_line()?;
                     if state == State::NextItem {
                         self.adjust_indent(-2);
@@ -55,32 +55,37 @@ impl Printer {
             }
             _ => state,
         };
-        *self.yaml.last_mut().expect("active YAML element") = next;
+        *self.state.yaml.last_mut().expect("active YAML element") = next;
         Ok(())
     }
 
     pub(super) fn begin_mapping(&mut self) -> IslResult<()> {
-        self.enter_yaml(self.style == YamlStyle::Block)?;
-        if self.style == YamlStyle::Flow {
+        self.enter_yaml(self.state.style == YamlStyle::Block)?;
+        if self.state.style == YamlStyle::Flow {
             self.raw("{ ")?;
-        } else if self.yaml.last().is_some_and(|state| *state != State::Item) {
+        } else if self
+            .state
+            .yaml
+            .last()
+            .is_some_and(|state| *state != State::Item)
+        {
             self.finish_line()?;
             self.adjust_indent(2);
             self.begin_line()?;
         }
-        self.yaml.push(State::FirstKey);
+        self.state.yaml.push(State::FirstKey);
         Ok(())
     }
 
     pub(super) fn finish_mapping(&mut self) -> IslResult<()> {
-        let state = self.yaml.pop().ok_or_else(no_yaml)?;
-        if self.style == YamlStyle::Flow {
+        let state = self.state.yaml.pop().ok_or_else(no_yaml)?;
+        if self.state.style == YamlStyle::Flow {
             return self.raw(" }");
         }
         if state == State::FirstKey {
             self.raw("{}")?;
         }
-        match self.yaml.last() {
+        match self.state.yaml.last() {
             None => self.finish_line(),
             Some(State::Item) => Ok(()),
             Some(_) => {
@@ -91,21 +96,21 @@ impl Printer {
     }
 
     pub(super) fn begin_sequence(&mut self) -> IslResult<()> {
-        self.enter_yaml(self.style == YamlStyle::Block)?;
-        self.yaml.push(State::FirstItem);
-        if self.style == YamlStyle::Flow {
+        self.enter_yaml(self.state.style == YamlStyle::Block)?;
+        self.state.yaml.push(State::FirstItem);
+        if self.state.style == YamlStyle::Flow {
             self.raw("[ ")?;
         }
         Ok(())
     }
 
     pub(super) fn finish_sequence(&mut self) -> IslResult<()> {
-        let state = self.yaml.pop().ok_or_else(no_yaml)?;
-        if self.style == YamlStyle::Flow {
+        let state = self.state.yaml.pop().ok_or_else(no_yaml)?;
+        if self.state.style == YamlStyle::Flow {
             return self.raw(" ]");
         }
         if state == State::FirstItem {
-            self.raw(if self.yaml.last() == Some(&State::Value) {
+            self.raw(if self.state.yaml.last() == Some(&State::Value) {
                 " []"
             } else {
                 "[]"
@@ -113,14 +118,14 @@ impl Printer {
         } else {
             self.adjust_indent(-2);
         }
-        if self.yaml.is_empty() {
+        if self.state.yaml.is_empty() {
             self.finish_line()?;
         }
         Ok(())
     }
 
     pub(super) fn next_yaml(&mut self) -> IslResult<()> {
-        let state = self.yaml.last_mut().ok_or_else(no_yaml)?;
+        let state = self.state.yaml.last_mut().ok_or_else(no_yaml)?;
         *state = match *state {
             State::Key => State::ValueStart,
             State::Value => State::NextKey,

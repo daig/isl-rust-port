@@ -74,7 +74,7 @@ fn benchmark(path: &Path, options: &[&str]) -> Result<(), String> {
         .apply_domain(map.clone())
         .apply_range(map.clone());
     if !scheduled.is_subset(
-        &scheduled
+        scheduled
             .clone()
             .domain()
             .lex_le_union_set(scheduled.clone().range()),
@@ -525,7 +525,7 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
     );
     if !op.starts_with("graft-") {
         assert!(
-            result.map().is_equal(&union_map(&ctx, &mut lines)),
+            result.map().is_equal(union_map(&ctx, &mut lines)),
             "{op} map"
         );
     }

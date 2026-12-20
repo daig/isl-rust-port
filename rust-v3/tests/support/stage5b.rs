@@ -287,7 +287,7 @@ fn check_hull(path: &Path, mut set: impl FnMut() -> BasicSet) {
             .union(Set::from_basic_set(set()))
             .convex_hull()
     };
-    assert!(actual.is_equal(&set()), "{}", path.display());
+    assert!(actual.is_equal(set()), "{}", path.display());
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn upstream_streaming_files() {
         let mut reader = BufReader::with_capacity(1, Cursor::new(&input));
         let set = at(&path, BasicSet::try_read_from(&ctx, &mut reader));
         if path.file_stem().unwrap() == "set" {
-            assert!(set.is_equal(&BasicSet::read_from_str(&ctx, "{ [y] : y mod 2 = 0 }")));
+            assert!(set.is_equal(BasicSet::read_from_str(&ctx, "{ [y] : y mod 2 = 0 }")));
         } else {
             let map = at(&path, BasicMap::try_read_from(&ctx, &mut reader));
             let expected = at(&path, BasicSet::try_read_from(&ctx, &mut reader));

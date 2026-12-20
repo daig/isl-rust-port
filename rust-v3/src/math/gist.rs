@@ -453,7 +453,7 @@ macro_rules! gist_operation {
         /// Panics if the operands have different contexts, the computation fails, or it is interrupted.
         #[must_use]
         #[track_caller]
-        pub fn $name(self, context: $arg) -> Self {
+        pub fn $name(self, context: impl std::borrow::Borrow<$arg>) -> Self {
             self.$fallible(context)
                 .expect(concat!(stringify!($name), " failed"))
         }
@@ -467,7 +467,8 @@ macro_rules! gist_operation {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $fallible(self, context: $arg) -> IslResult<Self> {
+        pub fn $fallible(self, context: impl std::borrow::Borrow<$arg>) -> IslResult<Self> {
+            let context = context.borrow().clone();
             self.ctx().assert_same(context.ctx());
             let $this = self;
             let $context = context;

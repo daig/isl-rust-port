@@ -20,7 +20,7 @@ fn set_space(space: &Space) -> SetSpace {
 
 macro_rules! binary {
     ($name:ident, $fallible:ident, $arg:ty, $result:ty, |$this:ident, $other:ident| $body:block) => {
-        operation!($name, $fallible, $result, other: $arg);
+        operation!($name, $fallible, $result, other: impl std::borrow::Borrow<$arg>);
 
         #[doc = concat!("Compute `", stringify!($name), "`.")]
         ///
@@ -31,7 +31,8 @@ macro_rules! binary {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $fallible(self, other: $arg) -> IslResult<$result> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<$arg>) -> IslResult<$result> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
             let $this = self;
@@ -183,7 +184,7 @@ macro_rules! piecewise_algebra {
 
         unary!(coalesce, try_coalesce, Self, |value| {
             let mut result = $empty(value.space().clone());
-            let pieces = sort_unique(value.into_pieces(), $compare, <$base>::plain_is_equal)?;
+            let pieces = sort_unique(value.into_pieces(), $compare, |a, b| a.plain_is_equal(b))?;
             for (domain, value) in pieces {
                 let domain = domain.try_coalesce()?;
                 result = result.add_piece(domain, value);

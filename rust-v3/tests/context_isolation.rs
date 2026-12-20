@@ -138,7 +138,7 @@ rejects_foreign! {
     }
 
     fn mix_relation(left, right) {
-        let _ = universe(left, 1).plain_is_equal(&universe(right, 1));
+        let _ = universe(left, 1).plain_is_equal(universe(right, 1));
     }
 
     fn mix_map_disjunct(left, right) {

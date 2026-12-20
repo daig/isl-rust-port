@@ -394,7 +394,7 @@ fn local_divisions_preserve_unknowns_normalize_and_track_surgery() {
         assert_eq!(coefficients.len(), 3);
         assert_eq!(coefficients.element(1).to_i64(), Some(0));
         assert_eq!(coefficients.element(2).to_i64(), Some(2));
-        assert!(known.is_equal(&inserted.drop_unused_dims(LocalSpaceDim::Set, 0, 1)));
+        assert!(known.is_equal(inserted.drop_unused_dims(LocalSpaceDim::Set, 0, 1)));
 
         let used_drop = catch_unwind(AssertUnwindSafe(|| {
             let _ = known.clone().drop_unused_dims(LocalSpaceDim::Set, 0, 1);

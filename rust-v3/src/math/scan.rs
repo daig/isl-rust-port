@@ -8,6 +8,7 @@ use crate::math::{Tick, gbr, seq};
 use crate::{BasicSet, IntoVal, IslError, IslResult, Point, Set, UnionSet, Val};
 
 enum Scan<'a> {
+    Yield(Option<Point>),
     Points(&'a mut dyn FnMut(Point) -> IslResult<()>),
     Count { total: Int, limit: Int },
 }
@@ -27,6 +28,10 @@ impl Scan<'_> {
 
     fn point(&mut self, set: &BasicSet, sample: Vec<Int>) -> IslResult<bool> {
         match self {
+            Self::Yield(slot) => {
+                *slot = Some(make_point(set.space().clone(), sample));
+                Ok(true)
+            }
             Self::Points(f) => {
                 f(make_point(set.space().clone(), sample))?;
                 Ok(false)
@@ -54,111 +59,197 @@ struct Level {
     snapshot: TabSnap,
 }
 
-fn scan_basic_set(set: &BasicSet, scan: &mut Scan<'_>, tick: &mut Tick<'_>) -> IslResult<bool> {
-    tick()?;
-    if set.is_explicit_empty() {
-        return Ok(false);
+enum Scanner {
+    Singleton,
+    Search(Box<Search>),
+}
+struct Search {
+    tab: Tab,
+    basis: RawMat,
+    levels: Vec<Level>,
+    descend: bool,
+}
+impl Scanner {
+    fn new(set: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Option<Self>> {
+        tick()?;
+        if set.is_explicit_empty() {
+            return Ok(None);
+        }
+        let data = set.core.data();
+        let dim = data.layout().variable_width();
+        if dim == 0 {
+            return if set.try_is_empty()? {
+                Ok(None)
+            } else {
+                Ok(Some(Self::Singleton))
+            };
+        }
+
+        let mut tab = Tab::from_basic_map(data, false, tick)?;
+        if tab.empty {
+            return Ok(None);
+        }
+        // GBR assumes bounded objectives in every basis direction, including parameters.
+        if !Tab::from_recession_cone(data, false, tick)?.cone_is_bounded(tick)? {
+            return if set.try_is_empty()? {
+                Ok(None)
+            } else {
+                Err(unbounded_scan())
+            };
+        }
+        tab.extend_cons(dim + 1);
+        tab.basis = Some(RawMat::identity(1 + dim));
+        gbr::compute_reduced_basis(&mut tab, set.ctx().gbr_only_first(), tick)?;
+
+        let basis = tab.basis.take().expect("scan basis");
+        Ok(Some(Self::Search(Box::new(Search {
+            tab,
+            basis,
+            levels: Vec::with_capacity(dim),
+            descend: true,
+        }))))
     }
-    let data = set.core.data();
-    let dim = data.layout().variable_width();
-    if dim == 0 {
-        return if set.try_is_empty()? {
-            Ok(false)
-        } else {
+    fn advance(
+        &mut self,
+        set: &BasicSet,
+        scan: &mut Scan<'_>,
+        tick: &mut Tick<'_>,
+    ) -> IslResult<bool> {
+        let Self::Search(search) = self else {
             let stop = scan.point(set, vec![Int::one()])?;
             tick()?;
-            Ok(stop)
+            return Ok(stop);
         };
-    }
-
-    let mut tab = Tab::from_basic_map(data, false, tick)?;
-    if tab.empty {
-        return Ok(false);
-    }
-    // GBR assumes bounded objectives in every basis direction, including parameters.
-    if !Tab::from_recession_cone(data, false, tick)?.cone_is_bounded(tick)? {
-        return if set.try_is_empty()? {
-            Ok(false)
-        } else {
-            Err(unbounded_scan())
-        };
-    }
-    tab.extend_cons(dim + 1);
-    tab.basis = Some(RawMat::identity(1 + dim));
-    gbr::compute_reduced_basis(&mut tab, set.ctx().gbr_only_first(), tick)?;
-    let mut basis = tab.basis.take().expect("scan basis");
-    let mut levels: Vec<Level> = Vec::with_capacity(dim);
-    let mut descend = true;
-
-    loop {
-        tick()?;
-        if descend {
-            let objective = basis.row_mut(1 + levels.len());
-            if let Some(min) = minimum(&mut tab, objective, tick)? {
-                seq::neg(&mut objective[1..]);
-                let max = minimum(&mut tab, objective, tick)?;
-                seq::neg(&mut objective[1..]);
-                if let Some(max) = max {
-                    levels.push(Level {
-                        min,
-                        max: -max,
-                        snapshot: tab.snap(),
-                    });
+        let Search {
+            tab,
+            basis,
+            levels,
+            descend,
+        } = search.as_mut();
+        let dim = set.core.data().layout().variable_width();
+        loop {
+            tick()?;
+            if *descend {
+                let objective = basis.row_mut(1 + levels.len());
+                if let Some(min) = minimum(tab, objective, tick)? {
+                    seq::neg(&mut objective[1..]);
+                    let max = minimum(tab, objective, tick)?;
+                    seq::neg(&mut objective[1..]);
+                    if let Some(max) = max {
+                        levels.push(Level {
+                            min,
+                            max: -max,
+                            snapshot: tab.snap(),
+                        });
+                    } else {
+                        return Err(IslError::Internal(
+                            "scan bounds disagree on feasibility".into(),
+                        ));
+                    }
+                } else if let Some(parent) = levels.last_mut() {
+                    tab.rollback(parent.snapshot, tick)?;
+                    parent.min += &Int::one();
                 } else {
-                    return Err(IslError::Internal(
-                        "scan bounds disagree on feasibility".into(),
-                    ));
+                    return Ok(false);
                 }
-            } else if let Some(parent) = levels.last_mut() {
+            }
+            let depth = levels.len();
+            let leaf = depth == dim;
+            let level = levels.last_mut().expect("active scan level");
+            let exhausted = level.min > level.max;
+            if exhausted || (leaf && matches!(scan, Scan::Count { .. })) {
+                if !exhausted {
+                    let mut count = &level.max - &level.min;
+                    count += &Int::one();
+                    if scan.add_count(&count) {
+                        return Ok(true);
+                    }
+                }
+                levels.pop();
+                let Some(parent) = levels.last_mut() else {
+                    return Ok(false);
+                };
                 tab.rollback(parent.snapshot, tick)?;
                 parent.min += &Int::one();
-            } else {
-                return Ok(false);
+                *descend = false;
+                continue;
             }
-        }
-        let depth = levels.len();
-        let leaf = depth == dim;
-        let level = levels.last_mut().expect("active scan level");
-        let exhausted = level.min > level.max;
-        if exhausted || (leaf && matches!(scan, Scan::Count { .. })) {
-            if !exhausted {
-                let mut count = &level.max - &level.min;
-                count += &Int::one();
-                if scan.add_count(&count) {
+
+            let objective = basis.row_mut(depth);
+            objective[0] = -&level.min;
+            tab.add_valid_eq(objective, tick)?;
+            objective[0] = Int::zero();
+            *descend = !leaf;
+            if leaf {
+                let stop = scan.point(set, tab.extract_integer_sample())?;
+                tick()?;
+                tab.rollback(level.snapshot, tick)?;
+                level.min += &Int::one();
+                if stop {
                     return Ok(true);
                 }
             }
-            levels.pop();
-            let Some(parent) = levels.last_mut() else {
-                return Ok(false);
-            };
-            tab.rollback(parent.snapshot, tick)?;
-            parent.min += &Int::one();
-            descend = false;
-            continue;
-        }
-
-        let objective = basis.row_mut(depth);
-        objective[0] = -&level.min;
-        tab.add_valid_eq(objective, tick)?;
-        objective[0] = Int::zero();
-        descend = !leaf;
-        if leaf {
-            scan.point(set, tab.extract_integer_sample())?;
-            tick()?;
-            tab.rollback(level.snapshot, tick)?;
-            level.min += &Int::one();
         }
     }
 }
-
+/// Resumable enumeration of distinct integer points. An error ends the scan.
+pub struct Points {
+    parts: std::collections::VecDeque<(BasicSet, Scanner)>,
+}
+impl Iterator for Points {
+    type Item = IslResult<Point>;
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some((part, scanner)) = self.parts.front_mut() {
+            let mut scan = Scan::Yield(None);
+            if let Err(e) = scanner.advance(part, &mut scan, &mut || part.ctx().check_tick()) {
+                self.parts.clear();
+                return Some(Err(e));
+            }
+            let Scan::Yield(point) = scan else {
+                unreachable!()
+            };
+            if point.is_none() || matches!(scanner, Scanner::Singleton) {
+                self.parts.pop_front();
+            }
+            if let Some(point) = point {
+                return Some(Ok(point));
+            }
+        }
+        None
+    }
+}
+impl BasicSet {
+    /// # Errors
+    /// Returns an error for an unbounded set or interruption.
+    pub fn try_points(&self) -> IslResult<Points> {
+        Set::from_basic_set(self.clone()).try_points()
+    }
+}
+impl Set {
+    /// Check boundedness of every component before yielding any points.
+    /// # Errors
+    /// Returns an error for an unbounded set or interruption.
+    pub fn try_points(&self) -> IslResult<Points> {
+        self.ctx().check_tick()?;
+        let disjoint = self.clone().try_make_disjoint()?.try_compute_divs()?;
+        let mut parts = std::collections::VecDeque::new();
+        for part in disjoint.basic_sets() {
+            if let Some(scanner) = Scanner::new(&part, &mut || self.ctx().check_tick())? {
+                parts.push_back((part, scanner));
+            }
+        }
+        Ok(Points { parts })
+    }
+}
 impl Set {
     fn scan_points(&self, scan: &mut Scan<'_>) -> IslResult<()> {
         let tick = &mut || self.ctx().check_tick();
         tick()?;
         let disjoint = self.clone().try_make_disjoint()?.try_compute_divs()?;
         for part in disjoint.basic_sets() {
-            if scan_basic_set(&part, scan, tick)? {
+            if let Some(mut scanner) = Scanner::new(&part, tick)?
+                && scanner.advance(&part, scan, tick)?
+            {
                 break;
             }
         }
@@ -221,6 +312,12 @@ macro_rules! limited_count {
 
 impl Set {
     point_scan!();
+    /// # Panics
+    /// Panics if scan initialization fails.
+    #[must_use]
+    pub fn points(&self) -> Points {
+        self.try_points().expect("point scan failed")
+    }
     limited_count!();
 
     /// Visit each distinct integer point.
@@ -263,6 +360,12 @@ impl Set {
 
 impl BasicSet {
     point_scan!();
+    /// # Panics
+    /// Panics if scan initialization fails.
+    #[must_use]
+    pub fn points(&self) -> Points {
+        self.try_points().expect("point scan failed")
+    }
     limited_count!();
 
     /// Visit each distinct integer point.
@@ -327,6 +430,27 @@ impl UnionSet {
 mod tests {
     use super::*;
     use crate::{Context, SetDim, SetSpace};
+
+    #[test]
+    fn huge_box_prefix_is_lazy() {
+        let ctx = Context::new();
+        let set = ctx.read_set("{ [i,j] : 0 <= i < 100000 and 0 <= j < 100000 }");
+        let prefix = ctx
+            .with_max_operations(10000, |_| {
+                set.try_points()?.take(5).collect::<IslResult<Vec<_>>>()
+            })
+            .unwrap();
+        assert_eq!(prefix.len(), 5);
+        assert!(
+            prefix
+                .windows(2)
+                .all(|pair| pair[0].rational_coordinates() != pair[1].rational_coordinates())
+        );
+        let mut points = set.points();
+        ctx.cancel_token().cancel();
+        assert!(matches!(points.next(), Some(Err(IslError::Aborted))));
+        assert!(points.next().is_none());
+    }
 
     #[test]
     fn scan_zero_dimensional_sets() {

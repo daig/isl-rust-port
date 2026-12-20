@@ -106,7 +106,7 @@ fn involves(core: &UnionCore, side: SpaceTuple) -> IslResult<bool> {
 macro_rules! multi_pw_preimage {
     ($ty:ty, $name:ident, $fallible:ident, $tuple:expr, $aff:ident, $pw:ident) => {
         impl $ty {
-            operation!($name, $fallible, Self, value: MultiPwAff);
+            operation!($name, $fallible, Self, value: impl std::borrow::Borrow<MultiPwAff>);
             /// Compute the preimage under a multi-piecewise affine mapping.
             ///
             /// # Errors
@@ -116,7 +116,8 @@ macro_rules! multi_pw_preimage {
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn $fallible(self, value: MultiPwAff) -> IslResult<Self> {
+            pub fn $fallible(self, value: impl std::borrow::Borrow<MultiPwAff>) -> IslResult<Self> {
+            let value = value.borrow().clone();
                 self.ctx().assert_same(value.ctx());
                 self.ctx().check_tick()?;
                 if value.explicit_domain().is_none_or(Set::plain_is_universe) && !involves(&self.core, $tuple)? {
@@ -184,7 +185,7 @@ macro_rules! unary {
 
 macro_rules! binary {
     ($name:ident, $fallible:ident, $arg:ty, $result:ty, |$this:ident, $other:ident| $body:block) => {
-        operation!($name, $fallible, $result, other: $arg);
+        operation!($name, $fallible, $result, other: impl std::borrow::Borrow<$arg>);
 
         #[doc = concat!("Compute `", stringify!($name), "` using the supplied operand.")]
         ///
@@ -195,7 +196,8 @@ macro_rules! binary {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $fallible(self, other: $arg) -> IslResult<$result> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<$arg>) -> IslResult<$result> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
             let $this = self;
@@ -406,7 +408,8 @@ macro_rules! common {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_subset(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
             let (left, right) = self.clone().align_pair(other.clone())?;
@@ -431,7 +434,8 @@ macro_rules! common {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_strict_subset(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             Ok(self.try_is_subset(other)? && !other.try_is_subset(self)?)
         }
@@ -445,7 +449,8 @@ macro_rules! common {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             Ok(self.try_is_subset(other)? && other.try_is_subset(self)?)
         }
@@ -459,7 +464,8 @@ macro_rules! common {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_disjoint(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             self.try_is_disjoint_from(other)
         }
@@ -473,7 +479,8 @@ macro_rules! common {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_disjoint_from(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
             let (left, right) = self.clone().align_pair(other.clone())?;
@@ -1012,7 +1019,7 @@ impl UnionMap {
     /// # Panics
     ///
     /// Panics if conversion fails or is interrupted.
-    pub fn from_domain(set: UnionSet) -> Self {
+    pub fn from_domain(set: impl std::borrow::Borrow<UnionSet>) -> Self {
         Self::try_from_domain(set).expect("cannot use sets as domains")
     }
 
@@ -1021,7 +1028,8 @@ impl UnionMap {
     /// # Errors
     ///
     /// Returns an error if conversion is interrupted.
-    pub fn try_from_domain(set: UnionSet) -> IslResult<Self> {
+    pub fn try_from_domain(set: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        let set = set.borrow().clone();
         Self::from_side(set, SpaceTuple::In)
     }
 
@@ -1074,7 +1082,11 @@ impl UnionMap {
     ///
     /// Panics if the computation fails, contexts differ, or the context interrupts it.
     #[must_use]
-    pub fn from_domain_and_range(domain: UnionSet, range: UnionSet) -> Self {
+    pub fn from_domain_and_range(
+        domain: impl std::borrow::Borrow<UnionSet>,
+        range: impl std::borrow::Borrow<UnionSet>,
+    ) -> Self {
+        let domain = domain.borrow().clone();
         Self::try_from_domain_and_range(domain, range).expect("cannot construct union relation")
     }
 
@@ -1087,7 +1099,12 @@ impl UnionMap {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_from_domain_and_range(domain: UnionSet, range: UnionSet) -> IslResult<Self> {
+    pub fn try_from_domain_and_range(
+        domain: impl std::borrow::Borrow<UnionSet>,
+        range: impl std::borrow::Borrow<UnionSet>,
+    ) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
+        let range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         domain.ctx().check_tick()?;
         Self::try_from_domain(domain)?.try_apply_range(Self::try_from_range(range)?)

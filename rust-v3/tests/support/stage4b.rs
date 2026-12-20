@@ -567,7 +567,7 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
     for must in [true, false] {
         assert!(
             flow.no_source(must)
-                .is_equal(&stage3d_read_map(&ctx, &mut lines)),
+                .is_equal(stage3d_read_map(&ctx, &mut lines)),
             "case {i}, no source"
         );
     }

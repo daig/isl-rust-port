@@ -420,7 +420,8 @@ impl QPolynomial {
     ///
     /// Panics if the operands belong to different contexts.
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         if self.is_nan() || other.is_nan() {
             return false;
@@ -707,7 +708,8 @@ impl Term {
     ///
     /// Panics if the operands belong to different contexts.
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.core, &other.core)
             || (self.local_space().plain_is_equal(other.local_space())
@@ -1272,16 +1274,17 @@ impl QPolynomial {
         Ok(self.active_variables()?[first..first + count].contains(&true))
     }
 
-    operation!(add, try_add, Self, other: Self);
-    operation!(sub, try_sub, Self, other: Self);
-    operation!(mul, try_mul, Self, other: Self);
+    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(mul, try_mul, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Add the two quasi-polynomials.
     ///
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: Self) -> IslResult<Self> {
+    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.combine(other, PolynomialNode::sum)
     }
@@ -1291,7 +1294,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_sub(self, other: Self) -> IslResult<Self> {
+    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.try_add(other.try_neg()?)
     }
@@ -1301,7 +1305,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_mul(self, other: Self) -> IslResult<Self> {
+    pub fn try_mul(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.combine(other, PolynomialNode::product)
     }
@@ -2061,25 +2066,23 @@ impl QPolynomial {
         Ok(Self::from_node(local_space, node))
     }
 
-    /// Visit the nonzero terms of the quasi-polynomial.
-    ///
+    /// Nonzero terms in polynomial traversal order.
     /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn foreach_term(&self, mut f: impl FnMut(Term)) {
-        self.try_foreach_term(|term| {
-            f(term);
-            Ok(())
-        })
-        .expect("polynomial term traversal failed");
+    /// Panics for nonfinite expressions or interruption.
+    pub fn terms(&self) -> impl ExactSizeIterator<Item = Term> + use<> {
+        self.try_terms().expect("term traversal failed")
     }
-
-    /// Visit the nonzero terms of the quasi-polynomial.
-    ///
     /// # Errors
-    ///
-    /// Returns an error if the expression is NaN or infinite or the context interrupts the computation. Callback errors are propagated.
-    pub fn try_foreach_term(&self, mut f: impl FnMut(Term) -> IslResult<()>) -> IslResult<()> {
+    /// Returns an error for nonfinite expressions or interruption.
+    pub fn try_terms(&self) -> IslResult<impl ExactSizeIterator<Item = Term> + use<>> {
+        let mut terms = Vec::new();
+        self.try_foreach_term(|term| {
+            terms.push(term);
+            Ok(())
+        })?;
+        Ok(terms.into_iter())
+    }
+    fn try_foreach_term(&self, mut f: impl FnMut(Term) -> IslResult<()>) -> IslResult<()> {
         let mut exponents = vec![0; self.domain_space().total_dim() + self.n_div()];
         self.core
             .node
@@ -2367,16 +2370,20 @@ impl QPolynomial {
         f(domain, polynomial)
     }
 
-    operation!(substitute_equalities, try_substitute_equalities, Self, equalities: BasicSet);
-    operation!(gist, try_gist, Self, context: Set);
-    operation!(gist_params, try_gist_params, Self, context: Set);
+    operation!(substitute_equalities, try_substitute_equalities, Self, equalities: impl std::borrow::Borrow<BasicSet>);
+    operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
+    operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
 
     /// Simplify the expression with the given equalities.
     ///
     /// # Errors
     ///
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_substitute_equalities(self, equalities: BasicSet) -> IslResult<Self> {
+    pub fn try_substitute_equalities(
+        self,
+        equalities: impl std::borrow::Borrow<BasicSet>,
+    ) -> IslResult<Self> {
+        let equalities = equalities.borrow().clone();
         self.ctx().assert_same(equalities.ctx());
         self.ctx().check_tick()?;
         if self.domain_space() != equalities.space() {
@@ -2430,7 +2437,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         if self.domain_space() != context.space() {
@@ -2448,7 +2456,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist_params(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         let context =
@@ -2909,6 +2918,6 @@ mod arithmetic_tests {
         };
         let sum = floor(0) + floor(1);
         assert_eq!(sum.n_div(), 0);
-        assert!(sum.plain_is_equal(&QPolynomial::var_on_domain(domain, SetDim::Set, 0)));
+        assert!(sum.plain_is_equal(QPolynomial::var_on_domain(domain, SetDim::Set, 0)));
     }
 }

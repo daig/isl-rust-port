@@ -125,7 +125,8 @@ impl QPolynomialFold {
     /// # Panics
     ///
     /// Panics if `value` has a different domain.
-    pub fn add_piece(mut self, value: QPolynomial) -> Self {
+    pub fn add_piece(mut self, value: impl std::borrow::Borrow<QPolynomial>) -> Self {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         assert_eq!(
             self.domain_space(),
@@ -181,7 +182,8 @@ impl QPolynomialFold {
     ///
     /// Panics if the operands belong to different contexts.
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         if self.involves_nan() || other.involves_nan() {
             return false;
@@ -326,7 +328,8 @@ impl UnionPwQPolynomialFold {
     ///
     /// Panics if fold kinds differ, parameter alignment is impossible, or distinct
     /// piece domains cannot be proven disjoint. Partial overlap requires set algebra.
-    pub fn add_piece(self, value: PwQPolynomialFold) -> Self {
+    pub fn add_piece(self, value: impl std::borrow::Borrow<PwQPolynomialFold>) -> Self {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         if value.is_empty() {
             return self;
@@ -523,14 +526,15 @@ impl QPolynomialFold {
         Ok(false)
     }
 
-    operation!(fold, try_fold, Self, other: Self);
+    operation!(fold, try_fold, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Combine the two folds.
     ///
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold(mut self, other: Self) -> IslResult<Self> {
+    pub fn try_fold(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         self.check_compatible(&other)?;
@@ -555,7 +559,8 @@ impl QPolynomialFold {
     /// # Panics
     ///
     /// Panics if the operation fails or the context interrupts it.
-    pub fn fold_on_domain(self, domain: &Set, other: Self) -> Self {
+    pub fn fold_on_domain(self, domain: &Set, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.try_fold_on_domain(domain, other)
@@ -567,7 +572,12 @@ impl QPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold_on_domain(mut self, domain: &Set, other: Self) -> IslResult<Self> {
+    pub fn try_fold_on_domain(
+        mut self,
+        domain: &Set,
+        other: impl std::borrow::Borrow<Self>,
+    ) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
@@ -592,18 +602,15 @@ impl QPolynomialFold {
         Ok(self)
     }
 
-    operation!(add_qpolynomial, try_add_qpolynomial, Self, qp: QPolynomial);
+    operation!(add_qpolynomial, try_add_qpolynomial, Self, qp: impl std::borrow::Borrow<QPolynomial>);
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the owned argument is shared by each fold element"
-    )]
     /// Add the quasi-polynomial to each member of the fold.
     ///
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add_qpolynomial(self, qp: QPolynomial) -> IslResult<Self> {
+    pub fn try_add_qpolynomial(self, qp: impl std::borrow::Borrow<QPolynomial>) -> IslResult<Self> {
+        let qp = qp.borrow().clone();
         self.ctx().assert_same(qp.ctx());
         self.ctx().check_tick()?;
         if qp.domain_space() != self.domain_space() {
@@ -620,7 +627,8 @@ impl QPolynomialFold {
     /// # Panics
     ///
     /// Panics if the operation fails or the context interrupts it.
-    pub fn add_on_domain(self, domain: &Set, other: Self) -> Self {
+    pub fn add_on_domain(self, domain: &Set, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.try_add_on_domain(domain, other)
@@ -636,7 +644,12 @@ impl QPolynomialFold {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add_on_domain(self, domain: &Set, other: Self) -> IslResult<Self> {
+    pub fn try_add_on_domain(
+        self,
+        domain: &Set,
+        other: impl std::borrow::Borrow<Self>,
+    ) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
@@ -913,37 +926,34 @@ impl QPolynomialFold {
         })
     }
 
-    operation!(substitute_equalities, try_substitute_equalities, Self, equalities: BasicSet);
-    operation!(gist, try_gist, Self, context: Set);
-    operation!(gist_params, try_gist_params, Self, context: Set);
+    operation!(substitute_equalities, try_substitute_equalities, Self, equalities: impl std::borrow::Borrow<BasicSet>);
+    operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
+    operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
     operation!(project_domain_on_params, try_project_domain_on_params, Self);
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the owned argument is shared by each fold element"
-    )]
     /// Simplify the expression with the given equalities.
     ///
     /// # Errors
     ///
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_substitute_equalities(self, equalities: BasicSet) -> IslResult<Self> {
+    pub fn try_substitute_equalities(
+        self,
+        equalities: impl std::borrow::Borrow<BasicSet>,
+    ) -> IslResult<Self> {
+        let equalities = equalities.borrow().clone();
         self.ctx().assert_same(equalities.ctx());
         self.map(self.kind(), self.domain_space().clone(), |qp| {
             qp.try_substitute_equalities(equalities.clone())
         })
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the owned argument is shared by each fold element"
-    )]
     /// Simplify the expression using the given context.
     ///
     /// # Errors
     ///
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.map(self.kind(), self.domain_space().clone(), |qp| {
             qp.try_gist(context.clone())
@@ -955,7 +965,8 @@ impl QPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist_params(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         let context =
@@ -1283,14 +1294,15 @@ impl PwQPolynomialFold {
         ))
     }
 
-    operation!(reset_space, try_reset_space, Self, space: Space);
+    operation!(reset_space, try_reset_space, Self, space: impl std::borrow::Borrow<Space>);
 
     /// Replace the expression space while preserving its dimension layout.
     ///
     /// # Errors
     ///
     /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_reset_space(self, space: Space) -> IslResult<Self> {
+    pub fn try_reset_space(self, space: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+        let space = space.borrow().clone();
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
         if space.tuple_dim(multi_result_tuple(&space)) != Some(1) {
@@ -1304,15 +1316,16 @@ impl PwQPolynomialFold {
         })
     }
 
-    operation!(fold, try_fold, Self, other: Self);
-    operation!(add, try_add, Self, other: Self);
+    operation!(fold, try_fold, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Combine the two folds.
     ///
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold(self, other: Self) -> IslResult<Self> {
+    pub fn try_fold(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.binary(other, QPolynomialFold::try_fold_on_domain)
     }
@@ -1322,7 +1335,8 @@ impl PwQPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: Self) -> IslResult<Self> {
+    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.binary(other, QPolynomialFold::try_add_on_domain)
     }
@@ -1503,7 +1517,7 @@ impl PwQPolynomialFold {
         if other.is_empty() {
             return Ok(true);
         }
-        if self.is_empty() || !other.domain().try_is_subset(&self.domain())? {
+        if self.is_empty() || !other.domain().try_is_subset(self.domain())? {
             return Ok(false);
         }
         for (domain, fold) in self.pieces() {
@@ -1532,8 +1546,6 @@ impl UnionPwQPolynomialFold {
     );
     union_polynomial_visitors!(
         PwQPolynomialFold,
-        foreach_pw_qpolynomial_fold,
-        try_foreach_pw_qpolynomial_fold,
         every_pw_qpolynomial_fold,
         try_every_pw_qpolynomial_fold
     );
@@ -1563,16 +1575,20 @@ impl UnionPwQPolynomialFold {
         Self::zero(value.space().clone(), value.kind()).try_fold_pw_qpolynomial_fold(value)
     }
 
-    operation!(fold_pw_qpolynomial_fold, try_fold_pw_qpolynomial_fold, Self, value: PwQPolynomialFold);
-    operation!(fold, try_fold, Self, other: Self);
-    operation!(add_union_pw_qpolynomial, try_add_union_pw_qpolynomial, Self, other: UnionPwQPolynomial);
+    operation!(fold_pw_qpolynomial_fold, try_fold_pw_qpolynomial_fold, Self, value: impl std::borrow::Borrow<PwQPolynomialFold>);
+    operation!(fold, try_fold, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(add_union_pw_qpolynomial, try_add_union_pw_qpolynomial, Self, other: impl std::borrow::Borrow<UnionPwQPolynomial>);
 
     /// Merge a piecewise fold into the union.
     ///
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold_pw_qpolynomial_fold(self, value: PwQPolynomialFold) -> IslResult<Self> {
+    pub fn try_fold_pw_qpolynomial_fold(
+        self,
+        value: impl std::borrow::Borrow<PwQPolynomialFold>,
+    ) -> IslResult<Self> {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         self.ctx().check_tick()?;
         if value.is_empty() {
@@ -1626,7 +1642,8 @@ impl UnionPwQPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold(self, other: Self) -> IslResult<Self> {
+    pub fn try_fold(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         if self.kind() != other.kind() {
@@ -1645,7 +1662,11 @@ impl UnionPwQPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add_union_pw_qpolynomial(self, other: UnionPwQPolynomial) -> IslResult<Self> {
+    pub fn try_add_union_pw_qpolynomial(
+        self,
+        other: impl std::borrow::Borrow<UnionPwQPolynomial>,
+    ) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.parameter_space(), other.parameter_space())?;
@@ -1729,8 +1750,9 @@ impl Map {
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
     pub fn try_apply_pw_qpolynomial_fold(
         self,
-        fold: PwQPolynomialFold,
+        fold: impl std::borrow::Borrow<PwQPolynomialFold>,
     ) -> IslResult<(PwQPolynomialFold, bool)> {
+        let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.space(), fold.space())?;
@@ -1760,8 +1782,9 @@ impl Set {
     /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
     pub fn try_apply_pw_qpolynomial_fold(
         self,
-        fold: PwQPolynomialFold,
+        fold: impl std::borrow::Borrow<PwQPolynomialFold>,
     ) -> IslResult<(PwQPolynomialFold, bool)> {
+        let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         self.ctx().check_tick()?;
         fold.try_intersect_domain(self)?.try_bound()
@@ -1779,8 +1802,9 @@ impl UnionMap {
     /// Returns an error if the context interrupts the computation.
     pub fn try_apply_union_pw_qpolynomial_fold(
         self,
-        fold: UnionPwQPolynomialFold,
+        fold: impl std::borrow::Borrow<UnionPwQPolynomialFold>,
     ) -> IslResult<(UnionPwQPolynomialFold, bool)> {
+        let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -1816,8 +1840,9 @@ impl UnionSet {
     /// Returns an error if the context interrupts the computation.
     pub fn try_apply_union_pw_qpolynomial_fold(
         self,
-        fold: UnionPwQPolynomialFold,
+        fold: impl std::borrow::Borrow<UnionPwQPolynomialFold>,
     ) -> IslResult<(UnionPwQPolynomialFold, bool)> {
+        let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;

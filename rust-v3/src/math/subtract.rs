@@ -30,6 +30,16 @@ use crate::{
 use std::rc::Rc;
 
 macro_rules! predicate {
+    ($name:ident, $fallible:ident, other: &Self) => {
+        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
+        /// # Panics
+        /// Panics if the operation fails or is interrupted.
+        #[must_use]
+        #[track_caller]
+        pub fn $name(&self, other:impl std::borrow::Borrow<Self>) -> bool {
+            self.$fallible(other.borrow()).expect(concat!(stringify!($name), " failed"))
+        }
+    };
     ($name:ident, $fallible:ident $(, $other:ident : $ty:ty)?) => {
         #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
         ///
@@ -70,7 +80,7 @@ macro_rules! operation {
         #[track_caller]
         #[allow(clippy::should_implement_trait)]
         pub fn $name(self $(, $other: $ty)?) -> $result {
-            $(self.ctx().assert_same($other.ctx());)?
+            $(self.ctx().assert_same(std::borrow::Borrow::borrow(&$other).ctx());)?
             self.$fallible($($other)?).expect(concat!(stringify!($name), " failed"))
         }
     };
@@ -331,9 +341,9 @@ fn disjoint_aligned(left: &Map, right: &Map, tick: &mut Tick<'_>) -> IslResult<b
 }
 
 impl Map {
-    operation!(subtract, try_subtract, Self, other: Self);
-    operation!(subtract_domain, try_subtract_domain, Self, domain: Set);
-    operation!(subtract_range, try_subtract_range, Self, range: Set);
+    operation!(subtract, try_subtract, Self, other: impl std::borrow::Borrow<Self>);
+    operation!(subtract_domain, try_subtract_domain, Self, domain: impl std::borrow::Borrow<Set>);
+    operation!(subtract_range, try_subtract_range, Self, range: impl std::borrow::Borrow<Set>);
     operation!(complement, try_complement, Self);
     operation!(make_disjoint, try_make_disjoint, Self);
     predicate!(is_subset, try_is_subset, other: &Self);
@@ -351,7 +361,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract(self, other: Self) -> IslResult<Self> {
+    pub fn try_subtract(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
@@ -404,7 +415,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract_domain(self, domain: Set) -> IslResult<Self> {
+    pub fn try_subtract_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().check_tick()?;
         let (map, domain) = aligned_maps(self, domain.into_map())?;
@@ -422,7 +434,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract_range(self, range: Set) -> IslResult<Self> {
+    pub fn try_subtract_range(self, range: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let range = range.borrow().clone();
         self.ctx().assert_same(range.ctx());
         self.ctx().check_tick()?;
         let (map, range) = aligned_maps(self, range.into_map())?;
@@ -484,7 +497,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_subset(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let tick = &mut || self.ctx().check_tick();
         tick()?;
@@ -525,7 +539,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_strict_subset(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         Ok(self.try_is_subset(other)? && !other.try_is_subset(self)?)
     }
@@ -539,7 +554,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         Ok(self.try_plain_is_equal(other)?
@@ -555,7 +571,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_disjoint_from(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let tick = &mut || self.ctx().check_tick();
         tick()?;
@@ -593,7 +610,8 @@ macro_rules! set_predicates {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_subset(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             $helper(self.clone()).try_is_subset(&$helper(other.clone()))
         }
@@ -607,7 +625,8 @@ macro_rules! set_predicates {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_strict_subset(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             $helper(self.clone()).try_is_strict_subset(&$helper(other.clone()))
         }
@@ -621,7 +640,8 @@ macro_rules! set_predicates {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             $helper(self.clone()).try_is_equal(&$helper(other.clone()))
         }
@@ -635,7 +655,8 @@ macro_rules! set_predicates {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_disjoint_from(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             if $basic {
                 self.ctx().check_tick()?;
@@ -650,7 +671,7 @@ macro_rules! set_predicates {
 
 impl Set {
     set_predicates!(Self::into_map, false);
-    operation!(subtract, try_subtract, Self, other: Self);
+    operation!(subtract, try_subtract, Self, other: impl std::borrow::Borrow<Self>);
     operation!(complement, try_complement, Self);
     operation!(make_disjoint, try_make_disjoint, Self);
     predicate!(is_universe, try_is_universe);
@@ -664,7 +685,8 @@ impl Set {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract(self, other: Self) -> IslResult<Self> {
+    pub fn try_subtract(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         Ok(self.into_map().try_subtract(other.into_map())?.into_set())
     }
@@ -701,7 +723,7 @@ macro_rules! basic_difference {
     ($into_map:expr, $union:ty, $result:expr) => {
         set_predicates!($into_map, true);
         predicate!(is_disjoint, try_is_disjoint, other: &Self);
-        operation!(subtract, try_subtract, $union, other: Self);
+        operation!(subtract, try_subtract, $union, other: impl std::borrow::Borrow<Self>);
         operation!(complement, try_complement, $union);
         predicate!(is_universe, try_is_universe);
 
@@ -714,7 +736,8 @@ macro_rules! basic_difference {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_disjoint(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.try_is_disjoint_from(other)
         }
 
@@ -727,7 +750,8 @@ macro_rules! basic_difference {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_subtract(self, other: Self) -> IslResult<$union> {
+        pub fn try_subtract(self, other: impl std::borrow::Borrow<Self>) -> IslResult<$union> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             Ok($result($into_map(self).try_subtract($into_map(other))?))
         }
@@ -1136,7 +1160,7 @@ impl Map {
             row[1 + layout.parameters + layout.inputs + i] = Int::one();
             data.eq.prepend_row(row);
         }
-        self.try_is_subset(&Self::from_basic_map(BasicMap::from_core(
+        self.try_is_subset(Self::from_basic_map(BasicMap::from_core(
             RelationCore::from_data(space.clone(), data),
         )))
     }

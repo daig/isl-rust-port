@@ -401,7 +401,8 @@ impl UnionSet {
 
     #[must_use]
     #[track_caller]
-    pub fn add_set(self, set: Set) -> Self {
+    pub fn add_set(self, set: impl std::borrow::Borrow<Set>) -> Self {
+        let set = set.borrow().clone();
         Self {
             core: self.core.insert_merging(set),
         }
@@ -471,7 +472,8 @@ impl UnionMap {
 
     #[must_use]
     #[track_caller]
-    pub fn add_map(self, map: crate::Map) -> Self {
+    pub fn add_map(self, map: impl std::borrow::Borrow<crate::Map>) -> Self {
+        let map = map.borrow().clone();
         Self {
             core: self.core.insert_merging(map),
         }
@@ -520,7 +522,7 @@ impl UnionPwAff {
     ///
     /// Panics if parameter alignment is impossible or the union already contains an
     /// entry on the same domain space.
-    pub fn add_pw_aff(self, value: PwAff) -> Self {
+    pub fn add_pw_aff(self, value: impl std::borrow::Borrow<PwAff>) -> Self {
         self.try_add_pw_aff(value)
             .expect("cannot add piecewise affine entry")
     }
@@ -534,7 +536,8 @@ impl UnionPwAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add_pw_aff(self, value: PwAff) -> IslResult<Self> {
+    pub fn try_add_pw_aff(self, value: impl std::borrow::Borrow<PwAff>) -> IslResult<Self> {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         Ok(Self {
             core: self.core.try_insert_separate_space(value)?,
@@ -592,7 +595,7 @@ impl UnionPwMultiAff {
     ///
     /// Panics if the operands belong to different contexts, domains overlap,
     /// or the operation fails or is interrupted.
-    pub fn add_pw_multi_aff(self, value: PwMultiAff) -> Self {
+    pub fn add_pw_multi_aff(self, value: impl std::borrow::Borrow<PwMultiAff>) -> Self {
         self.try_add_pw_multi_aff(value)
             .expect("cannot add piecewise multi-affine entry")
     }
@@ -606,7 +609,11 @@ impl UnionPwMultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add_pw_multi_aff(self, value: PwMultiAff) -> IslResult<Self> {
+    pub fn try_add_pw_multi_aff(
+        self,
+        value: impl std::borrow::Borrow<PwMultiAff>,
+    ) -> IslResult<Self> {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         Ok(Self {
             core: self.core.try_insert_merging(value)?,
@@ -1046,7 +1053,7 @@ fn map_tuple_key_matches(left: &Space, right: &Space) -> bool {
 macro_rules! semantic_pw_methods {
     ($graph:ident, $empty:expr) => {
         predicate!(is_equal, try_is_equal, other: &Self);
-        operation!(add_disjoint, try_add_disjoint, Self, other: Self);
+        operation!(add_disjoint, try_add_disjoint, Self, other: impl std::borrow::Borrow<Self>);
 
         /// Test semantic equality of the piecewise expressions.
         ///
@@ -1057,7 +1064,8 @@ macro_rules! semantic_pw_methods {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+        pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             let tick = &mut || self.ctx().check_tick();
             tick()?;
@@ -1079,7 +1087,8 @@ macro_rules! semantic_pw_methods {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_add_disjoint(self, other: Self) -> IslResult<Self> {
+        pub fn try_add_disjoint(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let ctx = self.ctx().clone();
             ctx.check_tick()?;
@@ -1105,8 +1114,8 @@ impl PwAff {
 
 impl PwMultiAff {
     semantic_pw_methods!(pw_multi_graph, |space| Self::empty_in_space(space, None));
-    operation!(intersect_domain, try_intersect_domain, Self, domain: Set);
-    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, affine: MultiAff);
+    operation!(intersect_domain, try_intersect_domain, Self, domain: impl std::borrow::Borrow<Set>);
+    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, affine: impl std::borrow::Borrow<MultiAff>);
     operation!(substitute, try_substitute, Self, pos: usize, subs: &PwAff; subs);
 
     /// Restrict each piece to the intersection with the given domain.
@@ -1118,7 +1127,8 @@ impl PwMultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_intersect_domain(self, domain: Set) -> IslResult<Self> {
+    pub fn try_intersect_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -1207,7 +1217,11 @@ impl PwMultiAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_pullback_multi_aff(self, affine: MultiAff) -> IslResult<Self> {
+    pub fn try_pullback_multi_aff(
+        self,
+        affine: impl std::borrow::Borrow<MultiAff>,
+    ) -> IslResult<Self> {
+        let affine = affine.borrow().clone();
         self.ctx().assert_same(affine.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
@@ -1315,7 +1329,8 @@ impl MultiPwAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;

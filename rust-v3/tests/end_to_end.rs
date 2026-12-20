@@ -22,8 +22,7 @@ fn recurrence_dependences_to_tiled_c_and_yaml() {
     let expected = ctx.read_union_map("[L, N] -> { Update[i] -> Update[i+1] : L <= i < N-1 }");
     assert!(flow.must_dependence().is_equal(&expected));
 
-    let constraints =
-        ScheduleConstraints::on_domain(domain).set_validity(flow.must_dependence().clone());
+    let constraints = ScheduleConstraints::on_domain(domain).set_validity(flow.must_dependence());
     let schedule = ctx
         .read_schedule_constraints(&constraints.to_string())
         .compute_schedule();
@@ -38,21 +37,25 @@ fn recurrence_dependences_to_tiled_c_and_yaml() {
     let values = |text| MultiVal::new(tile_space.clone(), vec![ctx.read_val(text)]);
     let total = values("3") + values("2");
     let one = values("1");
-    let tile_sizes = total.clone() - one.clone();
+    let tile_sizes = &total - &one;
     assert_eq!(tile_sizes.at(0).to_i64(), Some(4));
-    assert!((-tile_sizes.clone()).is_equal(&values("-4")));
+    assert!((-tile_sizes.clone()).is_equal(values("-4")));
     let negative_one = -&one;
     assert!((&total + &negative_one).is_equal(&tile_sizes));
     assert!((&total - &one).is_equal(&tile_sizes));
-    let tiled = band.band_tile(tile_sizes);
-    assert_eq!(tiled.clone().first_child().kind(), ScheduleNodeKind::Band);
+    let tiled = band.band_tile(&tile_sizes);
+    assert_eq!(tiled.child_at(0).kind(), ScheduleNodeKind::Band);
 
-    let ast = AstBuild::new(&ctx).node_from_schedule(tiled.schedule().clone());
+    let ast = AstBuild::new(&ctx).node_from_schedule(tiled.schedule());
     let code = ast.to_c_str();
     assert_eq!(code.matches("for (").count(), 2, "{code}");
     assert!(code.contains("Update("), "{code}");
-    let c_printer = || Printer::to_str(&ctx).set_output_format(OutputFormat::C);
-    let macros = ast.print_macros(c_printer()).get_str();
+    let c_printer = || {
+        let mut p = Printer::to_str(&ctx);
+        p.set_output_format(OutputFormat::C);
+        p
+    };
+    let macros = ast.print_macros(&mut c_printer()).get_str();
     assert!(macros.contains("#define floord"), "{macros}\n{code}");
 
     let yaml = Printer::to_str(&ctx)
@@ -61,7 +64,7 @@ fn recurrence_dependences_to_tiled_c_and_yaml() {
         .get_str();
     let restored = AstNode::try_read_from_str(&ctx, &yaml).unwrap();
     assert_eq!(restored.to_c_str(), code);
-    assert_eq!(restored.print_macros(c_printer()).get_str(), macros);
+    assert_eq!(restored.print_macros(&mut c_printer()).get_str(), macros);
 }
 
 #[test]

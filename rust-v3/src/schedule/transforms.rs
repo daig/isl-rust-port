@@ -54,16 +54,16 @@ fn branched_tree(children: Vec<Rc<ScheduleTree>>, sequence: bool) -> Rc<Schedule
 }
 
 impl Schedule {
-    transform!(insert_context, try_insert_context, context: Set);
-    transform!(insert_guard, try_insert_guard, guard: Set);
-    transform!(insert_partial_schedule, try_insert_partial_schedule, partial: MultiUnionPwAff);
-    transform!(sequence, try_sequence, other: Self);
-    transform!(set, try_set, other: Self);
-    transform!(intersect_domain, try_intersect_domain, domain: UnionSet);
-    transform!(gist_domain_params, try_gist_domain_params, context: Set);
-    transform!(align_params, try_align_params, model: Space);
-    transform!(pullback_union_pw_multi_aff, try_pullback_union_pw_multi_aff, mapping: UnionPwMultiAff);
-    transform!(expand, try_expand, contraction: UnionPwMultiAff, expansion: Self);
+    transform!(insert_context, try_insert_context, context: impl std::borrow::Borrow<Set>);
+    transform!(insert_guard, try_insert_guard, guard: impl std::borrow::Borrow<Set>);
+    transform!(insert_partial_schedule, try_insert_partial_schedule, partial: impl std::borrow::Borrow<MultiUnionPwAff>);
+    transform!(sequence, try_sequence, other: impl std::borrow::Borrow<Self>);
+    transform!(set, try_set, other: impl std::borrow::Borrow<Self>);
+    transform!(intersect_domain, try_intersect_domain, domain: impl std::borrow::Borrow<UnionSet>);
+    transform!(gist_domain_params, try_gist_domain_params, context: impl std::borrow::Borrow<Set>);
+    transform!(align_params, try_align_params, model: impl std::borrow::Borrow<Space>);
+    transform!(pullback_union_pw_multi_aff, try_pullback_union_pw_multi_aff, mapping: impl std::borrow::Borrow<UnionPwMultiAff>);
+    transform!(expand, try_expand, contraction: impl std::borrow::Borrow<UnionPwMultiAff>, expansion: impl std::borrow::Borrow<Self>);
 
     /// Insert a context below the root.
     ///
@@ -74,7 +74,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_context(self, context: Set) -> IslResult<Self> {
+    pub fn try_insert_context(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         Ok(self
             .root()
@@ -93,7 +94,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_guard(self, guard: Set) -> IslResult<Self> {
+    pub fn try_insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let guard = guard.borrow().clone();
         self.ctx().assert_same(guard.ctx());
         Ok(self
             .root()
@@ -112,7 +114,11 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_partial_schedule(self, partial: MultiUnionPwAff) -> IslResult<Self> {
+    pub fn try_insert_partial_schedule(
+        self,
+        partial: impl std::borrow::Borrow<MultiUnionPwAff>,
+    ) -> IslResult<Self> {
+        let partial = partial.borrow().clone();
         self.ctx().assert_same(partial.ctx());
         let root = self.try_domain_root()?;
         Ok(root
@@ -131,8 +137,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_sequence(self, other: Self) -> IslResult<Self> {
-        self.try_pair(other, true)
+    pub fn try_sequence(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        self.try_pair(other.borrow().clone(), true)
     }
 
     /// Combine two schedules without assigning an order between their domains.
@@ -144,8 +150,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_set(self, other: Self) -> IslResult<Self> {
-        self.try_pair(other, false)
+    pub fn try_set(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        self.try_pair(other.borrow().clone(), false)
     }
 
     fn try_pair(self, other: Self, sequence: bool) -> IslResult<Self> {
@@ -202,7 +208,11 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_intersect_domain(self, domain: UnionSet) -> IslResult<Self> {
+    pub fn try_intersect_domain(
+        self,
+        domain: impl std::borrow::Borrow<UnionSet>,
+    ) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         let root = self.try_domain_root()?;
         if root.domain_set().try_is_subset(&domain)? {
@@ -230,7 +240,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_gist_domain_params(self, context: Set) -> IslResult<Self> {
+    pub fn try_gist_domain_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let root = self.try_domain_root()?;
         let domain = root.domain_set().clone().try_gist_params(context)?;
@@ -250,7 +261,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_align_params(self, model: Space) -> IslResult<Self> {
+    pub fn try_align_params(self, model: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+        let model = model.borrow().clone();
         self.ctx().assert_same(model.ctx());
         let model = model.params();
         self.try_map_schedule_node_bottom_up(move |node| node.try_align_params(model.clone()))
@@ -265,7 +277,11 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_pullback_union_pw_multi_aff(self, mapping: UnionPwMultiAff) -> IslResult<Self> {
+    pub fn try_pullback_union_pw_multi_aff(
+        self,
+        mapping: impl std::borrow::Borrow<UnionPwMultiAff>,
+    ) -> IslResult<Self> {
+        let mapping = mapping.borrow().clone();
         self.ctx().assert_same(mapping.ctx());
         self.try_map_schedule_node_bottom_up(move |node| {
             node.try_pullback_union_pw_multi_aff(mapping.clone())
@@ -281,7 +297,13 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_expand(self, contraction: UnionPwMultiAff, expansion: Self) -> IslResult<Self> {
+    pub fn try_expand(
+        self,
+        contraction: impl std::borrow::Borrow<UnionPwMultiAff>,
+        expansion: impl std::borrow::Borrow<Self>,
+    ) -> IslResult<Self> {
+        let contraction = contraction.borrow().clone();
+        let expansion = expansion.borrow().clone();
         self.ctx().assert_same(contraction.ctx());
         self.ctx().assert_same(expansion.ctx());
         Ok(self
@@ -310,13 +332,13 @@ impl ScheduleNode {
     transform!(delete, try_delete);
     transform!(sequence_splice_child, try_sequence_splice_child, position: usize);
     transform!(sequence_splice_children, try_sequence_splice_children);
-    transform!(order_before, try_order_before, filter: UnionSet);
-    transform!(order_after, try_order_after, filter: UnionSet);
-    transform!(graft_before, try_graft_before, graft: Self);
-    transform!(graft_after, try_graft_after, graft: Self);
-    transform!(align_params, try_align_params, model: Space);
-    transform!(pullback_union_pw_multi_aff, try_pullback_union_pw_multi_aff, mapping: UnionPwMultiAff);
-    transform!(expand, try_expand, contraction: UnionPwMultiAff, expansion: Schedule);
+    transform!(order_before, try_order_before, filter: impl std::borrow::Borrow<UnionSet>);
+    transform!(order_after, try_order_after, filter: impl std::borrow::Borrow<UnionSet>);
+    transform!(graft_before, try_graft_before, graft: impl std::borrow::Borrow<Self>);
+    transform!(graft_after, try_graft_after, graft: impl std::borrow::Borrow<Self>);
+    transform!(align_params, try_align_params, model: impl std::borrow::Borrow<Space>);
+    transform!(pullback_union_pw_multi_aff, try_pullback_union_pw_multi_aff, mapping: impl std::borrow::Borrow<UnionPwMultiAff>);
+    transform!(expand, try_expand, contraction: impl std::borrow::Borrow<UnionPwMultiAff>, expansion: impl std::borrow::Borrow<Schedule>);
 
     /// Insert a context immediately above the current node.
     ///
@@ -327,7 +349,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_context(self, context: Set) -> IslResult<Self> {
+    pub fn try_insert_context(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let space = context.space().clone();
         self.try_insert_payload(&space, |child| Tree::Context { context, child })
@@ -342,7 +365,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_guard(self, guard: Set) -> IslResult<Self> {
+    pub fn try_insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let guard = guard.borrow().clone();
         self.ctx().assert_same(guard.ctx());
         let space = guard.space().clone();
         self.try_insert_payload(&space, |child| Tree::Guard { guard, child })
@@ -358,7 +382,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_filter(self, filter: UnionSet) -> IslResult<Self> {
+    pub fn try_insert_filter(self, filter: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        let filter = filter.borrow().clone();
         self.ctx().assert_same(filter.ctx());
         self.ctx().check_tick()?;
         self.try_check_insert()?;
@@ -543,8 +568,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_order_before(self, filter: UnionSet) -> IslResult<Self> {
-        self.try_order(filter, true)
+    pub fn try_order_before(self, filter: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        self.try_order(filter.borrow().clone(), true)
     }
 
     /// Order the selected instances after the remaining instances.
@@ -556,8 +581,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_order_after(self, filter: UnionSet) -> IslResult<Self> {
-        self.try_order(filter, false)
+    pub fn try_order_after(self, filter: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        self.try_order(filter.borrow().clone(), false)
     }
 
     fn try_order(self, filter: UnionSet, before: bool) -> IslResult<Self> {
@@ -632,8 +657,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_graft_before(self, graft: Self) -> IslResult<Self> {
-        self.try_graft(graft, true)
+    pub fn try_graft_before(self, graft: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        self.try_graft(graft.borrow().clone(), true)
     }
 
     /// Graft a domain or extension tree after this node's instances.
@@ -645,8 +670,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_graft_after(self, graft: Self) -> IslResult<Self> {
-        self.try_graft(graft, false)
+    pub fn try_graft_after(self, graft: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        self.try_graft(graft.borrow().clone(), false)
     }
 
     fn try_graft(self, graft: Self, before: bool) -> IslResult<Self> {
@@ -729,7 +754,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_align_params(self, model: Space) -> IslResult<Self> {
+    pub fn try_align_params(self, model: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+        let model = model.borrow().clone();
         self.ctx().assert_same(model.ctx());
         let model = model.params();
         self.try_edit_payload(|kind| {
@@ -778,7 +804,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_pullback_union_pw_multi_aff(self, mapping: UnionPwMultiAff) -> IslResult<Self> {
+    pub fn try_pullback_union_pw_multi_aff(
+        self,
+        mapping: impl std::borrow::Borrow<UnionPwMultiAff>,
+    ) -> IslResult<Self> {
+        let mapping = mapping.borrow().clone();
         self.ctx().assert_same(mapping.ctx());
         self.try_edit_payload(|kind| {
             match kind {
@@ -832,7 +862,13 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_expand(self, contraction: UnionPwMultiAff, expansion: Schedule) -> IslResult<Self> {
+    pub fn try_expand(
+        self,
+        contraction: impl std::borrow::Borrow<UnionPwMultiAff>,
+        expansion: impl std::borrow::Borrow<Schedule>,
+    ) -> IslResult<Self> {
+        let contraction = contraction.borrow().clone();
+        let expansion = expansion.borrow().clone();
         self.ctx().assert_same(contraction.ctx());
         self.ctx().assert_same(expansion.ctx());
         let root = expansion.try_into_domain_root()?;

@@ -21,12 +21,12 @@ fn build_model(ctx: &Context) {
     let n = ctx.id("n");
     let set_space = ctx
         .set_space(1, 2)
-        .set_param_id(0, n.clone())
+        .set_param_id(0, &n)
         .set_tuple_name("S")
         .set_dim_name(SetDim::Set, 0, "i")
         .set_dim_name(SetDim::Set, 1, "j");
     let local = LocalSpace::from(set_space);
-    let nonnegative = Constraint::inequality_zero(local.clone());
+    let nonnegative = Constraint::inequality_zero(&local);
     let n_ge_0 = nonnegative
         .clone()
         .set_coefficient(LocalSpaceDim::Param, 0, 1);
@@ -35,11 +35,11 @@ fn build_model(ctx: &Context) {
         .clone()
         .set_coefficient(LocalSpaceDim::Set, 0, -1)
         .set_constant(-1);
-    let j_eq_i = Constraint::equality_zero(local.clone())
+    let j_eq_i = Constraint::equality_zero(&local)
         .set_coefficient(LocalSpaceDim::Set, 0, 1)
         .set_coefficient(LocalSpaceDim::Set, 1, -1);
 
-    let basic = BasicSet::from_constraints(local.clone(), vec![n_ge_0, i_ge_0, i_lt_n, j_eq_i]);
+    let basic = BasicSet::from_constraints(&local, vec![n_ge_0, i_ge_0, i_lt_n, j_eq_i]);
     let set = Set::from_basic_set(basic);
 
     // --- affine over the same domain: (1 + 3*i) / 2 ----------------------
@@ -48,7 +48,7 @@ fn build_model(ctx: &Context) {
 
     // --- schedule tree rooted on a one-member union domain --------------
     let params = ctx.params_space(1).set_dim_id(SpaceDim::Param, 0, n);
-    let domain = UnionSet::empty(params).add_set(set.clone());
+    let domain = UnionSet::empty(params).add_set(&set);
     let schedule = Schedule::from_domain(domain);
     let root_kind = schedule.root().kind();
 
@@ -95,7 +95,7 @@ fn print_loop(ctx: &Context) {
         .set_schedule_map(order)
         .compute_flow();
     let schedule = ScheduleConstraints::on_domain(domain)
-        .set_validity(flow.must_dependence().clone())
+        .set_validity(flow.must_dependence())
         .compute_schedule();
     let ast = AstBuild::new(ctx).node_from_schedule(schedule);
     println!("{}", ast.to_c_str());

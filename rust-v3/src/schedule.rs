@@ -1,4 +1,6 @@
 mod band;
+mod spec;
+pub use spec::{BandSpec, ScheduleSpec};
 mod constraints;
 mod group;
 #[cfg(test)]
@@ -414,7 +416,8 @@ impl Schedule {
     }
 
     #[must_use]
-    pub fn from_domain(domain: UnionSet) -> Self {
+    pub fn from_domain(domain: impl std::borrow::Borrow<UnionSet>) -> Self {
+        let domain = domain.borrow().clone();
         Self::from_root(ScheduleTree::new(ScheduleTreeKind::Domain {
             domain,
             child: None,
@@ -913,7 +916,10 @@ impl ScheduleNode {
     ///
     /// Panics if parameter spaces differ, the insertion crosses the root or
     /// a sequence/set filter edge, or the subtree is anchored.
-    pub fn insert_partial_schedule(self, partial_schedule: MultiUnionPwAff) -> Self {
+    pub fn insert_partial_schedule(
+        self,
+        partial_schedule: impl std::borrow::Borrow<MultiUnionPwAff>,
+    ) -> Self {
         self.try_insert_partial_schedule(partial_schedule)
             .expect("cannot insert partial schedule")
     }
@@ -927,7 +933,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_partial_schedule(self, partial_schedule: MultiUnionPwAff) -> IslResult<Self> {
+    pub fn try_insert_partial_schedule(
+        self,
+        partial_schedule: impl std::borrow::Borrow<MultiUnionPwAff>,
+    ) -> IslResult<Self> {
+        let partial_schedule = partial_schedule.borrow().clone();
         self.ctx().assert_same(partial_schedule.ctx());
         self.ctx().check_tick()?;
         self.try_check_insert()?;
@@ -954,7 +964,7 @@ impl ScheduleNode {
     /// Panics if the operands are incompatible, insertion is invalid or
     /// computation is interrupted.
     #[track_caller]
-    pub fn insert_context(self, context: Set) -> Self {
+    pub fn insert_context(self, context: impl std::borrow::Borrow<Set>) -> Self {
         self.try_insert_context(context)
             .expect("cannot insert schedule context")
     }
@@ -966,7 +976,7 @@ impl ScheduleNode {
     /// Panics if the operands are incompatible, insertion is invalid or
     /// computation is interrupted.
     #[track_caller]
-    pub fn insert_filter(self, filter: UnionSet) -> Self {
+    pub fn insert_filter(self, filter: impl std::borrow::Borrow<UnionSet>) -> Self {
         self.try_insert_filter(filter)
             .expect("cannot insert schedule filter")
     }
@@ -978,13 +988,14 @@ impl ScheduleNode {
     /// Panics if the operands are incompatible, insertion is invalid or
     /// computation is interrupted.
     #[track_caller]
-    pub fn insert_guard(self, guard: Set) -> Self {
+    pub fn insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> Self {
         self.try_insert_guard(guard)
             .expect("cannot insert schedule guard")
     }
 
     #[track_caller]
-    pub fn insert_mark(self, mark: Id) -> Self {
+    pub fn insert_mark(self, mark: impl std::borrow::Borrow<Id>) -> Self {
+        let mark = mark.borrow().clone();
         self.ctx().assert_same(mark.ctx());
         self.insert_unary(|child| ScheduleTreeKind::Mark { mark, child })
     }
@@ -1170,7 +1181,13 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics for different contexts or parameters, or at an invalid insertion point.
-    pub fn insert_expansion(self, contraction: UnionPwMultiAff, expansion: UnionMap) -> Self {
+    pub fn insert_expansion(
+        self,
+        contraction: impl std::borrow::Borrow<UnionPwMultiAff>,
+        expansion: impl std::borrow::Borrow<UnionMap>,
+    ) -> Self {
+        let contraction = contraction.borrow().clone();
+        let expansion = expansion.borrow().clone();
         self.ctx().assert_same(contraction.ctx());
         self.ctx().assert_same(expansion.ctx());
         self.validate_parameter_payload(contraction.parameter_space(), "contraction");
@@ -1187,7 +1204,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics for different contexts or parameters, or at an invalid insertion point.
-    pub fn insert_extension(self, extension: UnionMap) -> Self {
+    pub fn insert_extension(self, extension: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let extension = extension.borrow().clone();
         self.validate_parameter_payload(extension.parameter_space(), "extension");
         self.insert_unary(|child| ScheduleTreeKind::Extension { extension, child })
     }
@@ -1357,7 +1375,8 @@ impl ScheduleNode {
     ///
     /// Panics if this cursor points to another kind of node or the parameter spaces differ.
     #[track_caller]
-    pub fn band_set_ast_build_options(self, options: UnionSet) -> Self {
+    pub fn band_set_ast_build_options(self, options: impl std::borrow::Borrow<UnionSet>) -> Self {
+        let options = options.borrow().clone();
         self.ctx().assert_same(options.ctx());
         assert!(
             parameters_match(
@@ -1640,7 +1659,8 @@ impl ScheduleConstraintsData {
     ///
     /// Panics if the domain's parameter metadata cannot form a parameter context.
     #[must_use]
-    pub fn on_domain(domain: UnionSet) -> Self {
+    pub fn on_domain(domain: impl std::borrow::Borrow<UnionSet>) -> Self {
+        let domain = domain.borrow().clone();
         let parameters = domain.parameter_space().clone();
         let context = Set::universe(
             SetSpace::try_from_space(parameter_context_space(&parameters))
@@ -1692,7 +1712,7 @@ impl ScheduleConstraints {
     ///
     /// Panics if the domain's parameter metadata cannot form a parameter context.
     #[must_use]
-    pub fn on_domain(domain: UnionSet) -> Self {
+    pub fn on_domain(domain: impl std::borrow::Borrow<UnionSet>) -> Self {
         Self::new(ScheduleConstraintsData::on_domain(domain))
     }
 
@@ -1738,42 +1758,51 @@ impl ScheduleConstraints {
 
     #[must_use]
     #[track_caller]
-    pub fn set_context(mut self, context: Set) -> Self {
+    pub fn set_context(mut self, context: impl std::borrow::Borrow<Set>) -> Self {
+        let context = context.borrow().clone();
         validate_constraint_context(self.0.domain.parameter_space(), &context);
         crate::cow::make_mut(&mut self.0).context = context;
         self
     }
 
     #[must_use]
-    pub fn set_validity(mut self, validity: UnionMap) -> Self {
+    pub fn set_validity(mut self, validity: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let validity = validity.borrow().clone();
         validate_constraint_relation(self.0.domain.parameter_space(), &validity);
         crate::cow::make_mut(&mut self.0).validity = validity;
         self
     }
 
     #[must_use]
-    pub fn set_proximity(mut self, proximity: UnionMap) -> Self {
+    pub fn set_proximity(mut self, proximity: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let proximity = proximity.borrow().clone();
         validate_constraint_relation(self.0.domain.parameter_space(), &proximity);
         crate::cow::make_mut(&mut self.0).proximity = proximity;
         self
     }
 
     #[must_use]
-    pub fn set_coincidence(mut self, coincidence: UnionMap) -> Self {
+    pub fn set_coincidence(mut self, coincidence: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let coincidence = coincidence.borrow().clone();
         validate_constraint_relation(self.0.domain.parameter_space(), &coincidence);
         crate::cow::make_mut(&mut self.0).coincidence = coincidence;
         self
     }
 
     #[must_use]
-    pub fn set_condition(mut self, condition: UnionMap) -> Self {
+    pub fn set_condition(mut self, condition: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let condition = condition.borrow().clone();
         validate_constraint_relation(self.0.domain.parameter_space(), &condition);
         crate::cow::make_mut(&mut self.0).condition = condition;
         self
     }
 
     #[must_use]
-    pub fn set_conditional_validity(mut self, conditional_validity: UnionMap) -> Self {
+    pub fn set_conditional_validity(
+        mut self,
+        conditional_validity: impl std::borrow::Borrow<UnionMap>,
+    ) -> Self {
+        let conditional_validity = conditional_validity.borrow().clone();
         validate_constraint_relation(self.0.domain.parameter_space(), &conditional_validity);
         crate::cow::make_mut(&mut self.0).conditional_validity = conditional_validity;
         self

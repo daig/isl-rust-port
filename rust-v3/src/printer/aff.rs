@@ -58,9 +58,9 @@ printable!(
     write_multi_val
 );
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     pub(super) fn require_isl(&self, object: &str) -> IslResult<()> {
-        if self.format == OutputFormat::Isl {
+        if self.state.format == OutputFormat::Isl {
             Ok(())
         } else {
             Err(self.unsupported(object))
@@ -68,7 +68,7 @@ impl Printer {
     }
 
     fn write_aff(&mut self, aff: &Aff) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(aff.local_space().space(), false)?;
                 self.text("{ ")?;
@@ -227,7 +227,7 @@ impl Printer {
     }
 
     fn write_pw_aff(&mut self, pw: &PwAff) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(pw.space(), false)?;
                 self.text("{ ")?;
@@ -283,7 +283,7 @@ impl Printer {
     }
 
     fn write_pw_multi_aff(&mut self, pw: &PwMultiAff) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(pw.space(), false)?;
                 self.text("{ ")?;

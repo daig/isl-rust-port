@@ -46,7 +46,7 @@ impl AstBuild {
     /// Panics if the context set contains an unknown local division or is of another shape.
     #[must_use]
     #[track_caller]
-    pub fn from_context(context: Set) -> Self {
+    pub fn from_context(context: impl std::borrow::Borrow<Set>) -> Self {
         Self::try_from_context(context).expect("AST build context")
     }
 
@@ -75,7 +75,8 @@ impl AstBuild {
     /// # Errors
     ///
     /// Returns an error for an invalid context or interruption.
-    pub fn try_from_context(context: Set) -> IslResult<Self> {
+    pub fn try_from_context(context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         let context = known_context(context)?;
         let iterators = default_iterators(&context)?;
         let depth = iterators.len();
@@ -130,7 +131,8 @@ impl AstBuild {
     /// Panics if the context set contains an unknown local division or is of another shape.
     #[must_use]
     #[track_caller]
-    pub fn set_context(mut self, context: Set) -> Self {
+    pub fn set_context(mut self, context: impl std::borrow::Borrow<Set>) -> Self {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let context = known_context(context).expect("AST build context");
         let mut iterators = default_iterators(&context).expect("AST build iterators");
@@ -164,7 +166,8 @@ impl AstBuild {
     /// Panics if the options belong to a different context.
     #[must_use]
     #[track_caller]
-    pub fn set_options(mut self, options: UnionMap) -> Self {
+    pub fn set_options(mut self, options: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let options = options.borrow().clone();
         self.ctx().assert_same(options.ctx());
         crate::cow::make_mut(&mut self.0).options = options;
         self
@@ -372,7 +375,8 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the set belongs to a different context.
-    pub fn try_restrict(self, mut set: Set) -> IslResult<Self> {
+    pub fn try_restrict(self, set: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        let mut set = set.borrow().clone();
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
         if !set.space().is_params()
@@ -390,7 +394,7 @@ impl AstBuild {
     /// Panics if the spaces are incompatible, the contexts differ, or the operation is interrupted.
     #[must_use]
     #[track_caller]
-    pub fn restrict(self, set: Set) -> Self {
+    pub fn restrict(self, set: impl std::borrow::Borrow<Set>) -> Self {
         self.try_restrict(set).expect("AST build restriction")
     }
 

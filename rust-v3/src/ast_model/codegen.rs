@@ -26,7 +26,11 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the schedule belongs to a different context.
-    pub fn try_node_from_schedule(&self, schedule: Schedule) -> IslResult<AstNode> {
+    pub fn try_node_from_schedule(
+        &self,
+        schedule: impl std::borrow::Borrow<Schedule>,
+    ) -> IslResult<AstNode> {
+        let schedule = schedule.borrow().clone();
         self.ctx().assert_same(schedule.ctx());
         self.ctx().check_tick()?;
         if !self.context().space().is_params() {
@@ -55,7 +59,7 @@ impl AstBuild {
     /// Panics if the schedule is invalid, the contexts differ, or the operation is interrupted.
     #[must_use]
     #[track_caller]
-    pub fn node_from_schedule(&self, schedule: Schedule) -> AstNode {
+    pub fn node_from_schedule(&self, schedule: impl std::borrow::Borrow<Schedule>) -> AstNode {
         self.try_node_from_schedule(schedule)
             .expect("AST from schedule")
     }
@@ -69,7 +73,11 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the schedule belongs to a different context.
-    pub fn try_node_from_schedule_map(&self, schedule: UnionMap) -> IslResult<AstNode> {
+    pub fn try_node_from_schedule_map(
+        &self,
+        schedule: impl std::borrow::Borrow<UnionMap>,
+    ) -> IslResult<AstNode> {
+        let schedule = schedule.borrow().clone();
         self.ctx().assert_same(schedule.ctx());
         self.ctx().check_tick()?;
         let schedule = order_executed(schedule, DEFAULT_UNION_SIZE)?;
@@ -90,7 +98,7 @@ impl AstBuild {
     /// Panics if the schedule is invalid, the contexts differ, or the operation is interrupted.
     #[must_use]
     #[track_caller]
-    pub fn node_from_schedule_map(&self, schedule: UnionMap) -> AstNode {
+    pub fn node_from_schedule_map(&self, schedule: impl std::borrow::Borrow<UnionMap>) -> AstNode {
         self.try_node_from_schedule_map(schedule)
             .expect("AST from schedule map")
     }
@@ -104,7 +112,10 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the schedule belongs to a different context.
-    pub fn try_ast_from_schedule(&self, schedule: UnionMap) -> IslResult<AstNode> {
+    pub fn try_ast_from_schedule(
+        &self,
+        schedule: impl std::borrow::Borrow<UnionMap>,
+    ) -> IslResult<AstNode> {
         self.try_node_from_schedule_map(schedule)
     }
 
@@ -115,7 +126,7 @@ impl AstBuild {
     /// Panics if the schedule is invalid, the contexts differ, or the operation is interrupted.
     #[must_use]
     #[track_caller]
-    pub fn ast_from_schedule(&self, schedule: UnionMap) -> AstNode {
+    pub fn ast_from_schedule(&self, schedule: impl std::borrow::Borrow<UnionMap>) -> AstNode {
         self.node_from_schedule_map(schedule)
     }
 

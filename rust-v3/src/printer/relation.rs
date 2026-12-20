@@ -89,7 +89,7 @@ impl AffinePart {
     }
 }
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     fn write_basic_map(&mut self, map: &BasicMap) -> IslResult<()> {
         self.basic(map.space(), map.relation_data(), false)
     }
@@ -103,7 +103,7 @@ impl Printer {
     }
 
     fn write_map(&mut self, map: &Map) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(map.space(), false)?;
                 self.text("{ ")?;
@@ -144,7 +144,7 @@ impl Printer {
     }
 
     fn union_relation(&mut self, space: &Space, iter: impl Iterator<Item = Map>) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
                 self.union_map_body(iter)
@@ -174,7 +174,7 @@ impl Printer {
     }
 
     fn basic(&mut self, space: &Space, data: &BasicRelationData, set: bool) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
                 self.text("{ ")?;
@@ -220,12 +220,12 @@ impl Printer {
                 data.eq.rows() + data.ineq.rows(),
                 1 + width
             ))?;
-            if self.format == OutputFormat::ExtPolylib {
+            if self.state.format == OutputFormat::ExtPolylib {
                 self.text(&format!(" {outputs} {inputs} {locals} {params}"))?;
             }
             self.finish_line()?;
         }
-        self.int_width = 5;
+        self.state.int_width = 5;
         for (kind, rows) in [(0, &data.eq), (1, &data.ineq)] {
             for i in 0..rows.rows() {
                 self.ctx().check_tick()?;
@@ -249,7 +249,7 @@ impl Printer {
 
     pub(super) fn map_body(&mut self, map: &Map) -> IslResult<()> {
         let space = map.space();
-        let latex = self.format == OutputFormat::Latex;
+        let latex = self.state.format == OutputFormat::Latex;
         let mut split = Vec::new();
         for part in map.basic_maps() {
             self.ctx().check_tick()?;
@@ -463,7 +463,7 @@ impl Printer {
         let negative = row[last] < 0;
         let div = &data.div;
         if let Some(pos) = last.checked_sub(1 + space.total_dim())
-            && self.format != OutputFormat::C
+            && self.state.format != OutputFormat::C
             && self.division_known(div, pos)
             && row[last].is_divisible_by(&div.row(pos)[0])
         {

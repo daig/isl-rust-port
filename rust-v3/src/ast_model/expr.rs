@@ -575,7 +575,8 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the set belongs to a different context.
-    pub fn try_expr_from_set(&self, mut set: Set) -> IslResult<AstExpr> {
+    pub fn try_expr_from_set(&self, set: impl std::borrow::Borrow<Set>) -> IslResult<AstExpr> {
+        let mut set = set.borrow().clone();
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
         if let Some(projection) = self.schedule_projection()? {
@@ -604,7 +605,7 @@ impl AstBuild {
     /// Panics if the set is incompatible or the operation is interrupted.
     #[must_use]
     #[track_caller]
-    pub fn expr_from_set(&self, set: Set) -> AstExpr {
+    pub fn expr_from_set(&self, set: impl std::borrow::Borrow<Set>) -> AstExpr {
         self.try_expr_from_set(set).expect("AST condition from set")
     }
 }
@@ -730,7 +731,8 @@ macro_rules! lower_multi {
         /// # Panics
         ///
         /// Panics if the expression belongs to a different context.
-        pub fn $try(&self, mapping: $ty) -> IslResult<AstExpr> {
+        pub fn $try(&self, mapping: impl std::borrow::Borrow<$ty>) -> IslResult<AstExpr> {
+            let mapping = mapping.borrow().clone();
             self.ctx().assert_same(mapping.ctx());
             self.ctx().check_tick()?;
             self.lower_external_multi($convert(mapping)?, AstOp::$op)
@@ -743,7 +745,7 @@ macro_rules! lower_multi {
         /// Panics for incompatible inputs or interruption.
         #[must_use]
         #[track_caller]
-        pub fn $name(&self, mapping: $ty) -> AstExpr {
+        pub fn $name(&self, mapping: impl std::borrow::Borrow<$ty>) -> AstExpr {
             self.$try(mapping)
                 .expect("AST expression from multi-affine mapping")
         }
@@ -760,7 +762,11 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the expression belongs to a different context.
-    pub fn try_expr_from_pw_aff(&self, mut expression: PwAff) -> IslResult<AstExpr> {
+    pub fn try_expr_from_pw_aff(
+        &self,
+        expression: impl std::borrow::Borrow<PwAff>,
+    ) -> IslResult<AstExpr> {
+        let mut expression = expression.borrow().clone();
         self.ctx().assert_same(expression.ctx());
         self.ctx().check_tick()?;
         if let Some(projection) = self.schedule_projection()? {
@@ -776,9 +782,38 @@ impl AstBuild {
     /// Panics for incompatible inputs or interruption.
     #[must_use]
     #[track_caller]
-    pub fn expr_from_pw_aff(&self, expression: PwAff) -> AstExpr {
+    pub fn expr_from_pw_aff(&self, expression: impl std::borrow::Borrow<PwAff>) -> AstExpr {
         self.try_expr_from_pw_aff(expression)
             .expect("AST expression from piecewise affine function")
+    }
+
+    /// Build a scalar expression from a single-output mapping.
+    /// # Errors
+    /// Returns an error for a different output arity, incompatible spaces or interruption.
+    /// # Panics
+    /// Panics if the mapping belongs to a different context.
+    pub fn try_expr_from_pw_multi_aff(
+        &self,
+        mapping: impl std::borrow::Borrow<PwMultiAff>,
+    ) -> IslResult<AstExpr> {
+        let mapping = mapping.borrow();
+        self.ctx().assert_same(mapping.ctx());
+        self.ctx().check_tick()?;
+        let space = mapping.space();
+        if space.tuple_dim(crate::aff::multi_result_tuple(space)) != Some(1) {
+            return Err(invalid("expected a single-output mapping"));
+        }
+        self.try_expr_from_pw_aff(mapping.try_pw_aff_at(0)?)
+    }
+
+    /// Build a scalar expression from a single-output mapping.
+    /// # Panics
+    /// Panics if the mapping cannot be lowered or traversal is interrupted.
+    #[must_use]
+    #[track_caller]
+    pub fn expr_from_pw_multi_aff(&self, mapping: impl std::borrow::Borrow<PwMultiAff>) -> AstExpr {
+        self.try_expr_from_pw_multi_aff(mapping)
+            .expect("AST expression from single-output mapping")
     }
 
     pub(super) fn lower_pw_aff(&self, mut expression: PwAff) -> IslResult<AstExpr> {

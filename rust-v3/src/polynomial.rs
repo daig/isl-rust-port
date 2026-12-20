@@ -901,8 +901,8 @@ mod tests {
             let fold_union = UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
                 .add_piece(piecewise_fold.clone());
 
-            assert!(!nan.plain_is_equal(&nan.clone()));
-            assert!(!fold.plain_is_equal(&fold.clone()));
+            assert!(!nan.plain_is_equal(nan.clone()));
+            assert!(!fold.plain_is_equal(fold.clone()));
             assert!(!piecewise.plain_is_equal(&piecewise.clone()));
             assert!(!piecewise_fold.plain_is_equal(&piecewise_fold.clone()));
             assert!(union.plain_is_equal(&union.clone()));

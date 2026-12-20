@@ -5,7 +5,13 @@ use crate::{IslResult, Space, UnionMap};
 impl ScheduleConstraints {
     /// Set the relations of a conditional validity constraint together.
     #[must_use]
-    pub fn set_conditional_validity_pair(self, condition: UnionMap, validity: UnionMap) -> Self {
+    pub fn set_conditional_validity_pair(
+        self,
+        condition: impl std::borrow::Borrow<UnionMap>,
+        validity: impl std::borrow::Borrow<UnionMap>,
+    ) -> Self {
+        let condition = condition.borrow().clone();
+        let validity = validity.borrow().clone();
         self.ctx().assert_same(condition.ctx());
         self.ctx().assert_same(validity.ctx());
         self.set_condition(condition)
@@ -71,7 +77,7 @@ impl ScheduleConstraints {
     ///
     /// Panics if the mapping belongs to another context or the computation fails.
     #[must_use]
-    pub fn apply(self, mapping: UnionMap) -> Self {
+    pub fn apply(self, mapping: impl std::borrow::Borrow<UnionMap>) -> Self {
         self.try_apply(mapping)
             .expect("cannot apply schedule constraints")
     }
@@ -85,7 +91,8 @@ impl ScheduleConstraints {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_apply(self, mapping: UnionMap) -> IslResult<Self> {
+    pub fn try_apply(self, mapping: impl std::borrow::Borrow<UnionMap>) -> IslResult<Self> {
+        let mapping = mapping.borrow().clone();
         self.ctx().assert_same(mapping.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;

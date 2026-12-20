@@ -202,7 +202,8 @@ impl Constraint {
     ///
     /// Panics if the operands belong to different contexts.
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         Rc::ptr_eq(&self.0, &other.0)
             || (self.0.kind == other.0.kind
@@ -447,7 +448,8 @@ impl Aff {
     ///
     /// Panics if the operands belong to different contexts.
     #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         if Rc::ptr_eq(&self.core, &other.core) {
             return !self.core.involves_nan();
@@ -1104,7 +1106,8 @@ impl MultiVal {
     }
 
     #[must_use]
-    pub fn is_equal(&self, other: &Self) -> bool {
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.plain_is_equal(other)
     }
 
@@ -1130,7 +1133,8 @@ impl MultiVal {
         clippy::should_implement_trait,
         reason = "Preserve the inherent API alongside Add"
     )]
-    pub fn add(self, other: Self) -> Self {
+    pub fn add(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, Add::add)
     }
 
@@ -1146,19 +1150,22 @@ impl MultiVal {
         clippy::should_implement_trait,
         reason = "Preserve the inherent API alongside Sub"
     )]
-    pub fn sub(self, other: Self) -> Self {
+    pub fn sub(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, Sub::sub)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn min(self, other: Self) -> Self {
+    pub fn min(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, Val::min)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn max(self, other: Self) -> Self {
+    pub fn max(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, Val::max)
     }
 
@@ -1192,19 +1199,22 @@ impl MultiVal {
 
     #[must_use]
     #[track_caller]
-    pub fn scale_multi(self, other: Self) -> Self {
+    pub fn scale_multi(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, Mul::mul)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn scale_down_multi(self, other: Self) -> Self {
+    pub fn scale_down_multi(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, core::ops::Div::div)
     }
 
     #[must_use]
     #[track_caller]
-    pub fn mod_floor_multi(self, other: Self) -> Self {
+    pub fn mod_floor_multi(self, other: impl std::borrow::Borrow<Self>) -> Self {
+        let other = other.borrow().clone();
         self.binary(other, Val::mod_floor)
     }
 
@@ -1360,7 +1370,8 @@ impl MultiId {
     /// Panics if `position` is out of bounds or `value` belongs to another context.
     #[must_use]
     #[track_caller]
-    pub fn set_at(mut self, position: usize, value: Id) -> Self {
+    pub fn set_at(mut self, position: usize, value: impl std::borrow::Borrow<Id>) -> Self {
+        let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         assert!(position < self.len(), "multi-id position out of bounds");
         self.core.inner_mut().elements[position] = value;
@@ -1695,7 +1706,7 @@ mod tests {
             assert!(
                 mv.clone()
                     .neg()
-                    .is_equal(&MultiVal::new(s.clone(), vec![ctx.val(-3), ctx.val(4)]))
+                    .is_equal(MultiVal::new(s.clone(), vec![ctx.val(-3), ctx.val(4)]))
             );
             let sum = mv
                 .clone()
@@ -1723,11 +1734,11 @@ mod tests {
             let space = SetSpace::anonymous(&ctx, 0, 1);
             let finite = MultiVal::new(space.clone(), vec![ctx.val(7)]);
             assert!(finite.plain_is_equal(&finite.clone()));
-            assert!(finite.is_equal(&finite.clone()));
+            assert!(finite.is_equal(finite.clone()));
 
             let nan = MultiVal::new(space, vec![ctx.val_nan()]);
             assert!(!nan.plain_is_equal(&nan.clone()));
-            assert!(!nan.is_equal(&nan.clone()));
+            assert!(!nan.is_equal(nan.clone()));
         });
     }
 

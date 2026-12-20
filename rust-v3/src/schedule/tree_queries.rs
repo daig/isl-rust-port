@@ -25,7 +25,8 @@ impl Schedule {
     ///
     /// Panics if contexts differ or the comparison is interrupted.
     #[must_use]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.try_plain_is_equal(other)
             .expect("schedule comparison failed")
     }
@@ -39,7 +40,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_plain_is_equal(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let mut pending = vec![(self.root(), other.root())];
         while let Some((a, b)) = pending.pop() {
@@ -116,7 +118,8 @@ impl ScheduleNode {
     ///
     /// Panics if contexts differ or the comparison is interrupted.
     #[must_use]
-    pub fn is_equal(&self, other: &Self) -> bool {
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.try_is_equal(other)
             .expect("schedule position comparison failed")
     }
@@ -130,7 +133,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_is_equal(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         self.try_same_position(other)
@@ -142,7 +146,8 @@ impl ScheduleNode {
     ///
     /// Panics if contexts differ or the comparison is interrupted.
     #[must_use]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+        let other = other.borrow();
         self.is_equal(other)
     }
 
@@ -155,7 +160,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_plain_is_equal(&self, other: &Self) -> IslResult<bool> {
+    pub fn try_plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        let other = other.borrow();
         self.try_is_equal(other)
     }
 

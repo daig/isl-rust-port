@@ -470,14 +470,15 @@ impl Set {
 macro_rules! basic_hull {
     ($basic:ty) => {
         impl $basic {
-            hull_operation!(plain_unshifted_simple_hull, try_plain_unshifted_simple_hull, Self, "Retain only shared bounds and equalities.", other: Self);
+            hull_operation!(plain_unshifted_simple_hull, try_plain_unshifted_simple_hull, Self, "Retain only shared bounds and equalities.", other: impl std::borrow::Borrow<Self>);
 
             /// Retain only shared bounds and equalities.
             ///
             /// # Errors
             ///
             /// Returns an error if spaces differ or the computation is interrupted.
-            pub fn try_plain_unshifted_simple_hull(self, other: Self) -> IslResult<Self> {
+            pub fn try_plain_unshifted_simple_hull(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;

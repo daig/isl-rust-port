@@ -59,7 +59,7 @@
 //!     .set_schedule_map(order)
 //!     .try_compute_flow()?;
 //! let schedule = ScheduleConstraints::on_domain(domain)
-//!     .set_validity(flow.must_dependence().clone())
+//!     .set_validity(flow.must_dependence())
 //!     .try_compute_schedule()?;
 //! let ast = AstBuild::try_new(&ctx)?.try_node_from_schedule(schedule)?;
 //! let c = ast.try_to_c_str()?;
@@ -143,11 +143,11 @@ pub use polynomial::{
     FoldKind, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, Term,
     UnionPwQPolynomial, UnionPwQPolynomialFold,
 };
-pub use printer::{OutputFormat, Printer, YamlStyle};
-pub use relation::{BasicMap, BasicSet, LpResult, Map, Point, Set};
+pub use printer::{DynPrinter, IoWriter, OutputFormat, Printer, YamlStyle};
+pub use relation::{BasicMap, BasicSet, LpResult, Map, Point, Points, Set};
 pub use schedule::{
-    AstLoopType, Schedule, ScheduleConstraints, ScheduleConstraintsData, ScheduleNode,
-    ScheduleNodeKind, ScheduleNodeView,
+    AstLoopType, BandSpec, Schedule, ScheduleConstraints, ScheduleConstraintsData, ScheduleNode,
+    ScheduleNodeKind, ScheduleNodeView, ScheduleSpec,
 };
 pub use space::{AffCoeffDim, MapDim, MapSpace, SetDim, SetSpace, Space, SpaceDim, SpaceTuple};
 pub use storage::{IntMat, IntVec};
@@ -158,3 +158,63 @@ pub use stream::{Stream, StreamObj, Token, TokenKind};
 
 #[cfg(test)]
 mod typed_api_tests;
+
+macro_rules! borrowed_handle {
+    ($($handle:ty),*) => {
+        $(
+            impl From<&$handle> for $handle {
+                fn from(value: &$handle) -> Self {
+                    value.clone()
+                }
+            }
+        )*
+    };
+}
+borrowed_handle!(
+    Id,
+    Val,
+    IntVec,
+    IntMat,
+    Space,
+    SetSpace,
+    MapSpace,
+    LocalSpace,
+    Constraint,
+    Aff,
+    MultiAff,
+    MultiVal,
+    MultiId,
+    BasicSet,
+    BasicMap,
+    Set,
+    Map,
+    Point,
+    UnionSet,
+    UnionMap,
+    PwAff,
+    PwMultiAff,
+    MultiPwAff,
+    UnionPwAff,
+    UnionPwMultiAff,
+    MultiUnionPwAff,
+    Schedule,
+    ScheduleNode,
+    ScheduleConstraints,
+    UnionAccessInfo,
+    UnionFlow,
+    AstBuild,
+    AstNode,
+    AstExpr
+);
+#[cfg(feature = "polynomial")]
+borrowed_handle!(
+    Term,
+    QPolynomial,
+    QPolynomialFold,
+    PwQPolynomial,
+    PwQPolynomialFold,
+    UnionPwQPolynomial,
+    UnionPwQPolynomialFold
+);
+mod iteration;
+pub use iteration::Walk;

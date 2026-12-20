@@ -21,7 +21,7 @@ macro_rules! operation {
         #[must_use]
         #[track_caller]
         pub fn $name(self $(, $arg: $ty)*) -> $result {
-            $(self.ctx().assert_same($assert.ctx());)?
+            $(self.ctx().assert_same(std::borrow::Borrow::borrow(&$assert).ctx());)?
             self.$try_name($($arg),*).expect(concat!(stringify!($name), " failed"))
         }
     };
@@ -533,7 +533,7 @@ impl BasicSet {
         ))
     }
 
-    operation!("Take the preimage under a homogeneous affine matrix.", preimage_mat, try_preimage_mat, Self, transform: IntMat; transform);
+    operation!("Take the preimage under a homogeneous affine matrix.", preimage_mat, try_preimage_mat, Self, transform: impl std::borrow::Borrow<IntMat>; transform);
 
     /// Take the preimage under a homogeneous affine matrix.
     ///
@@ -544,7 +544,11 @@ impl BasicSet {
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_preimage_mat(mut self, transform: IntMat) -> IslResult<Self> {
+    pub fn try_preimage_mat(
+        mut self,
+        transform: impl std::borrow::Borrow<IntMat>,
+    ) -> IslResult<Self> {
+        let transform = transform.borrow().clone();
         self.ctx().assert_same(transform.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -653,7 +657,7 @@ fn drop_dim_constraints(
 
 macro_rules! basic_pair {
     ($doc:literal, $name:ident, $try_name:ident, $other:ty, $impl:expr) => {
-        operation!($doc, $name, $try_name, Self, other: $other; other);
+        operation!($doc, $name, $try_name, Self, other: impl std::borrow::Borrow<$other>; other);
 
         #[doc = $doc]
         ///
@@ -664,7 +668,8 @@ macro_rules! basic_pair {
         /// # Panics
         ///
         /// Panics if the operands have different contexts.
-        pub fn $try_name(mut self, other: $other) -> IslResult<Self> {
+        pub fn $try_name(mut self, other: impl std::borrow::Borrow<$other>) -> IslResult<Self> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let ctx = self.ctx().clone();
             ctx.check_tick()?;
@@ -756,7 +761,12 @@ impl BasicMap {
     ///
     /// Panics on incompatible spaces or when interrupted.
     #[must_use]
-    pub fn from_domain_and_range(domain: BasicSet, range: BasicSet) -> Self {
+    pub fn from_domain_and_range(
+        domain: impl std::borrow::Borrow<BasicSet>,
+        range: impl std::borrow::Borrow<BasicSet>,
+    ) -> Self {
+        let domain = domain.borrow().clone();
+        let range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         Self::try_from_domain_and_range(domain, range)
             .expect("domain and range construction failed")
@@ -771,7 +781,12 @@ impl BasicMap {
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_from_domain_and_range(mut domain: BasicSet, mut range: BasicSet) -> IslResult<Self> {
+    pub fn try_from_domain_and_range(
+        domain: impl std::borrow::Borrow<BasicSet>,
+        range: impl std::borrow::Borrow<BasicSet>,
+    ) -> IslResult<Self> {
+        let mut domain = domain.borrow().clone();
+        let mut range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         domain.ctx().check_tick()?;
         if !domain.space().is_proper_set() || !range.space().is_proper_set() {
@@ -934,7 +949,7 @@ impl BasicMap {
 }
 
 impl BasicSet {
-    operation!("Apply a basic map to this set.", apply, try_apply, Self, map: BasicMap; map);
+    operation!("Apply a basic map to this set.", apply, try_apply, Self, map: impl std::borrow::Borrow<BasicMap>; map);
 
     /// Apply a basic map to this set.
     ///
@@ -945,7 +960,8 @@ impl BasicSet {
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_apply(self, map: BasicMap) -> IslResult<Self> {
+    pub fn try_apply(self, map: impl std::borrow::Borrow<BasicMap>) -> IslResult<Self> {
+        let map = map.borrow().clone();
         self.ctx().assert_same(map.ctx());
         if !self.space().is_proper_set() {
             return Err(IslError::Invalid(
@@ -958,7 +974,7 @@ impl BasicSet {
         Ok(Self { core: result.core })
     }
 
-    operation!("Restore the space and division definitions of a basic set.", from_underlying_set, try_from_underlying_set, Self, like: Self; like);
+    operation!("Restore the space and division definitions of a basic set.", from_underlying_set, try_from_underlying_set, Self, like: impl std::borrow::Borrow<Self>; like);
 
     /// Restore the space and division definitions of a basic set.
     ///
@@ -969,7 +985,11 @@ impl BasicSet {
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_from_underlying_set(mut self, like: Self) -> IslResult<Self> {
+    pub fn try_from_underlying_set(
+        mut self,
+        like: impl std::borrow::Borrow<Self>,
+    ) -> IslResult<Self> {
+        let like = like.borrow().clone();
         self.ctx().assert_same(like.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -1343,7 +1363,7 @@ fn preimage_affine(
 
 macro_rules! affine_preimage {
     ($name:ident, $try_name:ident, $side:expr, $apply:ident) => {
-        operation!("Take the preimage under a multi-affine expression.", $name, $try_name, Self, affine: MultiAff; affine);
+        operation!("Take the preimage under a multi-affine expression.", $name, $try_name, Self, affine: impl std::borrow::Borrow<MultiAff>; affine);
 
         /// Take the preimage under a multi-affine expression.
         ///
@@ -1354,7 +1374,8 @@ macro_rules! affine_preimage {
         /// # Panics
         ///
         /// Panics if the operands have different contexts.
-        pub fn $try_name(self, affine: MultiAff) -> IslResult<Self> {
+        pub fn $try_name(self, affine: impl std::borrow::Borrow<MultiAff>) -> IslResult<Self> {
+            let affine = affine.borrow().clone();
             self.ctx().assert_same(affine.ctx());
             self.$apply($side, affine)
         }
@@ -1914,12 +1935,13 @@ macro_rules! union_algebra {
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
-            pub fn try_plain_is_equal(&self, other: &Self) -> IslResult<bool> {
+            pub fn try_plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
                 self.ctx().assert_same(other.ctx());
                 union_equal(&self.core, &other.core)
             }
 
-            operation!("Combine the two relations into a union.", union, try_union, Self, other: Self; other);
+            operation!("Combine the two relations into a union.", union, try_union, Self, other: impl std::borrow::Borrow<Self>; other);
 
             /// Combine the two relations into a union.
             ///
@@ -1930,7 +1952,8 @@ macro_rules! union_algebra {
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
-            pub fn try_union(mut self, mut other: Self) -> IslResult<Self> {
+            pub fn try_union(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let mut other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 align_union(&mut self.core, other.space())?;
                 align_union(&mut other.core, self.space())?;
@@ -1958,7 +1981,8 @@ macro_rules! union_algebra {
             ///
             /// Panics if the operands have different contexts or normalization fails.
             #[must_use]
-            pub fn plain_is_disjoint(&self, other: &Self) -> bool {
+            pub fn plain_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+            let other = other.borrow();
                 self.ctx().assert_same(other.ctx());
                 self.try_plain_is_disjoint(other).expect("disjointness test failed")
             }
@@ -1972,7 +1996,8 @@ macro_rules! union_algebra {
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
-            pub fn try_plain_is_disjoint(&self, other: &Self) -> IslResult<bool> {
+            pub fn try_plain_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+            let other = other.borrow();
                 self.ctx().assert_same(other.ctx());
                 if self.plain_is_empty() || other.plain_is_empty() || !self.space().has_equal_tuples(other.space()) {
                     return Ok(true);
@@ -2335,7 +2360,7 @@ impl Set {
         Ok(self)
     }
 
-    operation!("Bound each set dimension from below.", lower_bound_multi_val, try_lower_bound_multi_val, Self, bounds: MultiVal; bounds);
+    operation!("Bound each set dimension from below.", lower_bound_multi_val, try_lower_bound_multi_val, Self, bounds: impl std::borrow::Borrow<MultiVal>; bounds);
 
     /// Bound each set dimension from below.
     ///
@@ -2346,12 +2371,16 @@ impl Set {
     /// # Panics
     ///
     /// Panics if the bounds belong to a different context.
-    pub fn try_lower_bound_multi_val(self, bounds: MultiVal) -> IslResult<Self> {
+    pub fn try_lower_bound_multi_val(
+        self,
+        bounds: impl std::borrow::Borrow<MultiVal>,
+    ) -> IslResult<Self> {
+        let bounds = bounds.borrow().clone();
         self.ctx().assert_same(bounds.ctx());
         self.try_bound_multi(bounds, Bound::Lower)
     }
 
-    operation!("Bound each set dimension from above.", upper_bound_multi_val, try_upper_bound_multi_val, Self, bounds: MultiVal; bounds);
+    operation!("Bound each set dimension from above.", upper_bound_multi_val, try_upper_bound_multi_val, Self, bounds: impl std::borrow::Borrow<MultiVal>; bounds);
 
     /// Bound each set dimension from above.
     ///
@@ -2362,7 +2391,11 @@ impl Set {
     /// # Panics
     ///
     /// Panics if the bounds belong to a different context.
-    pub fn try_upper_bound_multi_val(self, bounds: MultiVal) -> IslResult<Self> {
+    pub fn try_upper_bound_multi_val(
+        self,
+        bounds: impl std::borrow::Borrow<MultiVal>,
+    ) -> IslResult<Self> {
+        let bounds = bounds.borrow().clone();
         self.ctx().assert_same(bounds.ctx());
         self.try_bound_multi(bounds, Bound::Upper)
     }
@@ -2539,7 +2572,7 @@ fn intersect_union(
 macro_rules! union_intersections {
     ($ty:ty) => {
         impl $ty {
-            operation!("Intersect two relations.", intersect, try_intersect, Self, other: Self; other);
+            operation!("Intersect two relations.", intersect, try_intersect, Self, other: impl std::borrow::Borrow<Self>; other);
 
             /// Intersect two relations.
             ///
@@ -2550,13 +2583,14 @@ macro_rules! union_intersections {
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn try_intersect(self, other: Self) -> IslResult<Self> {
+            pub fn try_intersect(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 let ctx = self.ctx().clone();
                 intersect_union(self.core, other.core, false, &mut || ctx.check_tick()).map(Self::from_core)
             }
 
-            operation!("Intersect with a parameter domain.", intersect_params, try_intersect_params, Self, params: Set; params);
+            operation!("Intersect with a parameter domain.", intersect_params, try_intersect_params, Self, params: impl std::borrow::Borrow<Set>; params);
 
             /// Intersect with a parameter domain.
             ///
@@ -2567,13 +2601,14 @@ macro_rules! union_intersections {
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn try_intersect_params(self, params: Set) -> IslResult<Self> {
+            pub fn try_intersect_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let params = params.borrow().clone();
                 self.ctx().assert_same(params.ctx());
                 let ctx = self.ctx().clone();
                 intersect_union(self.core, params.core, true, &mut || ctx.check_tick()).map(Self::from_core)
             }
 
-            operation!("Add outputs over the common domain.", sum, try_sum, Self, other: Self; other);
+            operation!("Add outputs over the common domain.", sum, try_sum, Self, other: impl std::borrow::Borrow<Self>; other);
 
             /// Add outputs over the common domain.
             ///
@@ -2584,7 +2619,8 @@ macro_rules! union_intersections {
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn try_sum(self, other: Self) -> IslResult<Self> {
+            pub fn try_sum(self, other:impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 let tick = &mut || self.ctx().check_tick();
                 tick()?;
@@ -2645,7 +2681,7 @@ fn intersect_side(mut map: Map, mut set: Set, side: SpaceTuple) -> IslResult<Map
 
 macro_rules! map_side_intersection {
     ($name:ident, $fallible:ident, $side:expr) => {
-        operation!("Intersect a map tuple with a set.", $name, $fallible, Self, set: Set; set);
+        operation!("Intersect a map tuple with a set.", $name, $fallible, Self, set: impl std::borrow::Borrow<Set>; set);
 
         /// Intersect a map tuple with a set.
         ///
@@ -2656,7 +2692,8 @@ macro_rules! map_side_intersection {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, set: Set) -> IslResult<Self> {
+        pub fn $fallible(self, set: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+            let set = set.borrow().clone();
             self.ctx().assert_same(set.ctx());
             intersect_side(self, set, $side)
         }
@@ -2786,7 +2823,7 @@ impl Map {
     map_side_intersection!(intersect_domain, try_intersect_domain, SpaceTuple::In);
     map_side_intersection!(intersect_range, try_intersect_range, SpaceTuple::Out);
 
-    operation!("Compose with a map on the range.", apply_range, try_apply_range, Self, other: Self; other);
+    operation!("Compose with a map on the range.", apply_range, try_apply_range, Self, other: impl std::borrow::Borrow<Self>; other);
 
     /// Compose with a map on the range.
     ///
@@ -2797,7 +2834,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_apply_range(mut self, mut other: Self) -> IslResult<Self> {
+    pub fn try_apply_range(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let mut other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
@@ -2806,7 +2844,7 @@ impl Map {
         apply_union(&self.core, &other.core, tick).map(Self::from_core)
     }
 
-    operation!("Apply a map to the domain.", apply_domain, try_apply_domain, Self, other: Self; other);
+    operation!("Apply a map to the domain.", apply_domain, try_apply_domain, Self, other: impl std::borrow::Borrow<Self>; other);
 
     /// Apply a map to the domain.
     ///
@@ -2817,7 +2855,8 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_apply_domain(mut self, mut other: Self) -> IslResult<Self> {
+    pub fn try_apply_domain(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        let mut other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
@@ -2836,7 +2875,12 @@ impl Map {
     /// Panics for incompatible inputs or interruption.
     #[must_use]
     #[track_caller]
-    pub fn from_domain_and_range(domain: Set, range: Set) -> Self {
+    pub fn from_domain_and_range(
+        domain: impl std::borrow::Borrow<Set>,
+        range: impl std::borrow::Borrow<Set>,
+    ) -> Self {
+        let domain = domain.borrow().clone();
+        let range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         Self::try_from_domain_and_range(domain, range).expect("domain and range composition failed")
     }
@@ -2850,7 +2894,12 @@ impl Map {
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_from_domain_and_range(domain: Set, range: Set) -> IslResult<Self> {
+    pub fn try_from_domain_and_range(
+        domain: impl std::borrow::Borrow<Set>,
+        range: impl std::borrow::Borrow<Set>,
+    ) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
+        let range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         domain.ctx().check_tick()?;
         if !domain.space().is_proper_set() || !range.space().is_proper_set() {
@@ -2863,7 +2912,7 @@ impl Map {
 }
 
 impl Set {
-    operation!("Apply a map to this set.", apply, try_apply, Self, map: Map; map);
+    operation!("Apply a map to this set.", apply, try_apply, Self, map: impl std::borrow::Borrow<Map>; map);
 
     /// Apply a map to this set.
     ///
@@ -2874,7 +2923,8 @@ impl Set {
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_apply(self, map: Map) -> IslResult<Self> {
+    pub fn try_apply(self, map: impl std::borrow::Borrow<Map>) -> IslResult<Self> {
+        let map = map.borrow().clone();
         self.ctx().assert_same(map.ctx());
         map.try_intersect_domain(self)?.try_range()
     }
@@ -2977,7 +3027,7 @@ macro_rules! product_method {
         );
     };
     (union, $name:ident, $fallible:ident, $kind:ident) => {
-        operation!("Compute a Cartesian product over the specified tuples.", $name, $fallible, Self, other: Self; other);
+        operation!("Compute a Cartesian product over the specified tuples.", $name, $fallible, Self, other: impl std::borrow::Borrow<Self>; other);
 
         /// Compute a Cartesian product over the specified tuples.
         ///
@@ -2988,7 +3038,8 @@ macro_rules! product_method {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(mut self, mut other: Self) -> IslResult<Self> {
+        pub fn $fallible(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let mut other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let ctx = self.ctx().clone();
             let tick = &mut || ctx.check_tick();
@@ -3005,7 +3056,7 @@ macro_rules! product_method {
 
 macro_rules! flat_product_method {
     ($name:ident, $fallible:ident, $product:ident, $flatten:ident) => {
-        operation!("Compute a Cartesian product and flatten its product tuples.", $name, $fallible, Self, other: Self; other);
+        operation!("Compute a Cartesian product and flatten its product tuples.", $name, $fallible, Self, other: impl std::borrow::Borrow<Self>; other);
 
         /// Compute a Cartesian product and flatten its product tuples.
         ///
@@ -3016,7 +3067,8 @@ macro_rules! flat_product_method {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, other: Self) -> IslResult<Self> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.$product(other)?.$flatten()
         }
@@ -3348,7 +3400,7 @@ fn intersect_set_factor(mut set: Set, mut factor: Set, keep_range: bool) -> IslR
 
 macro_rules! factor_intersection {
     ($name:ident, $fallible:ident, $other:ty, $apply:ident $(, $arg:expr)*) => {
-        operation!("Intersect a factor of a wrapped tuple.", $name, $fallible, Self, factor: $other; factor);
+        operation!("Intersect a factor of a wrapped tuple.", $name, $fallible, Self, factor: impl std::borrow::Borrow<$other>; factor);
 
         /// Intersect a factor of a wrapped tuple.
         ///
@@ -3359,7 +3411,8 @@ macro_rules! factor_intersection {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, factor: $other) -> IslResult<Self> {
+        pub fn $fallible(self, factor: impl std::borrow::Borrow<$other>) -> IslResult<Self> {
+            let factor = factor.borrow().clone();
             self.ctx().assert_same(factor.ctx());
             $apply(self, factor $(, $arg)*)
         }
@@ -3669,7 +3722,8 @@ macro_rules! lex_constructor {
         /// Panics if construction fails or is interrupted.
         #[must_use]
         #[track_caller]
-        pub fn $name(space: SetSpace) -> Self {
+        pub fn $name(space: impl std::borrow::Borrow<SetSpace>) -> Self {
+            let space = space.borrow().clone();
             Self::$fallible(space).expect("lexicographic comparison failed")
         }
 
@@ -3678,7 +3732,8 @@ macro_rules! lex_constructor {
         /// # Errors
         ///
         /// Returns an error for a parameter domain or interruption.
-        pub fn $fallible(space: SetSpace) -> IslResult<Self> {
+        pub fn $fallible(space: impl std::borrow::Borrow<SetSpace>) -> IslResult<Self> {
+            let space = space.borrow().clone();
             if !space.is_proper_set() {
                 return Err(IslError::Invalid("expected proper set space".into()));
             }
@@ -3693,7 +3748,8 @@ macro_rules! lex_constructor {
         /// Panics for an invalid prefix length or interruption.
         #[must_use]
         #[track_caller]
-        pub fn $prefix(space: MapSpace, n: usize) -> Self {
+        pub fn $prefix(space: impl std::borrow::Borrow<MapSpace>, n: usize) -> Self {
+            let space = space.borrow().clone();
             Self::$try_prefix(space, n).expect("lexicographic comparison failed")
         }
 
@@ -3702,7 +3758,8 @@ macro_rules! lex_constructor {
         /// # Errors
         ///
         /// Returns an error for an invalid prefix length or interruption.
-        pub fn $try_prefix(space: MapSpace, n: usize) -> IslResult<Self> {
+        pub fn $try_prefix(space: impl std::borrow::Borrow<MapSpace>, n: usize) -> IslResult<Self> {
+            let space = space.borrow().clone();
             lex_first(space, n, $greater, $equal)
         }
     };
@@ -3710,7 +3767,7 @@ macro_rules! lex_constructor {
 
 macro_rules! lex_parts {
     ($class:ident, $name:ident, $fallible:ident, $constructor:ident) => {
-        operation!("Compare the two relations lexicographically.", $name, $fallible, Map, other: Self; other);
+        operation!("Compare the two relations lexicographically.", $name, $fallible, Map, other: impl std::borrow::Borrow<Self>; other);
 
         /// Compare the two relations lexicographically.
         ///
@@ -3721,7 +3778,8 @@ macro_rules! lex_parts {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, other: Self) -> IslResult<Map> {
+        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Map> {
+            let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             lex_parts!(@apply $class, self, other, $constructor)
         }
@@ -3831,7 +3889,7 @@ fn preimage_union(
 
 macro_rules! piecewise_preimage {
     ($name:ident, $fallible:ident, $side:expr, $restrict:ident) => {
-        operation!("Take the preimage under a piecewise multi-affine expression.", $name, $fallible, Self, affine: PwMultiAff; affine);
+        operation!("Take the preimage under a piecewise multi-affine expression.", $name, $fallible, Self, affine: impl std::borrow::Borrow<PwMultiAff>; affine);
 
         /// Take the preimage under a piecewise multi-affine expression.
         ///
@@ -3842,7 +3900,8 @@ macro_rules! piecewise_preimage {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(mut self, mut affine: PwMultiAff) -> IslResult<Self> {
+        pub fn $fallible(mut self, affine: impl std::borrow::Borrow<PwMultiAff>) -> IslResult<Self> {
+            let mut affine = affine.borrow().clone();
             self.ctx().assert_same(affine.ctx());
             let ctx = self.ctx().clone();
             let tick = &mut || ctx.check_tick();

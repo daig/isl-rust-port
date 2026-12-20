@@ -1477,7 +1477,7 @@ mod tests {
         assert!(
             map.clone()
                 .fixed_power(-3)
-                .is_equal(&map.clone().reverse().fixed_power(3))
+                .is_equal(map.clone().reverse().fixed_power(3))
         );
 
         let mut bytes = [0; 17];
@@ -1489,7 +1489,7 @@ mod tests {
         let local = LocalSpace::from(power.space().clone());
         let expected =
             BasicMap::from_constraints(local.clone(), vec![Constraint::equality(local, coeffs)]);
-        assert!(power.is_equal(&Map::from_basic_map(expected)));
+        assert!(power.is_equal(Map::from_basic_map(expected)));
     }
 
     #[test]

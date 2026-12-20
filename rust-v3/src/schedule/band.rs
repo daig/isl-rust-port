@@ -209,13 +209,13 @@ impl ScheduleNode {
         Ok(Set::empty(set_space(wrapped)))
     }
 
-    transform!(band_scale, try_band_scale, factors: MultiVal);
-    transform!(band_scale_down, try_band_scale_down, factors: MultiVal);
-    transform!(band_mod, try_band_mod, factors: MultiVal);
-    transform!(band_shift, try_band_shift, shift: MultiUnionPwAff);
-    transform!(band_tile, try_band_tile, sizes: MultiVal);
+    transform!(band_scale, try_band_scale, factors: impl std::borrow::Borrow<MultiVal>);
+    transform!(band_scale_down, try_band_scale_down, factors: impl std::borrow::Borrow<MultiVal>);
+    transform!(band_mod, try_band_mod, factors: impl std::borrow::Borrow<MultiVal>);
+    transform!(band_shift, try_band_shift, shift: impl std::borrow::Borrow<MultiUnionPwAff>);
+    transform!(band_tile, try_band_tile, sizes: impl std::borrow::Borrow<MultiVal>);
     transform!(band_split, try_band_split, position: usize);
-    transform!(band_gist, try_band_gist, context: UnionSet);
+    transform!(band_gist, try_band_gist, context: impl std::borrow::Borrow<UnionSet>);
     transform!(band_sink, try_band_sink);
 
     /// Multiply by the given factors and round each coordinate down.
@@ -227,8 +227,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_band_scale(self, factors: MultiVal) -> IslResult<Self> {
-        self.try_band_factors(factors, |coordinate, value| {
+    pub fn try_band_scale(self, factors: impl std::borrow::Borrow<MultiVal>) -> IslResult<Self> {
+        self.try_band_factors(factors.borrow().clone(), |coordinate, value| {
             coordinate.try_scale_val(value)?.try_floor()
         })
     }
@@ -242,8 +242,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_band_scale_down(self, factors: MultiVal) -> IslResult<Self> {
-        self.try_band_factors(factors, |coordinate, value| {
+    pub fn try_band_scale_down(
+        self,
+        factors: impl std::borrow::Borrow<MultiVal>,
+    ) -> IslResult<Self> {
+        self.try_band_factors(factors.borrow().clone(), |coordinate, value| {
             coordinate.try_scale_down_val(value)?.try_floor()
         })
     }
@@ -257,8 +260,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_band_mod(self, factors: MultiVal) -> IslResult<Self> {
-        self.try_band_factors(factors, UnionPwAff::try_mod_val)
+    pub fn try_band_mod(self, factors: impl std::borrow::Borrow<MultiVal>) -> IslResult<Self> {
+        self.try_band_factors(factors.borrow().clone(), UnionPwAff::try_mod_val)
     }
 
     fn try_band_factors(
@@ -286,7 +289,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_band_shift(self, shift: MultiUnionPwAff) -> IslResult<Self> {
+    pub fn try_band_shift(
+        self,
+        shift: impl std::borrow::Borrow<MultiUnionPwAff>,
+    ) -> IslResult<Self> {
+        let shift = shift.borrow().clone();
         self.ctx().assert_same(shift.ctx());
         let (state, child) = self.try_band_parts()?;
         self.check_unanchored_band()?;
@@ -314,7 +321,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_band_tile(self, sizes: MultiVal) -> IslResult<Self> {
+    pub fn try_band_tile(self, sizes: impl std::borrow::Borrow<MultiVal>) -> IslResult<Self> {
+        let sizes = sizes.borrow().clone();
         self.ctx().assert_same(sizes.ctx());
         let (original, child) = self.try_band_parts()?;
         self.check_unanchored_band()?;
@@ -401,7 +409,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_band_gist(self, context: UnionSet) -> IslResult<Self> {
+    pub fn try_band_gist(self, context: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let (state, child) = self.try_band_parts()?;
         if state.partial_schedule.is_empty() {

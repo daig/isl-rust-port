@@ -130,7 +130,7 @@ fn affine_constraints_keep_divisions_and_drop_positive_denominator() {
     for c in [equality, inequality] {
         let expected = Constraint::new(local.clone(), c.kind(), ctx.int_vec([-1, 2, -3, 4]));
         let basic = BasicSet::from_constraint(c);
-        assert!(basic.plain_is_equal(&BasicSet::from_constraints(local.clone(), vec![expected])));
+        assert!(basic.plain_is_equal(BasicSet::from_constraints(local.clone(), vec![expected])));
     }
 }
 
@@ -148,7 +148,7 @@ fn sparse_map_constraint_uses_distinct_input_and_output_columns() {
     let row = Constraint::inequality(local.clone(), ctx.int_vec([9, -2, 0, 3, -5]));
     let basic = BasicMap::from_constraint(c);
     assert_eq!(basic.map_space(), map);
-    assert!(basic.plain_is_equal(&BasicMap::from_constraints(local, vec![row])));
+    assert!(basic.plain_is_equal(BasicMap::from_constraints(local, vec![row])));
 }
 
 #[test]

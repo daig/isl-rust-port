@@ -467,7 +467,8 @@ impl UnionPwMultiAff {
     ///
     /// Panics if construction fails or is interrupted.
     #[must_use]
-    pub fn from_union_pw_aff(value: UnionPwAff) -> Self {
+    pub fn from_union_pw_aff(value: impl std::borrow::Borrow<UnionPwAff>) -> Self {
+        let value = value.borrow();
         Self::try_from_union_pw_aff(value).expect("cannot promote union affine expression")
     }
 
@@ -476,11 +477,8 @@ impl UnionPwMultiAff {
     /// # Errors
     ///
     /// Returns an error if interrupted.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "conversion consumes the public handle"
-    )]
-    pub fn try_from_union_pw_aff(value: UnionPwAff) -> IslResult<Self> {
+    pub fn try_from_union_pw_aff(value: impl std::borrow::Borrow<UnionPwAff>) -> IslResult<Self> {
+        let value = value.borrow();
         value.entries().map(PwMultiAff::from_pw_aff).try_fold(
             Self::empty(value.parameter_space().clone()),
             Self::try_add_pw_multi_aff,
@@ -493,7 +491,7 @@ impl UnionPwMultiAff {
     ///
     /// Panics if construction fails or is interrupted.
     #[must_use]
-    pub fn from_domain(value: UnionSet) -> Self {
+    pub fn from_domain(value: impl std::borrow::Borrow<UnionSet>) -> Self {
         Self::try_from_domain(value).expect("cannot construct empty-tuple mappings")
     }
 
@@ -502,11 +500,8 @@ impl UnionPwMultiAff {
     /// # Errors
     ///
     /// Returns an error if interrupted.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "conversion consumes the public handle"
-    )]
-    pub fn try_from_domain(value: UnionSet) -> IslResult<Self> {
+    pub fn try_from_domain(value: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        let value = value.borrow().clone();
         let range = SetSpace::set_from_params(value.parameter_space().clone()).into_space();
         let mut result = Self::empty(value.parameter_space().clone());
         for set in value.entries() {
@@ -523,7 +518,8 @@ impl UnionPwMultiAff {
     ///
     /// Panics if extraction fails or is interrupted.
     #[must_use]
-    pub fn from_union_set(value: UnionSet) -> Self {
+    pub fn from_union_set(value: impl std::borrow::Borrow<UnionSet>) -> Self {
+        let value = value.borrow();
         Self::try_from_union_set(value).expect("cannot extract union set coordinates")
     }
 
@@ -533,11 +529,8 @@ impl UnionPwMultiAff {
     ///
     /// Returns an error if any member has multiple points per parameter value or
     /// computation is interrupted.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "conversion consumes the public handle"
-    )]
-    pub fn try_from_union_set(value: UnionSet) -> IslResult<Self> {
+    pub fn try_from_union_set(value: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        let value = value.borrow();
         value.ctx().check_tick()?;
         let mut result = Self::empty(value.parameter_space().clone());
         for set in value.entries() {
@@ -552,7 +545,8 @@ impl UnionPwMultiAff {
     ///
     /// Panics if extraction fails or is interrupted.
     #[must_use]
-    pub fn from_union_map(value: UnionMap) -> Self {
+    pub fn from_union_map(value: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let value = value.borrow();
         Self::try_from_union_map(value).expect("cannot extract union mapping")
     }
 
@@ -561,11 +555,8 @@ impl UnionPwMultiAff {
     /// # Errors
     ///
     /// Returns an error if any input has multiple outputs or computation is interrupted.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "conversion consumes the public handle"
-    )]
-    pub fn try_from_union_map(value: UnionMap) -> IslResult<Self> {
+    pub fn try_from_union_map(value: impl std::borrow::Borrow<UnionMap>) -> IslResult<Self> {
+        let value = value.borrow();
         value.ctx().check_tick()?;
         let mut result = Self::empty(value.parameter_space().clone());
         for map in value.entries() {
@@ -627,7 +618,8 @@ impl UnionPwMultiAff {
     ///
     /// Panics if the conversion fails or is interrupted.
     #[must_use]
-    pub fn from_multi_union_pw_aff(value: MultiUnionPwAff) -> Self {
+    pub fn from_multi_union_pw_aff(value: impl std::borrow::Borrow<MultiUnionPwAff>) -> Self {
+        let value = value.borrow();
         Self::try_from_multi_union_pw_aff(value)
             .expect("cannot collect union coordinate expressions")
     }
@@ -637,11 +629,10 @@ impl UnionPwMultiAff {
     /// # Errors
     ///
     /// Returns an error if input spaces are invalid or the computation is interrupted.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "conversion consumes the public handle"
-    )]
-    pub fn try_from_multi_union_pw_aff(value: MultiUnionPwAff) -> IslResult<Self> {
+    pub fn try_from_multi_union_pw_aff(
+        value: impl std::borrow::Borrow<MultiUnionPwAff>,
+    ) -> IslResult<Self> {
+        let value = value.borrow();
         let domain = value.try_domain()?;
         let mut result = Self::empty(value.space().clone().params());
         for set in domain.entries() {
@@ -799,11 +790,12 @@ impl MultiUnionPwAff {
 
     /// Promote a scalar union expression to a one-coordinate tuple.
     #[must_use]
-    pub fn from_union_pw_aff(value: UnionPwAff) -> Self {
+    pub fn from_union_pw_aff(value: impl std::borrow::Borrow<UnionPwAff>) -> Self {
+        let value = value.borrow();
         let space = SetSpace::set_from_params(value.parameter_space().clone())
             .into_space()
             .insert_dims(SpaceDim::Set, 0, 1);
-        Self::new(set_space(&space), vec![value], None)
+        Self::new(set_space(&space), vec![value.clone()], None)
     }
 
     /// Convert a multi-affine mapping to a multi-union expression.
@@ -850,7 +842,8 @@ impl MultiUnionPwAff {
     ///
     /// Panics if the range is ambiguous or conversion is interrupted.
     #[must_use]
-    pub fn from_union_pw_multi_aff(value: UnionPwMultiAff) -> Self {
+    pub fn from_union_pw_multi_aff(value: impl std::borrow::Borrow<UnionPwMultiAff>) -> Self {
+        let value = value.borrow();
         Self::try_from_union_pw_multi_aff(value).expect("cannot separate union coordinates")
     }
 
@@ -859,11 +852,10 @@ impl MultiUnionPwAff {
     /// # Errors
     ///
     /// Returns an error for an empty union, incompatible target spaces or interruption.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "conversion consumes the public handle"
-    )]
-    pub fn try_from_union_pw_multi_aff(value: UnionPwMultiAff) -> IslResult<Self> {
+    pub fn try_from_union_pw_multi_aff(
+        value: impl std::borrow::Borrow<UnionPwMultiAff>,
+    ) -> IslResult<Self> {
+        let value = value.borrow();
         value.ctx().check_tick()?;
         let first = value
             .entries()
@@ -904,7 +896,8 @@ impl MultiUnionPwAff {
     ///
     /// Panics if extraction fails or is interrupted.
     #[must_use]
-    pub fn from_union_map(value: UnionMap) -> Self {
+    pub fn from_union_map(value: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let value = value.borrow();
         Self::try_from_union_map(value).expect("cannot extract union coordinates")
     }
 
@@ -913,7 +906,8 @@ impl MultiUnionPwAff {
     /// # Errors
     ///
     /// Returns an error for an empty union, inconsistent ranges, multiple outputs, or interruption.
-    pub fn try_from_union_map(value: UnionMap) -> IslResult<Self> {
+    pub fn try_from_union_map(value: impl std::borrow::Borrow<UnionMap>) -> IslResult<Self> {
+        let value = value.borrow();
         UnionPwMultiAff::try_from_union_map(value)?.try_as_multi_union_pw_aff()
     }
 
@@ -923,7 +917,12 @@ impl MultiUnionPwAff {
     ///
     /// Panics if contexts differ, parameters cannot be aligned, or computation is interrupted.
     #[must_use]
-    pub fn multi_val_on_domain(domain: UnionSet, value: MultiVal) -> Self {
+    pub fn multi_val_on_domain(
+        domain: impl std::borrow::Borrow<UnionSet>,
+        value: impl std::borrow::Borrow<MultiVal>,
+    ) -> Self {
+        let domain = domain.borrow().clone();
+        let value = value.borrow().clone();
         domain.ctx().assert_same(value.ctx());
         Self::try_multi_val_on_domain(domain, value).expect("cannot lift tuple of constants")
     }
@@ -937,7 +936,12 @@ impl MultiUnionPwAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_multi_val_on_domain(domain: UnionSet, value: MultiVal) -> IslResult<Self> {
+    pub fn try_multi_val_on_domain(
+        domain: impl std::borrow::Borrow<UnionSet>,
+        value: impl std::borrow::Borrow<MultiVal>,
+    ) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
+        let value = value.borrow().clone();
         domain.ctx().assert_same(value.ctx());
         domain.ctx().check_tick()?;
         check_named_alignment(domain.parameter_space(), value.space())?;
@@ -967,7 +971,12 @@ impl MultiUnionPwAff {
     ///
     /// Panics if contexts differ or lifting fails.
     #[must_use]
-    pub fn multi_aff_on_domain(domain: UnionSet, value: MultiAff) -> Self {
+    pub fn multi_aff_on_domain(
+        domain: impl std::borrow::Borrow<UnionSet>,
+        value: impl std::borrow::Borrow<MultiAff>,
+    ) -> Self {
+        let domain = domain.borrow().clone();
+        let value = value.borrow().clone();
         domain.ctx().assert_same(value.ctx());
         Self::try_multi_aff_on_domain(domain, value).expect("cannot lift parametric affine tuple")
     }
@@ -981,7 +990,12 @@ impl MultiUnionPwAff {
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_multi_aff_on_domain(domain: UnionSet, value: MultiAff) -> IslResult<Self> {
+    pub fn try_multi_aff_on_domain(
+        domain: impl std::borrow::Borrow<UnionSet>,
+        value: impl std::borrow::Borrow<MultiAff>,
+    ) -> IslResult<Self> {
+        let domain = domain.borrow().clone();
+        let value = value.borrow().clone();
         domain.ctx().assert_same(value.ctx());
         domain.ctx().check_tick()?;
         Self::try_pw_multi_aff_on_domain(domain, PwMultiAff::from_multi_aff(value))

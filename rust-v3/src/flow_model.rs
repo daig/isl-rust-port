@@ -59,7 +59,8 @@ impl Clone for UnionAccessInfoData {
 impl UnionAccessInfoData {
     /// Default bag for a required sink: empty sources/kill and an empty schedule.
     #[must_use]
-    pub fn from_sink(sink: UnionMap) -> Self {
+    pub fn from_sink(sink: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let sink = sink.borrow().clone();
         let parameters = sink.parameter_space().clone();
         Self {
             sink,
@@ -124,7 +125,7 @@ impl UnionAccessInfo {
 
     /// Minimal constructor: required sink, empty sources/kill, empty schedule.
     #[must_use]
-    pub fn from_sink(sink: UnionMap) -> Self {
+    pub fn from_sink(sink: impl std::borrow::Borrow<UnionMap>) -> Self {
         Self::new(UnionAccessInfoData::from_sink(sink))
     }
 
@@ -165,7 +166,8 @@ impl UnionAccessInfo {
 
     #[must_use]
     #[track_caller]
-    pub fn set_must_source(mut self, relation: UnionMap) -> Self {
+    pub fn set_must_source(mut self, relation: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let relation = relation.borrow().clone();
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).must_source = relation;
         self
@@ -173,7 +175,8 @@ impl UnionAccessInfo {
 
     #[must_use]
     #[track_caller]
-    pub fn set_may_source(mut self, relation: UnionMap) -> Self {
+    pub fn set_may_source(mut self, relation: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let relation = relation.borrow().clone();
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).may_source = relation;
         self
@@ -181,7 +184,8 @@ impl UnionAccessInfo {
 
     #[must_use]
     #[track_caller]
-    pub fn set_kill(mut self, relation: UnionMap) -> Self {
+    pub fn set_kill(mut self, relation: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let relation = relation.borrow().clone();
         validate_parameters(self.parameter_space(), relation.parameter_space());
         crate::cow::make_mut(&mut self.0).kill = relation;
         self
@@ -189,7 +193,8 @@ impl UnionAccessInfo {
 
     #[must_use]
     #[track_caller]
-    pub fn set_schedule(mut self, schedule: Schedule) -> Self {
+    pub fn set_schedule(mut self, schedule: impl std::borrow::Borrow<Schedule>) -> Self {
+        let schedule = schedule.borrow().clone();
         validate_parameters(self.parameter_space(), schedule.parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::Schedule(schedule);
         self
@@ -197,7 +202,8 @@ impl UnionAccessInfo {
 
     #[must_use]
     #[track_caller]
-    pub fn set_schedule_map(mut self, schedule: UnionMap) -> Self {
+    pub fn set_schedule_map(mut self, schedule: impl std::borrow::Borrow<UnionMap>) -> Self {
+        let schedule = schedule.borrow().clone();
         validate_parameters(self.parameter_space(), schedule.parameter_space());
         crate::cow::make_mut(&mut self.0).order = ExecutionOrder::ScheduleMap(schedule);
         self

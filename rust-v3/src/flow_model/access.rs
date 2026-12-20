@@ -182,7 +182,13 @@ impl<T> AccessInfo<T> {
     ///
     /// Panics if the source belongs to a different context.
     #[must_use]
-    pub fn add_source(mut self, map: Map, must: bool, payload: T) -> Self {
+    pub fn add_source(
+        mut self,
+        map: impl std::borrow::Borrow<Map>,
+        must: bool,
+        payload: T,
+    ) -> Self {
+        let map = map.borrow().clone();
         self.ctx().assert_same(map.ctx());
         if must {
             self.must.push(Source { map, payload });
@@ -789,5 +795,18 @@ impl<T> Search<'_, T> {
             }
         }
         Ok((must_do, may_do))
+    }
+}
+impl<T> Flow<T> {
+    pub fn iter(&self) -> impl Iterator<Item = (Map, bool, &T)> {
+        self.sources.iter().flat_map(|source| {
+            source
+                .must
+                .iter()
+                .map(|map| (map, true))
+                .chain(std::iter::once((&source.may, false)))
+                .filter(|(map, _)| !map.plain_is_empty())
+                .map(|(map, must)| (map.clone(), must, &source.payload))
+        })
     }
 }

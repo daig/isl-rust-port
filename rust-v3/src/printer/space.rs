@@ -62,9 +62,10 @@ fn tuple(dimension: SpaceDim) -> Option<SpaceTuple> {
     }
 }
 
-pub(super) type Coordinate<'a> = dyn FnMut(&mut Printer, SpaceDim, usize) -> IslResult<()> + 'a;
+pub(super) type Coordinate<'a, S> =
+    dyn FnMut(&mut Printer<S>, SpaceDim, usize) -> IslResult<()> + 'a;
 
-impl Printer {
+impl<S: crate::printer::sealed::Sink> Printer<S> {
     pub(super) fn name(
         &mut self,
         space: &Space,
@@ -131,7 +132,7 @@ impl Printer {
         dimension: SpaceDim,
         base: usize,
         latex: bool,
-        coord: &mut Coordinate<'_>,
+        coord: &mut Coordinate<'_, S>,
     ) -> IslResult<()> {
         let name = tuple(dimension).and_then(|t| space.tuple_name(t));
         if let Some(name) = name {
@@ -177,7 +178,7 @@ impl Printer {
         space: &Space,
         rational: bool,
         latex: bool,
-        coord: &mut Coordinate<'_>,
+        coord: &mut Coordinate<'_, S>,
     ) -> IslResult<()> {
         if rational && !latex {
             self.text("rat: ")?;
@@ -225,7 +226,7 @@ impl Printer {
     }
 
     fn write_space(&mut self, space: &Space) -> IslResult<()> {
-        match self.format {
+        match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
                 self.text("{ ")?;
@@ -331,11 +332,11 @@ impl Printer {
     }
 
     pub(super) fn division_known(&self, div: &DenseRows, pos: usize) -> bool {
-        self.format != OutputFormat::Omega && !div.row(pos)[0].is_zero()
+        self.state.format != OutputFormat::Omega && !div.row(pos)[0].is_zero()
     }
 
     pub(super) fn division(&mut self, space: &Space, div: &DenseRows, pos: usize) -> IslResult<()> {
-        let c = self.format == OutputFormat::C;
+        let c = self.state.format == OutputFormat::C;
         self.text(if c { "floord(" } else { "floor((" })?;
         self.affine(space, Some(div), &div.row(pos)[1..])?;
         self.text(if c { ", " } else { ")/" })?;
@@ -403,7 +404,7 @@ impl Printer {
             self.text("-")?;
         } else if coeff != &1 {
             self.integer(coeff)?;
-            if self.format == OutputFormat::C || div_def.is_some() {
+            if self.state.format == OutputFormat::C || div_def.is_some() {
                 self.text("*")?;
             }
         }
