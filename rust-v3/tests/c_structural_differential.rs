@@ -14386,3 +14386,6 @@ mod stage4a {
         });
     }
 }
+
+#[path = "support/stage4b.rs"]
+mod stage4b;

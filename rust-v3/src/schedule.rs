@@ -1,8 +1,10 @@
+mod queries;
+
 use crate::aff::parameters_match;
 use crate::int::Int;
 use crate::{
-    BasicSet, Constraint, Context, Id, IntVec, LocalSpace, MapSpace,
-    MultiUnionPwAff, Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
+    BasicSet, Constraint, Context, Id, IntVec, IslResult, LocalSpace, MapSpace, MultiUnionPwAff,
+    Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -237,13 +239,6 @@ fn add_loop_types(mut options: UnionSet, types: &[AstLoopType], isolate: bool) -
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "expansion producers are excluded; validated test fixtures cover stored trees"
-    )
-)]
 enum ScheduleTreeKind {
     Band {
         state: BandState,
@@ -772,33 +767,53 @@ impl ScheduleNode {
         self.replace_current_subtree(replacement.0.current.clone())
     }
 
+    /// Whether both cursors refer to the same position in the same schedule.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cursors belong to different contexts.
     #[must_use]
     pub fn same_position(&self, other: &ScheduleNode) -> bool {
+        self.same_position_with(other, || Ok(()))
+            .expect("infallible position comparison")
+    }
+
+    pub(crate) fn try_same_position(&self, other: &Self) -> IslResult<bool> {
+        self.same_position_with(other, || self.ctx().check_tick())
+    }
+
+    fn same_position_with(
+        &self,
+        other: &Self,
+        mut tick: impl FnMut() -> IslResult<()>,
+    ) -> IslResult<bool> {
+        self.ctx().assert_same(other.ctx());
         if !Rc::ptr_eq(&self.0.schedule.0, &other.0.schedule.0) || self.depth() != other.depth() {
-            return false;
+            return Ok(false);
         }
 
         let mut left = self.0.path.as_deref();
         let mut right = other.0.path.as_deref();
         loop {
+            tick()?;
             match (left, right) {
-                (None, None) => return true,
+                (None, None) => return Ok(true),
                 (Some(left_frame), Some(right_frame)) if left_frame.index == right_frame.index => {
                     record_cursor_path_step();
                     left = left_frame.parent.as_deref();
                     right = right_frame.parent.as_deref();
                 }
-                _ => return false,
+                _ => return Ok(false),
             }
         }
     }
 
     /// Number of outer schedule dimensions, excluding the current node's band.
-    #[allow(dead_code)] // Internal scheduler/flow seam.
-    pub(crate) fn schedule_depth(&self) -> usize {
+    pub(crate) fn try_schedule_depth(&self) -> IslResult<usize> {
         let mut depth = 0usize;
         let mut path = self.0.path.as_deref();
         while let Some(frame) = path {
+            self.ctx().check_tick()?;
             if let ScheduleTreeKind::Band { state, .. } = &frame.parent_tree.kind {
                 depth = depth
                     .checked_add(state.partial_schedule.len())
@@ -806,46 +821,59 @@ impl ScheduleNode {
             }
             path = frame.parent.as_deref();
         }
-        depth
+        Ok(depth)
     }
 
     /// The closest shared ancestor, including either node itself.
-    #[allow(dead_code)] // Internal scheduler/flow seam.
-    pub(crate) fn shared_ancestor(&self, other: &Self) -> Self {
-        fn indices(node: &ScheduleNode) -> Vec<usize> {
+    pub(crate) fn try_shared_ancestor(&self, other: &Self) -> IslResult<Self> {
+        fn indices(node: &ScheduleNode) -> IslResult<Vec<usize>> {
             let mut indices = Vec::with_capacity(node.depth());
             let mut path = node.0.path.as_deref();
             while let Some(frame) = path {
+                node.ctx().check_tick()?;
                 indices.push(frame.index);
                 path = frame.parent.as_deref();
             }
-            indices
+            Ok(indices)
         }
         self.ctx().assert_same(other.ctx());
         assert!(
             Rc::ptr_eq(&self.0.schedule.0, &other.0.schedule.0),
             "not part of same schedule"
         );
-        let left = indices(self);
-        let right = indices(other);
-        let common = left
-            .iter()
-            .rev()
-            .zip(right.iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        self.clone().ancestor(self.depth() - common)
+        let left = indices(self)?;
+        let right = indices(other)?;
+        let mut common = 0;
+        for (a, b) in left.iter().rev().zip(right.iter().rev()) {
+            self.ctx().check_tick()?;
+            if a != b {
+                break;
+            }
+            common += 1;
+        }
+        self.try_ancestor(self.depth() - common)
+    }
+
+    fn try_ancestor(&self, generation: usize) -> IslResult<Self> {
+        let mut node = self.clone();
+        for _ in 0..generation {
+            self.ctx().check_tick()?;
+            node = node.parent();
+        }
+        Ok(node)
     }
 
     /// Child of `ancestor` whose subtree contains this strict descendant.
-    #[allow(dead_code)] // Internal scheduler/flow seam.
-    pub(crate) fn ancestor_child_position(&self, ancestor: &Self) -> usize {
+    pub(crate) fn try_ancestor_child_position(&self, ancestor: &Self) -> IslResult<usize> {
         self.ctx().assert_same(ancestor.ctx());
         assert!(self.depth() > ancestor.depth(), "not a descendant");
-        let child = self.clone().ancestor(self.depth() - ancestor.depth() - 1);
+        let child = self.try_ancestor(self.depth() - ancestor.depth() - 1)?;
         let position = child.child_position();
-        assert!(child.parent().same_position(ancestor), "not a descendant");
-        position
+        assert!(
+            child.parent().try_same_position(ancestor)?,
+            "not a descendant"
+        );
+        Ok(position)
     }
 
     #[track_caller]
@@ -1054,8 +1082,14 @@ impl ScheduleNode {
         self.replace_current(ScheduleTree::new(ScheduleTreeKind::Band { state, child }))
     }
 
-    #[cfg(test)]
-    fn insert_expansion_fixture(self, contraction: UnionPwMultiAff, expansion: UnionMap) -> Self {
+    /// Insert an expansion and its contraction above the current node.
+    ///
+    /// # Panics
+    ///
+    /// Panics for different contexts or parameters, or at an invalid insertion point.
+    pub fn insert_expansion(self, contraction: UnionPwMultiAff, expansion: UnionMap) -> Self {
+        self.ctx().assert_same(contraction.ctx());
+        self.ctx().assert_same(expansion.ctx());
         self.validate_parameter_payload(contraction.parameter_space(), "contraction");
         self.validate_parameter_payload(expansion.parameter_space(), "expansion");
         self.insert_unary(|child| ScheduleTreeKind::Expansion {
@@ -1065,8 +1099,12 @@ impl ScheduleNode {
         })
     }
 
-    #[cfg(test)]
-    fn insert_extension_fixture(self, extension: UnionMap) -> Self {
+    /// Insert an extension above the current node.
+    ///
+    /// # Panics
+    ///
+    /// Panics for different contexts or parameters, or at an invalid insertion point.
+    pub fn insert_extension(self, extension: UnionMap) -> Self {
         self.validate_parameter_payload(extension.parameter_space(), "extension");
         self.insert_unary(|child| ScheduleTreeKind::Extension { extension, child })
     }
@@ -1742,11 +1780,11 @@ mod tests {
             leaf(base).insert_partial_schedule(partial_schedule(ctx)),
             leaf(base).insert_context(zero_set(ctx)),
             base.root(),
-            leaf(base).insert_expansion_fixture(
+            leaf(base).insert_expansion(
                 UnionPwMultiAff::empty(params.clone()),
                 UnionMap::empty(params.clone()),
             ),
-            leaf(base).insert_extension_fixture(UnionMap::empty(params.clone())),
+            leaf(base).insert_extension(UnionMap::empty(params.clone())),
             leaf(base).insert_filter(UnionSet::empty(params.clone())),
             leaf(base),
             leaf(base).insert_guard(zero_set(ctx)),
@@ -1801,7 +1839,7 @@ mod tests {
 
             let contraction = UnionPwMultiAff::empty(params.clone());
             let expansion = UnionMap::empty(params.clone());
-            let expansion_node = leaf(&base).insert_expansion_fixture(contraction, expansion);
+            let expansion_node = leaf(&base).insert_expansion(contraction, expansion);
             let ScheduleNodeView::Expansion {
                 contraction,
                 expansion,
@@ -1813,7 +1851,7 @@ mod tests {
             assert!(expansion.is_empty());
 
             let extension = UnionMap::empty(params.clone());
-            let extension_node = leaf(&base).insert_extension_fixture(extension);
+            let extension_node = leaf(&base).insert_extension(extension);
             assert!(matches!(
                 extension_node.view(),
                 ScheduleNodeView::Extension(_)
@@ -2154,23 +2192,31 @@ mod tests {
             ]);
             let left = sequence.clone().grandchild(0, 0);
             let right = sequence.clone().grandchild(1, 0);
-            assert_eq!(left.schedule_depth(), 4);
-            assert_eq!(sequence.schedule_depth(), 4);
-            assert_eq!(sequence.clone().parent().schedule_depth(), 0);
-            assert!(left.shared_ancestor(&right).same_position(&sequence));
-            assert!(left.shared_ancestor(&sequence).same_position(&sequence));
-            assert_eq!(left.ancestor_child_position(&sequence), 0);
-            assert_eq!(right.ancestor_child_position(&sequence), 1);
+            assert_eq!(left.try_schedule_depth().unwrap(), 4);
+            assert_eq!(sequence.try_schedule_depth().unwrap(), 4);
+            assert_eq!(sequence.clone().parent().try_schedule_depth().unwrap(), 0);
             assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    || left.ancestor_child_position(&right)
-                ))
+                left.try_shared_ancestor(&right)
+                    .unwrap()
+                    .same_position(&sequence)
+            );
+            assert!(
+                left.try_shared_ancestor(&sequence)
+                    .unwrap()
+                    .same_position(&sequence)
+            );
+            assert_eq!(left.try_ancestor_child_position(&sequence).unwrap(), 0);
+            assert_eq!(right.try_ancestor_child_position(&sequence).unwrap(), 1);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| left
+                    .try_ancestor_child_position(&right)
+                    .unwrap()))
                 .is_err()
             );
             assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    || left.shared_ancestor(&base.root())
-                ))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| left
+                    .try_shared_ancestor(&base.root())
+                    .unwrap()))
                 .is_err()
             );
         });

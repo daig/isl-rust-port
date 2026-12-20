@@ -8570,6 +8570,388 @@ static int run_stage4a(int argc, char **argv)
 	return 0;
 }
 
+/* Stage 4B exports tuple trees and coefficient rows without an isl parser
+ * on the Rust side. Sets and affine graphs use the same relation protocol. */
+static void stage4b_union(isl_union_map *map)
+{
+	require_ptr(map, "Stage 4B union map");
+	stage3c_space(isl_union_map_get_space(map));
+	printf("%d\n", (int)isl_union_map_n_map(map));
+	if (isl_union_map_foreach_map(map, stage3d_print_map, NULL) < 0)
+		exit(3);
+	isl_union_map_free(map);
+}
+
+static isl_stat stage4b_set_member(isl_set *set, void *user)
+{
+	(void)user;
+	stage4a_set(set);
+	return isl_stat_ok;
+}
+
+static void stage4b_uset(isl_union_set *set)
+{
+	require_ptr(set, "Stage 4B union set");
+	stage3c_space(isl_union_set_get_space(set));
+	printf("%d\n", (int)isl_union_set_n_set(set));
+	if (isl_union_set_foreach_set(set, stage4b_set_member, NULL) < 0)
+		exit(3);
+	isl_union_set_free(set);
+}
+
+static void stage4b_mupa(isl_multi_union_pw_aff *mupa)
+{
+	int i, n;
+	require_ptr(mupa, "Stage 4B multi union affine");
+	stage4a_domain_space(isl_multi_union_pw_aff_get_space(mupa));
+	n = isl_multi_union_pw_aff_dim(mupa, isl_dim_set);
+	printf("%d\n", n);
+	if (n == 0)
+		stage4b_uset(isl_multi_union_pw_aff_domain(
+			isl_multi_union_pw_aff_copy(mupa)));
+	for (i = 0; i < n; ++i)
+		stage4b_union(isl_union_map_from_union_pw_aff(
+			isl_multi_union_pw_aff_get_at(mupa, i)));
+	isl_multi_union_pw_aff_free(mupa);
+}
+
+static isl_bool stage4b_node(isl_schedule_node *node, void *user)
+{
+	isl_id *mark;
+	(void)user;
+	printf("%d %d\n", (int)isl_schedule_node_get_type(node),
+		(int)isl_schedule_node_n_children(node));
+	switch (isl_schedule_node_get_type(node)) {
+	case isl_schedule_node_domain:
+		stage4b_uset(isl_schedule_node_domain_get_domain(node));
+		break;
+	case isl_schedule_node_filter:
+		stage4b_uset(isl_schedule_node_filter_get_filter(node));
+		break;
+	case isl_schedule_node_band:
+		stage4b_mupa(isl_schedule_node_band_get_partial_schedule(node));
+		printf("%d\n", (int)isl_schedule_node_band_get_permutable(node));
+		for (int i = 0; i < isl_schedule_node_band_n_member(node); ++i)
+			printf("%d\n", (int)isl_schedule_node_band_member_get_coincident(node, i));
+		stage4b_uset(isl_schedule_node_band_get_ast_build_options(node));
+		break;
+	case isl_schedule_node_context:
+		stage4a_set(isl_schedule_node_context_get_context(node));
+		break;
+	case isl_schedule_node_guard:
+		stage4a_set(isl_schedule_node_guard_get_guard(node));
+		break;
+	case isl_schedule_node_mark:
+		mark = isl_schedule_node_mark_get_id(node);
+		puts(isl_id_get_name(mark));
+		isl_id_free(mark);
+		break;
+	case isl_schedule_node_expansion:
+		stage4b_union(isl_union_map_from_union_pw_multi_aff(
+			isl_schedule_node_expansion_get_contraction(node)));
+		stage4b_union(isl_schedule_node_expansion_get_expansion(node));
+		break;
+	case isl_schedule_node_extension:
+		stage4b_union(isl_schedule_node_extension_get_extension(node));
+		break;
+	default:
+		break;
+	}
+	return isl_bool_true;
+}
+
+static int stage4b_present(void *value, isl_ctx *ctx)
+{
+	if (value) {
+		puts("ok");
+	} else {
+		printf("error %s\n", isl_ctx_last_error_msg(ctx));
+		isl_ctx_reset_error(ctx);
+	}
+	return value != NULL;
+}
+
+static isl_bool stage4b_query_node(isl_schedule_node *node, void *user)
+{
+	isl_ctx *ctx = isl_schedule_node_get_ctx(node);
+	isl_multi_union_pw_aff *mupa;
+	isl_union_pw_multi_aff *upma;
+	isl_union_map *map;
+	isl_union_set *set;
+	(void)user;
+	printf("%d %d\n", (int)isl_schedule_node_get_type(node),
+		(int)isl_schedule_node_get_tree_depth(node));
+	mupa = isl_schedule_node_get_prefix_schedule_multi_union_pw_aff(node);
+	if (stage4b_present(mupa, ctx))
+		stage4b_mupa(mupa);
+	upma = isl_schedule_node_get_prefix_schedule_union_pw_multi_aff(node);
+	if (stage4b_present(upma, ctx))
+		stage4b_union(isl_union_map_from_union_pw_multi_aff(upma));
+	map = isl_schedule_node_get_prefix_schedule_union_map(node);
+	if (stage4b_present(map, ctx))
+		stage4b_union(map);
+	map = isl_schedule_node_get_prefix_schedule_relation(node);
+	if (stage4b_present(map, ctx))
+		stage4b_union(map);
+	set = isl_schedule_node_get_domain(node);
+	if (stage4b_present(set, ctx))
+		stage4b_uset(set);
+	set = isl_schedule_node_get_universe_domain(node);
+	if (stage4b_present(set, ctx))
+		stage4b_uset(set);
+	return isl_bool_true;
+}
+
+static isl_bool stage4b_skip_node(isl_schedule_node *node, void *user)
+{
+	(void)user;
+	printf("%d %d\n", (int)isl_schedule_node_get_type(node),
+		(int)isl_schedule_node_get_tree_depth(node));
+	return isl_schedule_node_get_type(node) != isl_schedule_node_set;
+}
+
+static char *stage4b_token(isl_stream *stream)
+{
+	struct isl_token *token = isl_stream_next_token(stream);
+	require_ptr(token, "Stage 4B YAML token");
+	char *text = isl_token_get_str(isl_stream_get_ctx(stream), token);
+	isl_token_free(token);
+	return text;
+}
+
+isl_union_map *isl_union_access_info_get_must_source(isl_union_access_info *info);
+isl_union_map *isl_union_access_info_get_may_source(isl_union_access_info *info);
+isl_union_map *isl_union_access_info_get_kill(isl_union_access_info *info);
+
+/* The access object has no public sink or schedule getter in isl 0.27.
+ * Read those two fields from its canonical YAML representation. */
+static void stage4b_flow_input(isl_ctx *ctx, isl_union_access_info *ai)
+{
+	char *text = isl_union_access_info_to_str(ai);
+	isl_stream *stream = isl_stream_new_str(ctx, text);
+	isl_bool more;
+	if (isl_stream_yaml_read_start_mapping(stream) < 0)
+		exit(3);
+	while ((more = isl_stream_yaml_next(stream)) == isl_bool_true) {
+		char *key = stage4b_token(stream);
+		if (isl_stream_yaml_next(stream) < 0)
+			exit(3);
+		if (!strcmp(key, "schedule")) {
+			isl_schedule *schedule = isl_stream_read_schedule(stream);
+			puts(key);
+			if (isl_schedule_foreach_schedule_node_top_down(schedule, stage4b_node, NULL) < 0)
+				exit(3);
+			isl_schedule_free(schedule);
+		} else {
+			char *value = stage4b_token(stream);
+			if (!strcmp(key, "sink") || !strcmp(key, "schedule_map")) {
+				puts(key);
+				stage4b_union(isl_union_map_read_from_str(ctx, value));
+			}
+			free(value);
+		}
+		free(key);
+	}
+	if (more < 0 || isl_stream_yaml_read_end_mapping(stream) < 0)
+		exit(3);
+	isl_stream_free(stream);
+	free(text);
+	puts("sources");
+	stage4b_union(isl_union_access_info_get_must_source(ai));
+	stage4b_union(isl_union_access_info_get_may_source(ai));
+	stage4b_union(isl_union_access_info_get_kill(ai));
+}
+
+static void stage4b_check_reference(isl_ctx *ctx, const char *path, isl_union_map **maps)
+{
+	FILE *file = fopen(path, "r");
+	require_ptr(file, path);
+	isl_stream *stream = isl_stream_new_file(ctx, file);
+	const char *keys[] = { "must_dependence", "may_dependence", "must_no_source", "may_no_source" };
+	unsigned seen = 0;
+	isl_bool more;
+	if (isl_stream_yaml_read_start_mapping(stream) < 0)
+		exit(3);
+	while ((more = isl_stream_yaml_next(stream)) == isl_bool_true) {
+		char *key = stage4b_token(stream);
+		if (isl_stream_yaml_next(stream) < 0)
+			exit(3);
+		char *text = stage4b_token(stream);
+		isl_union_map *reference = isl_union_map_read_from_str(ctx, text);
+		unsigned i;
+		for (i = 0; i < 4; ++i)
+			if (!strcmp(key, keys[i]))
+				break;
+		if (i == 4 || isl_union_map_is_equal(reference, maps[i]) != isl_bool_true) {
+			fprintf(stderr, "reference mismatch in %s at %s\n", path, key);
+			exit(3);
+		}
+		seen |= 1u << i;
+		isl_union_map_free(reference);
+		free(text);
+		free(key);
+	}
+	if (more < 0 || isl_stream_yaml_read_end_mapping(stream) < 0 || seen != 15)
+		exit(3);
+	isl_stream_free(stream);
+	fclose(file);
+}
+
+static void stage4b_flow_output(isl_ctx *ctx, isl_union_flow *flow, const char *reference)
+{
+	require_ptr(flow, "Stage 4B union flow");
+	isl_union_map *maps[] = {
+		isl_union_flow_get_full_must_dependence(flow),
+		isl_union_flow_get_full_may_dependence(flow),
+		isl_union_flow_get_must_no_source(flow),
+		isl_union_flow_get_may_no_source(flow),
+		isl_union_flow_get_must_dependence(flow),
+		isl_union_flow_get_may_dependence(flow),
+	};
+	if (reference)
+		stage4b_check_reference(ctx, reference, maps);
+	for (unsigned i = 0; i < sizeof(maps) / sizeof(*maps); ++i)
+		stage4b_union(maps[i]);
+	isl_union_flow_free(flow);
+}
+
+struct stage4b_access_order {
+	int depth;
+	int position;
+	int label;
+};
+
+static int stage4b_before(void *a, void *b)
+{
+	struct stage4b_access_order *first = a, *second = b;
+	return 2 * first->depth + (first->position < second->position);
+}
+
+static isl_stat stage4b_dependence(isl_map *map, int must, void *payload, void *user)
+{
+	struct stage4b_access_order *order = payload;
+	(void)user;
+	printf("%d %d\n", order->label, must);
+	return stage3d_print_map(map, NULL);
+}
+
+static isl_restriction *stage4b_restrict(isl_map *map, isl_set *sink,
+	void *source_user, void *user)
+{
+	const char *mode = user;
+	isl_ctx *ctx = isl_map_get_ctx(map);
+	(void)sink;
+	(void)source_user;
+	if (!strcmp(mode, "empty"))
+		return isl_restriction_empty(isl_map_copy(map));
+	if (!strcmp(mode, "input"))
+		return isl_restriction_input(isl_set_read_from_str(ctx, "{ W[i] : i <= 2 }"),
+			isl_set_read_from_str(ctx, "{ R[i] : i >= 2 }"));
+	if (!strcmp(mode, "output"))
+		return isl_restriction_output(isl_set_read_from_str(ctx, "{ W[i] : i <= 2 }"));
+	return isl_restriction_none(isl_map_copy(map));
+}
+
+static void stage4b_dep(isl_ctx *ctx, int argc, char **argv)
+{
+	int n = (argc - 7) / 3;
+	struct stage4b_access_order *order = calloc(n + 1, sizeof(*order));
+	require_ptr(order, "Stage 4B source order");
+	order[0].depth = parse_long(argv[4]);
+	order[0].position = parse_long(argv[5]);
+	isl_map *sink = isl_map_read_from_str(ctx, argv[6]);
+	stage3d_print_map(isl_map_copy(sink), NULL);
+	isl_access_info *info = isl_access_info_alloc(sink, &order[0], stage4b_before, n);
+	if (strcmp(argv[3], "unrestricted"))
+		info = isl_access_info_set_restrict(info, stage4b_restrict, argv[3]);
+	for (int i = 1; i <= n; ++i) {
+		int k = 7 + (i - 1) * 3;
+		order[i].depth = order[0].depth;
+		order[i].position = parse_long(argv[k]);
+		order[i].label = i;
+		isl_map *map = isl_map_read_from_str(ctx, argv[k + 2]);
+		stage3d_print_map(isl_map_copy(map), NULL);
+		info = isl_access_info_add_source(info, map, parse_long(argv[k + 1]), &order[i]);
+	}
+	isl_flow *flow = isl_access_info_compute_flow(info);
+	require_ptr(flow, "Stage 4B access flow");
+	if (isl_flow_foreach(flow, stage4b_dependence, NULL) < 0)
+		exit(3);
+	puts("missing");
+	stage3d_print_map(isl_flow_get_no_source(flow, 1), NULL);
+	stage3d_print_map(isl_flow_get_no_source(flow, 0), NULL);
+	isl_flow_free(flow);
+	free(order);
+}
+
+static int run_stage4b(int argc, char **argv)
+{
+	if (argc < 4)
+		return 2;
+	isl_ctx *ctx = isl_ctx_alloc();
+	const char *mode = argv[2];
+	if (!strcmp(mode, "file") && argc == 5) {
+		FILE *file = fopen(argv[3], "r");
+		require_ptr(file, argv[3]);
+		isl_union_access_info *info = isl_union_access_info_read_from_file(ctx, file);
+		fclose(file);
+		require_ptr(info, "Stage 4B access file");
+		stage4b_flow_input(ctx, info);
+		stage4b_flow_output(ctx, isl_union_access_info_compute_flow(info), argv[4]);
+	} else if (!strcmp(mode, "query") && argc == 4) {
+		isl_schedule *tree = isl_schedule_read_from_str(ctx, argv[3]);
+		require_ptr(tree, "Stage 4B schedule");
+		isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+		if (isl_schedule_foreach_schedule_node_top_down(tree, stage4b_node, NULL) < 0)
+			exit(3);
+		puts("queries");
+		if (isl_schedule_foreach_schedule_node_top_down(tree, stage4b_query_node, NULL) < 0)
+			exit(3);
+		puts("skip");
+		if (isl_schedule_foreach_schedule_node_top_down(tree, stage4b_skip_node, NULL) < 0)
+			exit(3);
+		isl_schedule_free(tree);
+	} else if (!strcmp(mode, "dep") && argc >= 7 && (argc - 7) % 3 == 0) {
+		stage4b_dep(ctx, argc, argv);
+	} else if ((!strcmp(mode, "flow") || !strcmp(mode, "legacy")) && argc == 8) {
+		isl_union_map *sink = isl_union_map_read_from_str(ctx, argv[3]);
+		isl_union_map *must = isl_union_map_read_from_str(ctx, argv[4]);
+		isl_union_map *may = isl_union_map_read_from_str(ctx, argv[5]);
+		if (!strcmp(mode, "legacy")) {
+			isl_union_map *maps[4];
+			stage4b_union(isl_union_map_copy(sink));
+			stage4b_union(isl_union_map_copy(must));
+			stage4b_union(isl_union_map_copy(may));
+			isl_union_map *schedule = isl_union_map_read_from_str(ctx, argv[7]);
+			stage4b_union(isl_union_map_copy(schedule));
+			if (isl_union_map_compute_flow(sink, must, may, schedule,
+					&maps[0], &maps[1], &maps[2], &maps[3]) < 0)
+				exit(3);
+			for (unsigned i = 0; i < 4; ++i)
+				stage4b_union(maps[i]);
+		} else {
+			isl_union_access_info *info = isl_union_access_info_from_sink(sink);
+			info = isl_union_access_info_set_must_source(info, must);
+			info = isl_union_access_info_set_may_source(info, may);
+			if (!strcmp(argv[6], "map"))
+				info = isl_union_access_info_set_schedule_map(info,
+					isl_union_map_read_from_str(ctx, argv[7]));
+			else
+				info = isl_union_access_info_set_schedule(info,
+					isl_schedule_read_from_str(ctx, argv[7]));
+			stage4b_flow_input(ctx, info);
+			stage4b_flow_output(ctx, isl_union_access_info_compute_flow(info), NULL);
+		}
+	} else if (!strcmp(mode, "map") && argc == 4) {
+		stage4b_union(isl_union_map_read_from_str(ctx, argv[3]));
+	} else {
+		isl_ctx_free(ctx);
+		return 2;
+	}
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -8577,6 +8959,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE4B"))
+		return run_stage4b(argc, argv);
 	if (!strcmp(argv[1], "STAGE4A"))
 		return run_stage4a(argc, argv);
 	if (!strcmp(argv[1], "STAGE3D"))

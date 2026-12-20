@@ -95,7 +95,10 @@ pub use error::{IslError, IslResult, MatrixError};
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
-pub use flow_model::{ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
+pub use flow_model::{
+    AccessInfo, AccessLevelBefore, AccessRestriction, ExecutionOrder, Flow, UnionAccessInfo,
+    UnionAccessInfoData, UnionFlow,
+};
 pub use graph::{component_sccs_by, sccs_by, try_component_sccs_by, try_sccs_by};
 pub use id::{Id, IdArg, IdToken, IntoIdArg, IntoName};
 pub use local_space::{LocalSpace, LocalSpaceDim};

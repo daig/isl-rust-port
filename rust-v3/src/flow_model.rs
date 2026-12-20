@@ -1,4 +1,9 @@
-use crate::{Context, Schedule, Space, SpaceTuple, UnionMap};
+mod access;
+mod scheduled;
+
+pub use access::{AccessInfo, AccessLevelBefore, AccessRestriction, Flow};
+
+use crate::{Context, IslResult, Schedule, Space, SpaceTuple, UnionMap};
 use core::fmt;
 use std::rc::Rc;
 
@@ -66,7 +71,7 @@ impl UnionAccessInfoData {
     }
 }
 
-/// Persistent dependence-analysis input state; computation is intentionally absent.
+/// Persistent dependence-analysis input state.
 pub struct UnionAccessInfo(Rc<UnionAccessInfoData>);
 
 impl Clone for UnionAccessInfo {
@@ -216,8 +221,10 @@ struct UnionFlowInner {
     may_dependence: UnionMap,
     full_must_dependence: UnionMap,
     full_may_dependence: UnionMap,
+    full_non_must_dependence: UnionMap,
     must_no_source: UnionMap,
     may_no_source: UnionMap,
+    non_must_no_source: UnionMap,
 }
 
 impl Clone for UnionFlowInner {
@@ -227,13 +234,15 @@ impl Clone for UnionFlowInner {
             may_dependence: self.may_dependence.clone(),
             full_must_dependence: self.full_must_dependence.clone(),
             full_may_dependence: self.full_may_dependence.clone(),
+            full_non_must_dependence: self.full_non_must_dependence.clone(),
             must_no_source: self.must_no_source.clone(),
             may_no_source: self.may_no_source.clone(),
+            non_must_no_source: self.non_must_no_source.clone(),
         }
     }
 }
 
-/// A fully materialized dependence result produced outside this model-only milestone.
+/// Dependence relations and subsets of sinks without a source.
 pub struct UnionFlow(Rc<UnionFlowInner>);
 
 impl Clone for UnionFlow {
@@ -243,16 +252,8 @@ impl Clone for UnionFlow {
 }
 
 impl UnionFlow {
-    /// Materialize results from the dependence producer. Each non-must input
-    /// contains the possible, non-definite results only.
-    ///
-    /// Full dependences have the form `Source -> [Sink -> Data]`. The producer
-    /// supplies the corresponding existential projections `Source -> Sink`
-    /// until relation projection is available on this substrate.
-    #[allow(dead_code)] // Internal seam for the flow computation.
-    #[must_use]
-    #[track_caller]
-    pub(crate) fn from_parts(
+    #[cfg(test)]
+    fn from_parts(
         must_dependence: UnionMap,
         non_must_dependence: &UnionMap,
         full_must_dependence: UnionMap,
@@ -260,6 +261,26 @@ impl UnionFlow {
         must_no_source: UnionMap,
         non_must_no_source: &UnionMap,
     ) -> Self {
+        Self::try_from_parts(
+            must_dependence,
+            non_must_dependence,
+            full_must_dependence,
+            full_non_must_dependence,
+            must_no_source,
+            non_must_no_source,
+        )
+        .expect("valid flow parts")
+    }
+
+    #[track_caller]
+    fn try_from_parts(
+        must_dependence: UnionMap,
+        non_must_dependence: &UnionMap,
+        full_must_dependence: UnionMap,
+        full_non_must_dependence: &UnionMap,
+        must_no_source: UnionMap,
+        non_must_no_source: &UnionMap,
+    ) -> IslResult<Self> {
         let parameters = must_dependence.parameter_space();
         let operands = [
             non_must_dependence,
@@ -272,26 +293,37 @@ impl UnionFlow {
             parameters.ctx().assert_same(relation.ctx());
         }
         for relation in operands {
+            parameters.ctx().check_tick()?;
             validate_parameters(parameters, relation.parameter_space());
         }
         for full in [&full_must_dependence, full_non_must_dependence] {
-            assert!(
-                full.entries()
-                    .all(|map| map.space().nested(SpaceTuple::Out).is_some()),
-                "full dependence requires a wrapped sink and data range"
-            );
+            for map in full.entries() {
+                parameters.ctx().check_tick()?;
+                assert!(
+                    map.space().nested(SpaceTuple::Out).is_some(),
+                    "full dependence requires a wrapped sink and data range"
+                );
+            }
         }
-        let may_dependence = include_must(&must_dependence, non_must_dependence);
-        let full_may_dependence = include_must(&full_must_dependence, full_non_must_dependence);
-        let may_no_source = include_must(&must_no_source, non_must_no_source);
-        Self(crate::cow::new(UnionFlowInner {
+        let may_dependence = must_dependence
+            .clone()
+            .try_union(non_must_dependence.clone())?;
+        let full_may_dependence = full_must_dependence
+            .clone()
+            .try_union(full_non_must_dependence.clone())?;
+        let may_no_source = must_no_source
+            .clone()
+            .try_union(non_must_no_source.clone())?;
+        Ok(Self(crate::cow::new(UnionFlowInner {
             must_dependence,
             may_dependence,
             full_must_dependence,
             full_may_dependence,
+            full_non_must_dependence: full_non_must_dependence.clone(),
             must_no_source,
             may_no_source,
-        }))
+            non_must_no_source: non_must_no_source.clone(),
+        })))
     }
 
     #[must_use]
@@ -323,6 +355,19 @@ impl UnionFlow {
         &self.0.full_may_dependence
     }
 
+    /// Full non-definite dependences, as returned by the legacy C
+    /// `isl_union_map_compute_flow` possible-dependence output.
+    #[must_use]
+    pub fn full_non_must_dependence(&self) -> &UnionMap {
+        &self.0.full_non_must_dependence
+    }
+
+    /// Sink accesses possibly without a source, outside the definite subset.
+    #[must_use]
+    pub fn non_must_no_source(&self) -> &UnionMap {
+        &self.0.non_must_no_source
+    }
+
     #[must_use]
     pub fn must_no_source(&self) -> &UnionMap {
         &self.0.must_no_source
@@ -346,10 +391,6 @@ impl fmt::Debug for UnionFlow {
             .field("may_no_source", &self.0.may_no_source)
             .finish()
     }
-}
-
-fn include_must(must: &UnionMap, non_must: &UnionMap) -> UnionMap {
-    non_must.entries().fold(must.clone(), UnionMap::add_map)
 }
 
 fn validate_parameters(expected: &Space, actual: &Space) {

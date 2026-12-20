@@ -2683,7 +2683,68 @@ fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<()>
 }
 
 impl Map {
-    pub(super) fn try_reset_space(mut self, space: Space) -> IslResult<Self> {
+    // Match the C flow sort's normalized constraint hash for sources
+    // without a textual order. Coefficients use little-endian 64-bit limbs.
+    pub(crate) fn try_flow_order_hash(&self) -> IslResult<u32> {
+        const INITIAL: u32 = 2_166_136_261;
+
+        fn byte(hash: u32, byte: u8) -> u32 {
+            hash.wrapping_mul(16_777_619) ^ u32::from(byte)
+        }
+
+        fn combine(hash: u32, other: u32) -> u32 {
+            other.to_le_bytes().into_iter().fold(hash, byte)
+        }
+
+        fn row_hash(row: &[Int], ctx: &Context) -> IslResult<u32> {
+            let mut hash = INITIAL;
+            for (column, coefficient) in row.iter().enumerate() {
+                ctx.check_tick()?;
+                if coefficient.is_zero() {
+                    continue;
+                }
+                hash = byte(hash, column.to_le_bytes()[0]);
+                if coefficient < &Int::zero() {
+                    hash = byte(hash, u8::MAX);
+                }
+                let mut magnitude = coefficient.abs_le_bytes();
+                magnitude.resize(magnitude.len().next_multiple_of(8), 0);
+                for value in magnitude {
+                    ctx.check_tick()?;
+                    hash = byte(hash, value);
+                }
+            }
+            Ok(hash)
+        }
+
+        let map = self.clone().try_normalize()?;
+        let ctx = self.ctx();
+        let mut hash = INITIAL;
+        for part in &map.core.disjuncts {
+            ctx.check_tick()?;
+            let data = part.data();
+            let mut basic = INITIAL;
+            for (is_division, rows) in [(false, &data.eq), (false, &data.ineq), (true, &data.div)] {
+                ctx.check_tick()?;
+                basic = byte(basic, rows.rows().to_le_bytes()[0]);
+                for i in 0..rows.rows() {
+                    ctx.check_tick()?;
+                    let row = rows.row(i);
+                    if is_division {
+                        if row[0].is_zero() {
+                            continue;
+                        }
+                        basic = byte(basic, i.to_le_bytes()[0]);
+                    }
+                    basic = combine(basic, row_hash(row, ctx)?);
+                }
+            }
+            hash = combine(hash, basic);
+        }
+        Ok(hash)
+    }
+
+    pub(crate) fn try_reset_space(mut self, space: Space) -> IslResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         reset_union_space(&mut self.core, space, &mut || ctx.check_tick())?;

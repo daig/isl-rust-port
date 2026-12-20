@@ -743,6 +743,36 @@ impl MultiUnionPwAff {
         value.transform(UnionPwAff::try_coalesce, Ok)
     });
 
+    binary!(
+        flat_range_product,
+        try_flat_range_product,
+        Self,
+        Self,
+        |left, right| {
+            check_named_alignment(left.space(), right.space())?;
+            let left = left.align_params(right.space());
+            let right = right.align_params(left.space());
+            let space = set_space(left.space())
+                .product(set_space(right.space()))
+                .flatten();
+            let (_, mut items, left_domain) = left.core.into_parts();
+            let (_, right_items, right_domain) = right.core.into_parts();
+            for item in right_items {
+                space.ctx().check_tick()?;
+                items.push(item);
+            }
+            let mut product = if items.is_empty() {
+                Self::zero(space)
+            } else {
+                Self::new(space, items, None)
+            };
+            for domain in [left_domain, right_domain].into_iter().flatten() {
+                product = product.try_intersect_domain(domain)?;
+            }
+            Ok(product)
+        }
+    );
+
     /// Construct a zero-output expression with no parameter constraints.
     ///
     /// # Panics
