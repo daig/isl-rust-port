@@ -146,7 +146,11 @@ pub(crate) struct PwCore<V, M = ()>(Rc<PwInner<V, M>>);
 
 impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
     pub(crate) fn empty(space: Space, meta: M) -> Self {
-        Self(crate::cow::new(PwInner { space, meta, pieces: Vec::new() }))
+        Self(crate::cow::new(PwInner {
+            space,
+            meta,
+            pieces: Vec::new(),
+        }))
     }
 
     pub(crate) fn ctx(&self) -> &Context {
@@ -188,14 +192,20 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
             .cloned()
             .unwrap_or_else(|| expression_domain_space(self.space()));
         let domain = SetSpace::try_from_space(space).expect("map domain set space");
-        self.0.pieces.iter().fold(Set::empty(domain), |domain, piece| {
-            domain.append_same_space(piece.domain.clone())
-        })
+        self.0
+            .pieces
+            .iter()
+            .fold(Set::empty(domain), |domain, piece| {
+                domain.append_same_space(piece.domain.clone())
+            })
     }
 
     #[track_caller]
     pub(crate) fn set_range_tuple_id<'name>(mut self, id: impl crate::IntoIdArg<'name>) -> Self {
-        let space = self.space().clone().set_tuple_id(multi_result_tuple(self.space()), id);
+        let space = self
+            .space()
+            .clone()
+            .set_tuple_id(multi_result_tuple(self.space()), id);
         let inner = crate::cow::make_mut(&mut self.0);
         for piece in &mut inner.pieces {
             piece.value.reset_result_space(&space);
@@ -213,7 +223,9 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
         }
         self.meta().validate_value(&value);
         value.validate_piece(self.space(), self.meta().domain_space(), &domain);
-        crate::cow::make_mut(&mut self.0).pieces.push(PwPiece { domain, value });
+        crate::cow::make_mut(&mut self.0)
+            .pieces
+            .push(PwPiece { domain, value });
         self
     }
 
@@ -277,19 +289,6 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
         Ok(())
     }
 
-    #[cfg(feature = "polynomial")]
-    pub(crate) fn merge_pieces(
-        &mut self,
-        other: Self,
-        mut merge: impl FnMut(&mut Vec<PwPiece<V>>, PwPiece<V>),
-    ) {
-        let other = Rc::unwrap_or_clone(other.0);
-        let pieces = &mut crate::cow::make_mut(&mut self.0).pieces;
-        for piece in other.pieces {
-            merge(pieces, piece);
-        }
-    }
-
     pub(crate) fn involves_nan(&self) -> bool {
         self.0.pieces.iter().any(|piece| piece.value.involves_nan())
     }
@@ -305,8 +304,15 @@ impl<V: PwValue, M: PwMeta<V>> PwCore<V, M> {
             || (self.meta().same_kind(other.meta())
                 && self.space() == other.space()
                 && pieces_plain_is_equal(
-                    self.0.pieces.iter().map(|piece| (&piece.domain, &piece.value)),
-                    other.0.pieces.iter().map(|piece| (&piece.domain, &piece.value)),
+                    self.0
+                        .pieces
+                        .iter()
+                        .map(|piece| (&piece.domain, &piece.value)),
+                    other
+                        .0
+                        .pieces
+                        .iter()
+                        .map(|piece| (&piece.domain, &piece.value)),
                     V::plain_is_equal,
                 ))
     }
@@ -436,7 +442,11 @@ impl<V: PwDimValue, M: PwMeta<V>> PwCore<V, M> {
     pub(crate) fn add_domain_dims(self, count: usize) -> Self {
         let position = self.meta().domain_space().map_or_else(
             || self.space().dim(SpaceDim::In).unwrap_or(0),
-            |domain| domain.dim(SpaceDim::Set).expect("piecewise-affine domain must be set-shaped"),
+            |domain| {
+                domain
+                    .dim(SpaceDim::Set)
+                    .expect("piecewise-affine domain must be set-shaped")
+            },
         );
         self.insert_domain_dims(position, count)
     }

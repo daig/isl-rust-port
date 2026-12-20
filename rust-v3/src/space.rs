@@ -1372,6 +1372,47 @@ impl Space {
         nested
     }
 
+    #[cfg(feature = "polynomial")]
+    pub(crate) fn try_reset_user(self) -> crate::IslResult<Self> {
+        self.reset_user_ids(&mut None)
+    }
+
+    #[cfg(feature = "polynomial")]
+    fn reset_user_ids(mut self, anonymous: &mut Option<Id>) -> crate::IslResult<Self> {
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        let inner = crate::cow::make_mut(&mut self.0);
+        let mut reset = |id: &mut Id| {
+            if id.token().is_some() {
+                *id = id.name().map_or_else(
+                    || anonymous.get_or_insert_with(|| ctx.anonymous_id()).clone(),
+                    |name| ctx.id(name),
+                );
+            }
+        };
+        for (_, id) in &mut inner.params.entries {
+            ctx.check_tick()?;
+            reset(id);
+        }
+        for tuple in [SpaceTuple::Set, SpaceTuple::In, SpaceTuple::Out] {
+            ctx.check_tick()?;
+            if let Some(id) = inner.tuple_mut(tuple).and_then(|tuple| tuple.id.as_mut()) {
+                reset(id);
+            }
+        }
+        for tuple in [SpaceTuple::Set, SpaceTuple::In, SpaceTuple::Out] {
+            ctx.check_tick()?;
+            if let Some(tuple) = inner.tuple_mut(tuple) {
+                tuple.nested = tuple
+                    .nested
+                    .take()
+                    .map(|nested| nested.reset_user_ids(anonymous))
+                    .transpose()?;
+            }
+        }
+        Ok(self)
+    }
+
     pub(crate) fn replace_param_ids(&mut self, model: &Self) {
         replace_parameters_mut(self, &model.0.params);
     }

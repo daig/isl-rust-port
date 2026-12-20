@@ -7,7 +7,10 @@ use std::rc::Rc;
 
 // Compare existing tuple-keyed entries independently of insertion order. Payloads must
 // already be aligned to the same parameter space.
-#[expect(clippy::mutable_key_type, reason = "tuple keys hash immutable space metadata")]
+#[expect(
+    clippy::mutable_key_type,
+    reason = "tuple keys hash immutable space metadata"
+)]
 fn indexed_entries_equal<T>(
     left: &[T],
     left_index: &HashMap<TupleKey, usize>,
@@ -24,7 +27,10 @@ fn indexed_entries_equal<T>(
 }
 
 // Remove an entry and repair the index of the last entry moved into its slot.
-#[expect(clippy::mutable_key_type, reason = "tuple keys hash immutable space metadata")]
+#[expect(
+    clippy::mutable_key_type,
+    reason = "tuple keys hash immutable space metadata"
+)]
 fn remove_indexed_entry<T>(
     entries: &mut Vec<T>,
     index: &mut HashMap<TupleKey, usize>,
@@ -57,7 +63,12 @@ struct UnionMultiInner<E> {
 impl<E: UnionGroupEntry> UnionMultiInner<E> {
     fn remove_entry(&mut self, group_position: usize, position: usize) {
         let group = &mut self.groups[group_position];
-        remove_indexed_entry(&mut group.entries, &mut group.index, position, UnionEntry::key);
+        remove_indexed_entry(
+            &mut group.entries,
+            &mut group.index,
+            position,
+            UnionEntry::key,
+        );
         self.len -= 1;
         if group.entries.is_empty() {
             remove_indexed_entry(&mut self.groups, &mut self.index, group_position, |group| {
@@ -76,7 +87,12 @@ struct GroupedUnionIter<'a, E> {
 
 impl<'a, E> GroupedUnionIter<'a, E> {
     fn new(groups: &'a [UnionGroup<E>], remaining: usize) -> Self {
-        Self { groups, group: 0, entry: 0, remaining }
+        Self {
+            groups,
+            group: 0,
+            entry: 0,
+            remaining,
+        }
     }
 }
 
@@ -139,15 +155,24 @@ pub(crate) trait UnionGroupEntry: UnionEntry {
 
 // Use the original model so duplicate source IDs absent from it retain
 // distinct appended positions, as in isl_parameter_alignment_reordering.
-#[expect(clippy::mutable_key_type, reason = "tuple keys hash immutable space metadata")]
+#[expect(
+    clippy::mutable_key_type,
+    reason = "tuple keys hash immutable space metadata"
+)]
 fn align_entries<E: UnionEntry>(
     entries: &mut Vec<E>,
     index: &mut HashMap<TupleKey, usize>,
     model: &Space,
 ) {
-    *entries =
-        core::mem::take(entries).into_iter().map(|entry| entry.align_params_to(model)).collect();
-    *index = entries.iter().enumerate().map(|(position, entry)| (entry.key(), position)).collect();
+    *entries = core::mem::take(entries)
+        .into_iter()
+        .map(|entry| entry.align_params_to(model))
+        .collect();
+    *index = entries
+        .iter()
+        .enumerate()
+        .map(|(position, entry)| (entry.key(), position))
+        .collect();
 }
 
 fn aligned_parameter_space(parameter_space: &Space, model: &Space) -> Option<Space> {
@@ -193,7 +218,16 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
     }
 
     pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = E> + '_ {
-        self.0.entries.iter().cloned().inspect(|_| crate::cow::record_iterator_item())
+        self.0
+            .entries
+            .iter()
+            .cloned()
+            .inspect(|_| crate::cow::record_iterator_item())
+    }
+
+    #[cfg(feature = "polynomial")]
+    pub(crate) fn into_entries(self) -> Vec<E> {
+        Rc::unwrap_or_clone(self.0).entries
     }
 
     pub(crate) fn entry_at_space(&self, space: &Space) -> Option<E> {
@@ -239,7 +273,7 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
         })
     }
 
-    fn insert_with(
+    pub(crate) fn insert_with(
         mut self,
         entry: E,
         merge: impl FnOnce(&mut E, E) -> IslResult<()>,
@@ -283,13 +317,20 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
     // key witnesses release the old parameter IDs.
     pub(crate) fn drop_param_range_mut(&mut self, position: usize, count: usize) {
         let inner = crate::cow::make_mut(&mut self.0);
-        inner.parameter_space.drop_dims_mut(SpaceDim::Param, position, count);
+        inner
+            .parameter_space
+            .drop_dims_mut(SpaceDim::Param, position, count);
         inner.entries = core::mem::take(&mut inner.entries)
             .into_iter()
             .map(|entry| entry.drop_params(position, count))
             .filter(|entry| !entry.is_empty())
             .collect();
-        inner.index = inner.entries.iter().enumerate().map(|(i, entry)| (entry.key(), i)).collect();
+        inner.index = inner
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.key(), i))
+            .collect();
     }
 
     pub(crate) fn reset_parameter_space(
@@ -304,7 +345,12 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
         for entry in &mut inner.entries {
             reset(entry);
         }
-        inner.index = inner.entries.iter().enumerate().map(|(i, entry)| (entry.key(), i)).collect();
+        inner.index = inner
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.key(), i))
+            .collect();
         inner.parameter_space = parameters;
     }
 
@@ -456,7 +502,10 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
         } else {
             group.index.insert(full_key, group.entries.len());
             group.entries.push(value);
-            inner.len = inner.len.checked_add(1).expect("union entry count overflow");
+            inner.len = inner
+                .len
+                .checked_add(1)
+                .expect("union entry count overflow");
         }
         Ok(self)
     }
@@ -464,7 +513,9 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
     pub(crate) fn drop_params(self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.parameter_space().n_param(), range);
         let inner = Rc::unwrap_or_clone(self.0);
-        let parameters = inner.parameter_space.drop_dims(SpaceDim::Param, position, count);
+        let parameters = inner
+            .parameter_space
+            .drop_dims(SpaceDim::Param, position, count);
         inner
             .groups
             .into_iter()

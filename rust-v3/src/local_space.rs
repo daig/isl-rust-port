@@ -1050,19 +1050,36 @@ pub(crate) fn local_involves_vars(div: &DenseRows, first: usize, n: usize) -> bo
     })
 }
 
-pub(crate) fn local_extend_point_vec(div: &DenseRows, mut v: Vec<Int>) -> IslResult<Vec<Int>> {
-    if (0..div.rows()).any(|i| div.row(i)[0].is_zero()) {
-        return Err(IslError::Invalid("unknown local variables".into()));
-    }
+pub(crate) fn local_extend_point_vec(div: &DenseRows, v: Vec<Int>) -> IslResult<Vec<Int>> {
+    local_extend_point_vec_with_tick(div, v, &mut || Ok(()))
+}
+
+pub(crate) fn local_extend_point_vec_with_tick(
+    div: &DenseRows,
+    mut v: Vec<Int>,
+    tick: &mut crate::math::Tick<'_>,
+) -> IslResult<Vec<Int>> {
     if v.len() != div.columns() - 1 - div.rows() {
         return Err(IslError::Invalid("incorrect size".into()));
+    }
+    for i in 0..div.rows() {
+        tick()?;
+        if div.row(i)[0].is_zero() {
+            return Err(IslError::Invalid("unknown local variables".into()));
+        }
     }
     if div.rows() > 0 && v[0] != 1 {
         return Err(IslError::Invalid("expecting integer point".into()));
     }
     for i in 0..div.rows() {
+        tick()?;
         let row = div.row(i);
-        v.push(seq::inner_product(&row[1..=v.len()], &v).div_floor(&row[0]));
+        let mut numerator = Int::zero();
+        for (coefficient, value) in row[1..].iter().zip(&v) {
+            tick()?;
+            numerator.addmul(coefficient, value);
+        }
+        v.push(numerator.div_floor(&row[0]));
     }
     Ok(v)
 }
@@ -1122,6 +1139,14 @@ pub(crate) fn merge_divisions(
     left: &DenseRows,
     right: &DenseRows,
 ) -> (DenseRows, Vec<usize>, Vec<usize>) {
+    merge_divisions_with_tick(left, right, &mut || Ok(())).expect("uninterrupted division merge")
+}
+
+pub(crate) fn merge_divisions_with_tick(
+    left: &DenseRows,
+    right: &DenseRows,
+    tick: &mut crate::math::Tick<'_>,
+) -> IslResult<(DenseRows, Vec<usize>, Vec<usize>)> {
     let left_count = left.rows();
     let right_count = right.rows();
     let non_local = left
@@ -1151,6 +1176,7 @@ pub(crate) fn merge_divisions(
     let (mut left_position, mut right_position) = (0, 0);
 
     while left_position < left_count && right_position < right_count {
+        tick()?;
         let left_row = expand_division_row(
             left,
             left_position,
@@ -1192,29 +1218,16 @@ pub(crate) fn merge_divisions(
             }
         }
     }
-    while left_position < left_count {
-        let result_position = rows.len();
-        rows.push(expand_division_row(
-            left,
-            left_position,
-            &left_expansion,
-            non_local,
-            result_columns,
-        ));
-        left_expansion[left_position] = result_position;
-        left_position += 1;
-    }
-    while right_position < right_count {
-        let result_position = rows.len();
-        rows.push(expand_division_row(
-            right,
-            right_position,
-            &right_expansion,
-            non_local,
-            result_columns,
-        ));
-        right_expansion[right_position] = result_position;
-        right_position += 1;
+    for (table, count, start, expansion) in [
+        (left, left_count, left_position, &mut left_expansion),
+        (right, right_count, right_position, &mut right_expansion),
+    ] {
+        for position in start..count {
+            tick()?;
+            let row = expand_division_row(table, position, expansion, non_local, result_columns);
+            expansion[position] = rows.len();
+            rows.push(row);
+        }
     }
 
     let final_columns = non_local
@@ -1222,10 +1235,11 @@ pub(crate) fn merge_divisions(
         .expect("local division matrix width overflow");
     let mut result = DenseRows::empty(final_columns);
     for mut row in rows {
+        tick()?;
         row.truncate(final_columns);
         result.push(row);
     }
-    (result, left_expansion, right_expansion)
+    Ok((result, left_expansion, right_expansion))
 }
 
 pub(crate) fn move_coefficients(

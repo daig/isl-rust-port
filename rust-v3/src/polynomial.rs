@@ -1,1295 +1,63 @@
-use crate::aff::{
-    expression_domain_space, multi_result_tuple, parameters_match, scalar_expression_space,
-};
-use crate::int::Int;
-use crate::math::{seq, subtract::operation};
-use crate::template::pw::{
-    FoldPwMeta, PwCore, ScalarPwMeta, impl_pw_value, pw_methods, scalar_pw_methods,
-};
-use crate::template::union::{UnionMergeEntry, UnionSingleCore, impl_union_entry, union_methods};
-use crate::val::ValOwned;
-use crate::{Context, IslResult, LocalSpace, Set, SetSpace, Space, SpaceDim, Val};
-use core::cmp::Ordering;
-use core::fmt;
+use crate::{IslError, IslResult, SetDim, SetSpace, Space, SpaceDim};
+use core::ops::RangeBounds;
 
-use std::rc::Rc;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct RationalCoeff {
-    numerator: Int,
-    denominator: Int,
+fn invalid(reason: &str) -> IslError {
+    IslError::Invalid(reason.into())
 }
 
-impl RationalCoeff {
-    fn from_val(value: Val) -> Self {
-        let ValOwned::Finite(numerator, denominator) = value.into_owned() else {
-            panic!("polynomial coefficients must be finite rationals");
-        };
-        Self {
-            numerator,
-            denominator,
-        }
+fn space_dim(dim: SetDim) -> SpaceDim {
+    match dim {
+        SetDim::Param => SpaceDim::Param,
+        SetDim::Set => SpaceDim::Set,
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum PolynomialCoeff {
-    Finite(RationalCoeff),
-    PosInfinity,
-    NegInfinity,
-    NaN,
+fn dim_size(space: &Space, dim: SetDim) -> usize {
+    space.dim(space_dim(dim)).unwrap_or(0)
 }
 
-impl PolynomialCoeff {
-    fn from_val(value: Val) -> Self {
-        match value.into_owned() {
-            ValOwned::Finite(numerator, denominator) => Self::Finite(RationalCoeff {
-                numerator,
-                denominator,
-            }),
-            ValOwned::PosInfinity => Self::PosInfinity,
-            ValOwned::NegInfinity => Self::NegInfinity,
-            ValOwned::NaN => Self::NaN,
-        }
-    }
-
-    fn to_val(&self, ctx: &Context) -> Val {
-        match self {
-            Self::Finite(value) => {
-                Val::from_integers(ctx, value.numerator.clone(), value.denominator.clone())
-            }
-            Self::PosInfinity => ctx.val_infty(),
-            Self::NegInfinity => ctx.val_neg_infty(),
-            Self::NaN => ctx.val_nan(),
-        }
-    }
-
-    fn is_zero(&self) -> bool {
-        matches!(self, Self::Finite(value) if value.numerator.is_zero())
-    }
-
-    fn is_finite(&self) -> bool {
-        matches!(self, Self::Finite(_))
-    }
-
-    // The C representation compares the numerator and denominator, in that
-    // order, using -1/0, 1/0 and 0/0 for non-finite constants.
-    fn plain_cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Finite(left), Self::Finite(right)) => left
-                .numerator
-                .cmp(&right.numerator)
-                .then_with(|| left.denominator.cmp(&right.denominator)),
-            (Self::Finite(left), right) => left
-                .numerator
-                .cmp(&Int::from_i64(right.special_numerator().into()))
-                .then(Ordering::Greater),
-            (_, Self::Finite(_)) => other.plain_cmp(self).reverse(),
-            (left, right) => left.special_numerator().cmp(&right.special_numerator()),
-        }
-    }
-
-    fn special_numerator(&self) -> i32 {
-        match self {
-            Self::PosInfinity => 1,
-            Self::NegInfinity => -1,
-            Self::NaN => 0,
-            Self::Finite(_) => unreachable!("finite constant"),
-        }
+fn dim_offset(space: &Space, dim: SetDim) -> usize {
+    match dim {
+        SetDim::Param => 0,
+        SetDim::Set => space.n_param(),
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum PolynomialNode {
-    Constant(PolynomialCoeff),
-    Polynomial {
-        variable: usize,
-        coefficients: Vec<Rc<PolynomialNode>>,
-    },
-}
+fn normalize_range(size: usize, range: impl RangeBounds<usize>) -> IslResult<(usize, usize)> {
+    use core::ops::Bound;
 
-impl PolynomialNode {
-    fn polynomial(variable: usize, coefficients: Vec<Rc<Self>>) -> Rc<Self> {
-        // Non-finite values are always entire polynomial expressions.
-        assert!(
-            coefficients.iter().all(|node| node_is_finite(node)),
-            "recursive polynomial coefficients must be finite"
-        );
-        Rc::new(Self::Polynomial { variable, coefficients })
-    }
-
-    // Dropping a variable takes its constant coefficient and shifts every
-    // surviving higher index, including the indices for local divisions.
-    fn drop_variables(node: &mut Rc<Self>, position: usize, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let Self::Polynomial { variable, coefficients } = node.as_ref() else {
-            return;
-        };
-        if *variable < position {
-            return;
-        }
-        if *variable < position + count {
-            *node = coefficients[0].clone();
-            Self::drop_variables(node, position, count);
-            return;
-        }
-        let Self::Polynomial { variable, coefficients } = Rc::make_mut(node) else {
-            unreachable!();
-        };
-        *variable -= count;
-        for coefficient in coefficients {
-            Self::drop_variables(coefficient, position, count);
-        }
-    }
-
-    fn plain_cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Constant(left), Self::Constant(right)) => left.plain_cmp(right),
-            (Self::Constant(_), Self::Polynomial { .. }) => Ordering::Less,
-            (Self::Polynomial { .. }, Self::Constant(_)) => Ordering::Greater,
-            (
-                Self::Polynomial {
-                    variable: left_variable,
-                    coefficients: left,
-                },
-                Self::Polynomial {
-                    variable: right_variable,
-                    coefficients: right,
-                },
-            ) => left_variable
-                .cmp(right_variable)
-                .then_with(|| left.len().cmp(&right.len()))
-                .then_with(|| {
-                    left.iter()
-                        .zip(right)
-                        .map(|(left, right)| compare_nodes(left, right))
-                        .find(|order| !order.is_eq())
-                        .unwrap_or(Ordering::Equal)
-                }),
-        }
-    }
-}
-
-fn compare_nodes(left: &Rc<PolynomialNode>, right: &Rc<PolynomialNode>) -> Ordering {
-    if Rc::ptr_eq(left, right) {
-        Ordering::Equal
-    } else {
-        left.plain_cmp(right)
-    }
-}
-
-/// The recursive node kind of a quasi-polynomial.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum QPolynomialNodeKind {
-    Constant,
-    Polynomial,
-}
-
-#[derive(Clone, Debug)]
-struct QPolynomialInner {
-    local_space: LocalSpace,
-    node: Rc<PolynomialNode>,
-}
-
-/// An exact recursive quasi-polynomial over a set-shaped local space.
-pub struct QPolynomial {
-    core: Rc<QPolynomialInner>,
-}
-
-impl Clone for QPolynomial {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-        }
-    }
-}
-
-impl QPolynomial {
-    #[must_use]
-    #[track_caller]
-    pub fn constant(local_space: LocalSpace, value: Val) -> Self {
-        local_space.ctx().assert_same(value.ctx());
-        validate_domain(&local_space);
-        Self {
-            core: crate::cow::new(QPolynomialInner {
-                local_space,
-                node: Rc::new(PolynomialNode::Constant(PolynomialCoeff::from_val(value))),
-            }),
-        }
-    }
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if the local space is not a compatible set domain or `position` is outside its variables.
-    pub fn variable(local_space: LocalSpace, position: usize) -> Self {
-        validate_domain(&local_space);
-        let variables = local_space.space().total_dim() + local_space.n_div();
-        assert!(position < variables, "polynomial variable out of bounds");
-        let zero = PolynomialCoeff::Finite(RationalCoeff {
-            numerator: Int::zero(),
-            denominator: Int::one(),
-        });
-        let one = PolynomialCoeff::Finite(RationalCoeff {
-            numerator: Int::one(),
-            denominator: Int::one(),
-        });
-        Self {
-            core: crate::cow::new(QPolynomialInner {
-                local_space,
-                node: PolynomialNode::polynomial(
-                    position,
-                    vec![
-                        Rc::new(PolynomialNode::Constant(zero)),
-                        Rc::new(PolynomialNode::Constant(one)),
-                    ],
-                ),
-            }),
-        }
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    #[track_caller]
-    pub(crate) fn from_coefficients(
-        local_space: LocalSpace,
-        variable: usize,
-        coefficients: Vec<Self>,
-    ) -> Self {
-        for coefficient in &coefficients {
-            local_space.ctx().assert_same(coefficient.ctx());
-        }
-        validate_domain(&local_space);
-        let variables = local_space.space().total_dim() + local_space.n_div();
-        assert!(variable < variables, "polynomial variable out of bounds");
-        assert!(
-            coefficients.len() >= 2,
-            "recursive polynomial requires at least two coefficients"
-        );
-        for coefficient in &coefficients {
-            assert!(
-                local_space.plain_is_equal(coefficient.local_space()),
-                "polynomial coefficient has a different local space"
-            );
-        }
-        assert!(
-            coefficients.iter().all(|coefficient| {
-                max_variable(&coefficient.core.node).is_none_or(|inner| inner < variable)
-            }),
-            "recursive polynomial variables must be strictly ordered"
-        );
-        assert!(
-            coefficients
-                .last()
-                .is_some_and(|coefficient| !node_is_zero(&coefficient.core.node)),
-            "recursive polynomial cannot have a zero leading coefficient"
-        );
-        Self {
-            core: crate::cow::new(QPolynomialInner {
-                local_space,
-                node: PolynomialNode::polynomial(
-                    variable,
-                    coefficients
-                        .into_iter()
-                        .map(|coefficient| Rc::clone(&coefficient.core.node))
-                        .collect(),
-                ),
-            }),
-        }
-    }
-
-    #[must_use]
-    pub fn ctx(&self) -> &Context {
-        self.core.local_space.ctx()
-    }
-
-    #[must_use]
-    pub fn local_space(&self) -> &LocalSpace {
-        &self.core.local_space
-    }
-
-    #[must_use]
-    pub fn node_kind(&self) -> QPolynomialNodeKind {
-        match self.core.node.as_ref() {
-            PolynomialNode::Constant(_) => QPolynomialNodeKind::Constant,
-            PolynomialNode::Polynomial { .. } => QPolynomialNodeKind::Polynomial,
-        }
-    }
-
-    #[must_use]
-    pub fn constant_value(&self) -> Option<Val> {
-        let PolynomialNode::Constant(value) = self.core.node.as_ref() else {
-            return None;
-        };
-        Some(value.to_val(self.ctx()))
-    }
-
-    #[must_use]
-    pub fn is_zero(&self) -> bool {
-        node_is_zero(&self.core.node)
-    }
-
-    #[must_use]
-    pub fn is_nan(&self) -> bool {
-        matches!(
-            self.core.node.as_ref(),
-            PolynomialNode::Constant(PolynomialCoeff::NaN)
-        )
-    }
-
-    #[must_use]
-    pub fn is_infinite(&self) -> bool {
-        matches!(
-            self.core.node.as_ref(),
-            PolynomialNode::Constant(PolynomialCoeff::PosInfinity)
-        )
-    }
-
-    #[must_use]
-    pub fn is_negative_infinite(&self) -> bool {
-        matches!(
-            self.core.node.as_ref(),
-            PolynomialNode::Constant(PolynomialCoeff::NegInfinity)
-        )
-    }
-
-    #[must_use]
-    pub fn variable_position(&self) -> Option<usize> {
-        match self.core.node.as_ref() {
-            PolynomialNode::Constant(_) => None,
-            PolynomialNode::Polynomial { variable, .. } => Some(*variable),
-        }
-    }
-
-    #[must_use]
-    pub fn coefficient_count(&self) -> usize {
-        match self.core.node.as_ref() {
-            PolynomialNode::Constant(_) => 0,
-            PolynomialNode::Polynomial { coefficients, .. } => coefficients.len(),
-        }
-    }
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if this value is constant or `position` is outside its coefficient list.
-    pub fn coefficient(&self, position: usize) -> Self {
-        let PolynomialNode::Polynomial { coefficients, .. } = self.core.node.as_ref() else {
-            panic!("constant quasi-polynomial has no polynomial coefficients");
-        };
-        let node = coefficients
-            .get(position)
-            .expect("polynomial coefficient position out of bounds")
-            .clone();
-        Self {
-            core: crate::cow::new(QPolynomialInner {
-                local_space: self.local_space().clone(),
-                node,
-            }),
-        }
-    }
-
-    fn drop_params_mut(&mut self, position: usize, count: usize) {
-        let inner = crate::cow::make_mut(&mut self.core);
-        inner.local_space.drop_dims_mut(SpaceDim::Param, position, count);
-        PolynomialNode::drop_variables(&mut inner.node, position, count);
-    }
-
-    fn align_params_to_mut(&mut self, model: &Space) {
-        self.ctx().assert_same(model.ctx());
-        if parameters_match(self.local_space().space(), model) {
-            return;
-        }
-        let source_parameters = self.local_space().space().n_param();
-        let core = crate::cow::make_mut(&mut self.core);
-        let reordering = core.local_space.align_params_to_mut(model);
-        core.node = realign_polynomial_node(&core.node, source_parameters, &reordering);
-    }
-
-    #[must_use]
-    /// # Panics
-    ///
-    /// Panics if the operands belong to different contexts.
-    #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.ctx().assert_same(other.ctx());
-        if self.is_nan() || other.is_nan() {
-            return false;
-        }
-        Rc::ptr_eq(&self.core, &other.core)
-            || (self.local_space().plain_is_equal(other.local_space())
-                && compare_nodes(&self.core.node, &other.core.node).is_eq())
-    }
-
-    // isl_qpolynomial_plain_cmp orders by domain, division rows, then the
-    // recursive polynomial expression.
-    fn plain_cmp(&self, other: &Self) -> Ordering {
-        self.local_space()
-            .space()
-            .cmp(other.local_space().space())
-            .then_with(|| compare_divisions(self.local_space(), other.local_space()))
-            .then_with(|| compare_nodes(&self.core.node, &other.core.node))
-    }
-}
-
-fn compare_divisions(left: &LocalSpace, right: &LocalSpace) -> Ordering {
-    left.n_div().cmp(&right.n_div()).then_with(|| {
-        // isl_local_cmp orders known definitions by the last nonzero
-        // coefficient, then the integer row; unknown definitions follow.
-        for index in 0..left.n_div() {
-            let left = left.divisions().row(index);
-            let right = right.divisions().row(index);
-            match (left[0].is_zero(), right[0].is_zero()) {
-                (true, true) => continue,
-                (true, false) => return Ordering::Greater,
-                (false, true) => return Ordering::Less,
-                (false, false) => {}
-            }
-            let order = seq::last_non_zero(&left[1..])
-                .cmp(&seq::last_non_zero(&right[1..]))
-                .then_with(|| seq::cmp(left, right));
-            if !order.is_eq() {
-                return order;
-            }
-        }
-        Ordering::Equal
-    })
-}
-
-#[derive(Clone)]
-struct PolynomialMonomial {
-    powers: Vec<(usize, u32)>,
-    coefficient: RationalCoeff,
-}
-
-fn realign_polynomial_node(
-    node: &Rc<PolynomialNode>,
-    source_parameters: usize,
-    reordering: &crate::space::Reordering,
-) -> Rc<PolynomialNode> {
-    if matches!(node.as_ref(), PolynomialNode::Constant(_)) {
-        return Rc::clone(node);
-    }
-    let mut monomials = Vec::new();
-    collect_monomials(node, &mut Vec::new(), &mut monomials);
-    for monomial in &mut monomials {
-        for (variable, _) in &mut monomial.powers {
-            *variable = if *variable < source_parameters {
-                reordering.positions[*variable]
-            } else {
-                reordering.destination_len + (*variable - source_parameters)
-            };
-        }
-        monomial
-            .powers
-            .sort_unstable_by_key(|(variable, _)| *variable);
-    }
-    build_polynomial_node(monomials)
-}
-
-fn collect_monomials(
-    node: &PolynomialNode,
-    powers: &mut Vec<(usize, u32)>,
-    monomials: &mut Vec<PolynomialMonomial>,
-) {
-    match node {
-        PolynomialNode::Constant(PolynomialCoeff::Finite(coefficient)) => {
-            if !coefficient.numerator.is_zero() {
-                monomials.push(PolynomialMonomial {
-                    powers: powers.clone(),
-                    coefficient: coefficient.clone(),
-                });
-            }
-        }
-        PolynomialNode::Constant(_) => unreachable!("non-finite recursive coefficient"),
-        PolynomialNode::Polynomial {
-            variable,
-            coefficients,
-        } => {
-            for (degree, coefficient) in coefficients.iter().enumerate() {
-                if degree != 0 {
-                    powers.push((
-                        *variable,
-                        u32::try_from(degree).expect("polynomial degree exceeds u32"),
-                    ));
-                }
-                collect_monomials(coefficient, powers, monomials);
-                if degree != 0 {
-                    powers.pop();
-                }
-            }
-        }
-    }
-}
-
-fn build_polynomial_node(monomials: Vec<PolynomialMonomial>) -> Rc<PolynomialNode> {
-    if monomials.is_empty() {
-        return zero_polynomial_node();
-    }
-    let variable = monomials
-        .iter()
-        .flat_map(|monomial| monomial.powers.iter().map(|(variable, _)| *variable))
-        .max();
-    let Some(variable) = variable else {
-        assert_eq!(
-            monomials.len(),
-            1,
-            "parameter reordering produced duplicate polynomial constants"
-        );
-        return Rc::new(PolynomialNode::Constant(PolynomialCoeff::Finite(
-            monomials
-                .into_iter()
-                .next()
-                .expect("nonempty monomial list")
-                .coefficient,
-        )));
+    let start = match range.start_bound() {
+        Bound::Included(&position) => Some(position),
+        Bound::Excluded(&position) => position.checked_add(1),
+        Bound::Unbounded => Some(0),
     };
-    let max_degree = monomials
-        .iter()
-        .map(|monomial| {
-            monomial
-                .powers
-                .iter()
-                .find_map(|(candidate, degree)| (*candidate == variable).then_some(*degree))
-                .unwrap_or(0)
-        })
-        .max()
-        .expect("nonempty monomial list");
-    let mut groups = vec![Vec::new(); usize::try_from(max_degree).expect("u32 fits usize") + 1];
-    for mut monomial in monomials {
-        let degree = monomial
-            .powers
-            .iter()
-            .position(|(candidate, _)| *candidate == variable)
-            .map_or(0, |position| monomial.powers.remove(position).1);
-        groups[usize::try_from(degree).expect("u32 fits usize")].push(monomial);
-    }
-    PolynomialNode::polynomial(
-        variable,
-        groups.into_iter().map(build_polynomial_node).collect(),
-    )
-}
-
-fn zero_polynomial_node() -> Rc<PolynomialNode> {
-    Rc::new(PolynomialNode::Constant(PolynomialCoeff::Finite(
-        RationalCoeff {
-            numerator: Int::zero(),
-            denominator: Int::one(),
-        },
-    )))
-}
-
-fn node_is_zero(node: &PolynomialNode) -> bool {
-    matches!(node, PolynomialNode::Constant(value) if value.is_zero())
-}
-
-fn node_is_finite(node: &PolynomialNode) -> bool {
-    match node {
-        PolynomialNode::Constant(value) => value.is_finite(),
-        PolynomialNode::Polynomial { .. } => true,
+    let end = match range.end_bound() {
+        Bound::Included(&position) => position.checked_add(1),
+        Bound::Excluded(&position) => Some(position),
+        Bound::Unbounded => Some(size),
+    };
+    match (start, end) {
+        (Some(start), Some(end)) if start <= end && end <= size => Ok((start, end - start)),
+        _ => Err(invalid("dimension range out of bounds")),
     }
 }
 
+fn set_space(space: Space) -> SetSpace {
+    SetSpace::try_from_space(space).expect("polynomial set domain")
+}
+
+mod bernstein;
+mod bound;
+mod fold;
+mod poly;
+mod pw;
+mod range;
+
+pub use fold::{FoldKind, PwQPolynomialFold, QPolynomialFold, UnionPwQPolynomialFold};
 #[cfg(test)]
-fn max_variable(node: &PolynomialNode) -> Option<usize> {
-    match node {
-        PolynomialNode::Constant(_) => None,
-        PolynomialNode::Polynomial {
-            variable,
-            coefficients,
-        } => coefficients
-            .iter()
-            .filter_map(|coefficient| max_variable(coefficient))
-            .max()
-            .map_or(Some(*variable), |inner| Some((*variable).max(inner))),
-    }
-}
-
-fn validate_domain(local_space: &LocalSpace) {
-    assert!(
-        local_space.is_set(),
-        "quasi-polynomial domain must be set-shaped"
-    );
-}
-
-#[derive(Clone, Debug)]
-struct TermInner {
-    local_space: LocalSpace,
-    coefficient: RationalCoeff,
-    exponents: Vec<u32>,
-}
-
-/// One exact quasi-polynomial term with a complete exponent vector.
-pub struct Term {
-    core: Rc<TermInner>,
-}
-
-impl Clone for Term {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-        }
-    }
-}
-
-impl Term {
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if the domain is incompatible, the coefficient is not finite, or the exponent-vector width is invalid.
-    pub fn new(local_space: LocalSpace, coefficient: Val, exponents: Vec<u32>) -> Self {
-        local_space.ctx().assert_same(coefficient.ctx());
-        validate_domain(&local_space);
-        let variables = local_space.space().total_dim() + local_space.n_div();
-        assert_eq!(
-            exponents.len(),
-            variables,
-            "term exponent-vector width mismatch"
-        );
-        Self {
-            core: crate::cow::new(TermInner {
-                local_space,
-                coefficient: RationalCoeff::from_val(coefficient),
-                exponents,
-            }),
-        }
-    }
-
-    #[must_use]
-    pub fn ctx(&self) -> &Context {
-        self.core.local_space.ctx()
-    }
-
-    #[must_use]
-    pub fn local_space(&self) -> &LocalSpace {
-        &self.core.local_space
-    }
-
-    #[must_use]
-    pub fn coefficient(&self) -> Val {
-        Val::from_integers(
-            self.ctx(),
-            self.core.coefficient.numerator.clone(),
-            self.core.coefficient.denominator.clone(),
-        )
-    }
-
-    #[must_use]
-    pub fn exponents(&self) -> &[u32] {
-        &self.core.exponents
-    }
-
-    #[must_use]
-    /// # Panics
-    ///
-    /// Panics if the operands belong to different contexts.
-    #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.ctx().assert_same(other.ctx());
-        Rc::ptr_eq(&self.core, &other.core)
-            || (self.local_space().plain_is_equal(other.local_space())
-                && self.core.coefficient == other.core.coefficient
-                && self.core.exponents == other.core.exponents)
-    }
-}
-
-/// The semantic reduction represented by a quasi-polynomial fold.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum FoldKind {
-    Min,
-    Max,
-    List,
-}
-
-struct QPolynomialFoldInner {
-    kind: FoldKind,
-    domain_space: Space,
-    elements: Vec<QPolynomial>,
-}
-
-impl Clone for QPolynomialFoldInner {
-    fn clone(&self) -> Self {
-        Self {
-            kind: self.kind,
-            domain_space: self.domain_space.clone(),
-            elements: self.elements.clone(),
-        }
-    }
-}
-
-/// A finite min/max/list fold of quasi-polynomials on one domain space.
-pub struct QPolynomialFold {
-    core: Rc<QPolynomialFoldInner>,
-}
-
-impl Clone for QPolynomialFold {
-    fn clone(&self) -> Self {
-        Self {
-            core: Rc::clone(&self.core),
-        }
-    }
-}
-
-impl QPolynomialFold {
-    #[must_use]
-    pub fn empty(kind: FoldKind, space: SetSpace) -> Self {
-        Self {
-            core: crate::cow::new(QPolynomialFoldInner {
-                kind,
-                domain_space: space.into_space(),
-                elements: Vec::new(),
-            }),
-        }
-    }
-
-    #[must_use]
-    pub fn ctx(&self) -> &Context {
-        self.core.domain_space.ctx()
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> FoldKind {
-        self.core.kind
-    }
-
-    #[must_use]
-    pub fn domain_space(&self) -> &Space {
-        &self.core.domain_space
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.core.elements.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.core.elements.is_empty()
-    }
-
-    #[must_use]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = QPolynomial> + '_ {
-        self.core.elements.iter().cloned().map(|element| {
-            crate::cow::record_iterator_item();
-            element
-        })
-    }
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `value` has a different domain.
-    pub fn add_piece(mut self, value: QPolynomial) -> Self {
-        self.ctx().assert_same(value.ctx());
-        assert_eq!(
-            self.domain_space(),
-            value.local_space().space(),
-            "fold element has a different domain"
-        );
-        // Like folding on a common domain in C, NaN absorbs every other
-        // element. The other elements have no effect on the reduction.
-        if !value.is_nan() && self.involves_nan() {
-            return self;
-        }
-        let elements = &mut crate::cow::make_mut(&mut self.core).elements;
-        if value.is_nan() {
-            elements.clear();
-        }
-        elements.push(value);
-        self
-    }
-
-    fn drop_params_mut(&mut self, position: usize, count: usize) {
-        let inner = crate::cow::make_mut(&mut self.core);
-        inner.domain_space.drop_dims_mut(SpaceDim::Param, position, count);
-        for element in &mut inner.elements {
-            element.drop_params_mut(position, count);
-        }
-    }
-
-    fn align_params_to_mut(&mut self, model: &Space) {
-        self.ctx().assert_same(model.ctx());
-        if parameters_match(self.domain_space(), model) {
-            return;
-        }
-        let core = crate::cow::make_mut(&mut self.core);
-        core.domain_space.align_params_to_mut(model);
-        for element in &mut core.elements {
-            element.align_params_to_mut(model);
-        }
-    }
-
-    fn fold_same_space_mut(&mut self, other: Self) {
-        self.ctx().assert_same(other.ctx());
-        assert_eq!(self.kind(), other.kind(), "fold-kind mismatch");
-        assert_eq!(
-            self.domain_space(),
-            other.domain_space(),
-            "fold domain spaces do not match"
-        );
-        // isl_qpolynomial_fold_fold_on_domain propagates a singleton NaN.
-        // The raw C fold-fold operation only concatenates the two lists.
-        if self.is_empty() || other.involves_nan() {
-            *self = other;
-            return;
-        }
-        if other.is_empty() || self.involves_nan() {
-            return;
-        }
-        let other = Rc::try_unwrap(other.core).unwrap_or_else(|shared| (*shared).clone());
-        crate::cow::make_mut(&mut self.core)
-            .elements
-            .extend(other.elements);
-    }
-
-    fn involves_nan(&self) -> bool {
-        self.core.elements.len() == 1 && self.core.elements[0].is_nan()
-    }
-
-    /// Compare the stored quasi-polynomial lists independent of their order.
-    ///
-    /// Like `isl_qpolynomial_fold_plain_is_equal`, this compares element
-    /// multiplicity and ignores the reduction kind. Empty lists compare
-    /// equal even when their domain spaces differ.
-    #[must_use]
-    /// # Panics
-    ///
-    /// Panics if the operands belong to different contexts.
-    #[track_caller]
-    pub fn plain_is_equal(&self, other: &Self) -> bool {
-        self.ctx().assert_same(other.ctx());
-        if self.involves_nan() || other.involves_nan() {
-            return false;
-        }
-        if Rc::ptr_eq(&self.core, &other.core) {
-            return true;
-        }
-        if self.len() != other.len() {
-            return false;
-        }
-        if self.is_empty() {
-            return true;
-        }
-        let mut left: Vec<_> = self.core.elements.iter().collect();
-        let mut right: Vec<_> = other.core.elements.iter().collect();
-        left.sort_by(|left, right| left.plain_cmp(right));
-        right.sort_by(|left, right| left.plain_cmp(right));
-        left.into_iter()
-            .zip(right)
-            .all(|(left, right)| left.plain_is_equal(right))
-    }
-}
-
-impl fmt::Debug for QPolynomialFold {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("QPolynomialFold")
-            .field("kind", &self.core.kind)
-            .field("domain_space", &self.core.domain_space)
-            .field("element_count", &self.core.elements.len())
-            .finish_non_exhaustive()
-    }
-}
-
-macro_rules! coalesce_pieces {
-    ($value:ty) => {
-        operation!(coalesce, try_coalesce, Self);
-
-        /// Merge equal pieces and coalesce their domains.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the computation fails or is interrupted.
-        pub fn try_coalesce(self) -> IslResult<Self> {
-            let mut core = PwCore::empty(self.space().clone(), self.core.meta().clone());
-            core.ctx().check_tick()?;
-            let mut groups: Vec<(Set, $value)> = Vec::new();
-            for piece in self.core.into_pieces() {
-                core.ctx().check_tick()?;
-                let mut matched = None;
-                for (k, (_, value)) in groups.iter().enumerate() {
-                    core.ctx().check_tick()?;
-                    if value.plain_is_equal(&piece.value) {
-                        matched = Some(k);
-                        break;
-                    }
-                }
-                if let Some(k) = matched {
-                    groups[k].0 = groups[k].0.clone().try_union(piece.domain)?;
-                } else {
-                    groups.push((piece.domain, piece.value));
-                }
-            }
-            for (domain, value) in groups {
-                core = core.add_piece(domain.try_coalesce()?, value);
-            }
-            Ok(Self { core })
-        }
-    };
-}
-
-macro_rules! coalesce_union_pieces {
-    ($empty:expr, $insert:ident) => {
-        operation!(coalesce, try_coalesce, Self);
-
-        /// Coalesce the pieces of every polynomial in the union.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the computation fails or is interrupted.
-        pub fn try_coalesce(self) -> IslResult<Self> {
-            self.ctx().check_tick()?;
-            let mut result = ($empty)(&self);
-            for entry in self.entries() {
-                self.ctx().check_tick()?;
-                result.core = result.core.$insert(entry.try_coalesce()?)?;
-            }
-            Ok(result)
-        }
-    };
-}
-
-/// A quasi-polynomial defined piecewise over a set partition.
-#[derive(Clone)]
-pub struct PwQPolynomial {
-    core: PwCore<QPolynomial, ScalarPwMeta>,
-}
-
-impl PwQPolynomial {
-    coalesce_pieces!(QPolynomial);
-    pw_methods!();
-
-    scalar_pw_methods!();
-
-    #[must_use]
-    pub fn empty(space: SetSpace) -> Self {
-        let domain_space = space.into_space();
-        Self::empty_with_domain(scalar_expression_space(domain_space.clone()), domain_space)
-    }
-
-    /// Create a zero piecewise quasi-polynomial on the full one-output space.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the space does not have exactly one output dimension.
-    #[must_use]
-    #[track_caller]
-    pub fn empty_in_space(space: Space) -> Self {
-        assert_eq!(
-            space.tuple_dim(multi_result_tuple(&space)),
-            Some(1),
-            "scalar expression requires one output"
-        );
-        let domain_space = expression_domain_space(&space);
-        Self::empty_with_domain(space, domain_space)
-    }
-
-    fn empty_with_domain(space: Space, domain_space: Space) -> Self {
-        Self { core: PwCore::empty(space, ScalarPwMeta { domain_space }) }
-    }
-
-    #[must_use]
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, QPolynomial)> + '_ {
-        self.core.pieces()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    #[track_caller]
-    pub(crate) fn add_piece(self, domain: Set, value: QPolynomial) -> Self {
-        Self { core: self.core.add_piece(domain, value) }
-    }
-}
-
-impl fmt::Debug for PwQPolynomial {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PwQPolynomial")
-            .field("space", self.space())
-            .field("piece_count", &self.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// A piecewise fold of quasi-polynomials.
-#[derive(Clone)]
-pub struct PwQPolynomialFold {
-    core: PwCore<QPolynomialFold, FoldPwMeta>,
-}
-
-impl PwQPolynomialFold {
-    coalesce_pieces!(QPolynomialFold);
-    pw_methods!();
-
-    scalar_pw_methods!();
-
-    #[must_use]
-    pub fn empty(kind: FoldKind, space: SetSpace) -> Self {
-        let domain_space = space.into_space();
-        Self::empty_with_domain(
-            kind,
-            scalar_expression_space(domain_space.clone()),
-            domain_space,
-        )
-    }
-
-    /// Create an empty piecewise fold on its full one-output space.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the space does not have exactly one output dimension.
-    #[must_use]
-    #[track_caller]
-    pub fn empty_in_space(kind: FoldKind, space: Space) -> Self {
-        assert_eq!(
-            space.tuple_dim(multi_result_tuple(&space)),
-            Some(1),
-            "scalar expression requires one output"
-        );
-        let domain_space = expression_domain_space(&space);
-        Self::empty_with_domain(kind, space, domain_space)
-    }
-
-    fn empty_with_domain(kind: FoldKind, space: Space, domain_space: Space) -> Self {
-        Self { core: PwCore::empty(space, FoldPwMeta { kind, domain_space }) }
-    }
-
-    #[must_use]
-    pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, QPolynomialFold)> + '_ {
-        self.core.pieces()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    #[track_caller]
-    pub(crate) fn add_piece(self, domain: Set, value: QPolynomialFold) -> Self {
-        Self { core: self.core.add_piece(domain, value) }
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> FoldKind {
-        self.core.meta().kind
-    }
-
-    fn fold_same_space_mut(&mut self, other: Self) {
-        self.ctx().assert_same(other.ctx());
-        assert_eq!(self.kind(), other.kind(), "fold-kind mismatch");
-        assert_eq!(self.space(), other.space(), "piecewise fold spaces do not match");
-        self.core.merge_pieces(other.core, |pieces, piece| {
-            if let Some(existing) =
-                pieces.iter_mut().find(|existing| existing.domain.plain_is_equal(&piece.domain))
-            {
-                existing.value.fold_same_space_mut(piece.value);
-            } else {
-                assert!(
-                    pieces
-                        .iter()
-                        .all(|existing| existing.domain.is_plainly_disjoint(&piece.domain)),
-                    "piecewise fold domains require intersection and subtraction"
-                );
-                pieces.push(piece);
-            }
-        });
-    }
-}
-
-impl fmt::Debug for PwQPolynomialFold {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PwQPolynomialFold")
-            .field("kind", &self.kind())
-            .field("space", self.space())
-            .field("piece_count", &self.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// A piecewise quasi-polynomial over heterogeneous domain spaces.
-#[derive(Clone)]
-pub struct UnionPwQPolynomial {
-    core: UnionSingleCore<PwQPolynomial>,
-}
-
-impl UnionPwQPolynomial {
-    coalesce_union_pieces!(
-        |value: &Self| Self::empty(value.parameter_space().clone()),
-        try_insert_separate_space
-    );
-
-    union_methods!(PwQPolynomial);
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(parameter_space: Space) -> Self {
-        assert!(parameter_space.is_params(), "expected a parameter space");
-        Self { core: UnionSingleCore::empty((), parameter_space) }
-    }
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if parameter alignment is impossible or the union already contains an
-    /// entry on the same domain space.
-    pub fn add_piece(self, value: PwQPolynomial) -> Self {
-        Self { core: self.core.insert_separate_space(value) }
-    }
-
-    #[must_use]
-    pub fn involves_nan(&self) -> bool {
-        self.core.involves_nan()
-    }
-}
-
-impl std::ops::Add<PwQPolynomial> for UnionPwQPolynomial {
-    type Output = Self;
-
-    fn add(self, rhs: PwQPolynomial) -> Self::Output {
-        Self::add_piece(self, rhs)
-    }
-}
-
-impl fmt::Debug for UnionPwQPolynomial {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UnionPwQPolynomial")
-            .field("parameter_space", self.parameter_space())
-            .field("entry_count", &self.len())
-            .finish()
-    }
-}
-
-/// A fold of piecewise quasi-polynomials over heterogeneous domain spaces.
-#[derive(Clone)]
-pub struct UnionPwQPolynomialFold {
-    core: UnionSingleCore<PwQPolynomialFold, FoldKind>,
-}
-
-impl UnionPwQPolynomialFold {
-    coalesce_union_pieces!(
-        |value: &Self| Self::empty(value.kind(), value.parameter_space().clone()),
-        try_insert_separate_space
-    );
-
-    union_methods!(PwQPolynomialFold);
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if `parameter_space` is not parameter-only.
-    pub fn empty(kind: FoldKind, parameter_space: Space) -> Self {
-        assert!(parameter_space.is_params(), "expected a parameter space");
-        Self { core: UnionSingleCore::empty(kind, parameter_space) }
-    }
-
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if fold kinds differ, parameter alignment is impossible, or distinct
-    /// piece domains cannot be proven disjoint. Partial overlap requires set algebra.
-    pub fn add_piece(self, value: PwQPolynomialFold) -> Self {
-        self.ctx().assert_same(value.ctx());
-        if value.is_empty() {
-            return self;
-        }
-        assert_eq!(self.kind(), value.kind(), "fold-kind mismatch");
-        Self { core: self.core.insert_merging(value) }
-    }
-
-    #[must_use]
-    pub fn involves_nan(&self) -> bool {
-        self.core.involves_nan()
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> FoldKind {
-        *self.core.meta()
-    }
-}
-
-impl std::ops::Add<PwQPolynomialFold> for UnionPwQPolynomialFold {
-    type Output = Self;
-
-    fn add(self, rhs: PwQPolynomialFold) -> Self::Output {
-        Self::add_piece(self, rhs)
-    }
-}
-
-impl fmt::Debug for UnionPwQPolynomialFold {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UnionPwQPolynomialFold")
-            .field("kind", &self.kind())
-            .field("parameter_space", self.parameter_space())
-            .field("entry_count", &self.len())
-            .finish()
-    }
-}
-
-impl_pw_value!(
-    QPolynomial,
-    is_nan,
-    fn is_default_omitted(&self) -> bool {
-        self.is_zero()
-    },
-    fn validate_piece(&self, _: &Space, domain_space: Option<&Space>, domain: &Set) {
-        let expected = domain_space.expect("polynomial domain space");
-        assert_eq!(expected, domain.space(), "piece domain mismatch");
-        assert_eq!(expected, self.local_space().space(), "piece value domain mismatch");
-    }
-);
-
-impl_pw_value!(
-    QPolynomialFold,
-    involves_nan,
-    fn is_default_omitted(&self) -> bool {
-        self.is_empty()
-    },
-    fn validate_piece(&self, _: &Space, domain_space: Option<&Space>, domain: &Set) {
-        let expected = domain_space.expect("fold domain space");
-        assert_eq!(expected, domain.space(), "piece domain mismatch");
-        assert_eq!(expected, self.domain_space(), "fold domain mismatch");
-    }
-);
-
-macro_rules! polynomial_union_entry {
-    ($entry:ty, $value:ty) => {
-        impl_union_entry!(
-            $entry,
-            domain_space,
-            align_params,
-            fn involves_nan(&self) -> bool {
-                self.core.involves_nan()
-            },
-            fn drop_params(mut self, position: usize, count: usize) -> Self {
-                self.core.drop_dims_with(
-                    SpaceDim::Param,
-                    position,
-                    count,
-                    |value, _, position, count| {
-                        <$value>::drop_params_mut(value, position, count);
-                    },
-                );
-                self
-            }
-        );
-    };
-}
-
-polynomial_union_entry!(PwQPolynomial, QPolynomial);
-polynomial_union_entry!(PwQPolynomialFold, QPolynomialFold);
-
-impl UnionMergeEntry for PwQPolynomialFold {
-    fn merge_same_space_mut(&mut self, other: Self) {
-        self.fold_same_space_mut(other);
-    }
-}
+use poly::QPolynomialNodeKind;
+pub use poly::{QPolynomial, Term};
+pub use pw::{PwQPolynomial, UnionPwQPolynomial};
 
 #[cfg(test)]
 mod tests {
@@ -1299,8 +67,9 @@ mod tests {
     };
     use crate::space::{reset_tuple_key_costs, tuple_key_costs, with_forced_tuple_key_collisions};
     use crate::test_support::assert_panics;
-    use crate::{BasicSet, Constraint, SpaceTuple};
+    use crate::{BasicSet, Constraint, Context, LocalSpace, Point, Set, SpaceTuple};
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
 
     fn set_space(ctx: &Context, dimensions: usize) -> SetSpace {
         SetSpace::try_from_space(ctx.set_space(0, dimensions)).expect("set space")
@@ -1511,11 +280,13 @@ mod tests {
             assert_eq!(nan_fold.len(), 1);
             assert!(nan_fold.iter().next().unwrap().is_nan());
             assert!(!nan_fold.plain_is_equal(&nan_fold));
-            let mut merged = finite_fold.clone();
-            merged.fold_same_space_mut(nan_fold.clone());
+            let domain = Set::universe(space);
+            let merged = finite_fold
+                .clone()
+                .fold_on_domain(&domain, nan_fold.clone());
             assert_eq!(merged.len(), 1);
             assert!(merged.involves_nan());
-            merged.fold_same_space_mut(finite_fold);
+            let merged = merged.fold_on_domain(&domain, finite_fold);
             assert_eq!(merged.len(), 1);
             assert!(merged.iter().next().unwrap().is_nan());
         });
@@ -1834,16 +605,19 @@ mod tests {
                 .add_piece(make_fold(5));
             assert_eq!(fold_union.len(), 1);
             let merged_fold = fold_union.entries().next().expect("merged fold entry");
-            assert_eq!(merged_fold.len(), 1);
-            assert_eq!(
-                merged_fold
-                    .pieces()
-                    .next()
-                    .expect("merged fold piece")
-                    .1
-                    .len(),
-                2
+            let (_, fold) = merged_fold.pieces().next().expect("merged fold piece");
+            assert_eq!(fold.len(), 1);
+            assert_eq!(fold.iter().next().unwrap().constant_val(), ctx.val(5));
+
+            let variable = QPolynomial::var_on_domain(checked.clone(), SetDim::Set, 0);
+            let variable = PwQPolynomialFold::from_piece(
+                domain.clone(),
+                QPolynomialFold::from_qpolynomial(FoldKind::Max, variable),
             );
+            let incomparable = UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
+                .add_piece(variable)
+                .add_piece(make_fold(5));
+            assert_eq!(incomparable.entries().next().unwrap().size(), 2);
         });
     }
 
@@ -1980,16 +754,19 @@ mod tests {
     #[test]
     fn union_parameter_drop_shifts_recursive_variables_and_preserves_folds() {
         Context::with(|ctx| {
-            let before = ctx.set_space(2, 1).set_dim_name(SpaceDim::Param, 0, "q").set_dim_name(
-                SpaceDim::Param,
-                1,
-                "p",
-            );
+            let before = ctx
+                .set_space(2, 1)
+                .set_dim_name(SpaceDim::Param, 0, "q")
+                .set_dim_name(SpaceDim::Param, 1, "p");
             let after = before.clone().drop_dims(SpaceDim::Param, 1, 1);
             let make = |space: &Space, with_p| {
                 let local = LocalSpace::from(space.clone()).add_division(
                     2,
-                    if with_p { ctx.int_vec([0, 1, 0, 1]) } else { ctx.int_vec([0, 1, 1]) },
+                    if with_p {
+                        ctx.int_vec([0, 1, 0, 1])
+                    } else {
+                        ctx.int_vec([0, 1, 1])
+                    },
                 );
                 let q = QPolynomial::variable(local.clone(), 0);
                 let coefficient = if with_p {
@@ -2131,6 +908,128 @@ mod tests {
             let equal_left = QPolynomial::constant(LocalSpace::from(runtime.clone()), ctx.val(7));
             let equal_right = QPolynomial::constant(LocalSpace::from(runtime), ctx.val(7));
             assert!(equal_left.plain_is_equal(&equal_right));
+        });
+    }
+
+    #[test]
+    fn polynomial_eval_and_extract_edge_cases_match_c() {
+        Context::with(|ctx| {
+            let s1 = set_space(&ctx, 1);
+            let s2 = set_space(&ctx, 2);
+            let void_s2 = Point::void(s2);
+            let qp = QPolynomial::var_on_domain(s1.clone(), crate::SetDim::Set, 0);
+            assert!(qp.try_eval(&void_s2).is_err());
+
+            let max_fold = QPolynomialFold::empty(FoldKind::Max, s1.clone()).add_piece(qp.clone());
+            assert!(max_fold.try_eval(&void_s2).is_err());
+            let list_fold =
+                QPolynomialFold::empty(FoldKind::List, s1.clone()).add_piece(qp.clone());
+            let pt_s1 = Point::new(s1, 1, ctx.int_vec([3]));
+            assert!(list_fold.try_eval(&pt_s1).is_err());
+
+            let pw = PwQPolynomial::from_qpolynomial(qp);
+            let pw_fold = PwQPolynomialFold::from_pw_qpolynomial(FoldKind::Max, pw.clone());
+            assert!(pw.try_eval(&void_s2).is_err());
+            assert!(pw_fold.try_eval(&void_s2).is_err());
+
+            let param_p = ctx.id("p");
+            let param_q = ctx.id("q");
+            let tuple_a = ctx.id("A");
+            let single_param = SetSpace::try_from_space(
+                ctx.set_space(1, 1)
+                    .set_dim_id(crate::SpaceDim::Param, 0, param_p.clone())
+                    .set_tuple_id(SpaceTuple::Set, tuple_a.clone()),
+            )
+            .unwrap();
+            let p_var = QPolynomial::var_on_domain(single_param.clone(), crate::SetDim::Param, 0);
+            let x_var = QPolynomial::var_on_domain(single_param, crate::SetDim::Set, 0);
+            let pw_p = PwQPolynomial::from_qpolynomial(p_var + x_var);
+            let pw_fold_p = PwQPolynomialFold::from_pw_qpolynomial(FoldKind::Max, pw_p.clone());
+            let union_p = UnionPwQPolynomial::from_pw_qpolynomial(pw_p.clone());
+            let union_fold_p = UnionPwQPolynomialFold::from_pw_qpolynomial_fold(pw_fold_p.clone());
+
+            let two_params = SetSpace::try_from_space(
+                ctx.set_space(2, 1)
+                    .set_dim_id(crate::SpaceDim::Param, 0, param_q)
+                    .set_dim_id(crate::SpaceDim::Param, 1, param_p)
+                    .set_tuple_id(SpaceTuple::Set, tuple_a.clone()),
+            )
+            .unwrap();
+            let pt_extra = Point::new(two_params, 1, ctx.int_vec([100, 4, 6]));
+            assert_eq!(pw_p.eval(&pt_extra), ctx.val(10));
+            assert_eq!(pw_fold_p.eval(&pt_extra), ctx.val(10));
+            assert_eq!(union_p.eval(&pt_extra), ctx.val(10));
+            assert_eq!(union_fold_p.eval(&pt_extra), ctx.val(10));
+
+            let no_params = SetSpace::try_from_space(
+                ctx.set_space(0, 1)
+                    .set_tuple_id(SpaceTuple::Set, tuple_a.clone()),
+            )
+            .unwrap();
+            let pt_missing = Point::new(no_params, 1, ctx.int_vec([6]));
+            assert!(pw_p.try_eval(&pt_missing).is_err());
+            assert!(pw_fold_p.try_eval(&pt_missing).is_err());
+            assert!(union_p.try_eval(&pt_missing).is_err());
+            assert!(union_fold_p.try_eval(&pt_missing).is_err());
+
+            let bad_arity = ctx
+                .map_space(0, 1, 2)
+                .set_tuple_id(SpaceTuple::In, tuple_a.clone());
+            assert!(
+                union_p
+                    .try_extract_pw_qpolynomial(bad_arity.clone())
+                    .is_err()
+            );
+            assert!(
+                union_fold_p
+                    .try_extract_pw_qpolynomial_fold(bad_arity)
+                    .is_err()
+            );
+            let named_range = ctx
+                .map_space(0, 1, 1)
+                .set_tuple_id(SpaceTuple::In, tuple_a)
+                .set_tuple_name(SpaceTuple::Out, "V");
+            assert!(
+                union_p
+                    .extract_pw_qpolynomial(named_range.clone())
+                    .is_empty()
+            );
+            assert!(
+                union_fold_p
+                    .extract_pw_qpolynomial_fold(named_range)
+                    .is_empty()
+            );
+        });
+    }
+
+    #[test]
+    fn polynomial_fold_covers_checks_semantic_integer_emptiness() {
+        Context::with(|ctx| {
+            let s1 = set_space(&ctx, 1);
+            let parity_set = |offset: i64| {
+                let ls =
+                    LocalSpace::from(s1.as_space().clone()).add_division(2, ctx.int_vec([0, 1]));
+                Set::from_basic_set(BasicSet::from_constraints(
+                    ls.clone(),
+                    vec![
+                        Constraint::equality(ls.clone(), ctx.int_vec([offset, 1, -2])),
+                        Constraint::inequality(ls.clone(), ctx.int_vec([0, 1, 0])),
+                        Constraint::inequality(ls, ctx.int_vec([4, -1, 0])),
+                    ],
+                ))
+            };
+            let even = parity_set(0);
+            let odd = parity_set(-1);
+            let const_fold = |val: i64| {
+                QPolynomialFold::from_qpolynomial(
+                    FoldKind::Max,
+                    QPolynomial::val_on_domain(s1.clone(), val),
+                )
+            };
+            let combined = PwQPolynomialFold::from_piece(even.clone(), const_fold(1))
+                .add_disjoint(PwQPolynomialFold::from_piece(odd, const_fold(10)));
+            let sub_even = PwQPolynomialFold::from_piece(even, const_fold(1));
+            assert!(combined.covers(&sub_even));
         });
     }
 }

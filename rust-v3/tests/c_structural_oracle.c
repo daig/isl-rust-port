@@ -26,6 +26,8 @@ typedef isl_basic_set public_isl_basic_set;
 #include <isl/schedule.h>
 #include <isl/schedule_node.h>
 #include <isl/polynomial.h>
+#include <isl/stream.h>
+#include <isl/obj.h>
 #include <isl_polynomial_private.h>
 #include <isl/set.h>
 #include <isl/union_set.h>
@@ -8263,6 +8265,311 @@ done:
 	return status;
 }
 
+static void stage4a_domain_space(isl_space *space)
+{
+	int wrapped = isl_space_is_wrapping(space) > 0;
+	printf("%d\n", wrapped);
+	if (wrapped)
+		stage3d_space(isl_space_unwrap(space));
+	else
+		stage3c_space(space);
+}
+
+static void stage4a_set(isl_set *set)
+{
+	stage4a_domain_space(isl_set_get_space(set));
+	print_stage3a_input(set);
+	puts("end");
+	isl_set_free(set);
+}
+
+static isl_stat stage4a_term(isl_term *term, void *user)
+{
+	unsigned i;
+	unsigned n = term->div->n_col - 2;
+	(void)user;
+	isl_int_print(stdout, term->n, 0);
+	putchar(' ');
+	isl_int_print(stdout, term->d, 0);
+	for (i = 0; i < n; ++i)
+		printf(" %d", term->pow[i]);
+	putchar('\n');
+	isl_term_free(term);
+	return isl_stat_ok;
+}
+
+static isl_stat stage4a_qp(isl_qpolynomial *qp, void *user)
+{
+	unsigned i, j;
+	(void)user;
+	if (isl_qpolynomial_is_nan(qp) || isl_qpolynomial_is_infty(qp) ||
+	    isl_qpolynomial_is_neginfty(qp)) {
+		puts(isl_qpolynomial_is_nan(qp) ? "nan" :
+			isl_qpolynomial_is_infty(qp) ? "inf" : "-inf");
+	} else {
+		printf("%u\n", qp->div->n_row);
+		for (i = 0; i < qp->div->n_row; ++i) {
+			for (j = 0; j < qp->div->n_col; ++j) {
+				if (j)
+					putchar(' ');
+				isl_int_print(stdout, qp->div->row[i][j], 0);
+			}
+			putchar('\n');
+		}
+		if (isl_qpolynomial_foreach_term(qp, &stage4a_term, NULL) < 0)
+			exit(3);
+		puts("end");
+	}
+	isl_qpolynomial_free(qp);
+	return isl_stat_ok;
+}
+
+static isl_stat stage4a_piece(isl_set *set, isl_qpolynomial *qp, void *user)
+{
+	stage4a_set(set);
+	return stage4a_qp(qp, user);
+}
+
+static isl_stat stage4a_pwqp(isl_pw_qpolynomial *pwqp, void *user)
+{
+	(void)user;
+	require_ptr(pwqp, "piecewise polynomial oracle");
+	stage4a_domain_space(isl_pw_qpolynomial_get_domain_space(pwqp));
+	printf("%d\n", (int)isl_pw_qpolynomial_n_piece(pwqp));
+	if (isl_pw_qpolynomial_foreach_piece(pwqp, &stage4a_piece, NULL) < 0)
+		exit(3);
+	isl_pw_qpolynomial_free(pwqp);
+	return isl_stat_ok;
+}
+
+static isl_stat stage4a_fold_piece(isl_set *set, isl_qpolynomial_fold *fold, void *user)
+{
+	stage4a_set(set);
+	printf("%d\n", (int)isl_qpolynomial_list_size(fold->list));
+	if (isl_qpolynomial_fold_foreach_qpolynomial(fold, &stage4a_qp, user) < 0)
+		exit(3);
+	isl_qpolynomial_fold_free(fold);
+	return isl_stat_ok;
+}
+
+static isl_stat stage4a_pwf(isl_pw_qpolynomial_fold *fold, void *user)
+{
+	(void)user;
+	require_ptr(fold, "piecewise polynomial fold oracle");
+	stage4a_domain_space(isl_pw_qpolynomial_fold_get_domain_space(fold));
+	printf("%d %d\n", (int)isl_pw_qpolynomial_fold_get_type(fold),
+		(int)isl_pw_qpolynomial_fold_n_piece(fold));
+	if (isl_pw_qpolynomial_fold_foreach_piece(fold, &stage4a_fold_piece, NULL) < 0)
+		exit(3);
+	isl_pw_qpolynomial_fold_free(fold);
+	return isl_stat_ok;
+}
+
+static void stage4a_upwqp(isl_union_pw_qpolynomial *value)
+{
+	require_ptr(value, "union polynomial oracle");
+	stage3c_space(isl_union_pw_qpolynomial_get_space(value));
+	printf("%d\n", (int)isl_union_pw_qpolynomial_n_pw_qpolynomial(value));
+	if (isl_union_pw_qpolynomial_foreach_pw_qpolynomial(value, &stage4a_pwqp, NULL) < 0)
+		exit(3);
+	isl_union_pw_qpolynomial_free(value);
+}
+
+static void stage4a_upwf(isl_union_pw_qpolynomial_fold *value)
+{
+	require_ptr(value, "union polynomial fold oracle");
+	stage3c_space(isl_union_pw_qpolynomial_fold_get_space(value));
+	printf("%d %d\n", (int)isl_union_pw_qpolynomial_fold_get_type(value),
+		(int)isl_union_pw_qpolynomial_fold_n_pw_qpolynomial_fold(value));
+	if (isl_union_pw_qpolynomial_fold_foreach_pw_qpolynomial_fold(value, &stage4a_pwf, NULL) < 0)
+		exit(3);
+	isl_union_pw_qpolynomial_fold_free(value);
+}
+
+static void stage4a_value(isl_val *value)
+{
+	char *text;
+	require_ptr(value, "polynomial oracle value");
+	text = isl_val_to_str(value);
+	puts(text);
+	free(text);
+	isl_val_free(value);
+}
+
+static void stage4a_fold_sample(isl_pw_qpolynomial_fold *fold, isl_set *domain)
+{
+	isl_point *point = isl_set_sample_point(domain);
+	isl_space *space;
+	isl_size n_param, n_set;
+	int i;
+	require_ptr(point, "bound sample point");
+	if (isl_point_is_void(point)) {
+		isl_point_free(point);
+		return;
+	}
+	space = isl_point_get_space(point);
+	n_param = isl_space_dim(space, isl_dim_param);
+	n_set = isl_space_dim(space, isl_dim_set);
+	isl_space_free(space);
+	for (i = 0; i < n_param + n_set; ++i) {
+		isl_val *coordinate = isl_point_get_coordinate_val(point,
+			i < n_param ? isl_dim_param : isl_dim_set,
+			i < n_param ? i : i - n_param);
+		char *str = isl_val_to_str(coordinate);
+		printf("%s ", str);
+		free(str);
+		isl_val_free(coordinate);
+	}
+	stage4a_value(isl_pw_qpolynomial_fold_eval(
+		isl_pw_qpolynomial_fold_copy(fold), point));
+}
+
+static isl_stat stage4a_fold_samples(isl_set *domain,
+	isl_qpolynomial_fold *piece, void *user)
+{
+	static const int offsets[] = { -2, -1, 0, 1, 2, 5, 10, 20 };
+	isl_pw_qpolynomial_fold *fold = user;
+	isl_size count = isl_set_dim(domain, isl_dim_param);
+	unsigned i;
+	int j;
+	stage4a_fold_sample(fold, isl_set_copy(domain));
+	for (i = 0; count > 0 && i < sizeof(offsets) / sizeof(*offsets); ++i) {
+		isl_set *fixed = isl_set_copy(domain);
+		for (j = 0; j < count; ++j)
+			fixed = isl_set_fix_si(fixed, isl_dim_param, j, offsets[i]);
+		stage4a_fold_sample(fold, fixed);
+	}
+	isl_set_free(domain);
+	isl_qpolynomial_fold_free(piece);
+	return isl_stat_ok;
+}
+
+static isl_union_pw_qpolynomial_fold *stage4a_read_union_fold(isl_ctx *ctx,
+	const char *text)
+{
+	isl_stream *stream = isl_stream_new_str(ctx, text);
+	struct isl_obj obj = isl_stream_read_obj(stream);
+	isl_stream_free(stream);
+	if (obj.type == isl_obj_union_pw_qpolynomial_fold)
+		return obj.v;
+	if (obj.type == isl_obj_pw_qpolynomial_fold)
+		return isl_union_pw_qpolynomial_fold_from_pw_qpolynomial_fold(obj.v);
+	obj.type->free(obj.v);
+	return NULL;
+}
+
+static int run_stage4a(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	isl_bool tight = isl_bool_true;
+	const char *op, *in, *arg;
+	if (argc < 4)
+		return 2;
+	ctx = isl_ctx_alloc();
+	op = argv[2];
+	in = argv[3];
+	arg = argc > 4 ? argv[4] : NULL;
+	if (!strcmp(op, "set")) {
+		stage4a_set(isl_set_read_from_str(ctx, in));
+	} else if (!strcmp(op, "fold")) {
+		stage4a_pwf(isl_pw_qpolynomial_fold_read_from_str(ctx, in), NULL);
+	} else if (!strcmp(op, "apply-set") || !strcmp(op, "apply-map")) {
+		isl_pw_qpolynomial_fold *fold = isl_pw_qpolynomial_fold_read_from_str(ctx, arg);
+		if (!strcmp(op, "apply-set"))
+			fold = isl_set_apply_pw_qpolynomial_fold(isl_set_read_from_str(ctx, in), fold, &tight);
+		else
+			fold = isl_map_apply_pw_qpolynomial_fold(isl_map_read_from_str(ctx, in), fold, &tight);
+		printf("%d\n", tight);
+		stage4a_pwf(fold, NULL);
+	} else if (!strcmp(op, "union-apply-set") || !strcmp(op, "union-apply-map")) {
+		isl_union_pw_qpolynomial_fold *fold = stage4a_read_union_fold(ctx, arg);
+		if (!strcmp(op, "union-apply-set"))
+			fold = isl_union_set_apply_union_pw_qpolynomial_fold(isl_union_set_read_from_str(ctx, in), fold, &tight);
+		else
+			fold = isl_union_map_apply_union_pw_qpolynomial_fold(isl_union_map_read_from_str(ctx, in), fold, &tight);
+		printf("%d\n", tight);
+		stage4a_upwf(fold);
+	} else if (!strcmp(op, "union-fold")) {
+		stage4a_upwf(stage4a_read_union_fold(ctx, in));
+	} else if (!strncmp(op, "union-", 6)) {
+		isl_union_pw_qpolynomial *value = isl_union_pw_qpolynomial_read_from_str(ctx, in);
+		require_ptr(value, op);
+		if (!strcmp(op, "union-bound")) {
+			isl_union_pw_qpolynomial_fold *bound =
+				isl_union_pw_qpolynomial_bound(value, parse_long(arg), &tight);
+			printf("%d\n", tight);
+			stage4a_upwf(bound);
+		} else if (!strcmp(op, "union-eval")) {
+			stage4a_value(isl_union_pw_qpolynomial_eval(value,
+				isl_set_sample_point(isl_set_read_from_str(ctx, arg))));
+		} else {
+			if (!strcmp(op, "union-add"))
+				value = isl_union_pw_qpolynomial_add(value,
+					isl_union_pw_qpolynomial_read_from_str(ctx, arg));
+			else if (!strcmp(op, "union-sub"))
+				value = isl_union_pw_qpolynomial_sub(value,
+					isl_union_pw_qpolynomial_read_from_str(ctx, arg));
+			else if (!strcmp(op, "union-intersect"))
+				value = isl_union_pw_qpolynomial_intersect_domain(value,
+					isl_union_pw_qpolynomial_domain(isl_union_pw_qpolynomial_copy(value)));
+			else if (!strcmp(op, "union-reverse"))
+				value = isl_union_pw_qpolynomial_domain_reverse(value);
+			stage4a_upwqp(value);
+		}
+	} else {
+		isl_pw_qpolynomial *pwqp = isl_pw_qpolynomial_read_from_str(ctx, in);
+		require_ptr(pwqp, op);
+		if (!strcmp(op, "bound")) {
+			isl_pw_qpolynomial_fold *bound;
+			if (argc != 8 && argc != 9)
+				return 2;
+			if (argc == 9)
+				pwqp = isl_pw_qpolynomial_intersect_domain(pwqp,
+					isl_set_read_from_str(ctx, argv[8]));
+			ctx->opt->bound = parse_long(argv[5]);
+			ctx->opt->bernstein_recurse = parse_long(argv[6]);
+			ctx->opt->bernstein_triangulate = parse_long(argv[7]);
+			bound = isl_pw_qpolynomial_bound(pwqp, parse_long(arg), &tight);
+			printf("%d\n", tight);
+			stage4a_pwf(isl_pw_qpolynomial_fold_copy(bound), NULL);
+			puts("samples");
+			if (isl_pw_qpolynomial_fold_foreach_piece(bound, &stage4a_fold_samples, bound) < 0)
+				return 3;
+			isl_pw_qpolynomial_fold_free(bound);
+		} else if (!strcmp(op, "max")) {
+			stage4a_value(isl_pw_qpolynomial_max(pwqp));
+		} else if (!strcmp(op, "eval") || !strcmp(op, "eval-half")) {
+			isl_point *point;
+			if (!strcmp(op, "eval-half")) {
+				point = isl_point_zero(isl_pw_qpolynomial_get_domain_space(pwqp));
+				point = isl_point_set_coordinate_val(point, isl_dim_set, 0,
+					isl_val_read_from_str(ctx, "1/2"));
+			} else {
+				point = isl_set_sample_point(isl_set_read_from_str(ctx, arg));
+			}
+			stage4a_value(isl_pw_qpolynomial_eval(pwqp, point));
+		} else {
+			if (!strcmp(op, "gist"))
+				pwqp = isl_pw_qpolynomial_gist(pwqp, isl_set_read_from_str(ctx, arg));
+			else if (!strcmp(op, "intersect"))
+				pwqp = isl_pw_qpolynomial_intersect_domain(pwqp, isl_set_read_from_str(ctx, arg));
+			else if (!strcmp(op, "fix"))
+				pwqp = isl_pw_qpolynomial_fix_val(pwqp, isl_dim_set, 1, isl_val_one(ctx));
+			else if (!strcmp(op, "move"))
+				pwqp = isl_pw_qpolynomial_move_dims(pwqp, isl_dim_param, 0, isl_dim_in, 1, 1);
+			else if (!strcmp(op, "coalesce"))
+				pwqp = isl_pw_qpolynomial_coalesce(pwqp);
+			else if (!strcmp(op, "split"))
+				pwqp = isl_pw_qpolynomial_split_periods(pwqp, parse_long(arg));
+			else if (!strcmp(op, "approx"))
+				pwqp = isl_pw_qpolynomial_to_polynomial(pwqp, parse_long(arg));
+			stage4a_pwqp(pwqp, NULL);
+		}
+	}
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -8270,6 +8577,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE4A"))
+		return run_stage4a(argc, argv);
 	if (!strcmp(argv[1], "STAGE3D"))
 		return run_stage3d(argc, argv);
 	if (!strcmp(argv[1], "STAGE3B"))

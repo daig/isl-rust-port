@@ -611,6 +611,11 @@ pub struct BasicSet {
 }
 
 impl BasicSet {
+    #[cfg(feature = "polynomial")]
+    pub(crate) fn polynomial_relation_data(&self) -> &BasicRelationData {
+        self.core.data()
+    }
+
     #[must_use]
     pub fn universe(space: SetSpace) -> Self {
         Self::from_local_space(LocalSpace::from(space.into_space()))
