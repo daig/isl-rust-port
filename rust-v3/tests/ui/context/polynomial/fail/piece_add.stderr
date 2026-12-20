@@ -1,0 +1,13 @@
+error[E0369]: cannot add `isl::PwQPolynomial` to `isl::UnionPwQPolynomial`
+ --> tests/ui/context/polynomial/fail/piece_add.rs:4:19
+  |
+4 |     let _ = union + piece;
+  |             ----- ^ ----- isl::PwQPolynomial
+  |             |
+  |             isl::UnionPwQPolynomial
+  |
+note: `isl::UnionPwQPolynomial` does not implement `std::ops::Add<isl::PwQPolynomial>`
+ --> src/polynomial/pw.rs
+  |
+  | pub struct UnionPwQPolynomial {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `isl::UnionPwQPolynomial` is defined in another crate

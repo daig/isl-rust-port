@@ -22,7 +22,7 @@ impl ScheduleConstraints {
     ///
     /// # Panics
     ///
-    /// Panics if parameter alignment fails or the computation is interrupted.
+    /// Panics if parameters cannot be aligned.
     #[must_use]
     #[track_caller]
     pub fn align_params(self) -> Self {
@@ -34,7 +34,11 @@ impl ScheduleConstraints {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands are invalid or the computation is interrupted.
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if parameters cannot be aligned.
     #[track_caller]
     pub(crate) fn checked_align_params(self) -> LimitResult<Self> {
         let ctx = self.ctx();
@@ -77,11 +81,11 @@ impl ScheduleConstraints {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands are invalid or the computation is interrupted.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if any operand belongs to another context.
+    /// Panics if parameters cannot be aligned or the mapping belongs to another context.
     #[track_caller]
     pub fn apply(self, mapping: impl std::borrow::Borrow<UnionMap>) -> LimitResult<Self> {
         let mapping = mapping.borrow().clone();

@@ -84,8 +84,6 @@ fn context_option_defaults_match_c() {
             ctx.closure() as i32,
             ctx.convex_hull() as i32,
             i32::from(ctx.schedule_parametric()),
-            ctx.on_error() as i32,
-            i32::from(ctx.print_stats()),
         ];
         #[cfg(feature = "polynomial")]
         let polynomial = [

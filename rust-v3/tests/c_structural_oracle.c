@@ -6002,7 +6002,7 @@ static int run_scc(int argc, char **argv) {
 static int run_option_defaults(int argc, char **argv) {
 	isl_ctx *ctx;
 	const struct isl_options *options;
-	int values[37];
+	int values[35];
 	size_t i;
 
 	if (argc != 2 && (argc != 3 || strcmp(argv[2], "polynomial")))
@@ -6045,8 +6045,6 @@ static int run_option_defaults(int argc, char **argv) {
 	values[32] = options->closure;
 	values[33] = options->convex;
 	values[34] = options->schedule_parametric;
-	values[35] = options->on_error;
-	values[36] = options->print_stats;
 	fputs("OPTIONS|", stdout);
 	for (i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
 		if (i)

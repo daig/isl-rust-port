@@ -1,0 +1,23 @@
+error[E0599]: no method named `try_intersect` found for struct `isl::Set` in the current scope
+ --> tests/ui/context/fail/removed_try.rs:7:17
+  |
+7 |     let _ = set.try_intersect(&other);
+  |                 ^^^^^^^^^^^^^
+  |
+help: there is a method `intersect` with a similar name
+  |
+7 -     let _ = set.try_intersect(&other);
+7 +     let _ = set.intersect(&other);
+  |
+
+error[E0599]: no method named `try_read_set` found for struct `isl::Context` in the current scope
+ --> tests/ui/context/fail/removed_try.rs:8:17
+  |
+8 |     let _ = ctx.try_read_set("{ [i] }");
+  |                 ^^^^^^^^^^^^
+  |
+help: there is a method `read_set` with a similar name
+  |
+8 -     let _ = ctx.try_read_set("{ [i] }");
+8 +     let _ = ctx.read_set("{ [i] }");
+  |

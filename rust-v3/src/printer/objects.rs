@@ -28,7 +28,7 @@ macro_rules! printable {
             ///
             /// # Errors
             ///
-            /// Returns an error if printing fails or the operation is interrupted.
+            /// Reports cancellation or quota exhaustion.
             #[track_caller]
             pub fn to_str(&self) -> crate::LimitResult<String> {
                 let mut printer = Printer::to_str(self.ctx());

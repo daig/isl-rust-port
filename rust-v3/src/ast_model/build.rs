@@ -69,7 +69,11 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid context or interruption.
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context contains an unknown local division.
     #[track_caller]
     pub(crate) fn checked_from_context(
         context: impl std::borrow::Borrow<Set>,
@@ -370,11 +374,11 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the operation is interrupted.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if the set belongs to a different context.
+    /// Panics if the set belongs to another context or has an incompatible space.
     #[track_caller]
     pub fn restrict(self, set: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let mut set = set.borrow().clone();
@@ -465,7 +469,7 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error if there is no active schedule or the operation is interrupted.
+    /// Reports cancellation or quota exhaustion.
     #[track_caller]
     /// # Panics
     /// Panics if there is no active schedule.

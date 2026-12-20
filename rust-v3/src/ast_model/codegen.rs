@@ -17,11 +17,12 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces, invalid schedules, or interruption.
+    /// Reports cyclic overlapping regions, callback errors, cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if the schedule belongs to a different context.
+    /// Panics if the schedule belongs to another context or has incompatible spaces.
+    /// Also requires a parametric build context and a domain root.
     #[track_caller]
     pub fn node_from_schedule(
         &self,
@@ -52,11 +53,11 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces, invalid schedules, or interruption.
+    /// Reports cyclic overlapping regions, callback errors, cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if the schedule belongs to a different context.
+    /// Panics if the schedule belongs to another context or has incompatible spaces.
     #[track_caller]
     pub fn node_from_schedule_map(
         &self,

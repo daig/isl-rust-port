@@ -845,7 +845,7 @@ impl ScheduleNode {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
+    /// Reports cancellation or quota exhaustion.
     #[track_caller]
     /// # Panics
     /// Panics if the depth overflows usize.

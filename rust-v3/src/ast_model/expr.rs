@@ -561,11 +561,11 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error if the set has an incompatible space or the operation is interrupted.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if the set belongs to a different context.
+    /// Panics if the set belongs to another context or has an incompatible space.
     #[track_caller]
     pub fn expr_from_set(&self, set: impl std::borrow::Borrow<Set>) -> LimitResult<AstExpr> {
         let mut set = set.borrow().clone();
@@ -707,11 +707,12 @@ macro_rules! lower_multi {
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces, undefined expressions, or interruption.
+        /// Reports cancellation or quota exhaustion.
         ///
         /// # Panics
         ///
-        /// Panics if the expression belongs to a different context.
+        /// Panics if the expression is undefined, has an incompatible space or belongs to
+        /// another context.
         #[track_caller]
         pub fn $name(&self, mapping: impl std::borrow::Borrow<$ty>) -> LimitResult<AstExpr> {
             let mapping = mapping.borrow().clone();
@@ -727,11 +728,12 @@ impl AstBuild {
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces, a void expression, or interruption.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if the expression belongs to a different context.
+    /// Panics if the expression is undefined, has an incompatible space or belongs to another
+    /// context.
     #[track_caller]
     pub fn expr_from_pw_aff(
         &self,
@@ -748,9 +750,13 @@ impl AstBuild {
 
     /// Build a scalar expression from a single-output mapping.
     /// # Errors
-    /// Returns an error for a different output arity, incompatible spaces or interruption.
+    ///
+    /// Reports cancellation or quota exhaustion.
+    ///
     /// # Panics
-    /// Panics if the mapping belongs to a different context.
+    ///
+    /// Panics if the mapping lacks a single output, has an incompatible space or belongs to
+    /// another context.
     #[track_caller]
     pub fn expr_from_pw_multi_aff(
         &self,

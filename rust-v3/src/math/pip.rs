@@ -1958,7 +1958,7 @@ macro_rules! lexopt_direction {
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails or is interrupted.
+        /// Reports an unbounded optimum, cancellation or quota exhaustion.
         #[track_caller]
         pub fn $lex(self) -> Result<$result, crate::LexOptError> {
             Ok($from_map(lexopt_graph(self.$pw()?)?))
@@ -1968,11 +1968,11 @@ macro_rules! lexopt_direction {
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Reports an unbounded optimum, cancellation or quota exhaustion.
         ///
         /// # Panics
         ///
-        /// Panics if the operands belong to different contexts.
+        /// Panics if the domain has an incompatible space or belongs to another context.
         #[track_caller]
         pub fn $partial(
             self,
@@ -1988,7 +1988,7 @@ macro_rules! lexopt_direction {
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails or is interrupted.
+        /// Reports an unbounded optimum, cancellation or quota exhaustion.
         #[track_caller]
         pub fn $pw(self) -> Result<PwMultiAff, crate::LexOptError> {
             Ok(lexopt($to_map(self), None, $max)?.0)
@@ -1998,11 +1998,11 @@ macro_rules! lexopt_direction {
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Reports an unbounded optimum, cancellation or quota exhaustion.
         ///
         /// # Panics
         ///
-        /// Panics if the operands belong to different contexts.
+        /// Panics if the domain has an incompatible space or belongs to another context.
         #[track_caller]
         pub fn $partial_pw(
             self,
@@ -2018,7 +2018,11 @@ macro_rules! lexopt_direction {
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid dimension range or interruption.
+        /// Reports an unbounded optimum, cancellation or quota exhaustion.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the output position is out of range.
         #[track_caller]
         pub fn $dim(self, pos: usize) -> Result<PwAff, crate::LexOptError> {
             dimension_optimum($to_map(self), pos, $max)

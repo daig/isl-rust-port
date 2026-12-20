@@ -220,12 +220,12 @@ impl<T> AccessInfo<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid access spaces, unbounded optimization,
-    /// callback errors, or interruption.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if a callback returns sets from a different context.
+    /// Panics if access spaces are incompatible, optimization is unbounded, or a callback
+    /// returns sets from another context.
     #[track_caller]
     pub fn compute_flow(self) -> LimitResult<Flow<T>> {
         let mut flow = self.compute_full_flow()?;

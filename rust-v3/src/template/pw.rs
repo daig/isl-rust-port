@@ -520,7 +520,7 @@ macro_rules! pw_methods {
             ///
             /// # Errors
             ///
-            /// Returns an error if the check fails or the context interrupts it.
+            /// Reports cancellation or quota exhaustion.
             fn is_disjoint(&self) -> crate::LimitResult<bool> => self.core.is_disjoint();
 
             /// # Panics

@@ -1,0 +1,15 @@
+error[E0599]: no method named `get_str` found for struct `Printer<IoWriter<&mut Vec<u8>>>` in the current scope
+ --> tests/ui/context/fail/writer_string.rs:7:21
+  |
+7 |     let _ = printer.get_str();
+  |                     ^^^^^^^ method not found in `Printer<IoWriter<&mut Vec<u8>>>`
+  |
+  = note: the method was found for `Printer`
+
+error[E0599]: no method named `into_string` found for struct `Printer<IoWriter<&mut Vec<u8>>>` in the current scope
+ --> tests/ui/context/fail/writer_string.rs:8:21
+  |
+8 |     let _ = printer.into_string();
+  |                     ^^^^^^^^^^^ method not found in `Printer<IoWriter<&mut Vec<u8>>>`
+  |
+  = note: the method was found for `Printer`

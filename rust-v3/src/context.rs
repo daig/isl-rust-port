@@ -76,14 +76,6 @@ pub enum ConvexHullAlgorithm {
     FourierMotzkin = 1,
 }
 
-/// Action to take when an isl error is detected.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum OnError {
-    Warn = 0,
-    Continue = 1,
-    Abort = 2,
-}
-
 /// Recursion used for Bernstein expansion.
 #[cfg(feature = "polynomial")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -206,12 +198,10 @@ define_context_options! {
     closure: ClosureAlgorithm = ClosureAlgorithm::Isl, with_closure, set_closure;
     convex_hull: ConvexHullAlgorithm = ConvexHullAlgorithm::Wrap, with_convex_hull, set_convex_hull;
     schedule_parametric: bool = true, with_schedule_parametric, set_schedule_parametric;
-    on_error: OnError = OnError::Warn, with_on_error, set_on_error;
     #[cfg(feature = "polynomial")]
     bernstein_recurse: BernsteinRecurse = BernsteinRecurse::Factors, with_bernstein_recurse, set_bernstein_recurse;
     #[cfg(feature = "polynomial")]
     bernstein_triangulate: bool = true, with_bernstein_triangulate, set_bernstein_triangulate;
-    print_stats: bool = false, with_print_stats, set_print_stats;
 }
 
 impl ContextOptions {
@@ -310,12 +300,10 @@ mod options_tests {
             closure, with_closure, set_closure, ClosureAlgorithm::Isl, ClosureAlgorithm::Box;
             convex_hull, with_convex_hull, set_convex_hull, ConvexHullAlgorithm::Wrap, ConvexHullAlgorithm::FourierMotzkin;
             schedule_parametric, with_schedule_parametric, set_schedule_parametric, true, false;
-            on_error, with_on_error, set_on_error, OnError::Warn, OnError::Continue;
             #[cfg(feature = "polynomial")]
             bernstein_recurse, with_bernstein_recurse, set_bernstein_recurse, BernsteinRecurse::Factors, BernsteinRecurse::Full;
             #[cfg(feature = "polynomial")]
             bernstein_triangulate, with_bernstein_triangulate, set_bernstein_triangulate, true, false;
-            print_stats, with_print_stats, set_print_stats, false, true;
             max_operations, with_max_operations, set_max_operations, 0, 42;
         }
     }

@@ -1125,7 +1125,11 @@ impl QPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid position or an interrupted computation.
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the dimension position is out of range.
     #[track_caller]
     pub(crate) fn checked_var_on_domain(
         domain: SetSpace,
@@ -1192,7 +1196,7 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics for an invalid position or an interrupted computation.
+    /// Panics if the dimension position is out of range.
     pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
         self.ctx().clone().structural(|| {
             self.checked_set_dim_name(dim, pos, name)
@@ -1204,7 +1208,11 @@ impl QPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid position or an interrupted computation.
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the dimension position is out of range.
     #[track_caller]
     pub(crate) fn checked_set_dim_name<'a>(
         self,
@@ -2082,7 +2090,12 @@ impl QPolynomial {
     }
 
     /// # Errors
-    /// Returns an error for nonfinite expressions or interruption.
+    ///
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the polynomial contains NaN or infinity.
     #[track_caller]
     pub fn terms(&self) -> LimitResult<impl ExactSizeIterator<Item = Term> + use<>> {
         let mut terms = Vec::new();

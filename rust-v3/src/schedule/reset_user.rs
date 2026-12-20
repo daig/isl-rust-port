@@ -9,7 +9,7 @@ impl Schedule {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
+    /// Reports cancellation or quota exhaustion.
     #[track_caller]
     pub fn strip_id_tokens(self) -> crate::LimitResult<Self> {
         let mut reset = ResetUser::default();
@@ -23,7 +23,7 @@ impl ScheduleNode {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///

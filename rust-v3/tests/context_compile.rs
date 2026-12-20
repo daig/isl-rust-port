@@ -3,6 +3,8 @@ fn context_contracts() {
     let tests = trybuild::TestCases::new();
     tests.pass("tests/ui/context/pass/*.rs");
     tests.compile_fail("tests/ui/context/fail/*.rs");
+    #[cfg(feature = "polynomial")]
+    tests.compile_fail("tests/ui/context/polynomial/fail/*.rs");
 }
 
 // trybuild can miss Cargo's feature fingerprint with nonstandard build paths.

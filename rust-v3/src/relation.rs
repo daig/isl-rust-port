@@ -3047,7 +3047,7 @@ impl BasicSet {
     ///
     /// # Panics
     ///
-    /// Panics if the set tuple does not wrap a map or the context interrupts the computation.
+    /// Panics if the set tuple does not wrap a map.
     #[must_use]
     pub fn wrapped_reverse(mut self) -> Self {
         let (left, right) = wrapped_dimensions(self.space(), SpaceTuple::Set);
@@ -3068,7 +3068,7 @@ impl BasicSet {
     ///
     /// # Panics
     ///
-    /// Panics if the set is not a parameter domain or the context interrupts the computation.
+    /// Panics if the set is not a parameter domain.
     #[must_use]
     pub fn from_params(mut self) -> Self {
         let space = SetSpace::set_from_params(self.space().clone()).into_space();
@@ -3090,7 +3090,7 @@ impl BasicMap {
     ///
     /// # Panics
     ///
-    /// Panics if the context interrupts the computation.
+    /// Panics if the underlying space violates the map shape invariant.
     #[must_use]
     pub fn reverse(mut self) -> Self {
         let layout = self.core.data.layout();
@@ -3115,7 +3115,7 @@ impl BasicMap {
     ///
     /// # Panics
     ///
-    /// Panics if the domain does not wrap a map or the context interrupts the computation.
+    /// Panics if the domain does not wrap a map.
     #[must_use]
     pub fn domain_reverse(mut self) -> Self {
         let (left, right) = wrapped_dimensions(self.space(), SpaceTuple::In);
@@ -3136,7 +3136,7 @@ impl BasicMap {
     ///
     /// # Panics
     ///
-    /// Panics if the range does not wrap a map or the context interrupts the computation.
+    /// Panics if the range does not wrap a map.
     #[must_use]
     pub fn range_reverse(mut self) -> Self {
         let (left, right) = wrapped_dimensions(self.space(), SpaceTuple::Out);
@@ -3169,7 +3169,7 @@ impl BasicMap {
     ///
     /// # Panics
     ///
-    /// Panics if the conversion fails or the context interrupts the computation.
+    /// Panics if the underlying space violates the set shape invariant.
     #[must_use]
     pub fn from_range(set: BasicSet) -> Self {
         let space = MapSpace::from_range(set.space().clone().try_into_set().expect("set space"))
@@ -3579,7 +3579,7 @@ impl Set {
     ///
     /// # Panics
     ///
-    /// Panics if the set tuple does not wrap a map or the context interrupts the computation.
+    /// Panics if the set tuple does not wrap a map.
     #[must_use]
     pub fn wrapped_reverse(mut self) -> Self {
         let space = self
@@ -3599,7 +3599,7 @@ impl Set {
     ///
     /// # Panics
     ///
-    /// Panics if the set is not a parameter domain or the context interrupts the computation.
+    /// Panics if the set is not a parameter domain.
     #[must_use]
     pub fn from_params(mut self) -> Self {
         let space = SetSpace::set_from_params(self.space().clone()).into_space();
@@ -3615,7 +3615,7 @@ impl Map {
     ///
     /// # Panics
     ///
-    /// Panics if the context interrupts the computation.
+    /// Panics if the underlying space violates the map shape invariant.
     #[must_use]
     pub fn reverse(mut self) -> Self {
         let space = self
@@ -3635,7 +3635,7 @@ impl Map {
     ///
     /// # Panics
     ///
-    /// Panics if the domain does not wrap a map or the context interrupts the computation.
+    /// Panics if the domain does not wrap a map.
     #[must_use]
     pub fn domain_reverse(mut self) -> Self {
         let space = self
@@ -3655,7 +3655,7 @@ impl Map {
     ///
     /// # Panics
     ///
-    /// Panics if the range does not wrap a map or the context interrupts the computation.
+    /// Panics if the range does not wrap a map.
     #[must_use]
     pub fn range_reverse(mut self) -> Self {
         let space = self
@@ -3682,7 +3682,7 @@ impl Map {
     ///
     /// # Panics
     ///
-    /// Panics if the conversion fails or the context interrupts the computation.
+    /// Panics if the underlying space violates the set shape invariant.
     #[must_use]
     pub fn from_range(set: Set) -> Self {
         let space = MapSpace::from_range(set.space().clone().try_into_set().expect("set space"))

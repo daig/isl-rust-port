@@ -12,8 +12,12 @@ impl UnionAccessInfo {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid schedule or access relations, unbounded
-    /// optimization, or interruption.
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if accesses or schedules are incompatible or dependence optimization is
+    /// unbounded.
     #[track_caller]
     pub fn compute_flow(&self) -> LimitResult<UnionFlow> {
         compute(&self.0)
@@ -25,12 +29,12 @@ impl UnionMap {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid access or schedule relations, unbounded
-    /// optimization, or interruption.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
-    /// Panics if any operand belongs to a different context.
+    /// Panics if contexts differ, accesses and schedules are incompatible, or
+    /// dependence optimization is unbounded.
     #[track_caller]
     pub fn compute_flow(
         self,

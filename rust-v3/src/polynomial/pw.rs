@@ -39,7 +39,7 @@ macro_rules! coalesce_pieces {
         ///
         /// # Errors
         ///
-        /// Returns an error if the computation fails or is interrupted.
+        /// Reports cancellation or quota exhaustion.
         #[track_caller]
         pub fn coalesce(self) -> LimitResult<Self> {
             let mut core = PwCore::empty(self.space().clone(), self.core.meta().clone());
@@ -75,7 +75,7 @@ macro_rules! coalesce_union_pieces {
         ///
         /// # Errors
         ///
-        /// Returns an error if the computation fails or is interrupted.
+        /// Reports cancellation or quota exhaustion.
         #[track_caller]
         pub fn coalesce(self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
@@ -639,7 +639,7 @@ macro_rules! piecewise_operations {
         ///
         /// # Panics
         ///
-        /// Panics for an invalid position or an interrupted computation.
+        /// Panics if the dimension position is out of range.
         pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
             self.ctx().clone().structural(|| {
                 self.checked_set_dim_name(dim, pos, name)
@@ -651,7 +651,11 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid position or an interrupted computation.
+        /// Reports cancellation or quota exhaustion.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the dimension position is out of range.
         #[track_caller]
         pub(crate) fn checked_set_dim_name<'a>(
             self,
@@ -1982,11 +1986,12 @@ impl UnionPwQPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid scalar expression space or if the context interrupts the computation.
-    #[track_caller]
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
-    /// Panics if the operand spaces or fold kinds are incompatible.
+    ///
+    /// Panics if the space belongs to another context or is not a scalar expression space.
+    #[track_caller]
     pub fn extract_pw_qpolynomial(&self, space: Space) -> LimitResult<PwQPolynomial> {
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;

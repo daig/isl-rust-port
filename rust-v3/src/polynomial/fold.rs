@@ -701,7 +701,7 @@ impl QPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics for an invalid position or an interrupted computation.
+    /// Panics if the dimension position is out of range.
     pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
         self.ctx().clone().structural(|| {
             self.checked_set_dim_name(dim, pos, name)
@@ -713,7 +713,11 @@ impl QPolynomialFold {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid position or an interrupted computation.
+    /// Reports cancellation or quota exhaustion.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the dimension position is out of range.
     #[track_caller]
     pub(crate) fn checked_set_dim_name<'a>(
         self,
@@ -1543,11 +1547,12 @@ impl UnionPwQPolynomialFold {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid scalar expression space or if the context interrupts the computation.
-    #[track_caller]
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
-    /// Panics if the operand spaces or fold kinds are incompatible.
+    ///
+    /// Panics if the space belongs to another context or is not a scalar expression space.
+    #[track_caller]
     pub fn extract_pw_qpolynomial_fold(&self, space: Space) -> LimitResult<PwQPolynomialFold> {
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
