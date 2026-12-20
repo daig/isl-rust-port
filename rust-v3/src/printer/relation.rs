@@ -6,34 +6,14 @@ use super::{
 use crate::int::Int;
 use crate::math::{seq, simplify};
 use crate::relation::{BasicMapFlags, BasicRelationData};
-use crate::{BasicMap, BasicSet, IslResult, Map, Set, Space, SpaceDim, UnionMap, UnionSet};
+use crate::{BasicMap, BasicSet, Map, PrintResult, Set, Space, SpaceDim, UnionMap, UnionSet};
 
-printable!(
-    BasicMap,
-    try_print_basic_map,
-    print_basic_map,
-    write_basic_map
-);
-printable!(
-    BasicSet,
-    try_print_basic_set,
-    print_basic_set,
-    write_basic_set
-);
-printable!(Map, try_print_map, print_map, write_map);
-printable!(Set, try_print_set, print_set, write_set);
-printable!(
-    UnionMap,
-    try_print_union_map,
-    print_union_map,
-    write_union_map
-);
-printable!(
-    UnionSet,
-    try_print_union_set,
-    print_union_set,
-    write_union_set
-);
+printable!(BasicMap, print_basic_map, write_basic_map);
+printable!(BasicSet, print_basic_set, write_basic_set);
+printable!(Map, print_map, write_map);
+printable!(Set, print_set, write_set);
+printable!(UnionMap, print_union_map, write_union_map);
+printable!(UnionSet, print_union_set, write_union_set);
 
 const fn conjunction(latex: bool) -> &'static str {
     if latex { " \\wedge " } else { " and " }
@@ -90,19 +70,19 @@ impl AffinePart {
 }
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
-    fn write_basic_map(&mut self, map: &BasicMap) -> IslResult<()> {
+    fn write_basic_map(&mut self, map: &BasicMap) -> PrintResult<()> {
         self.basic(map.space(), map.relation_data(), false)
     }
 
-    fn write_basic_set(&mut self, set: &BasicSet) -> IslResult<()> {
+    fn write_basic_set(&mut self, set: &BasicSet) -> PrintResult<()> {
         self.basic(set.space(), set.relation_data(), true)
     }
 
-    pub(super) fn write_set(&mut self, set: &Set) -> IslResult<()> {
+    pub(super) fn write_set(&mut self, set: &Set) -> PrintResult<()> {
         self.write_map(&set.clone().into_map())
     }
 
-    fn write_map(&mut self, map: &Map) -> IslResult<()> {
+    fn write_map(&mut self, map: &Map) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(map.space(), false)?;
@@ -135,15 +115,19 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    pub(super) fn write_union_set(&mut self, union: &UnionSet) -> IslResult<()> {
+    pub(super) fn write_union_set(&mut self, union: &UnionSet) -> PrintResult<()> {
         self.union_relation(union.parameter_space(), union.entries().map(Set::into_map))
     }
 
-    pub(super) fn write_union_map(&mut self, union: &UnionMap) -> IslResult<()> {
+    pub(super) fn write_union_map(&mut self, union: &UnionMap) -> PrintResult<()> {
         self.union_relation(union.parameter_space(), union.entries())
     }
 
-    fn union_relation(&mut self, space: &Space, iter: impl Iterator<Item = Map>) -> IslResult<()> {
+    fn union_relation(
+        &mut self,
+        space: &Space,
+        iter: impl Iterator<Item = Map>,
+    ) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
@@ -162,7 +146,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    pub(super) fn union_map_body(&mut self, iter: impl Iterator<Item = Map>) -> IslResult<()> {
+    pub(super) fn union_map_body(&mut self, iter: impl Iterator<Item = Map>) -> PrintResult<()> {
         self.text("{ ")?;
         for (i, map) in iter.enumerate() {
             if i != 0 {
@@ -173,7 +157,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn basic(&mut self, space: &Space, data: &BasicRelationData, set: bool) -> IslResult<()> {
+    fn basic(&mut self, space: &Space, data: &BasicRelationData, set: bool) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
@@ -190,7 +174,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn omega(&mut self, space: &Space, data: &BasicRelationData) -> IslResult<()> {
+    fn omega(&mut self, space: &Space, data: &BasicRelationData) -> PrintResult<()> {
         self.text("{ [")?;
         if space.is_map() {
             self.var_list(space, SpaceDim::In)?;
@@ -207,7 +191,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn polylib(&mut self, data: &BasicRelationData, header: bool) -> IslResult<()> {
+    fn polylib(&mut self, data: &BasicRelationData, header: bool) -> PrintResult<()> {
         self.ctx().check_tick()?;
         let layout = data.layout();
         let (params, inputs, outputs) = (layout.parameters, layout.inputs, layout.outputs);
@@ -247,7 +231,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn map_body(&mut self, map: &Map) -> IslResult<()> {
+    pub(super) fn map_body(&mut self, map: &Map) -> PrintResult<()> {
         let space = map.space();
         let latex = self.state.format == OutputFormat::Latex;
         let mut split = Vec::new();
@@ -287,7 +271,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         rational: bool,
         group: &[BasicRelationData],
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         if latex {
             self.parameters(space, true)?;
             self.text("\\{\\, ")?;
@@ -321,7 +305,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         space: &Space,
         group: &[BasicRelationData],
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         if group.iter().any(simplify::plain_is_universe) {
             if space.is_params() {
                 self.text(such_that(latex))?;
@@ -353,7 +337,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         space: &Space,
         set: &Set,
         params_colon: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         if set.plain_is_universe() {
             if params_colon && space.is_params() {
                 self.text(" : ")?;
@@ -364,7 +348,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.disjuncts_with_hull(space, set.clone().into_map(), false)
     }
 
-    fn disjuncts_with_hull(&mut self, space: &Space, mut map: Map, latex: bool) -> IslResult<()> {
+    fn disjuncts_with_hull(&mut self, space: &Space, mut map: Map, latex: bool) -> PrintResult<()> {
         if map.n_basic_map() < 2 {
             return self.disjuncts(space, &map, latex);
         }
@@ -383,7 +367,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.disjuncts(space, &map, latex)
     }
 
-    fn disjuncts(&mut self, space: &Space, map: &Map, latex: bool) -> IslResult<()> {
+    fn disjuncts(&mut self, space: &Space, map: &Map, latex: bool) -> PrintResult<()> {
         if map.n_basic_map() == 0 {
             return self.text("false");
         }
@@ -404,7 +388,12 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn disjunct(&mut self, space: &Space, data: &BasicRelationData, latex: bool) -> IslResult<()> {
+    fn disjunct(
+        &mut self,
+        space: &Space,
+        data: &BasicRelationData,
+        latex: bool,
+    ) -> PrintResult<()> {
         self.ctx().check_tick()?;
         let mut data = data.clone();
         simplify::sort_constraints(&mut data);
@@ -456,7 +445,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         data: &BasicRelationData,
         row: &[Int],
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let Some(last) = seq::last_non_zero(row) else {
             return self.text("0 = 0");
         };
@@ -500,7 +489,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         next: Option<&[Int]>,
         last: usize,
         latex: bool,
-    ) -> IslResult<bool> {
+    ) -> PrintResult<bool> {
         let div = Some(&data.div);
         let strict = !is_rational(data) && row[0] == -1;
         let negative = row[last] < 0;

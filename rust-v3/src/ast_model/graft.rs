@@ -2,7 +2,7 @@ use super::build::{intersect_domain, set_space};
 use super::codegen::{hash_byte, hash_word, order_by_hash};
 use super::{AstBuild, AstNode, AstNodeData};
 use crate::int::Int;
-use crate::{BasicSet, IslResult, Set, SetDim, SpaceTuple};
+use crate::{BasicSet, CodegenResult, Set, SetDim, SpaceTuple};
 use std::cmp::Ordering;
 
 pub(super) struct Graft {
@@ -12,7 +12,7 @@ pub(super) struct Graft {
 }
 
 impl Graft {
-    pub(super) fn new(node: AstNode, guard: Set) -> IslResult<Self> {
+    pub(super) fn new(node: AstNode, guard: Set) -> CodegenResult<Self> {
         node.ctx().assert_same(guard.ctx());
         node.ctx().check_tick()?;
         let enforced = BasicSet::universe(guard.set_space());
@@ -32,7 +32,7 @@ pub(super) fn block(build: &AstBuild, mut children: Vec<AstNode>) -> AstNode {
     }
 }
 
-pub(super) fn hoist(build: &AstBuild, grafts: &[Graft]) -> IslResult<Set> {
+pub(super) fn hoist(build: &AstBuild, grafts: &[Graft]) -> CodegenResult<Set> {
     let Some(first) = grafts.first() else {
         return Ok(Set::universe(set_space(build.context().space())?));
     };
@@ -70,7 +70,7 @@ pub(super) fn hoist(build: &AstBuild, grafts: &[Graft]) -> IslResult<Set> {
     }
 }
 
-fn equal_independent_guards(build: &AstBuild, grafts: &[Graft]) -> IslResult<bool> {
+fn equal_independent_guards(build: &AstBuild, grafts: &[Graft]) -> CodegenResult<bool> {
     let guard = &grafts[0].guard;
     let depth = build.0.depth;
     if depth < guard.space().tuple_dim(SpaceTuple::Set).unwrap_or(0) {
@@ -93,7 +93,7 @@ fn equal_independent_guards(build: &AstBuild, grafts: &[Graft]) -> IslResult<boo
     Ok(true)
 }
 
-pub(super) fn shared_enforced(build: &AstBuild, children: &[Graft]) -> IslResult<BasicSet> {
+pub(super) fn shared_enforced(build: &AstBuild, children: &[Graft]) -> CodegenResult<BasicSet> {
     let mut enforced = BasicSet::empty(set_space(build.context().space())?);
     for child in children {
         enforced = update_enforced(build, enforced, &child.enforced)?;
@@ -101,7 +101,7 @@ pub(super) fn shared_enforced(build: &AstBuild, children: &[Graft]) -> IslResult
     Ok(enforced)
 }
 
-fn update_enforced(build: &AstBuild, prior: BasicSet, next: &BasicSet) -> IslResult<BasicSet> {
+fn update_enforced(build: &AstBuild, prior: BasicSet, next: &BasicSet) -> CodegenResult<BasicSet> {
     let mut next = next.clone();
     if build.0.depth < next.space().tuple_dim(SpaceTuple::Set).unwrap_or(0) {
         next = next.eliminate(SetDim::Set, build.0.depth, 1)?;
@@ -113,7 +113,7 @@ fn update_enforced(build: &AstBuild, prior: BasicSet, next: &BasicSet) -> IslRes
         .map_err(Into::into)
 }
 
-pub(super) fn store_guard(build: &AstBuild, guard: Set) -> IslResult<Set> {
+pub(super) fn store_guard(build: &AstBuild, guard: Set) -> CodegenResult<Set> {
     if guard.plain_is_universe() {
         return Ok(guard);
     }
@@ -129,7 +129,7 @@ pub(super) fn from_children(
     children: Vec<Graft>,
     guard: Set,
     enforced: BasicSet,
-) -> IslResult<Graft> {
+) -> CodegenResult<Graft> {
     let node = under_guard(sub, children, &guard)?;
     let guard = store_guard(build, guard)?;
     Ok(Graft {
@@ -139,7 +139,7 @@ pub(super) fn from_children(
     })
 }
 
-pub(super) fn fuse(build: &AstBuild, children: Vec<Graft>) -> IslResult<Vec<Graft>> {
+pub(super) fn fuse(build: &AstBuild, children: Vec<Graft>) -> CodegenResult<Vec<Graft>> {
     if children.len() <= 1 {
         return Ok(children);
     }
@@ -154,20 +154,20 @@ pub(super) fn under_guard(
     build: &AstBuild,
     mut children: Vec<Graft>,
     guard: &Set,
-) -> IslResult<AstNode> {
+) -> CodegenResult<AstNode> {
     gist_guards(&mut children, guard)?;
     let build = build.clone().replace_pending(guard.clone())?;
     materialize(&build, children)
 }
 
-pub(super) fn gist_guards(children: &mut [Graft], guard: &Set) -> IslResult<()> {
+pub(super) fn gist_guards(children: &mut [Graft], guard: &Set) -> CodegenResult<()> {
     for child in children {
         child.guard = child.guard.clone().gist(guard.clone())?;
     }
     Ok(())
 }
 
-pub(super) fn group_on_guard(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<Vec<Graft>> {
+pub(super) fn group_on_guard(build: &AstBuild, grafts: Vec<Graft>) -> CodegenResult<Vec<Graft>> {
     if grafts.len() <= 2 {
         return Ok(grafts);
     }
@@ -191,7 +191,7 @@ pub(super) fn group_on_guard(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<
     Ok(groups.into_iter().flat_map(|(_, group)| group).collect())
 }
 
-fn guard_hash(guard: &Set) -> IslResult<u32> {
+fn guard_hash(guard: &Set) -> CodegenResult<u32> {
     let mut basics = guard
         .basic_sets()
         .map(BasicSet::normalize)
@@ -239,7 +239,7 @@ fn row_hash(row: &[Int]) -> u32 {
     hash
 }
 
-pub(super) fn materialize(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<AstNode> {
+pub(super) fn materialize(build: &AstBuild, grafts: Vec<Graft>) -> CodegenResult<AstNode> {
     let grafts = insert_pending_guards(build, grafts)?;
     Ok(block(
         build,
@@ -247,7 +247,10 @@ pub(super) fn materialize(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<Ast
     ))
 }
 
-pub(super) fn insert_pending_guards(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<Vec<Graft>> {
+pub(super) fn insert_pending_guards(
+    build: &AstBuild,
+    grafts: Vec<Graft>,
+) -> CodegenResult<Vec<Graft>> {
     let mut open = Vec::<OpenIf>::new();
     let mut result = Vec::<Graft>::new();
     let n = grafts.len();
@@ -384,7 +387,7 @@ fn extend_branch(parent: &mut AstNode, is_else: bool, node: AstNode) -> Option<u
     }
 }
 
-fn split_guard(build: &AstBuild, node: &AstNode, guard: Set) -> IslResult<AstNode> {
+fn split_guard(build: &AstBuild, node: &AstNode, guard: Set) -> CodegenResult<AstNode> {
     let mut nodes = Vec::new();
     for basic in guard.make_disjoint()?.basic_sets() {
         build.ctx().check_tick()?;
@@ -407,7 +410,11 @@ pub(super) fn compare_guard(left: &Set, right: &Set) -> Ordering {
     })
 }
 
-pub(super) fn merge(build: &AstBuild, first: &mut Vec<Graft>, second: Vec<Graft>) -> IslResult<()> {
+pub(super) fn merge(
+    build: &AstBuild,
+    first: &mut Vec<Graft>,
+    second: Vec<Graft>,
+) -> CodegenResult<()> {
     let mut lower = 0;
     for graft in second {
         let mut index = first.len();

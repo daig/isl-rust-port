@@ -11,8 +11,8 @@ use super::{BandState, Schedule, ScheduleConstraints, ScheduleTree, ScheduleTree
 use crate::int::Int;
 use crate::math::{morph::Morph, raw_mat::RawMat};
 use crate::{
-    Aff, BasicSet, Context, IntVec, IslError, IslResult, LocalSpace, Map, MapDim, MapSpace,
-    MultiAff, MultiUnionPwAff, PwMultiAff, ScheduleAlgorithm, Set, SetDim, SetSpace, Space,
+    Aff, BasicSet, Context, IntVec, LocalSpace, Map, MapDim, MapSpace, MultiAff, MultiUnionPwAff,
+    PwMultiAff, ScheduleAlgorithm, ScheduleError, ScheduleResult, Set, SetDim, SetSpace, Space,
     SpaceDim, SpaceTuple, UnionMap, UnionSet, Val,
 };
 use std::rc::Rc;
@@ -26,22 +26,12 @@ const CONDITIONAL: usize = 1 << 4;
 impl ScheduleConstraints {
     /// Compute a schedule satisfying the dependence constraints.
     ///
-    /// # Panics
-    ///
-    /// Panics if scheduling fails or the computation is interrupted.
-    #[must_use]
-    pub fn compute_schedule(self) -> Schedule {
-        self.try_compute_schedule()
-            .expect("cannot compute schedule")
-    }
-
-    /// Compute a schedule satisfying the dependence constraints.
-    ///
     /// # Errors
     ///
     /// Returns an error if scheduling fails or the computation is interrupted.
-    pub fn try_compute_schedule(self) -> IslResult<Schedule> {
-        let constraints = self.try_align_params()?;
+    #[track_caller]
+    pub fn compute_schedule(&self) -> ScheduleResult<Schedule> {
+        let constraints = self.clone().checked_align_params()?;
         let domain = constraints.domain().clone();
         let ctx = domain.ctx();
         ctx.check_tick()?;
@@ -56,21 +46,6 @@ impl ScheduleConstraints {
 impl UnionSet {
     /// Compute a schedule on this domain from validity and proximity relations.
     ///
-    /// # Panics
-    ///
-    /// Panics if contexts differ, scheduling fails or the computation is interrupted.
-    #[must_use]
-    pub fn compute_schedule(
-        self,
-        validity: impl std::borrow::Borrow<UnionMap>,
-        proximity: impl std::borrow::Borrow<UnionMap>,
-    ) -> Schedule {
-        self.try_compute_schedule(validity, proximity)
-            .expect("cannot compute schedule")
-    }
-
-    /// Compute a schedule on this domain from validity and proximity relations.
-    ///
     /// # Errors
     ///
     /// Returns an error if scheduling fails or the computation is interrupted.
@@ -78,11 +53,12 @@ impl UnionSet {
     /// # Panics
     ///
     /// Panics if either relation belongs to another context.
-    pub fn try_compute_schedule(
+    #[track_caller]
+    pub fn compute_schedule(
         self,
         validity: impl std::borrow::Borrow<UnionMap>,
         proximity: impl std::borrow::Borrow<UnionMap>,
-    ) -> IslResult<Schedule> {
+    ) -> ScheduleResult<Schedule> {
         let validity = validity.borrow();
         let proximity = proximity.borrow();
         self.ctx().assert_same(validity.ctx());
@@ -93,7 +69,7 @@ impl UnionSet {
         ScheduleConstraints::on_domain(self)
             .set_validity(validity)
             .set_proximity(proximity)
-            .try_compute_schedule()
+            .compute_schedule()
     }
 }
 
@@ -115,7 +91,7 @@ struct Compression {
 }
 
 impl Statement {
-    fn new(domain: &Set, index: usize) -> IslResult<Self> {
+    fn new(domain: &Set, index: usize) -> ScheduleResult<Self> {
         let ctx = domain.ctx();
         ctx.check_tick()?;
         let space = domain.set_space();
@@ -169,7 +145,7 @@ impl Statement {
         Ok(statement)
     }
 
-    fn compute_sizes(&mut self, domain: &Set, index: usize) -> IslResult<()> {
+    fn compute_sizes(&mut self, domain: &Set, index: usize) -> ScheduleResult<()> {
         let ctx = domain.ctx();
         loop {
             ctx.check_tick()?;
@@ -209,7 +185,7 @@ impl Statement {
         }
     }
 
-    fn project_fixed(&mut self, hull: &Set, position: usize, index: usize) -> IslResult<()> {
+    fn project_fixed(&mut self, hull: &Set, position: usize, index: usize) -> ScheduleResult<()> {
         let ctx = hull.ctx();
         let id = ctx.id_with_token(
             format!("compressed_{index}_{}", self.n_variable() - 1),
@@ -268,7 +244,7 @@ impl Statement {
             .expect("statement space")
     }
 
-    fn linear_schedule(&self) -> IslResult<RawMat> {
+    fn linear_schedule(&self) -> ScheduleResult<RawMat> {
         let ctx = self.space.ctx();
         let n = self.n_variable();
         let mut matrix = RawMat::zero(self.rows.len(), n);
@@ -281,7 +257,7 @@ impl Statement {
         Ok(matrix)
     }
 
-    fn basis(&self) -> IslResult<(usize, RawMat)> {
+    fn basis(&self) -> ScheduleResult<(usize, RawMat)> {
         let ctx = self.space.ctx();
         let (h, _, q) = self
             .linear_schedule()?
@@ -289,7 +265,7 @@ impl Statement {
         Ok((h.hermite_first_zero_col(0, self.rows.len()), q))
     }
 
-    fn basis_map(&self, basis: &RawMat) -> IslResult<MultiAff> {
+    fn basis_map(&self, basis: &RawMat) -> ScheduleResult<MultiAff> {
         let domain = self.compressed_space();
         let ctx = domain.ctx();
         let n = self.n_variable();
@@ -312,7 +288,7 @@ impl Statement {
         Ok(MultiAff::new(MapSpace::from_set(domain), elements))
     }
 
-    fn independence(&self) -> IslResult<(usize, RawMat)> {
+    fn independence(&self) -> ScheduleResult<(usize, RawMat)> {
         let ctx = self.space.ctx();
         let n_var = self.n_variable();
         let (h, u, _) = self
@@ -325,7 +301,7 @@ impl Statement {
         Ok((rank, indep))
     }
 
-    fn partial(&self, first: usize, end: usize) -> IslResult<MultiAff> {
+    fn partial(&self, first: usize, end: usize) -> ScheduleResult<MultiAff> {
         let domain = self.compressed_space();
         let ctx = domain.ctx();
         let local = LocalSpace::from(domain.as_space().clone());
@@ -356,7 +332,7 @@ impl Statement {
     }
 }
 
-fn has_defining_equality(hull: &BasicSet) -> IslResult<bool> {
+fn has_defining_equality(hull: &BasicSet) -> ScheduleResult<bool> {
     let core = hull.clone().into_core();
     let data = core.data();
     for i in 0..data.eq.rows() {
@@ -387,7 +363,7 @@ impl Edge {
         self.kinds & kinds != 0
     }
 
-    fn compressed(&self, nodes: &[Statement]) -> IslResult<Map> {
+    fn compressed(&self, nodes: &[Statement]) -> ScheduleResult<Map> {
         let mut map = self.map.clone();
         if let Some(compression) = &nodes[self.source].compression {
             map = map.preimage_domain_pw_multi_aff(compression.decompress.clone())?;
@@ -406,7 +382,7 @@ struct Graph {
 }
 
 impl Graph {
-    fn new(constraints: &ScheduleConstraints) -> IslResult<Self> {
+    fn new(constraints: &ScheduleConstraints) -> ScheduleResult<Self> {
         let ctx = constraints.ctx();
         let domain = constraints
             .domain()
@@ -445,7 +421,7 @@ impl Graph {
         kind: usize,
         context: &Set,
         tag: &crate::Id,
-    ) -> IslResult<()> {
+    ) -> ScheduleResult<()> {
         let ctx = context.ctx();
         let mut tagged = None;
         if kind & (CONDITION | CONDITIONAL) != 0 {
@@ -541,7 +517,7 @@ impl Graph {
         Ok(())
     }
 
-    fn components(&self, ctx: &Context, weak: bool) -> IslResult<Vec<Vec<usize>>> {
+    fn components(&self, ctx: &Context, weak: bool) -> ScheduleResult<Vec<Vec<usize>>> {
         let n = self.nodes.len();
         let mut arcs = vec![vec![false; n]; n];
         for edge in &self.edges {
@@ -555,7 +531,7 @@ impl Graph {
         }
         let mut components = crate::graph::try_sccs_by(0..n, |&a, &b| {
             ctx.check_tick()?;
-            Ok::<_, IslError>(arcs[a][b])
+            Ok::<_, ScheduleError>(arcs[a][b])
         })?;
         for component in &mut components {
             ctx.check_tick()?;
@@ -564,7 +540,7 @@ impl Graph {
         Ok(components)
     }
 
-    fn subgraph(&self, ctx: &Context, component: &[usize]) -> IslResult<Self> {
+    fn subgraph(&self, ctx: &Context, component: &[usize]) -> ScheduleResult<Self> {
         let mut positions = vec![None; self.nodes.len()];
         let mut nodes = Vec::with_capacity(component.len());
         for &i in component {
@@ -590,7 +566,7 @@ impl Graph {
         })
     }
 
-    fn domain(&self, ctx: &Context, component: &[usize]) -> IslResult<UnionSet> {
+    fn domain(&self, ctx: &Context, component: &[usize]) -> ScheduleResult<UnionSet> {
         let parameters = self.nodes[0].space.as_space().clone().params();
         let mut domain = UnionSet::empty(parameters);
         for &i in component {
@@ -600,7 +576,7 @@ impl Graph {
         Ok(domain)
     }
 
-    fn restrict_edges(&mut self, ctx: &Context) -> IslResult<()> {
+    fn restrict_edges(&mut self, ctx: &Context) -> ScheduleResult<()> {
         let mut schedules = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             ctx.check_tick()?;
@@ -645,12 +621,12 @@ impl Graph {
     }
 }
 
-fn adjacent(map: &UnionMap, source: &UnionSet, sink: &UnionSet) -> IslResult<bool> {
+fn adjacent(map: &UnionMap, source: &UnionSet, sink: &UnionSet) -> ScheduleResult<bool> {
     Ok(!map.clone().intersect_domain(sink.clone())?.is_empty()?
         || !map.clone().intersect_range(source.clone())?.is_empty()?)
 }
 
-fn restrict_tagged(tagged: UnionMap, relation: &Map) -> IslResult<UnionMap> {
+fn restrict_tagged(tagged: UnionMap, relation: &Map) -> ScheduleResult<UnionMap> {
     tagged
         .zip()?
         .intersect_domain(UnionSet::from_set(relation.clone().wrap()))?
@@ -658,7 +634,7 @@ fn restrict_tagged(tagged: UnionMap, relation: &Map) -> IslResult<UnionMap> {
         .map_err(Into::into)
 }
 
-fn schedule_graph(ctx: &Context, graph: Graph) -> IslResult<Option<Rc<ScheduleTree>>> {
+fn schedule_graph(ctx: &Context, graph: Graph) -> ScheduleResult<Option<Rc<ScheduleTree>>> {
     ctx.check_tick()?;
     if graph.nodes.is_empty() {
         return Ok(None);
@@ -679,7 +655,7 @@ fn schedule_components(
     graph: &Graph,
     groups: &[Vec<usize>],
     sequence: bool,
-) -> IslResult<Option<Rc<ScheduleTree>>> {
+) -> ScheduleResult<Option<Rc<ScheduleTree>>> {
     let mut children = Vec::with_capacity(groups.len());
     for group in groups {
         ctx.check_tick()?;
@@ -698,7 +674,7 @@ fn schedule_components(
     Ok(Some(ScheduleTree::new(kind)))
 }
 
-fn is_complete(ctx: &Context, graph: &Graph) -> IslResult<bool> {
+fn is_complete(ctx: &Context, graph: &Graph) -> ScheduleResult<bool> {
     for node in &graph.nodes {
         ctx.check_tick()?;
         if node.independence()?.0 < node.n_variable() {
@@ -712,7 +688,7 @@ fn component_order(
     ctx: &Context,
     n: usize,
     groups: &[Vec<usize>],
-) -> IslResult<(Vec<usize>, Vec<usize>)> {
+) -> ScheduleResult<(Vec<usize>, Vec<usize>)> {
     let mut order = Vec::with_capacity(n);
     let mut component = vec![0; n];
     for (i, group) in groups.iter().enumerate() {
@@ -726,7 +702,7 @@ fn component_order(
     Ok((order, component))
 }
 
-fn max_rows(ctx: &Context, graph: &Graph) -> IslResult<usize> {
+fn max_rows(ctx: &Context, graph: &Graph) -> ScheduleResult<usize> {
     let mut max = graph.independent_rows;
     for node in &graph.nodes {
         ctx.check_tick()?;
@@ -747,7 +723,7 @@ fn compute_band(
     order: &[usize],
     component: &[usize],
     max_rows: usize,
-) -> IslResult<BandProgress> {
+) -> ScheduleResult<BandProgress> {
     let start = graph.nodes[0].rows.len();
     let has_coincidence = graph.edges.iter().any(|edge| edge.has(COINCIDENCE));
     let mut coincidence = has_coincidence;
@@ -793,7 +769,7 @@ fn compute_band(
     })
 }
 
-fn schedule_connected(ctx: &Context, mut graph: Graph) -> IslResult<Option<Rc<ScheduleTree>>> {
+fn schedule_connected(ctx: &Context, mut graph: Graph) -> ScheduleResult<Option<Rc<ScheduleTree>>> {
     ctx.check_tick()?;
     let start = graph.nodes[0].rows.len();
     let groups = graph.components(ctx, false)?;
@@ -827,7 +803,7 @@ fn finish_connected(
     groups: &[Vec<usize>],
     progress: BandProgress,
     feautrier: bool,
-) -> IslResult<Option<Rc<ScheduleTree>>> {
+) -> ScheduleResult<Option<Rc<ScheduleTree>>> {
     let BandProgress {
         flags,
         conflict,
@@ -884,7 +860,7 @@ fn finish_connected(
         if groups.len() > 1 {
             return schedule_components(ctx, &graph, groups, true);
         }
-        return Err(IslError::__Bridge("unable to carry dependences".into()));
+        return Err(crate::ScheduleError::CannotCarryDependences);
     };
     if row_is_independent(ctx, &graph, &row, max_rows)? {
         graph.independent_rows += 1;
@@ -896,7 +872,7 @@ fn finish_connected(
     finish_band(ctx, graph, start, &[false], false)
 }
 
-fn reduce_scaled(ctx: &Context, mut row: Vec<Vec<Int>>) -> IslResult<Vec<Vec<Int>>> {
+fn reduce_scaled(ctx: &Context, mut row: Vec<Vec<Int>>) -> ScheduleResult<Vec<Vec<Int>>> {
     if !ctx.schedule_split_scaled() || row.len() <= 1 {
         return Ok(row);
     }
@@ -921,7 +897,7 @@ fn reduce_scaled(ctx: &Context, mut row: Vec<Vec<Int>>) -> IslResult<Vec<Vec<Int
     Ok(row)
 }
 
-fn push_row(ctx: &Context, graph: &mut Graph, row: Vec<Vec<Int>>) -> IslResult<()> {
+fn push_row(ctx: &Context, graph: &mut Graph, row: Vec<Vec<Int>>) -> ScheduleResult<()> {
     for (node, coefficients) in graph.nodes.iter_mut().zip(row) {
         ctx.check_tick()?;
         node.rows.push(coefficients);
@@ -934,7 +910,7 @@ fn row_is_independent(
     graph: &Graph,
     row: &[Vec<Int>],
     max: usize,
-) -> IslResult<bool> {
+) -> ScheduleResult<bool> {
     let remaining = max.saturating_sub(graph.independent_rows);
     for (node, row) in graph.nodes.iter().zip(row) {
         ctx.check_tick()?;
@@ -964,7 +940,7 @@ fn finish_band(
     start: usize,
     coincident: &[bool],
     permutable: bool,
-) -> IslResult<Option<Rc<ScheduleTree>>> {
+) -> ScheduleResult<Option<Rc<ScheduleTree>>> {
     let mut partial = None::<MultiUnionPwAff>;
     for node in &graph.nodes {
         ctx.check_tick()?;
@@ -988,7 +964,7 @@ fn finish_band(
     })))
 }
 
-fn violated_conditional(ctx: &Context, graph: &mut Graph) -> IslResult<bool> {
+fn violated_conditional(ctx: &Context, graph: &mut Graph) -> ScheduleResult<bool> {
     let params = graph.nodes[0].space.as_space().clone().params();
     let mut sources = UnionSet::empty(params.clone());
     let mut sinks = UnionSet::empty(params);

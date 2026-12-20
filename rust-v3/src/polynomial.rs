@@ -1,9 +1,5 @@
-use crate::{IslError, IslResult, SetDim, SetSpace, Space, SpaceDim};
+use crate::{SetDim, SetSpace, Space, SpaceDim};
 use core::ops::RangeBounds;
-
-fn invalid(reason: &str) -> IslError {
-    IslError::__Bridge(reason.into())
-}
 
 fn space_dim(dim: SetDim) -> SpaceDim {
     match dim {
@@ -23,7 +19,8 @@ fn dim_offset(space: &Space, dim: SetDim) -> usize {
     }
 }
 
-fn normalize_range(size: usize, range: impl RangeBounds<usize>) -> IslResult<(usize, usize)> {
+#[track_caller]
+fn normalize_range(size: usize, range: impl RangeBounds<usize>) -> (usize, usize) {
     use core::ops::Bound;
 
     let start = match range.start_bound() {
@@ -37,8 +34,8 @@ fn normalize_range(size: usize, range: impl RangeBounds<usize>) -> IslResult<(us
         Bound::Unbounded => Some(size),
     };
     match (start, end) {
-        (Some(start), Some(end)) if start <= end && end <= size => Ok((start, end - start)),
-        _ => Err(invalid("dimension range out of bounds")),
+        (Some(start), Some(end)) if start <= end && end <= size => (start, end - start),
+        _ => panic!("dimension range out of bounds"),
     }
 }
 
@@ -54,36 +51,6 @@ mod pw;
 mod range;
 
 pub use fold::{FoldKind, PwQPolynomialFold, QPolynomialFold, UnionPwQPolynomialFold};
-macro_rules! operation {
-    ($name:ident, $fallible:ident, $result:ty, $pos:ident : usize, $other:ident : $ty:ty; $assert:ident) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self, $pos: usize, $other: $ty) -> $result {
-            self.ctx().assert_same($assert.ctx());
-            self.$fallible($pos, $other).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-    ($name:ident, $fallible:ident, $result:ty $(, $other:ident : $ty:ty)?) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        #[allow(clippy::should_implement_trait)]
-        pub fn $name(self $(, $other: $ty)?) -> $result {
-            $(self.ctx().assert_same(std::borrow::Borrow::borrow(&$other).ctx());)?
-            self.$fallible($($other)?).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
-pub(crate) use operation;
 #[cfg(test)]
 use poly::QPolynomialNodeKind;
 pub use poly::{QPolynomial, Term};
@@ -314,10 +281,11 @@ mod tests {
             let domain = Set::universe(space);
             let merged = finite_fold
                 .clone()
-                .fold_on_domain(&domain, nan_fold.clone());
+                .fold_on_domain(&domain, nan_fold.clone())
+                .unwrap();
             assert_eq!(merged.len(), 1);
             assert!(merged.involves_nan());
-            let merged = merged.fold_on_domain(&domain, finite_fold);
+            let merged = merged.fold_on_domain(&domain, finite_fold).unwrap();
             assert_eq!(merged.len(), 1);
             assert!(merged.iter().next().unwrap().is_nan());
         });
@@ -960,19 +928,29 @@ mod tests {
             let s2 = set_space(&ctx, 2);
             let void_s2 = Point::void(s2);
             let qp = QPolynomial::var_on_domain(s1.clone(), crate::SetDim::Set, 0);
-            assert!(qp.try_eval(&void_s2).is_err());
+            assert_panics(|| {
+                let _ = qp.eval(&void_s2);
+            });
 
             let max_fold = QPolynomialFold::empty(FoldKind::Max, s1.clone()).add_piece(qp.clone());
-            assert!(max_fold.try_eval(&void_s2).is_err());
+            assert_panics(|| {
+                let _ = max_fold.eval(&void_s2);
+            });
             let list_fold =
                 QPolynomialFold::empty(FoldKind::List, s1.clone()).add_piece(qp.clone());
             let pt_s1 = Point::new(s1, 1, ctx.int_vec([3]));
-            assert!(list_fold.try_eval(&pt_s1).is_err());
+            assert_panics(|| {
+                let _ = list_fold.eval(&pt_s1);
+            });
 
             let pw = PwQPolynomial::from_qpolynomial(qp);
             let pw_fold = PwQPolynomialFold::from_pw_qpolynomial(FoldKind::Max, pw.clone());
-            assert!(pw.try_eval(&void_s2).is_err());
-            assert!(pw_fold.try_eval(&void_s2).is_err());
+            assert_panics(|| {
+                let _ = pw.eval(&void_s2);
+            });
+            assert_panics(|| {
+                let _ = pw_fold.eval(&void_s2);
+            });
 
             let param_p = ctx.id("p");
             let param_q = ctx.id("q");
@@ -994,32 +972,36 @@ mod tests {
                 .set_dim_id(SetDim::Param, 1, param_p)
                 .set_tuple_id(tuple_a.clone());
             let pt_extra = Point::new(two_params, 1, ctx.int_vec([100, 4, 6]));
-            assert_eq!(pw_p.eval(&pt_extra), ctx.val(10));
-            assert_eq!(pw_fold_p.eval(&pt_extra), ctx.val(10));
-            assert_eq!(union_p.eval(&pt_extra), ctx.val(10));
-            assert_eq!(union_fold_p.eval(&pt_extra), ctx.val(10));
+            assert_eq!(pw_p.eval(&pt_extra).unwrap(), ctx.val(10));
+            assert_eq!(pw_fold_p.eval(&pt_extra).unwrap(), ctx.val(10));
+            assert_eq!(union_p.eval(&pt_extra).unwrap(), ctx.val(10));
+            assert_eq!(union_fold_p.eval(&pt_extra).unwrap(), ctx.val(10));
 
             let no_params = ctx.set_space(0, 1).set_tuple_id(tuple_a.clone());
             let pt_missing = Point::new(no_params, 1, ctx.int_vec([6]));
-            assert!(pw_p.try_eval(&pt_missing).is_err());
-            assert!(pw_fold_p.try_eval(&pt_missing).is_err());
-            assert!(union_p.try_eval(&pt_missing).is_err());
-            assert!(union_fold_p.try_eval(&pt_missing).is_err());
+            assert_panics(|| {
+                let _ = pw_p.eval(&pt_missing);
+            });
+            assert_panics(|| {
+                let _ = pw_fold_p.eval(&pt_missing);
+            });
+            assert_panics(|| {
+                let _ = union_p.eval(&pt_missing);
+            });
+            assert_panics(|| {
+                let _ = union_fold_p.eval(&pt_missing);
+            });
 
             let bad_arity = ctx
                 .map_space(0, 1, 2)
                 .into_space()
                 .set_tuple_id(SpaceTuple::In, tuple_a.clone());
-            assert!(
-                union_p
-                    .try_extract_pw_qpolynomial(bad_arity.clone())
-                    .is_err()
-            );
-            assert!(
-                union_fold_p
-                    .try_extract_pw_qpolynomial_fold(bad_arity)
-                    .is_err()
-            );
+            assert_panics(|| {
+                let _ = union_p.extract_pw_qpolynomial(bad_arity.clone());
+            });
+            assert_panics(|| {
+                let _ = union_fold_p.extract_pw_qpolynomial_fold(bad_arity);
+            });
             let named_range = ctx
                 .map_space(0, 1, 1)
                 .into_space()
@@ -1028,11 +1010,13 @@ mod tests {
             assert!(
                 union_p
                     .extract_pw_qpolynomial(named_range.clone())
+                    .unwrap()
                     .is_empty()
             );
             assert!(
                 union_fold_p
                     .extract_pw_qpolynomial_fold(named_range)
+                    .unwrap()
                     .is_empty()
             );
         });
@@ -1063,9 +1047,10 @@ mod tests {
                 )
             };
             let combined = PwQPolynomialFold::from_piece(even.clone(), const_fold(1))
-                .add_disjoint(PwQPolynomialFold::from_piece(odd, const_fold(10)));
+                .add_disjoint(PwQPolynomialFold::from_piece(odd, const_fold(10)))
+                .unwrap();
             let sub_even = PwQPolynomialFold::from_piece(even, const_fold(1));
-            assert!(combined.covers(&sub_even));
+            assert!(combined.covers(&sub_even).unwrap());
         });
     }
 }

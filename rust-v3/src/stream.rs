@@ -1,7 +1,7 @@
 #[cfg(feature = "stream")]
 use crate::Val;
 use crate::int::Int;
-use crate::{Context, IslError, IslResult};
+use crate::{Context, ParseError, ParseResult};
 use std::collections::HashMap;
 use std::io::BufRead;
 #[cfg(feature = "stream")]
@@ -129,34 +129,27 @@ impl Token {
     ///
     /// Returns an error for a noninteger token or an interrupted context.
     #[cfg(feature = "stream")]
-    pub fn try_val(&self, ctx: &Context) -> IslResult<Val> {
+    #[track_caller]
+    pub fn val(&self, ctx: &Context) -> ParseResult<Val> {
         ctx.check_tick()?;
         Ok(Val::from_integer(ctx, self.int()?))
     }
 
-    fn int(&self) -> IslResult<Int> {
+    fn int(&self) -> ParseResult<Int> {
         self.integer
             .clone()
             .ok_or_else(|| self.error("expected integer"))
     }
 
-    fn error(&self, message: impl Into<String>) -> IslError {
+    fn error(&self, message: impl Into<String>) -> ParseError {
         parse_error(message, self.offset)
     }
 }
 
-fn parse_error(message: impl Into<String>, offset: usize) -> IslError {
-    IslError::Parse(crate::ParseError::Syntax {
+fn parse_error(message: impl Into<String>, offset: usize) -> ParseError {
+    crate::ParseError::Syntax {
         message: message.into(),
         offset: Some(offset),
-    })
-}
-
-fn parse_context(error: IslError, offset: usize) -> IslError {
-    match error {
-        IslError::Limit(crate::LimitError::Aborted | crate::LimitError::QuotaExceeded { .. })
-        | IslError::Parse(_) => error,
-        _ => parse_error(error.to_string(), offset),
     }
 }
 
@@ -212,21 +205,21 @@ impl<'a> Stream<'a> {
         &self.ctx
     }
 
-    pub(crate) fn error(&self, message: impl Into<String>) -> IslError {
+    pub(crate) fn error(&self, message: impl Into<String>) -> ParseError {
         parse_error(
             message,
             self.tokens.last().map_or(self.offset, Token::offset),
         )
     }
 
-    fn raw_peek(&mut self) -> IslResult<Option<u8>> {
+    fn raw_peek(&mut self) -> ParseResult<Option<u8>> {
         self.reader
             .fill_buf()
             .map(|buf| buf.first().copied())
-            .map_err(|err| parse_error(err.to_string(), self.offset))
+            .map_err(|err| ParseError::Io(err.to_string()))
     }
 
-    fn raw_advance(&mut self, byte: u8) -> IslResult<()> {
+    fn raw_advance(&mut self, byte: u8) -> ParseResult<()> {
         self.ctx.check_tick()?;
         self.reader.consume(1);
         self.offset += 1;
@@ -239,7 +232,7 @@ impl<'a> Stream<'a> {
         Ok(())
     }
 
-    fn peek_byte(&mut self) -> IslResult<Option<u8>> {
+    fn peek_byte(&mut self) -> ParseResult<Option<u8>> {
         if self.backslash.is_some() {
             return Ok(Some(b'\\'));
         }
@@ -259,7 +252,7 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn advance(&mut self, byte: u8) -> IslResult<()> {
+    fn advance(&mut self, byte: u8) -> ParseResult<()> {
         if self.backslash.take().is_some() {
             Ok(())
         } else {
@@ -267,7 +260,7 @@ impl<'a> Stream<'a> {
         }
     }
 
-    fn take_byte(&mut self, expected: u8) -> IslResult<bool> {
+    fn take_byte(&mut self, expected: u8) -> ParseResult<bool> {
         if self.peek_byte()? == Some(expected) {
             self.advance(expected)?;
             Ok(true)
@@ -281,7 +274,7 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Returns an error on I/O failure or interruption.
-    pub fn skip_line(&mut self) -> IslResult<bool> {
+    pub fn skip_line(&mut self) -> ParseResult<bool> {
         self.ctx.check_tick()?;
         while let Some(byte) = self.peek_byte()? {
             self.advance(byte)?;
@@ -293,7 +286,7 @@ impl<'a> Stream<'a> {
         Ok(false)
     }
 
-    fn skip_layout(&mut self, same_line: bool) -> IslResult<Option<u8>> {
+    fn skip_layout(&mut self, same_line: bool) -> ParseResult<Option<u8>> {
         if same_line && self.newline {
             return Ok(None);
         }
@@ -317,7 +310,7 @@ impl<'a> Stream<'a> {
         Ok(None)
     }
 
-    fn peek_punct(&mut self, byte: u8) -> IslResult<bool> {
+    fn peek_punct(&mut self, byte: u8) -> ParseResult<bool> {
         self.ctx.check_tick()?;
         if let Some(token) = self.tokens.last() {
             return Ok(token.kind == Char(char::from(byte)));
@@ -330,7 +323,7 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Returns an error on malformed text, I/O failure or interruption.
-    pub fn next_token(&mut self) -> IslResult<Option<Token>> {
+    pub fn next_token(&mut self) -> ParseResult<Option<Token>> {
         self.lex(false)
     }
 
@@ -339,11 +332,11 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Returns an error on malformed text, I/O failure or interruption.
-    pub fn next_token_on_same_line(&mut self) -> IslResult<Option<Token>> {
+    pub fn next_token_on_same_line(&mut self) -> ParseResult<Option<Token>> {
         self.lex(true)
     }
 
-    fn lex(&mut self, same_line: bool) -> IslResult<Option<Token>> {
+    fn lex(&mut self, same_line: bool) -> ParseResult<Option<Token>> {
         self.ctx.check_tick()?;
         if let Some(token) = self.tokens.last() {
             return if same_line && token.on_new_line {
@@ -399,7 +392,7 @@ impl<'a> Stream<'a> {
         Ok(Some(tok))
     }
 
-    fn scan(&mut self, bytes: &mut Vec<u8>, accept: impl Fn(&u8) -> bool) -> IslResult<()> {
+    fn scan(&mut self, bytes: &mut Vec<u8>, accept: impl Fn(&u8) -> bool) -> ParseResult<()> {
         while let Some(byte) = self.peek_byte()?.filter(&accept) {
             self.advance(byte)?;
             bytes.push(byte);
@@ -407,7 +400,7 @@ impl<'a> Stream<'a> {
         Ok(())
     }
 
-    fn operator(&mut self, byte: u8) -> IslResult<(TokenKind, Option<String>)> {
+    fn operator(&mut self, byte: u8) -> ParseResult<(TokenKind, Option<String>)> {
         use TokenKind::{And, Def, EqEq, IntDiv, Ne, Not, Or, To, Unknown};
         let op = match byte {
             b'=' if self.take_byte(b'=')? => (EqEq, "=="),
@@ -432,7 +425,7 @@ impl<'a> Stream<'a> {
         Ok((op.0, Some(op.1.into())))
     }
 
-    fn comparison(&mut self, byte: u8) -> IslResult<(TokenKind, Option<String>)> {
+    fn comparison(&mut self, byte: u8) -> ParseResult<(TokenKind, Option<String>)> {
         use TokenKind::{Ge, Gt, Le, LexGe, LexGt, LexLe, LexLt, Lt};
         let double = self.take_byte(byte)?;
         let equal = self.take_byte(b'=')?;
@@ -449,12 +442,12 @@ impl<'a> Stream<'a> {
         Ok((kind, Some(spelling.into())))
     }
 
-    fn required(&mut self) -> IslResult<Token> {
+    fn required(&mut self) -> ParseResult<Token> {
         self.next_token()?
             .ok_or_else(|| self.error("unexpected end of input"))
     }
 
-    fn peek_token(&mut self) -> IslResult<Option<&Token>> {
+    fn peek_token(&mut self) -> ParseResult<Option<&Token>> {
         if self.tokens.is_empty()
             && let Some(token) = self.next_token()?
         {
@@ -468,7 +461,7 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Propagates lexer errors.
-    pub fn next_token_is(&mut self, kind: TokenKind) -> IslResult<bool> {
+    pub fn next_token_is(&mut self, kind: TokenKind) -> ParseResult<bool> {
         Ok(self.peek_token()?.is_some_and(|token| token.kind == kind))
     }
 
@@ -486,7 +479,7 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Propagates lexer errors.
-    pub fn eat_if_available(&mut self, kind: TokenKind) -> IslResult<bool> {
+    pub fn eat_if_available(&mut self, kind: TokenKind) -> ParseResult<bool> {
         let matches = self.next_token_is(kind)?;
         if matches {
             self.tokens.pop();
@@ -499,7 +492,7 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Returns an error if the token is missing, or if the lexer fails.
-    pub fn eat(&mut self, kind: TokenKind) -> IslResult<()> {
+    pub fn eat(&mut self, kind: TokenKind) -> ParseResult<()> {
         let token = self.required()?;
         if token.kind == kind {
             Ok(())
@@ -514,7 +507,7 @@ impl<'a> Stream<'a> {
     ///
     /// Propagates lexer errors.
     #[cfg(feature = "stream")]
-    pub fn read_ident_if_available(&mut self) -> IslResult<Option<String>> {
+    pub fn read_ident_if_available(&mut self) -> ParseResult<Option<String>> {
         if self.next_token_is(Ident)? {
             Ok(self.required()?.string)
         } else {
@@ -527,7 +520,7 @@ impl<'a> Stream<'a> {
     /// # Errors
     ///
     /// Propagates lexer errors.
-    pub fn is_empty(&mut self) -> IslResult<bool> {
+    pub fn is_empty(&mut self) -> ParseResult<bool> {
         Ok(self.peek_token()?.is_none())
     }
 
@@ -543,8 +536,8 @@ impl<'a> Stream<'a> {
 
     pub(crate) fn nested<T>(
         &mut self,
-        parse: impl FnOnce(&mut Self) -> IslResult<T>,
-    ) -> IslResult<T> {
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
         self.ctx.check_tick()?;
         if self.depth >= 128 {
             return Err(self.error("nesting limit exceeded"));

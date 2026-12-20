@@ -2,13 +2,9 @@ use super::build::{intersect_domain, set_space};
 use super::{AstBuild, AstExpr, AstOp};
 use crate::int::Int;
 use crate::{
-    Aff, BasicSet, Constraint, ConstraintKind, IntVec, IslError, IslResult, LocalSpace, MultiPwAff,
-    PwAff, PwMultiAff, Set, Space, SpaceDim, SpaceTuple, Val,
+    Aff, BasicSet, Constraint, ConstraintKind, IntVec, LimitError, LimitResult, LocalSpace,
+    MultiPwAff, PwAff, PwMultiAff, Set, Space, SpaceDim, SpaceTuple, Val,
 };
-
-fn invalid(message: &str) -> IslError {
-    IslError::__Bridge(message.into())
-}
 
 fn from_row(local: &LocalSpace, row: Vec<Int>) -> Aff {
     Aff::from_coefficients(local.clone(), 1, IntVec::from_ints(local.ctx(), row))
@@ -64,21 +60,22 @@ fn add_integer(expression: AstExpr, constant: Int) -> AstExpr {
     }
 }
 
-fn finite(aff: &Aff) -> IslResult<(&Int, &[Int])> {
+fn finite(aff: &Aff) -> (&Int, &[Int]) {
     aff.finite_parts()
-        .ok_or_else(|| invalid("cannot lower a non-finite affine expression"))
+        .expect("cannot lower a non-finite affine expression")
 }
 
-fn div_parts(local: &LocalSpace, position: usize) -> IslResult<(Aff, Int)> {
-    if !local.div_is_known(position) {
-        return Err(invalid("AST expression contains an unknown local division"));
-    }
+fn div_parts(local: &LocalSpace, position: usize) -> (Aff, Int) {
+    assert!(
+        local.div_is_known(position),
+        "AST expression contains an unknown local division"
+    );
     let div = local.div(position);
-    let (denominator, row) = finite(&div)?;
-    Ok((
+    let (denominator, row) = finite(&div);
+    (
         from_row(div.local_space(), row.to_vec()),
         denominator.clone(),
-    ))
+    )
 }
 
 fn shift(aff: Aff, constant: Int) -> Aff {
@@ -95,18 +92,16 @@ impl AstBuild {
         AstExpr::integer(Val::from_integer(self.ctx(), value))
     }
 
-    fn lower_division(&self, op: AstOp, numerator: &Aff, denominator: Int) -> IslResult<AstExpr> {
+    fn lower_division(&self, op: AstOp, numerator: &Aff, denominator: Int) -> LimitResult<AstExpr> {
         Ok(AstExpr::operation(
             op,
             vec![self.lower_aff(numerator)?, self.integer(denominator)],
         ))
     }
 
-    fn aff_nonnegative(&self, aff: &Aff) -> IslResult<bool> {
+    fn aff_nonnegative(&self, aff: &Aff) -> LimitResult<bool> {
         let negative = Set::from_basic_set(aff.clone().neg_basic_set()?);
-        intersect_domain(negative, self.context().clone())?
-            .is_empty()
-            .map_err(Into::into)
+        intersect_domain(negative, self.context().clone())?.is_empty()
     }
 
     fn division_term(
@@ -115,8 +110,8 @@ impl AstBuild {
         position: usize,
         coefficient: &mut Int,
         constant: &mut Int,
-    ) -> IslResult<AstExpr> {
-        let (mut numerator, denominator) = div_parts(local, position)?;
+    ) -> LimitResult<AstExpr> {
+        let (mut numerator, denominator) = div_parts(local, position);
         let mut operator = AstOp::FloorDivQ;
         if self.ctx().ast_build_prefer_pdiv() {
             if self.aff_nonnegative(&numerator)? {
@@ -145,7 +140,7 @@ impl AstBuild {
         denominator: &Int,
         coefficient: &Int,
         constant: &Int,
-    ) -> IslResult<Option<Int>> {
+    ) -> LimitResult<Option<Int>> {
         if constant.cmp(&Int::zero()) != coefficient.cmp(&Int::zero()) {
             return Ok(None);
         }
@@ -162,7 +157,7 @@ impl AstBuild {
         let minimum = domain.min_val(numerator)?;
         let (value, unit) = minimum
             .finite_parts()
-            .ok_or_else(|| invalid("cannot determine minimum of division numerator"))?;
+            .expect("cannot determine minimum of division numerator");
         Ok(Some((-value).div_ceil(&(denominator * unit))))
     }
 
@@ -172,7 +167,7 @@ impl AstBuild {
         local: &LocalSpace,
         coefficients: &[Int],
         constant: &mut Int,
-    ) -> IslResult<AstExpr> {
+    ) -> LimitResult<AstExpr> {
         let space = local.space();
         for (position, coefficient) in coefficients.iter().enumerate() {
             self.ctx().check_tick()?;
@@ -193,20 +188,17 @@ impl AstBuild {
                 } else {
                     self.iterators().get(position - space.n_param())
                 };
-                AstExpr::identifier(
-                    id.cloned()
-                        .ok_or_else(|| invalid("unnamed AST dimension"))?,
-                )
+                AstExpr::identifier(id.cloned().expect("unnamed AST dimension"))
             };
             expression = add_term(expression, term, coefficient);
         }
         Ok(expression)
     }
 
-    pub(super) fn lower_aff(&self, aff: &Aff) -> IslResult<AstExpr> {
+    pub(super) fn lower_aff(&self, aff: &Aff) -> LimitResult<AstExpr> {
         self.ctx().assert_same(aff.ctx());
         self.ctx().check_tick()?;
-        let (denominator, coefficients) = finite(aff)?;
+        let (denominator, coefficients) = finite(aff);
         let local = aff.local_space();
         let mut integer = Vec::with_capacity(coefficients.len());
         let mut rational = Vec::with_capacity(coefficients.len());
@@ -233,7 +225,7 @@ impl AstBuild {
             affine: from_row(local, integer),
         };
         self.extract_modulos(&mut modulos)?;
-        let (_, coefficients) = finite(&modulos.affine)?;
+        let (_, coefficients) = finite(&modulos.affine);
         let mut constant = coefficients[0].clone();
         let expression = self.lower_terms(
             sub(modulos.positive, modulos.negative),
@@ -244,11 +236,11 @@ impl AstBuild {
         Ok(add_integer(expression, constant))
     }
 
-    fn extract_modulos(&self, result: &mut Modulos) -> IslResult<()> {
+    fn extract_modulos(&self, result: &mut Modulos) -> LimitResult<()> {
         if !self.ctx().ast_build_prefer_pdiv() {
             return Ok(());
         }
-        let (_, row) = finite(&result.affine)?;
+        let (_, row) = finite(&result.affine);
         let local = result.affine.local_space();
         let first = 1 + local.space().total_dim();
         let mut row = row.to_vec();
@@ -258,7 +250,7 @@ impl AstBuild {
             if coefficient.abs() <= Int::one() {
                 continue;
             }
-            let (numerator, denominator) = div_parts(local, index)?;
+            let (numerator, denominator) = div_parts(local, index);
             if !coefficient.mod_floor(&denominator).is_zero() {
                 continue;
             }
@@ -267,7 +259,7 @@ impl AstBuild {
             else {
                 continue;
             };
-            if denominator == Int::from_i64(2) && finite(&argument)?.1[0] == Int::from_i64(-1) {
+            if denominator == Int::from_i64(2) && finite(&argument).1[0] == Int::from_i64(-1) {
                 term = oppose(term, &denominator);
                 sign = -sign;
                 argument = shift(argument, Int::one());
@@ -299,15 +291,15 @@ impl AstBuild {
         &self,
         numerator: Aff,
         denominator: &Int,
-    ) -> IslResult<Option<(Aff, Aff, i64)>> {
+    ) -> LimitResult<Option<(Aff, Aff, i64)>> {
         if let Some((mut candidate, sign)) = self.modulo_constraint(&numerator, denominator)? {
             let term = if sign < 0 {
                 oppose(numerator, denominator)
             } else {
                 numerator
             };
-            let constant = &finite(&candidate)?.1[0];
-            let delta = (&finite(&term)?.1[0] - constant).mod_floor(denominator);
+            let constant = &finite(&candidate).1[0];
+            let delta = (&finite(&term).1[0] - constant).mod_floor(denominator);
             let shifted = constant + &delta;
             let multiples = shifted.div_ceil(denominator);
             let delta = if multiples < Int::zero() {
@@ -332,9 +324,9 @@ impl AstBuild {
         &self,
         numerator: &Aff,
         denominator: &Int,
-    ) -> IslResult<Option<(Aff, i64)>> {
+    ) -> LimitResult<Option<(Aff, i64)>> {
         let local = numerator.local_space();
-        let (_, target) = finite(numerator)?;
+        let (_, target) = finite(numerator);
         let end = 1 + local.space().total_dim();
         if target[end..].iter().any(|v| !v.is_zero()) {
             return Ok(None);
@@ -433,7 +425,7 @@ fn check_modulo_candidate(
 }
 
 impl AstBuild {
-    fn lower_constraint(&self, constraint: &Constraint) -> IslResult<AstExpr> {
+    fn lower_constraint(&self, constraint: &Constraint) -> LimitResult<AstExpr> {
         self.ctx().check_tick()?;
         let equal = constraint.kind() == ConstraintKind::Equality;
         let local = constraint.local_space();
@@ -448,7 +440,7 @@ impl AstBuild {
         };
         self.extract_modulos(&mut modulos)?;
         let local = modulos.affine.local_space();
-        let (_, coefficients) = finite(&modulos.affine)?;
+        let (_, coefficients) = finite(&modulos.affine);
         let mut pos = Vec::new();
         let mut neg = Vec::new();
         for c in &coefficients[1..] {
@@ -481,7 +473,7 @@ impl AstBuild {
         }
     }
 
-    fn stride_condition(&self, local: &LocalSpace, row: &[Int]) -> IslResult<Option<AstExpr>> {
+    fn stride_condition(&self, local: &LocalSpace, row: &[Int]) -> LimitResult<Option<AstExpr>> {
         let first = 1 + local.space().total_dim();
         for i in 0..local.n_div() {
             self.ctx().check_tick()?;
@@ -489,11 +481,11 @@ impl AstBuild {
             if coefficient.is_zero() {
                 continue;
             }
-            let (numerator, denominator) = div_parts(local, i)?;
+            let (numerator, denominator) = div_parts(local, i);
             if coefficient.abs() != denominator {
                 continue;
             }
-            let (_, div_row) = finite(&numerator)?;
+            let (_, div_row) = finite(&numerator);
             let mut rest = row.to_vec();
             rest[first + i] = Int::zero();
             if !rest.iter().zip(div_row).all(|(a, b)| {
@@ -514,7 +506,7 @@ impl AstBuild {
         Ok(None)
     }
 
-    fn lower_basic_set(&self, basic: &BasicSet) -> IslResult<AstExpr> {
+    fn lower_basic_set(&self, basic: &BasicSet) -> LimitResult<AstExpr> {
         let domain = intersect_domain(Set::from_basic_set(basic.clone()), self.context().clone())?;
         if domain.is_empty()? {
             return Ok(self.integer(Int::zero()));
@@ -535,7 +527,7 @@ impl AstBuild {
         Ok(expression.unwrap_or_else(|| self.integer(Int::one())))
     }
 
-    pub(super) fn lower_set(&self, set: &Set) -> IslResult<AstExpr> {
+    pub(super) fn lower_set(&self, set: &Set) -> LimitResult<AstExpr> {
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
         let mut domain = intersect_domain(Set::universe(set.set_space()), self.context().clone())?;
@@ -574,7 +566,8 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the set belongs to a different context.
-    pub fn try_expr_from_set(&self, set: impl std::borrow::Borrow<Set>) -> IslResult<AstExpr> {
+    #[track_caller]
+    pub fn expr_from_set(&self, set: impl std::borrow::Borrow<Set>) -> LimitResult<AstExpr> {
         let mut set = set.borrow().clone();
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
@@ -595,17 +588,6 @@ impl AstBuild {
             set.gist(self.context().clone())?
         };
         self.lower_set(&set)
-    }
-
-    /// Builds the condition that holds on the given set in the external schedule space.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the set is incompatible or the operation is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn expr_from_set(&self, set: impl std::borrow::Borrow<Set>) -> AstExpr {
-        self.try_expr_from_set(set).expect("AST condition from set")
     }
 }
 
@@ -639,7 +621,7 @@ struct Piece {
 }
 
 impl Piece {
-    fn extend(&mut self, build: &AstBuild, domain: &Set, affine: &Aff) -> IslResult<bool> {
+    fn extend(&mut self, build: &AstBuild, domain: &Set, affine: &Aff) -> LimitResult<bool> {
         if self.operator.is_none() {
             let (previous_domain, previous_affine) = &mut self.parts[0];
             let equal = affine.clone().eq_set(previous_affine.clone())?;
@@ -654,8 +636,8 @@ impl Piece {
             }
         }
         if !build.ctx().ast_build_detect_min_max()
-            || finite(affine)?.0 != &Int::one()
-            || finite(&self.parts[0].1)?.0 != &Int::one()
+            || finite(affine).0 != &Int::one()
+            || finite(&self.parts[0].1).0 != &Int::one()
         {
             return Ok(false);
         }
@@ -678,7 +660,7 @@ impl Piece {
         domain: &Set,
         affine: &Aff,
         op: AstOp,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         let domain = intersect_domain(domain.clone(), build.context().clone())?;
         let test = if op == AstOp::Min {
             Aff::ge_set
@@ -697,7 +679,7 @@ impl Piece {
         Ok(true)
     }
 
-    fn lower(self, build: &AstBuild) -> IslResult<(Set, AstExpr)> {
+    fn lower(self, build: &AstBuild) -> LimitResult<(Set, AstExpr)> {
         let mut domains = Set::empty(set_space(self.parts[0].0.space())?);
         for (domain, _) in &self.parts {
             build.ctx().check_tick()?;
@@ -720,7 +702,7 @@ impl Piece {
 }
 
 macro_rules! lower_multi {
-    ($try:ident, $name:ident, $ty:ty, $description:literal, $op:ident, $convert:expr) => {
+    ($name:ident, $ty:ty, $description:literal, $op:ident, $convert:expr) => {
         #[doc = $description]
         ///
         /// # Errors
@@ -730,23 +712,12 @@ macro_rules! lower_multi {
         /// # Panics
         ///
         /// Panics if the expression belongs to a different context.
-        pub fn $try(&self, mapping: impl std::borrow::Borrow<$ty>) -> IslResult<AstExpr> {
+        #[track_caller]
+        pub fn $name(&self, mapping: impl std::borrow::Borrow<$ty>) -> LimitResult<AstExpr> {
             let mapping = mapping.borrow().clone();
             self.ctx().assert_same(mapping.ctx());
             self.ctx().check_tick()?;
             self.lower_external_multi($convert(mapping)?, AstOp::$op)
-        }
-
-        #[doc = $description]
-        ///
-        /// # Panics
-        ///
-        /// Panics for incompatible inputs or interruption.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self, mapping: impl std::borrow::Borrow<$ty>) -> AstExpr {
-            self.$try(mapping)
-                .expect("AST expression from multi-affine mapping")
         }
     };
 }
@@ -761,10 +732,11 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the expression belongs to a different context.
-    pub fn try_expr_from_pw_aff(
+    #[track_caller]
+    pub fn expr_from_pw_aff(
         &self,
         expression: impl std::borrow::Borrow<PwAff>,
-    ) -> IslResult<AstExpr> {
+    ) -> LimitResult<AstExpr> {
         let mut expression = expression.borrow().clone();
         self.ctx().assert_same(expression.ctx());
         self.ctx().check_tick()?;
@@ -774,48 +746,28 @@ impl AstBuild {
         self.lower_pw_aff(expression)
     }
 
-    /// Builds an expression for a piecewise affine function in the external schedule space.
-    ///
-    /// # Panics
-    ///
-    /// Panics for incompatible inputs or interruption.
-    #[must_use]
-    #[track_caller]
-    pub fn expr_from_pw_aff(&self, expression: impl std::borrow::Borrow<PwAff>) -> AstExpr {
-        self.try_expr_from_pw_aff(expression)
-            .expect("AST expression from piecewise affine function")
-    }
-
     /// Build a scalar expression from a single-output mapping.
     /// # Errors
     /// Returns an error for a different output arity, incompatible spaces or interruption.
     /// # Panics
     /// Panics if the mapping belongs to a different context.
-    pub fn try_expr_from_pw_multi_aff(
+    #[track_caller]
+    pub fn expr_from_pw_multi_aff(
         &self,
         mapping: impl std::borrow::Borrow<PwMultiAff>,
-    ) -> IslResult<AstExpr> {
+    ) -> LimitResult<AstExpr> {
         let mapping = mapping.borrow();
         self.ctx().assert_same(mapping.ctx());
         self.ctx().check_tick()?;
         let space = mapping.space();
-        if space.tuple_dim(crate::aff::multi_result_tuple(space)) != Some(1) {
-            return Err(invalid("expected a single-output mapping"));
-        }
-        self.try_expr_from_pw_aff(mapping.pw_aff_at(0)?)
+        assert!(
+            space.tuple_dim(crate::aff::multi_result_tuple(space)) == Some(1),
+            "expected a single-output mapping"
+        );
+        self.expr_from_pw_aff(mapping.pw_aff_at(0)?)
     }
 
-    /// Build a scalar expression from a single-output mapping.
-    /// # Panics
-    /// Panics if the mapping cannot be lowered or traversal is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn expr_from_pw_multi_aff(&self, mapping: impl std::borrow::Borrow<PwMultiAff>) -> AstExpr {
-        self.try_expr_from_pw_multi_aff(mapping)
-            .expect("AST expression from single-output mapping")
-    }
-
-    pub(super) fn lower_pw_aff(&self, mut expression: PwAff) -> IslResult<AstExpr> {
+    pub(super) fn lower_pw_aff(&self, mut expression: PwAff) -> LimitResult<AstExpr> {
         self.ctx().assert_same(expression.ctx());
         self.ctx().check_tick()?;
         if let Some(values) = &self.0.values {
@@ -847,11 +799,9 @@ impl AstBuild {
         let mut pieces = pieces
             .into_iter()
             .map(|piece| piece.lower(self))
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<LimitResult<Vec<_>>>()?;
         pieces.sort_by_key(|(domain, _)| domain.basic_sets().len());
-        let (last, prior) = pieces
-            .split_last()
-            .ok_or_else(|| invalid("cannot handle void expression"))?;
+        let (last, prior) = pieces.split_last().expect("cannot handle void expression");
         let mut result = last.1.clone();
         for (condition, expression) in prior.iter().rev() {
             self.ctx().check_tick()?;
@@ -862,7 +812,6 @@ impl AstBuild {
     }
 
     lower_multi!(
-        try_access_from_pw_multi_aff,
         access_from_pw_multi_aff,
         PwMultiAff,
         "Builds an array access from a piecewise multi-affine mapping.",
@@ -870,15 +819,13 @@ impl AstBuild {
         MultiPwAff::from_pw_multi_aff
     );
     lower_multi!(
-        try_access_from_multi_pw_aff,
         access_from_multi_pw_aff,
         MultiPwAff,
         "Builds an array access from a multi-piecewise affine mapping.",
         Access,
-        Ok::<_, IslError>
+        Ok::<_, LimitError>
     );
     lower_multi!(
-        try_call_from_pw_multi_aff,
         call_from_pw_multi_aff,
         PwMultiAff,
         "Builds a call from a piecewise multi-affine mapping.",
@@ -886,27 +833,27 @@ impl AstBuild {
         MultiPwAff::from_pw_multi_aff
     );
     lower_multi!(
-        try_call_from_multi_pw_aff,
         call_from_multi_pw_aff,
         MultiPwAff,
         "Builds a call from a multi-piecewise affine mapping.",
         Call,
-        Ok::<_, IslError>
+        Ok::<_, LimitError>
     );
 
-    fn lower_external_multi(&self, mut mapping: MultiPwAff, op: AstOp) -> IslResult<AstExpr> {
+    fn lower_external_multi(&self, mut mapping: MultiPwAff, op: AstOp) -> LimitResult<AstExpr> {
         let space = self.external_space()?;
         let domain = crate::aff::expression_domain_space(mapping.space());
-        if !space.tuple_is_equal(SpaceTuple::Set, &domain, SpaceTuple::Set) {
-            return Err(invalid("AST mapping and build schedule tuples differ"));
-        }
+        assert!(
+            space.tuple_is_equal(SpaceTuple::Set, &domain, SpaceTuple::Set),
+            "AST mapping and build schedule tuples differ"
+        );
         if let Some(projection) = self.schedule_projection()? {
             mapping = mapping.pullback_multi_aff(projection)?;
         }
         self.lower_multi(&mapping, op)
     }
 
-    pub(super) fn lower_multi(&self, mapping: &MultiPwAff, op: AstOp) -> IslResult<AstExpr> {
+    pub(super) fn lower_multi(&self, mapping: &MultiPwAff, op: AstOp) -> LimitResult<AstExpr> {
         self.ctx().assert_same(mapping.ctx());
         self.ctx().check_tick()?;
         let range = mapping.space().clone().range_raw();
@@ -919,7 +866,7 @@ impl AstBuild {
         range: &Space,
         coordinates: &[PwAff],
         op: AstOp,
-    ) -> IslResult<AstExpr> {
+    ) -> LimitResult<AstExpr> {
         self.ctx().check_tick()?;
         let range_space = set_space(range)?;
         if op == AstOp::Access && range_space.is_wrapping() {
@@ -931,7 +878,7 @@ impl AstBuild {
             let id = field
                 .tuple_id(SpaceTuple::Set)
                 .cloned()
-                .ok_or_else(|| invalid("missing field name"))?;
+                .expect("missing field name");
             let member = AstExpr::operation(AstOp::Member, vec![base, AstExpr::identifier(id)]);
             return self.lower_arguments(member, &coordinates[split..], AstOp::Access);
         }
@@ -947,7 +894,7 @@ impl AstBuild {
         base: AstExpr,
         coordinates: &[PwAff],
         op: AstOp,
-    ) -> IslResult<AstExpr> {
+    ) -> LimitResult<AstExpr> {
         let mut arguments = Vec::with_capacity(1 + coordinates.len());
         arguments.push(base);
         for coordinate in coordinates {

@@ -1,11 +1,10 @@
-use super::operation;
 use super::poly::dimension_convenience;
 use super::pw::{
     coalesce_pieces, coalesce_union_pieces, partition_binary, piecewise_operations,
     polynomial_union_entry, restrict_wrapped, set_involves_dims, transform_pieces,
     union_polynomial_domain, union_polynomial_visitors, update_optimum, with_expression_domain,
 };
-use super::{dim_size, invalid, normalize_range, set_space, space_dim};
+use super::{dim_size, normalize_range, set_space, space_dim};
 use crate::aff::{
     expression_domain_space, multi_result_tuple, parameters_match, scalar_expression_space,
 };
@@ -18,7 +17,7 @@ use crate::template::pw::{
 };
 use crate::template::union::{UnionMergeEntry, UnionSingleCore, impl_union_entry, union_methods};
 use crate::{
-    BasicSet, Context, Id, IntoName, IntoVal, IslResult, LpResult, Map, Point, PwQPolynomial,
+    BasicSet, Context, Id, IntoName, IntoVal, LimitResult, LpResult, Map, Point, PwQPolynomial,
     QPolynomial, Set, SetDim, SetSpace, Space, SpaceDim, UnionMap, UnionPwQPolynomial, UnionSet,
     Val,
 };
@@ -282,7 +281,7 @@ impl PwQPolynomialFold {
 
     fn fold_same_space_mut(&mut self, other: Self) {
         self.ctx().assert_same(other.ctx());
-        *self = self.clone().try_fold(other).expect("piecewise fold failed");
+        *self = self.clone().fold(other).expect("piecewise fold failed");
     }
 }
 
@@ -390,7 +389,7 @@ impl FoldKind {
     }
 }
 
-fn qpolynomial_sign(domain: &Set, qp: &QPolynomial) -> IslResult<i32> {
+fn qpolynomial_sign(domain: &Set, qp: &QPolynomial) -> LimitResult<i32> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
     if qp.is_cst() {
@@ -399,8 +398,8 @@ fn qpolynomial_sign(domain: &Set, qp: &QPolynomial) -> IslResult<i32> {
     if qp.n_div() != 0 {
         return Ok(0);
     }
-    if qp.try_isa_aff()? {
-        let aff = qp.clone().try_as_aff()?;
+    if qp.checked_isa_aff()? {
+        let aff = qp.clone().checked_as_aff()?;
         let row = aff.coefficients().expect("finite affine polynomial");
         let denominator = aff.denominator().expect("finite affine polynomial");
         match domain.solve_lp_rounded(false, &row, &denominator)? {
@@ -426,11 +425,9 @@ fn qpolynomial_sign(domain: &Set, qp: &QPolynomial) -> IslResult<i32> {
     let mut quotient = remainder.clone();
     for i in (0..qp.coefficient_count() - 1).rev() {
         qp.ctx().check_tick()?;
-        remainder = remainder
-            .try_mul(lower.clone())?
-            .try_add(qp.coefficient(i))?;
+        remainder = remainder.mul(lower.clone())?.add(qp.coefficient(i))?;
         if i != 0 {
-            quotient = quotient.try_mul(base.clone())?.try_add(remainder.clone())?;
+            quotient = quotient.mul(base.clone())?.add(remainder.clone())?;
         }
     }
     if quotient.is_zero() {
@@ -452,7 +449,7 @@ fn merge_lists(
     mut left: Vec<QPolynomial>,
     mut right: Vec<QPolynomial>,
     better: i32,
-) -> IslResult<Vec<QPolynomial>> {
+) -> LimitResult<Vec<QPolynomial>> {
     for qp in left.iter().chain(&right) {
         domain.ctx().assert_same(qp.ctx());
     }
@@ -464,7 +461,7 @@ fn merge_lists(
                 right.remove(i);
                 break;
             }
-            let difference = left[j].clone().try_sub(right[i].clone())?;
+            let difference = left[j].clone().sub(right[i].clone())?;
             let sign = qpolynomial_sign(domain, &difference)?;
             if sign == 0 {
                 continue;
@@ -484,6 +481,7 @@ impl QPolynomialFold {
     dimension_convenience!();
 
     #[must_use]
+    #[track_caller]
     pub fn from_qpolynomial(kind: FoldKind, qp: QPolynomial) -> Self {
         Self::empty(kind, set_space(qp.domain_space().clone())).add_piece(qp)
     }
@@ -503,38 +501,47 @@ impl QPolynomialFold {
         dim_size(self.domain_space(), dim)
     }
 
+    /// # Panics
+    /// Panics for an invalid dimension range.
+    #[track_caller]
+    pub fn involves_dims(&self, dim: SetDim, range: impl RangeBounds<usize>) -> bool {
+        self.ctx().clone().structural(|| {
+            self.checked_involves_dims(dim, range)
+                .expect("dimension range")
+        })
+    }
     /// Test whether the expression depends on any of the selected dimensions.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_involves_dims(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_involves_dims(
         &self,
         dim: SetDim,
         range: impl RangeBounds<usize>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         self.ctx().check_tick()?;
-        let (first, count) = normalize_range(self.dim(dim), range)?;
+        let (first, count) = normalize_range(self.dim(dim), range);
         for qp in self.iter() {
-            if qp.try_involves_dims(dim, first..first + count)? {
+            if qp.checked_involves_dims(dim, first..first + count)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    operation!(fold, try_fold, Self, other: impl std::borrow::Borrow<Self>);
-
     /// Combine the two folds.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn fold(mut self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        self.check_compatible(&other)?;
+        self.check_compatible(&other);
         let other = Rc::unwrap_or_clone(other.core);
         crate::cow::make_mut(&mut self.core)
             .elements
@@ -542,46 +549,38 @@ impl QPolynomialFold {
         Ok(self)
     }
 
-    fn check_compatible(&self, other: &Self) -> IslResult<()> {
+    #[track_caller]
+    fn check_compatible(&self, other: &Self) {
         self.ctx().assert_same(other.ctx());
-        if self.kind() != other.kind() || self.domain_space() != other.domain_space() {
-            return Err(invalid("incompatible polynomial fold spaces or kinds"));
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    /// Combine the two folds and prune dominated expressions on the given domain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn fold_on_domain(self, domain: &Set, other: impl std::borrow::Borrow<Self>) -> Self {
-        let other = other.borrow().clone();
-        self.ctx().assert_same(domain.ctx());
-        self.ctx().assert_same(other.ctx());
-        self.try_fold_on_domain(domain, other)
-            .expect("domain polynomial fold failed")
+        assert!(
+            !(self.kind() != other.kind() || self.domain_space() != other.domain_space()),
+            "incompatible polynomial fold spaces or kinds"
+        );
     }
 
     /// Combine the two folds and prune dominated expressions on the given domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold_on_domain(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn fold_on_domain(
         mut self,
         domain: &Set,
         other: impl std::borrow::Borrow<Self>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        self.check_compatible(&other)?;
-        if self.domain_space() != domain.space() {
-            return Err(invalid("polynomial fold and set domains differ"));
-        }
+        self.check_compatible(&other);
+        assert!(
+            self.domain_space() == domain.space(),
+            "polynomial fold and set domains differ"
+        );
         if self.is_empty() || other.is_nan() {
             return Ok(other);
         }
@@ -599,58 +598,48 @@ impl QPolynomialFold {
         Ok(self)
     }
 
-    operation!(add_qpolynomial, try_add_qpolynomial, Self, qp: impl std::borrow::Borrow<QPolynomial>);
-
     /// Add the quasi-polynomial to each member of the fold.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add_qpolynomial(self, qp: impl std::borrow::Borrow<QPolynomial>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn add_qpolynomial(self, qp: impl std::borrow::Borrow<QPolynomial>) -> LimitResult<Self> {
         let qp = qp.borrow().clone();
         self.ctx().assert_same(qp.ctx());
         self.ctx().check_tick()?;
-        if qp.domain_space() != self.domain_space() {
-            return Err(invalid("polynomial and fold domains differ"));
-        }
+        assert!(
+            qp.domain_space() == self.domain_space(),
+            "polynomial and fold domains differ"
+        );
         self.map(self.kind(), self.domain_space().clone(), |entry| {
-            entry.try_add(qp.clone())
+            entry.add(qp.clone())
         })
-    }
-
-    #[must_use]
-    /// Add two folds and prune dominated sums on the given domain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn add_on_domain(self, domain: &Set, other: impl std::borrow::Borrow<Self>) -> Self {
-        let other = other.borrow().clone();
-        self.ctx().assert_same(domain.ctx());
-        self.ctx().assert_same(other.ctx());
-        self.try_add_on_domain(domain, other)
-            .expect("domain polynomial fold addition failed")
     }
 
     /// Add two folds and prune dominated sums on the given domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
+    /// Reports cancellation or quota exhaustion.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add_on_domain(
+    #[track_caller]
+    pub fn add_on_domain(
         self,
         domain: &Set,
         other: impl std::borrow::Borrow<Self>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        self.check_compatible(&other)?;
+        self.check_compatible(&other);
         if self.is_empty() {
             return Ok(other);
         }
@@ -658,14 +647,14 @@ impl QPolynomialFold {
             return Ok(self);
         }
         if self.len() == 1 && other.len() != 1 {
-            return other.try_add_on_domain(domain, self);
+            return other.add_on_domain(domain, self);
         }
         let mut entries = other.iter();
         let first = entries.next().expect("nonempty fold");
-        let mut result = self.clone().try_add_qpolynomial(first)?;
+        let mut result = self.clone().add_qpolynomial(first)?;
         for entry in entries {
             self.ctx().check_tick()?;
-            result = result.try_fold_on_domain(domain, self.clone().try_add_qpolynomial(entry)?)?;
+            result = result.fold_on_domain(domain, self.clone().add_qpolynomial(entry)?)?;
         }
         Ok(result)
     }
@@ -674,8 +663,8 @@ impl QPolynomialFold {
         &self,
         kind: FoldKind,
         space: Space,
-        mut f: impl FnMut(QPolynomial) -> IslResult<QPolynomial>,
-    ) -> IslResult<Self> {
+        mut f: impl FnMut(QPolynomial) -> LimitResult<QPolynomial>,
+    ) -> LimitResult<Self> {
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
         let mut elements = Vec::with_capacity(self.len());
@@ -714,8 +703,10 @@ impl QPolynomialFold {
     ///
     /// Panics for an invalid position or an interrupted computation.
     pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
-        self.try_set_dim_name(dim, pos, name)
-            .expect("polynomial dimension naming failed")
+        self.ctx().clone().structural(|| {
+            self.checked_set_dim_name(dim, pos, name)
+                .expect("polynomial dimension naming failed")
+        })
     }
 
     /// Set the name of the selected dimension.
@@ -723,16 +714,18 @@ impl QPolynomialFold {
     /// # Errors
     ///
     /// Returns an error for an invalid position or an interrupted computation.
-    pub fn try_set_dim_name<'a>(
+    #[track_caller]
+    pub(crate) fn checked_set_dim_name<'a>(
         self,
         dim: SetDim,
         pos: usize,
         name: impl IntoName<'a>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        if pos >= self.dim(dim) {
-            return Err(invalid("polynomial dimension position out of bounds"));
-        }
+        assert!(
+            pos < self.dim(dim),
+            "polynomial dimension position out of bounds"
+        );
         let space = self
             .domain_space()
             .clone()
@@ -747,19 +740,23 @@ impl QPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn align_params(self, model: &Space) -> Self {
-        self.ctx().assert_same(model.ctx());
-        self.try_align_params(model)
-            .expect("polynomial fold parameter alignment failed")
+        self.ctx().clone().structural(|| {
+            self.ctx().assert_same(model.ctx());
+            self.checked_align_params(model)
+                .expect("polynomial fold parameter alignment failed")
+        })
     }
 
     /// Align the parameters to the model by identifier.
     ///
     /// # Errors
     ///
-    /// Returns an error if parameter alignment requires unnamed parameters to be matched or the context interrupts the computation.
-    pub fn try_align_params(self, model: &Space) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_align_params(self, model: &Space) -> LimitResult<Self> {
         self.ctx().assert_same(model.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.domain_space(), model);
@@ -767,96 +764,70 @@ impl QPolynomialFold {
             return Ok(self);
         }
         let (space, _) = self.domain_space().align_params_to(model);
-        self.map(self.kind(), space, |qp| qp.try_align_params(model))
-    }
-
-    #[must_use]
-    /// Multiply by a rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_val(value)
-            .expect("polynomial fold scaling failed")
+        self.map(self.kind(), space, |qp| qp.checked_align_params(model))
     }
 
     /// Multiply by a rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the factor is not rational or the context interrupts the computation.
-    pub fn try_scale_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn scale_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        let kind = scaled_kind(self.kind(), &value)?;
+        let kind = scaled_kind(self.kind(), &value);
         if value.is_zero() {
             return Ok(Self::empty(kind, set_space(self.domain_space().clone())));
         }
-        self.map(kind, self.domain_space().clone(), |qp| {
-            qp.try_scale_val(&value)
-        })
-    }
-
-    #[must_use]
-    /// Divide by a nonzero rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_down_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_down_val(value)
-            .expect("polynomial fold scaling failed")
+        self.map(kind, self.domain_space().clone(), |qp| qp.scale_val(&value))
     }
 
     /// Divide by a nonzero rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the divisor is zero or not rational or the context interrupts the computation.
-    pub fn try_scale_down_val(self, value: impl IntoVal) -> IslResult<Self> {
-        let value = value.into_val(self.ctx());
-        self.ctx().check_tick()?;
-        if !value.is_finite() || value.is_zero() {
-            return Err(invalid("expecting nonzero rational divisor"));
-        }
-        self.try_scale_val(value.inv())
-    }
-
-    #[must_use]
-    /// Evaluate at the point in the expression domain.
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
     ///
     /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn eval(&self, point: &Point) -> Val {
-        self.ctx().assert_same(point.ctx());
-        self.try_eval(point)
-            .expect("polynomial fold evaluation failed")
+    /// Panics if the divisor is zero or not rational.
+    pub fn scale_down_val(self, value: impl IntoVal) -> LimitResult<Self> {
+        let value = value.into_val(self.ctx());
+        self.ctx().check_tick()?;
+        assert!(
+            value.is_finite() && !value.is_zero(),
+            "expecting nonzero rational divisor"
+        );
+        self.scale_val(value.inv())
     }
 
     /// Evaluate at the point in the expression domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_eval(&self, point: &Point) -> IslResult<Val> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the point is incompatible with the domain or the value is a list fold.
+    pub fn eval(&self, point: &Point) -> LimitResult<Val> {
         self.ctx().assert_same(point.ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != point.space() {
-            return Err(invalid("point and polynomial fold spaces differ"));
-        }
-        if !matches!(self.kind(), FoldKind::Max | FoldKind::Min) {
-            return Err(invalid("cannot evaluate list polynomial fold"));
-        }
+        assert!(
+            self.domain_space() == point.space(),
+            "point and polynomial fold spaces differ"
+        );
+        assert!(
+            matches!(self.kind(), FoldKind::Max | FoldKind::Min),
+            "cannot evaluate list polynomial fold"
+        );
         let mut result = None;
         for qp in self.iter() {
             self.ctx().check_tick()?;
             result = Some(update_optimum(
                 result,
-                qp.try_eval(point)?,
+                qp.eval(point)?,
                 self.kind() == FoldKind::Max,
             ));
         }
@@ -865,26 +836,14 @@ impl QPolynomialFold {
 
     /// Visit the quasi-polynomials in the fold.
     ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn foreach_qpolynomial(&self, mut f: impl FnMut(QPolynomial)) {
-        self.try_foreach_qpolynomial(|qp| {
-            f(qp);
-            Ok(())
-        })
-        .expect("polynomial fold traversal failed");
-    }
-
-    /// Visit the quasi-polynomials in the fold.
-    ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-    pub fn try_foreach_qpolynomial(
+    #[track_caller]
+    pub fn foreach_qpolynomial(
         &self,
-        mut f: impl FnMut(QPolynomial) -> IslResult<()>,
-    ) -> IslResult<()> {
+        mut f: impl FnMut(QPolynomial) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         self.ctx().check_tick()?;
         for qp in self.iter() {
             self.ctx().check_tick()?;
@@ -893,54 +852,35 @@ impl QPolynomialFold {
         Ok(())
     }
 
-    #[must_use]
-    /// Replace the selected variables with the given quasi-polynomials.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn substitute(self, dim: SetDim, first: usize, subs: &[QPolynomial]) -> Self {
-        self.try_substitute(dim, first, subs)
-            .expect("polynomial fold substitution failed")
-    }
-
     /// Replace the selected variables with the given quasi-polynomials.
     ///
     /// # Errors
     ///
-    /// Returns an error if the substitution has an incompatible space, range, or local divisions or the context interrupts the computation.
-    pub fn try_substitute(
-        self,
-        dim: SetDim,
-        first: usize,
-        subs: &[QPolynomial],
-    ) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn substitute(self, dim: SetDim, first: usize, subs: &[QPolynomial]) -> LimitResult<Self> {
         for sub in subs {
             self.ctx().assert_same(sub.ctx());
         }
         self.map(self.kind(), self.domain_space().clone(), |qp| {
-            qp.try_substitute(dim, first, subs)
+            qp.substitute(dim, first, subs)
         })
     }
-
-    operation!(substitute_equalities, try_substitute_equalities, Self, equalities: impl std::borrow::Borrow<BasicSet>);
-    operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
-    operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
-    operation!(project_domain_on_params, try_project_domain_on_params, Self);
 
     /// Simplify the expression with the given equalities.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_substitute_equalities(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn substitute_equalities(
         self,
         equalities: impl std::borrow::Borrow<BasicSet>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let equalities = equalities.borrow().clone();
         self.ctx().assert_same(equalities.ctx());
         self.map(self.kind(), self.domain_space().clone(), |qp| {
-            qp.try_substitute_equalities(equalities.clone())
+            qp.substitute_equalities(equalities.clone())
         })
     }
 
@@ -948,12 +888,13 @@ impl QPolynomialFold {
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn gist(self, context: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.map(self.kind(), self.domain_space().clone(), |qp| {
-            qp.try_gist(context.clone())
+            qp.gist(context.clone())
         })
     }
 
@@ -961,30 +902,32 @@ impl QPolynomialFold {
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn gist_params(self, context: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         let context =
             Set::universe(set_space(self.domain_space().clone())).intersect_params(context)?;
-        self.try_align_params(context.space())?.try_gist(context)
+        self.checked_align_params(context.space())?.gist(context)
     }
 
     /// Project the expression domain onto its parameter space.
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression still depends on set dimensions or the context interrupts the computation.
-    pub fn try_project_domain_on_params(self) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn project_domain_on_params(self) -> LimitResult<Self> {
         self.map(
             self.kind(),
             self.domain_space().clone().params(),
-            QPolynomial::try_project_domain_on_params,
+            QPolynomial::project_domain_on_params,
         )
     }
 
-    pub(super) fn lift_with_domain(&self, space: &Space) -> IslResult<Self> {
+    pub(super) fn lift_with_domain(&self, space: &Space) -> LimitResult<Self> {
         self.ctx().assert_same(space.ctx());
         self.map(self.kind(), space.clone(), |qp| qp.lift_with_domain(space))
     }
@@ -994,27 +937,39 @@ impl QPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn insert_dims(self, dim: SetDim, pos: usize, count: usize) -> Self {
-        self.try_insert_dims(dim, pos, count)
-            .expect("polynomial fold dimension insertion failed")
+        self.ctx().clone().structural(|| {
+            self.checked_insert_dims(dim, pos, count)
+                .expect("polynomial fold dimension insertion failed")
+        })
     }
 
     /// Insert dimensions at the given position.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_insert_dims(self, dim: SetDim, pos: usize, count: usize) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_insert_dims(
+        self,
+        dim: SetDim,
+        pos: usize,
+        count: usize,
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        if pos > self.dim(dim) {
-            return Err(invalid("polynomial fold dimension position out of bounds"));
-        }
+        assert!(
+            pos <= self.dim(dim),
+            "polynomial fold dimension position out of bounds"
+        );
         let space = self
             .domain_space()
             .clone()
             .insert_dims(space_dim(dim), pos, count);
-        self.map(self.kind(), space, |qp| qp.try_insert_dims(dim, pos, count))
+        self.map(self.kind(), space, |qp| {
+            qp.checked_insert_dims(dim, pos, count)
+        })
     }
 
     #[must_use]
@@ -1022,20 +977,24 @@ impl QPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn add_dims(self, dim: SetDim, count: usize) -> Self {
-        self.try_add_dims(dim, count)
-            .expect("polynomial fold dimension insertion failed")
+        self.ctx().clone().structural(|| {
+            self.checked_add_dims(dim, count)
+                .expect("polynomial fold dimension insertion failed")
+        })
     }
 
     /// Append dimensions to the selected tuple or parameter list.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension insertion is invalid or the context interrupts the computation.
-    pub fn try_add_dims(self, dim: SetDim, count: usize) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_add_dims(self, dim: SetDim, count: usize) -> LimitResult<Self> {
         let pos = self.dim(dim);
-        self.try_insert_dims(dim, pos, count)
+        self.checked_insert_dims(dim, pos, count)
     }
 
     #[must_use]
@@ -1043,26 +1002,34 @@ impl QPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn drop_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> Self {
-        self.try_drop_dims(dim, range)
-            .expect("polynomial fold dimension drop failed")
+        self.ctx().clone().structural(|| {
+            self.checked_drop_dims(dim, range)
+                .expect("polynomial fold dimension drop failed")
+        })
     }
 
     /// Drop the selected dimensions and their terms.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_drop_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_drop_dims(
+        self,
+        dim: SetDim,
+        range: impl RangeBounds<usize>,
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        let (pos, count) = normalize_range(self.dim(dim), range)?;
+        let (pos, count) = normalize_range(self.dim(dim), range);
         let space = self
             .domain_space()
             .clone()
             .drop_dims(space_dim(dim), pos, count);
         self.map(self.kind(), space, |qp| {
-            qp.try_drop_dims(dim, pos..pos + count)
+            qp.checked_drop_dims(dim, pos..pos + count)
         })
     }
 
@@ -1071,7 +1038,8 @@ impl QPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn move_dims(
         self,
         dst: SetDim,
@@ -1079,27 +1047,31 @@ impl QPolynomialFold {
         src: SetDim,
         range: impl RangeBounds<usize>,
     ) -> Self {
-        self.try_move_dims(dst, dst_pos, src, range)
-            .expect("polynomial fold dimension move failed")
+        self.ctx().clone().structural(|| {
+            self.checked_move_dims(dst, dst_pos, src, range)
+                .expect("polynomial fold dimension move failed")
+        })
     }
 
     /// Move the selected dimensions between parameters and the set tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_move_dims(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_move_dims(
         self,
         dst: SetDim,
         dst_pos: usize,
         src: SetDim,
         range: impl RangeBounds<usize>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        let (pos, count) = normalize_range(self.dim(src), range)?;
-        if dst_pos > self.dim(dst) || (dst == src && count != 0 && dst_pos != pos) {
-            return Err(invalid("invalid polynomial fold dimension move"));
-        }
+        let (pos, count) = normalize_range(self.dim(src), range);
+        assert!(
+            !(dst_pos > self.dim(dst) || (dst == src && count != 0 && dst_pos != pos)),
+            "invalid polynomial fold dimension move"
+        );
         let space = self.domain_space().clone().move_dims(
             space_dim(dst),
             dst_pos,
@@ -1108,21 +1080,21 @@ impl QPolynomialFold {
             count,
         );
         self.map(self.kind(), space, |qp| {
-            qp.try_move_dims(dst, dst_pos, src, pos..pos + count)
+            qp.checked_move_dims(dst, dst_pos, src, pos..pos + count)
         })
     }
 
-    fn covers_on_domain(&self, domain: &Set, other: &Self) -> IslResult<bool> {
+    fn covers_on_domain(&self, domain: &Set, other: &Self) -> LimitResult<bool> {
         self.ctx().assert_same(domain.ctx());
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        self.check_compatible(other)?;
+        self.check_compatible(other);
         let covers = if self.kind() == FoldKind::Max { 1 } else { -1 };
         for covered in other.iter() {
             let mut matched = false;
             for covering in self.iter() {
                 self.ctx().check_tick()?;
-                let difference = covering.try_sub(covered.clone())?;
+                let difference = covering.sub(covered.clone())?;
                 if qpolynomial_sign(domain, &difference)? == covers {
                     matched = true;
                     break;
@@ -1136,15 +1108,14 @@ impl QPolynomialFold {
     }
 }
 
-fn scaled_kind(kind: FoldKind, value: &Val) -> IslResult<FoldKind> {
-    if !value.is_finite() {
-        return Err(invalid("expecting rational factor"));
-    }
-    Ok(if value.is_negative() {
+#[track_caller]
+fn scaled_kind(kind: FoldKind, value: &Val) -> FoldKind {
+    assert!(value.is_finite(), "expecting rational factor");
+    if value.is_negative() {
         kind.negate()
     } else {
         kind
-    })
+    }
 }
 
 impl PwDimValue for QPolynomialFold {
@@ -1201,27 +1172,34 @@ impl PwQPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_piece(domain: Set, fold: QPolynomialFold) -> Self {
-        domain.ctx().assert_same(fold.ctx());
-        Self::try_from_piece(domain, fold).expect("piecewise polynomial fold construction failed")
+        domain.ctx().clone().structural(|| {
+            domain.ctx().assert_same(fold.ctx());
+            Self::checked_from_piece(domain, fold)
+                .expect("piecewise polynomial fold construction failed")
+        })
     }
 
     /// Construct a piecewise expression with the given guard.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_from_piece(domain: Set, fold: QPolynomialFold) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_from_piece(domain: Set, fold: QPolynomialFold) -> LimitResult<Self> {
         domain.ctx().assert_same(fold.ctx());
         domain.ctx().check_tick()?;
-        if domain.space() != fold.domain_space() {
-            return Err(invalid("piece and polynomial fold spaces differ"));
-        }
+        assert!(
+            domain.space() == fold.domain_space(),
+            "piece and polynomial fold spaces differ"
+        );
         Ok(Self::empty(fold.kind(), domain.set_space()).add_piece(domain, fold))
     }
 
     #[must_use]
+    #[track_caller]
     pub fn from_qpolynomial_fold(fold: QPolynomialFold) -> Self {
         let space = set_space(fold.domain_space().clone());
         Self::empty(fold.kind(), space.clone()).add_piece(Set::universe(space), fold)
@@ -1232,26 +1210,17 @@ impl PwQPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_pw_qpolynomial(kind: FoldKind, pwqp: PwQPolynomial) -> Self {
-        Self::try_from_pw_qpolynomial(kind, pwqp)
-            .expect("piecewise polynomial fold conversion failed")
-    }
-
-    /// Construct the expression from a piecewise quasi-polynomial.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the context interrupts the computation.
-    pub fn try_from_pw_qpolynomial(kind: FoldKind, pwqp: PwQPolynomial) -> IslResult<Self> {
-        pwqp.ctx().check_tick()?;
+        pwqp.ctx().record_op();
         let mut result =
             Self::empty_with_domain(kind, pwqp.space().clone(), pwqp.domain_space().clone());
         for (domain, qp) in pwqp.into_pieces() {
-            result.ctx().check_tick()?;
+            result.ctx().record_op();
             result = result.add_piece(domain, QPolynomialFold::from_qpolynomial(kind, qp));
         }
-        Ok(result)
+        result
     }
 
     #[must_use]
@@ -1269,88 +1238,94 @@ impl PwQPolynomialFold {
                     .is_some_and(|(domain, _)| domain.plain_is_universe()))
     }
 
-    operation!(
-        as_qpolynomial_fold,
-        try_as_qpolynomial_fold,
-        QPolynomialFold
-    );
-
     /// Extract a single fold defined on the full domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression has more than one piece or a restricted domain or the context interrupts the computation.
-    pub fn try_as_qpolynomial_fold(self) -> IslResult<QPolynomialFold> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the expression is not a single fold on the full domain.
+    pub fn as_qpolynomial_fold(self) -> LimitResult<QPolynomialFold> {
         self.ctx().check_tick()?;
-        if !self.isa_qpolynomial_fold() {
-            return Err(invalid("piecewise polynomial fold is not a single fold"));
-        }
+        assert!(
+            self.isa_qpolynomial_fold(),
+            "piecewise polynomial fold is not a single fold"
+        );
         Ok(self.pieces().next().map_or_else(
             || QPolynomialFold::empty(self.kind(), set_space(self.domain_space().clone())),
             |(_, fold)| fold,
         ))
     }
 
-    operation!(reset_space, try_reset_space, Self, space: impl std::borrow::Borrow<Space>);
-
     /// Replace the expression space while preserving its dimension layout.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_reset_space(self, space: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn reset_space(self, space: impl std::borrow::Borrow<Space>) -> LimitResult<Self> {
         let space = space.borrow().clone();
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
-        if space.tuple_dim(multi_result_tuple(&space)) != Some(1) {
-            return Err(invalid("scalar expression requires one output"));
-        }
+        assert!(
+            space.tuple_dim(multi_result_tuple(&space)) == Some(1),
+            "scalar expression requires one output"
+        );
         let domain = expression_domain_space(&space);
-        let value = self.try_reset_domain_space(domain)?;
+        let value = self.reset_domain_space(domain)?;
         let core = PwCore::empty(space, value.core.meta().clone());
         Ok(Self {
             core: transform_pieces(value.core, core, |domain, value| Ok((domain, value)))?,
         })
     }
 
-    operation!(fold, try_fold, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
-
     /// Combine the two folds.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn fold(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        self.binary(other, QPolynomialFold::try_fold_on_domain)
+        self.binary(other, QPolynomialFold::fold_on_domain)
     }
 
     /// Add the expressions on their common domain and keep unmatched pieces.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn add(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        self.binary(other, QPolynomialFold::try_add_on_domain)
+        self.binary(other, QPolynomialFold::add_on_domain)
     }
 
     fn binary(
         self,
         other: Self,
-        mut f: impl FnMut(QPolynomialFold, &Set, QPolynomialFold) -> IslResult<QPolynomialFold>,
-    ) -> IslResult<Self> {
+        mut f: impl FnMut(QPolynomialFold, &Set, QPolynomialFold) -> LimitResult<QPolynomialFold>,
+    ) -> LimitResult<Self> {
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.space(), other.space());
-        let left = self.try_align_params(other.space())?;
-        let right = other.try_align_params(left.space())?;
-        if left.space() != right.space() || left.domain_space() != right.domain_space() {
-            return Err(invalid("piecewise polynomial fold spaces differ"));
-        }
+        let left = self.checked_align_params(other.space())?;
+        let right = other.checked_align_params(left.space())?;
+        assert!(
+            !(left.space() != right.space() || left.domain_space() != right.domain_space()),
+            "piecewise polynomial fold spaces differ"
+        );
         if left.is_empty() {
             return Ok(right);
         }
@@ -1364,103 +1339,76 @@ impl PwQPolynomialFold {
         })
     }
 
-    #[must_use]
-    /// Multiply by a rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_val(value)
-            .expect("piecewise polynomial fold scaling failed")
-    }
-
     /// Multiply by a rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the factor is not rational or the context interrupts the computation.
-    pub fn try_scale_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn scale_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        let kind = scaled_kind(self.kind(), &value)?;
+        let kind = scaled_kind(self.kind(), &value);
         let mut result =
             Self::empty_with_domain(kind, self.space().clone(), self.domain_space().clone());
         for (domain, fold) in self.pieces() {
             self.ctx().check_tick()?;
-            result = result.add_piece(domain, fold.try_scale_val(&value)?);
+            result = result.add_piece(domain, fold.scale_val(&value)?);
         }
         Ok(result)
     }
 
-    #[must_use]
-    /// Divide by a nonzero rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_down_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_down_val(value)
-            .expect("piecewise polynomial fold scaling failed")
-    }
-
     /// Divide by a nonzero rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the divisor is zero or not rational or the context interrupts the computation.
-    pub fn try_scale_down_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the divisor is zero or not rational.
+    pub fn scale_down_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        if !value.is_finite() || value.is_zero() {
-            return Err(invalid("expecting nonzero rational divisor"));
-        }
-        self.try_scale_val(value.inv())
-    }
-
-    #[must_use]
-    /// Evaluate at the point in the expression domain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn eval(&self, point: &Point) -> Val {
-        self.ctx().assert_same(point.ctx());
-        self.try_eval(point)
-            .expect("piecewise polynomial fold evaluation failed")
+        assert!(
+            value.is_finite() && !value.is_zero(),
+            "expecting nonzero rational divisor"
+        );
+        self.scale_val(value.inv())
     }
 
     /// Evaluate at the point in the expression domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_eval(&self, point: &Point) -> IslResult<Val> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the point is incompatible with the domain or the value is a list fold.
+    pub fn eval(&self, point: &Point) -> LimitResult<Val> {
         self.ctx().assert_same(point.ctx());
         self.ctx().check_tick()?;
         if parameters_match(self.domain_space(), point.space()) {
             return eval_aligned_pw_qpolynomial_fold(self, point);
         }
         check_named_alignment(self.domain_space(), point.space());
-        let aligned = self.clone().try_align_params(point.space())?;
-        if point.space().n_param() != aligned.domain_space().n_param() {
-            return Err(invalid("no value specified for some parameters"));
-        }
+        let aligned = self.clone().checked_align_params(point.space())?;
+        assert!(
+            point.space().n_param() == aligned.domain_space().n_param(),
+            "no value specified for some parameters"
+        );
         let point = point.clone().align_params(aligned.domain_space());
         eval_aligned_pw_qpolynomial_fold(&aligned, &point)
     }
-
-    operation!(max, try_max, Val);
-    operation!(min, try_min, Val);
 
     /// Compute the maximum over the piece domains.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_max(self) -> IslResult<Val> {
+    #[track_caller]
+    pub fn max(self) -> LimitResult<Val> {
         self.opt(true)
     }
 
@@ -1469,11 +1417,12 @@ impl PwQPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_min(self) -> IslResult<Val> {
+    #[track_caller]
+    pub fn min(self) -> LimitResult<Val> {
         self.opt(false)
     }
 
-    fn opt(self, maximize: bool) -> IslResult<Val> {
+    fn opt(self, maximize: bool) -> LimitResult<Val> {
         self.ctx().check_tick()?;
         let mut result = None;
         for (domain, fold) in self.pieces() {
@@ -1491,24 +1440,13 @@ impl PwQPolynomialFold {
         Ok(result.unwrap_or_else(|| self.ctx().val(0)))
     }
 
-    #[must_use]
-    /// Test whether this fold dominates the other fold on its entire domain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn covers(&self, other: &Self) -> bool {
-        self.ctx().assert_same(other.ctx());
-        self.try_covers(other)
-            .expect("piecewise polynomial fold coverage failed")
-    }
-
     /// Test whether this fold dominates the other fold on its entire domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_covers(&self, other: &Self) -> IslResult<bool> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn covers(&self, other: &Self) -> LimitResult<bool> {
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         if other.is_empty() {
@@ -1538,14 +1476,10 @@ impl PwQPolynomialFold {
 impl UnionPwQPolynomialFold {
     union_polynomial_domain!(
         PwQPolynomialFold,
-        try_fold_pw_qpolynomial_fold,
+        fold_pw_qpolynomial_fold,
         |value: &Self| Self::empty(value.kind(), value.parameter_space().clone())
     );
-    union_polynomial_visitors!(
-        PwQPolynomialFold,
-        every_pw_qpolynomial_fold,
-        try_every_pw_qpolynomial_fold
-    );
+    union_polynomial_visitors!(PwQPolynomialFold, every_pw_qpolynomial_fold);
 
     #[must_use]
     pub fn zero(space: Space, kind: FoldKind) -> Self {
@@ -1557,10 +1491,13 @@ impl UnionPwQPolynomialFold {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_pw_qpolynomial_fold(value: PwQPolynomialFold) -> Self {
-        Self::try_from_pw_qpolynomial_fold(value)
-            .expect("union polynomial fold construction failed")
+        value.ctx().clone().structural(|| {
+            Self::checked_from_pw_qpolynomial_fold(value)
+                .expect("union polynomial fold construction failed")
+        })
     }
 
     /// Construct a union from a piecewise fold.
@@ -1568,51 +1505,38 @@ impl UnionPwQPolynomialFold {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_from_pw_qpolynomial_fold(value: PwQPolynomialFold) -> IslResult<Self> {
-        Self::zero(value.space().clone(), value.kind()).try_fold_pw_qpolynomial_fold(value)
+    #[track_caller]
+    pub(crate) fn checked_from_pw_qpolynomial_fold(value: PwQPolynomialFold) -> LimitResult<Self> {
+        Self::zero(value.space().clone(), value.kind()).fold_pw_qpolynomial_fold(value)
     }
-
-    operation!(fold_pw_qpolynomial_fold, try_fold_pw_qpolynomial_fold, Self, value: impl std::borrow::Borrow<PwQPolynomialFold>);
-    operation!(fold, try_fold, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(add_union_pw_qpolynomial, try_add_union_pw_qpolynomial, Self, other: impl std::borrow::Borrow<UnionPwQPolynomial>);
 
     /// Merge a piecewise fold into the union.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold_pw_qpolynomial_fold(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn fold_pw_qpolynomial_fold(
         self,
         value: impl std::borrow::Borrow<PwQPolynomialFold>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         self.ctx().check_tick()?;
         if value.is_empty() {
             return Ok(self);
         }
-        if self.kind() != value.kind() {
-            return Err(invalid("polynomial fold kinds differ"));
-        }
-        let result = self.try_align_params(value.space())?;
-        let value = value.try_align_params(result.parameter_space())?;
+        assert!(self.kind() == value.kind(), "polynomial fold kinds differ");
+        let result = self.checked_align_params(value.space())?;
+        let value = value.checked_align_params(result.parameter_space())?;
         let core = result.core.insert_with(value, |entry, other| {
-            *entry = entry.clone().try_fold(other)?;
-            IslResult::Ok(())
+            *entry = entry.clone().fold(other)?;
+            LimitResult::Ok(())
         })?;
         Ok(Self { core })
-    }
-
-    #[must_use]
-    /// Extract the fold on the requested expression space.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn extract_pw_qpolynomial_fold(&self, space: Space) -> PwQPolynomialFold {
-        self.ctx().assert_same(space.ctx());
-        self.try_extract_pw_qpolynomial_fold(space)
-            .expect("union polynomial fold extraction failed")
     }
 
     /// Extract the fold on the requested expression space.
@@ -1620,12 +1544,17 @@ impl UnionPwQPolynomialFold {
     /// # Errors
     ///
     /// Returns an error for an invalid scalar expression space or if the context interrupts the computation.
-    pub fn try_extract_pw_qpolynomial_fold(&self, space: Space) -> IslResult<PwQPolynomialFold> {
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn extract_pw_qpolynomial_fold(&self, space: Space) -> LimitResult<PwQPolynomialFold> {
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
-        if space.tuple_dim(multi_result_tuple(&space)) != Some(1) {
-            return Err(invalid("scalar expression requires one result coordinate"));
-        }
+        assert!(
+            space.tuple_dim(multi_result_tuple(&space)) == Some(1),
+            "scalar expression requires one result coordinate"
+        );
         let domain = expression_domain_space(&space);
         Ok(self
             .core
@@ -1638,18 +1567,23 @@ impl UnionPwQPolynomialFold {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_fold(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn fold(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        if self.kind() != other.kind() {
-            return Err(invalid("union polynomial fold kinds differ"));
-        }
+        assert!(
+            self.kind() == other.kind(),
+            "union polynomial fold kinds differ"
+        );
         check_named_alignment(self.parameter_space(), other.parameter_space());
-        let mut result = self.try_align_params(other.parameter_space())?;
+        let mut result = self.checked_align_params(other.parameter_space())?;
         for entry in other.core.into_entries() {
-            result = result.try_fold_pw_qpolynomial_fold(entry)?;
+            result = result.fold_pw_qpolynomial_fold(entry)?;
         }
         Ok(result)
     }
@@ -1658,155 +1592,136 @@ impl UnionPwQPolynomialFold {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add_union_pw_qpolynomial(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn add_union_pw_qpolynomial(
         self,
         other: impl std::borrow::Borrow<UnionPwQPolynomial>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.parameter_space(), other.parameter_space());
-        let mut result = self.try_align_params(other.parameter_space())?;
-        let other = other.try_align_params(result.parameter_space())?;
+        let mut result = self.checked_align_params(other.parameter_space())?;
+        let other = other.checked_align_params(result.parameter_space())?;
         for entry in other.entries() {
             result.ctx().check_tick()?;
-            let fold = PwQPolynomialFold::try_from_pw_qpolynomial(result.kind(), entry)?;
+            let fold = PwQPolynomialFold::from_pw_qpolynomial(result.kind(), entry);
             result.core = result.core.insert_with(fold, |entry, other| {
-                *entry = entry.clone().try_add(other)?;
-                IslResult::Ok(())
+                *entry = entry.clone().add(other)?;
+                LimitResult::Ok(())
             })?;
         }
         Ok(result)
     }
 
-    #[must_use]
-    /// Multiply by a rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_val(value)
-            .expect("union polynomial fold scaling failed")
-    }
-
     /// Multiply by a rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the factor is not rational or the context interrupts the computation.
-    pub fn try_scale_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn scale_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        let kind = scaled_kind(self.kind(), &value)?;
+        let kind = scaled_kind(self.kind(), &value);
         let mut result = Self::empty(kind, self.parameter_space().clone());
         for entry in self.entries() {
             self.ctx().check_tick()?;
-            result = result.try_fold_pw_qpolynomial_fold(entry.try_scale_val(&value)?)?;
+            result = result.fold_pw_qpolynomial_fold(entry.scale_val(&value)?)?;
         }
         Ok(result)
     }
 
-    #[must_use]
-    /// Divide by a nonzero rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_down_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_down_val(value)
-            .expect("union polynomial fold scaling failed")
-    }
-
     /// Divide by a nonzero rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the divisor is zero or not rational or the context interrupts the computation.
-    pub fn try_scale_down_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the divisor is zero or not rational.
+    pub fn scale_down_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        if !value.is_finite() || value.is_zero() {
-            return Err(invalid("expecting nonzero rational divisor"));
-        }
-        self.try_scale_val(value.inv())
+        assert!(
+            value.is_finite() && !value.is_zero(),
+            "expecting nonzero rational divisor"
+        );
+        self.scale_val(value.inv())
     }
 }
 
 impl Map {
-    operation!(apply_pw_qpolynomial_fold, try_apply_pw_qpolynomial_fold,
-        (PwQPolynomialFold, bool), fold: PwQPolynomialFold);
-
     /// Restrict the fold to the relation and bound it over the range.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_apply_pw_qpolynomial_fold(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn apply_pw_qpolynomial_fold(
         self,
         fold: impl std::borrow::Borrow<PwQPolynomialFold>,
-    ) -> IslResult<(PwQPolynomialFold, bool)> {
+    ) -> LimitResult<(PwQPolynomialFold, bool)> {
         let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.space(), fold.space());
         let map = self.align_params(fold.space().clone());
-        let fold = fold.try_align_params(map.space())?;
+        let fold = fold.checked_align_params(map.space())?;
         let space = map.map_space();
-        if space.clone().range().as_space() != fold.domain_space() {
-            return Err(invalid("map range and polynomial fold domain differ"));
-        }
+        assert!(
+            space.clone().range().as_space() == fold.domain_space(),
+            "map range and polynomial fold domain differ"
+        );
         let inputs = space.as_space().dim(SpaceDim::In).unwrap_or(0);
         let wrapped = map.wrap();
-        fold.try_insert_dims(SetDim::Set, 0, inputs)?
-            .try_reset_domain_space(wrapped.space().clone())?
-            .try_intersect_domain(wrapped)?
-            .try_bound()
+        fold.checked_insert_dims(SetDim::Set, 0, inputs)?
+            .reset_domain_space(wrapped.space().clone())?
+            .intersect_domain(wrapped)?
+            .bound()
     }
 }
 
 impl Set {
-    operation!(apply_pw_qpolynomial_fold, try_apply_pw_qpolynomial_fold,
-        (PwQPolynomialFold, bool), fold: PwQPolynomialFold);
-
     /// Restrict the fold to the relation and bound it over the range.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_apply_pw_qpolynomial_fold(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn apply_pw_qpolynomial_fold(
         self,
         fold: impl std::borrow::Borrow<PwQPolynomialFold>,
-    ) -> IslResult<(PwQPolynomialFold, bool)> {
+    ) -> LimitResult<(PwQPolynomialFold, bool)> {
         let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         self.ctx().check_tick()?;
-        fold.try_intersect_domain(self)?.try_bound()
+        fold.intersect_domain(self)?.bound()
     }
 }
 
 impl UnionMap {
-    operation!(apply_union_pw_qpolynomial_fold, try_apply_union_pw_qpolynomial_fold,
-        (UnionPwQPolynomialFold, bool), fold: UnionPwQPolynomialFold);
-
     /// Restrict the matching folds and bound each of them.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_apply_union_pw_qpolynomial_fold(
+    #[track_caller]
+    pub fn apply_union_pw_qpolynomial_fold(
         self,
         fold: impl std::borrow::Borrow<UnionPwQPolynomialFold>,
-    ) -> IslResult<(UnionPwQPolynomialFold, bool)> {
+    ) -> LimitResult<(UnionPwQPolynomialFold, bool)> {
         let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         check_named_alignment(self.parameter_space(), fold.parameter_space());
-        let fold = fold.try_align_params(self.parameter_space())?;
+        let fold = fold.checked_align_params(self.parameter_space())?;
         let map = self.align_params(fold.parameter_space());
         let mut result = UnionPwQPolynomialFold::empty(fold.kind(), fold.parameter_space().clone());
         let mut tight = true;
@@ -1816,9 +1731,9 @@ impl UnionMap {
             for entry in fold.entries() {
                 ctx.check_tick()?;
                 if entry.domain_space() == range.as_space() {
-                    let (bound, exact) = part.clone().try_apply_pw_qpolynomial_fold(entry)?;
+                    let (bound, exact) = part.clone().apply_pw_qpolynomial_fold(entry)?;
                     tight &= exact;
-                    result = result.try_fold_pw_qpolynomial_fold(bound)?;
+                    result = result.fold_pw_qpolynomial_fold(bound)?;
                 }
             }
         }
@@ -1827,24 +1742,22 @@ impl UnionMap {
 }
 
 impl UnionSet {
-    operation!(apply_union_pw_qpolynomial_fold, try_apply_union_pw_qpolynomial_fold,
-        (UnionPwQPolynomialFold, bool), fold: UnionPwQPolynomialFold);
-
     /// Restrict the matching folds and bound each of them.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_apply_union_pw_qpolynomial_fold(
+    #[track_caller]
+    pub fn apply_union_pw_qpolynomial_fold(
         self,
         fold: impl std::borrow::Borrow<UnionPwQPolynomialFold>,
-    ) -> IslResult<(UnionPwQPolynomialFold, bool)> {
+    ) -> LimitResult<(UnionPwQPolynomialFold, bool)> {
         let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         check_named_alignment(self.parameter_space(), fold.parameter_space());
-        let fold = fold.try_align_params(self.parameter_space())?;
+        let fold = fold.checked_align_params(self.parameter_space())?;
         let set = self.align_params(fold.parameter_space());
         let mut result = UnionPwQPolynomialFold::empty(fold.kind(), fold.parameter_space().clone());
         let mut tight = true;
@@ -1852,26 +1765,27 @@ impl UnionSet {
             ctx.check_tick()?;
             let part = set.extract_set(set_space(entry.domain_space().clone()));
             if !part.plain_is_empty() {
-                let (bound, exact) = part.try_apply_pw_qpolynomial_fold(entry)?;
+                let (bound, exact) = part.apply_pw_qpolynomial_fold(entry)?;
                 tight &= exact;
-                result = result.try_fold_pw_qpolynomial_fold(bound)?;
+                result = result.fold_pw_qpolynomial_fold(bound)?;
             }
         }
         Ok((result, tight))
     }
 }
 
-fn eval_aligned_pw_qpolynomial_fold(pw: &PwQPolynomialFold, point: &Point) -> IslResult<Val> {
-    if pw.domain_space() != point.space() {
-        return Err(invalid("point and piecewise polynomial fold spaces differ"));
-    }
+fn eval_aligned_pw_qpolynomial_fold(pw: &PwQPolynomialFold, point: &Point) -> LimitResult<Val> {
+    assert!(
+        pw.domain_space() == point.space(),
+        "point and piecewise polynomial fold spaces differ"
+    );
     if point.is_void() {
         return Ok(pw.ctx().val_nan());
     }
     for (domain, fold) in pw.pieces() {
         pw.ctx().check_tick()?;
         if domain.contains_point(point)? {
-            return fold.try_eval(point);
+            return fold.eval(point);
         }
     }
     Ok(pw.ctx().val(0))

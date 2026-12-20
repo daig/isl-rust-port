@@ -1,10 +1,10 @@
 use super::grammar::{Env, Input, checked_set, closing, definition, next_tuple, tuple, value};
-use super::{Char, Ident, Stream, Token, TokenKind, Value, parse_context};
+use super::{Char, Ident, Stream, Token, TokenKind, Value};
 use crate::int::Int;
 use crate::{
     Aff, AstExpr, AstNode, BasicMap, BasicSet, Constraint, ConstraintKind, Context, FixedBox, Id,
-    IntVec, IslError, IslResult, LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff,
-    MultiUnionPwAff, MultiVal, Point, PwAff, PwMultiAff, Schedule, ScheduleConstraints, Set,
+    IntVec, LocalSpace, Map, MapSpace, MultiAff, MultiId, MultiPwAff, MultiUnionPwAff, MultiVal,
+    ParseError, ParseResult, Point, PwAff, PwMultiAff, Schedule, ScheduleConstraints, Set,
     SetSpace, Space, SpaceDim, UnionAccessInfo, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
     Val,
 };
@@ -40,27 +40,16 @@ pub enum StreamObj {
 }
 
 macro_rules! readers {
-    ($ty:ident, $try:ident, $read:ident, $parser:expr) => {
+    ($ty:ident, $read:ident, $parser:expr) => {
         impl Stream<'_> {
             #[doc = concat!("Read one ", stringify!($ty), " from the stream.")]
             ///
             /// # Errors
             ///
             /// Returns an error for invalid input, unsupported syntax, I/O failure or interruption.
-            pub fn $try(&mut self) -> IslResult<$ty> {
-                let result = $parser(self);
-                result.map_err(|err| parse_context(err, self.offset))
-            }
-
-            #[doc = concat!("Read one ", stringify!($ty), " from the stream.")]
-            ///
-            /// # Panics
-            ///
-            /// Panics if parsing fails.
-            #[cfg(feature = "stream")]
-            pub fn $read(&mut self) -> $ty {
-                self.$try()
-                    .expect(concat!("failed to parse ", stringify!($ty)))
+            #[track_caller]
+            pub fn $read(&mut self) -> ParseResult<$ty> {
+                $parser(self)
             }
         }
 
@@ -70,24 +59,14 @@ macro_rules! readers {
             /// # Errors
             ///
             /// Returns an error for invalid input, trailing tokens, unsupported syntax or interruption.
-            pub fn try_read_from_str(ctx: &Context, input: &str) -> IslResult<Self> {
+            #[track_caller]
+            pub fn read_from_str(ctx: &Context, input: &str) -> ParseResult<Self> {
                 let mut stream = Stream::new_str(ctx, input);
-                let result = stream.$try()?;
+                let result = stream.$read()?;
                 if !stream.is_empty()? {
                     return Err(stream.error("unexpected trailing token"));
                 }
                 Ok(result)
-            }
-
-            #[doc = concat!("Parse a ", stringify!($ty), " from a string.")]
-            ///
-            /// # Panics
-            ///
-            /// Panics if parsing fails.
-            #[must_use]
-            pub fn read_from_str(ctx: &Context, input: &str) -> Self {
-                Self::try_read_from_str(ctx, input)
-                    .expect(concat!("failed to parse ", stringify!($ty)))
             }
 
             #[doc = concat!("Read one ", stringify!($ty), " from a buffered reader.")]
@@ -95,185 +74,92 @@ macro_rules! readers {
             /// # Errors
             ///
             /// Returns an error for invalid input, unsupported syntax, I/O failure or interruption.
-            pub fn try_read_from<R: BufRead>(ctx: &Context, reader: R) -> IslResult<Self> {
-                Stream::new_buf_read(ctx, reader).$try()
-            }
-
-            #[doc = concat!("Read one ", stringify!($ty), " from a buffered reader.")]
-            ///
-            /// # Panics
-            ///
-            /// Panics if parsing fails.
-            pub fn read_from<R: BufRead>(ctx: &Context, reader: R) -> Self {
-                Self::try_read_from(ctx, reader)
-                    .expect(concat!("failed to parse ", stringify!($ty)))
+            #[track_caller]
+            pub fn read_from<R: BufRead>(ctx: &Context, reader: R) -> ParseResult<Self> {
+                Stream::new_buf_read(ctx, reader).$read()
             }
         }
     };
 }
 
-readers!(Id, try_read_id, read_id, Stream::parse_id);
-readers!(Val, try_read_val, read_val, Stream::parse_val);
-readers!(IntVec, try_read_int_vec, read_int_vec, Stream::parse_vec);
-readers!(Space, try_read_space, read_space, Stream::parse_space);
-readers!(Point, try_read_point, read_point, Stream::parse_point);
-readers!(Set, try_read_set, read_set, Stream::parse_set);
-readers!(Map, try_read_map, read_map, Stream::parse_map);
-readers!(
-    BasicSet,
-    try_read_basic_set,
-    read_basic_set,
-    Stream::parse_basic_set
-);
-readers!(
-    BasicMap,
-    try_read_basic_map,
-    read_basic_map,
-    Stream::parse_basic_map
-);
-readers!(
-    UnionSet,
-    try_read_union_set,
-    read_union_set,
-    Stream::parse_union_set
-);
-readers!(
-    UnionMap,
-    try_read_union_map,
-    read_union_map,
-    Stream::parse_union_map
-);
-readers!(
-    MultiVal,
-    try_read_multi_val,
-    read_multi_val,
-    Stream::parse_multi_val
-);
-readers!(
-    MultiId,
-    try_read_multi_id,
-    read_multi_id,
-    Stream::parse_multi_id
-);
-readers!(Aff, try_read_aff, read_aff, Stream::parse_aff);
-readers!(PwAff, try_read_pw_aff, read_pw_aff, Stream::parse_pw_aff);
-readers!(
-    MultiAff,
-    try_read_multi_aff,
-    read_multi_aff,
-    Stream::parse_multi_aff
-);
-readers!(
-    PwMultiAff,
-    try_read_pw_multi_aff,
-    read_pw_multi_aff,
-    Stream::parse_pw_multi_aff
-);
-readers!(
-    MultiPwAff,
-    try_read_multi_pw_aff,
-    read_multi_pw_aff,
-    Stream::parse_multi_pw_aff
-);
-readers!(
-    UnionPwAff,
-    try_read_union_pw_aff,
-    read_union_pw_aff,
-    Stream::parse_union_pw_aff
-);
+readers!(Id, read_id, Stream::parse_id);
+readers!(Val, read_val, Stream::parse_val);
+readers!(IntVec, read_int_vec, Stream::parse_vec);
+readers!(Space, read_space, Stream::parse_space);
+readers!(Point, read_point, Stream::parse_point);
+readers!(Set, read_set, Stream::parse_set);
+readers!(Map, read_map, Stream::parse_map);
+readers!(BasicSet, read_basic_set, Stream::parse_basic_set);
+readers!(BasicMap, read_basic_map, Stream::parse_basic_map);
+readers!(UnionSet, read_union_set, Stream::parse_union_set);
+readers!(UnionMap, read_union_map, Stream::parse_union_map);
+readers!(MultiVal, read_multi_val, Stream::parse_multi_val);
+readers!(MultiId, read_multi_id, Stream::parse_multi_id);
+readers!(Aff, read_aff, Stream::parse_aff);
+readers!(PwAff, read_pw_aff, Stream::parse_pw_aff);
+readers!(MultiAff, read_multi_aff, Stream::parse_multi_aff);
+readers!(PwMultiAff, read_pw_multi_aff, Stream::parse_pw_multi_aff);
+readers!(MultiPwAff, read_multi_pw_aff, Stream::parse_multi_pw_aff);
+readers!(UnionPwAff, read_union_pw_aff, Stream::parse_union_pw_aff);
 readers!(
     UnionPwMultiAff,
-    try_read_union_pw_multi_aff,
     read_union_pw_multi_aff,
     Stream::parse_union_pw_multi_aff
 );
 readers!(
     MultiUnionPwAff,
-    try_read_multi_union_pw_aff,
     read_multi_union_pw_aff,
     Stream::parse_multi_union_pw_aff
 );
-readers!(
-    FixedBox,
-    try_read_fixed_box,
-    read_fixed_box,
-    Stream::parse_fixed_box
-);
-readers!(
-    Schedule,
-    try_read_schedule,
-    read_schedule,
-    Stream::parse_schedule
-);
+readers!(FixedBox, read_fixed_box, Stream::parse_fixed_box);
+readers!(Schedule, read_schedule, Stream::parse_schedule);
 readers!(
     ScheduleConstraints,
-    try_read_schedule_constraints,
     read_schedule_constraints,
     Stream::parse_schedule_constraints
 );
 readers!(
     UnionAccessInfo,
-    try_read_union_access_info,
     read_union_access_info,
     Stream::parse_union_access_info
 );
-readers!(
-    AstExpr,
-    try_read_ast_expr,
-    read_ast_expr,
-    Stream::parse_ast_expr
-);
-readers!(
-    AstNode,
-    try_read_ast_node,
-    read_ast_node,
-    Stream::parse_ast_node
-);
+readers!(AstExpr, read_ast_expr, Stream::parse_ast_expr);
+readers!(AstNode, read_ast_node, Stream::parse_ast_node);
 #[cfg(feature = "polynomial")]
-readers!(
-    QPolynomial,
-    try_read_qpolynomial,
-    read_qpolynomial,
-    Stream::parse_qpolynomial
-);
+readers!(QPolynomial, read_qpolynomial, Stream::parse_qpolynomial);
 #[cfg(feature = "polynomial")]
 readers!(
     QPolynomialFold,
-    try_read_qpolynomial_fold,
     read_qpolynomial_fold,
     Stream::parse_qpolynomial_fold
 );
 #[cfg(feature = "polynomial")]
 readers!(
     PwQPolynomial,
-    try_read_pw_qpolynomial,
     read_pw_qpolynomial,
     Stream::parse_pw_qpolynomial
 );
 #[cfg(feature = "polynomial")]
 readers!(
     PwQPolynomialFold,
-    try_read_pw_qpolynomial_fold,
     read_pw_qpolynomial_fold,
     Stream::parse_pw_qpolynomial_fold
 );
 #[cfg(feature = "polynomial")]
 readers!(
     UnionPwQPolynomial,
-    try_read_union_pw_qpolynomial,
     read_union_pw_qpolynomial,
     Stream::parse_union_pw_qpolynomial
 );
 #[cfg(feature = "polynomial")]
 readers!(
     UnionPwQPolynomialFold,
-    try_read_union_pw_qpolynomial_fold,
     read_union_pw_qpolynomial_fold,
     Stream::parse_union_pw_qpolynomial_fold
 );
 
 impl Stream<'_> {
-    pub(super) fn parse_id(&mut self) -> IslResult<Id> {
+    pub(super) fn parse_id(&mut self) -> ParseResult<Id> {
         let token = self.required()?;
         if token.kind() == Ident || token.kind() == TokenKind::String || token.is_keyword() {
             return Ok(self.ctx.id(token.as_str().unwrap_or_default()));
@@ -281,7 +167,7 @@ impl Stream<'_> {
         Err(token.error("expected identifier"))
     }
 
-    pub(super) fn parse_val(&mut self) -> IslResult<Val> {
+    pub(super) fn parse_val(&mut self) -> ParseResult<Val> {
         let mut tokens = Vec::new();
         self.value_factor(&mut tokens)?;
         if tokens.last().is_some_and(|t| t.kind() == Value) && self.peek_punct(b'/')? {
@@ -297,7 +183,7 @@ impl Stream<'_> {
         )
     }
 
-    fn value_factor(&mut self, tokens: &mut Vec<Token>) -> IslResult<()> {
+    fn value_factor(&mut self, tokens: &mut Vec<Token>) -> ParseResult<()> {
         let mut token = self.required()?;
         if matches!(token.kind(), Char('-' | '+')) {
             tokens.push(token);
@@ -312,7 +198,7 @@ impl Stream<'_> {
         Ok(())
     }
 
-    fn signed(&mut self, same_line: bool) -> IslResult<Int> {
+    fn signed(&mut self, same_line: bool) -> ParseResult<Int> {
         let token = self.next_number_token(same_line)?;
         match token.kind() {
             Char('-') => Ok(-self.next_number_token(same_line)?.int()?),
@@ -321,12 +207,12 @@ impl Stream<'_> {
         }
     }
 
-    fn next_number_token(&mut self, same_line: bool) -> IslResult<Token> {
+    fn next_number_token(&mut self, same_line: bool) -> ParseResult<Token> {
         self.lex(same_line)?
             .ok_or_else(|| self.error("expected an integer"))
     }
 
-    fn parse_vec(&mut self) -> IslResult<IntVec> {
+    fn parse_vec(&mut self) -> ParseResult<IntVec> {
         let mut values = Vec::new();
         if self.peek_punct(b'[')? {
             self.eat(Char('['))?;
@@ -348,7 +234,7 @@ impl Stream<'_> {
         Ok(IntVec::from_ints(&self.ctx, values))
     }
 
-    pub(super) fn collect_group(&mut self, tokens: &mut Vec<Token>) -> IslResult<()> {
+    pub(super) fn collect_group(&mut self, tokens: &mut Vec<Token>) -> ParseResult<()> {
         let open = self.required()?;
         let mut stack =
             vec![closing(open.kind()).ok_or_else(|| open.error("expected opening delimiter"))?];
@@ -375,7 +261,7 @@ impl Stream<'_> {
         Ok(())
     }
 
-    pub(super) fn braced(&mut self) -> IslResult<Vec<Token>> {
+    pub(super) fn braced(&mut self) -> ParseResult<Vec<Token>> {
         let mut tokens = Vec::new();
         if self.peek_punct(b'[')? {
             self.collect_group(&mut tokens)?;
@@ -392,7 +278,7 @@ impl Stream<'_> {
         Ok(tokens)
     }
 
-    fn parse_space(&mut self) -> IslResult<Space> {
+    fn parse_space(&mut self) -> ParseResult<Space> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, false)?;
         if body.tokens.len() == 1 && body.first() == Some(Char(':')) {
@@ -417,7 +303,7 @@ impl Stream<'_> {
         Ok(MapSpace::from_domain_and_range(domain, range).into_space())
     }
 
-    fn parse_point(&mut self) -> IslResult<Point> {
+    fn parse_point(&mut self) -> ParseResult<Point> {
         if self.peek_token()?.and_then(Token::as_str) == Some("void") {
             self.required()?;
             return Ok(Point::void(checked_set(self.ctx.params_space(0))));
@@ -443,7 +329,7 @@ impl Stream<'_> {
                 let (name, expr) = definition(*entry)?;
                 Ok((name.map(str::to_owned), expr))
             })
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<ParseResult<Vec<_>>>()?;
         let space = shape.space(
             &params,
             &dimension_names(
@@ -472,7 +358,7 @@ impl Stream<'_> {
         point_from_values(space, &values, body)
     }
 
-    fn parse_set(&mut self) -> IslResult<Set> {
+    fn parse_set(&mut self) -> ParseResult<Set> {
         if self.next_token_is(Value)? {
             let map = self.polylib()?;
             if !can_be_set(map.space()) {
@@ -484,7 +370,7 @@ impl Stream<'_> {
         self.read_set_members(relations(&self.ctx, &tokens)?)
     }
 
-    fn read_set_members(&self, members: Vec<Relation>) -> IslResult<Set> {
+    fn read_set_members(&self, members: Vec<Relation>) -> ParseResult<Set> {
         let mut result: Option<Set> = None;
         for member in members {
             let set = match member {
@@ -501,7 +387,7 @@ impl Stream<'_> {
         result.ok_or_else(|| self.error("expected a set space"))
     }
 
-    fn parse_map(&mut self) -> IslResult<Map> {
+    fn parse_map(&mut self) -> ParseResult<Map> {
         if self.next_token_is(Value)? {
             return self.polylib();
         }
@@ -509,7 +395,7 @@ impl Stream<'_> {
         self.read_map_members(relations(&self.ctx, &tokens)?)
     }
 
-    fn read_map_members(&self, members: Vec<Relation>) -> IslResult<Map> {
+    fn read_map_members(&self, members: Vec<Relation>) -> ParseResult<Map> {
         let mut result: Option<Map> = None;
         for member in members {
             let map = member.into_map();
@@ -522,8 +408,8 @@ impl Stream<'_> {
         result.ok_or_else(|| self.error("expected a map space"))
     }
 
-    fn parse_basic_set(&mut self) -> IslResult<BasicSet> {
-        let set = self.try_read_set()?;
+    fn parse_basic_set(&mut self) -> ParseResult<BasicSet> {
+        let set = self.read_set()?;
         match set.n_basic_set() {
             0 => Ok(BasicSet::empty(checked_set(set.space().clone()))),
             1 => set
@@ -534,8 +420,8 @@ impl Stream<'_> {
         }
     }
 
-    fn parse_basic_map(&mut self) -> IslResult<BasicMap> {
-        let map = self.try_read_map()?;
+    fn parse_basic_map(&mut self) -> ParseResult<BasicMap> {
+        let map = self.read_map()?;
         match map.n_basic_map() {
             0 => Ok(BasicMap::empty(map.map_space())),
             1 => map
@@ -546,9 +432,9 @@ impl Stream<'_> {
         }
     }
 
-    fn parse_union_set(&mut self) -> IslResult<UnionSet> {
+    fn parse_union_set(&mut self) -> ParseResult<UnionSet> {
         if self.next_token_is(Value)? {
-            let set = self.try_read_set()?;
+            let set = self.read_set()?;
             return Ok(UnionSet::empty(set.space().clone().params()).add_set(set));
         }
         let tokens = self.braced()?;
@@ -560,9 +446,9 @@ impl Stream<'_> {
         Ok(set)
     }
 
-    fn parse_union_map(&mut self) -> IslResult<UnionMap> {
+    fn parse_union_map(&mut self) -> ParseResult<UnionMap> {
         if self.next_token_is(Value)? {
-            let map = self.try_read_map()?;
+            let map = self.read_map()?;
             if can_be_set(map.space()) && !map.plain_is_empty() {
                 return Err(self.error("expected a map matrix"));
             }
@@ -577,7 +463,7 @@ impl Stream<'_> {
         Ok(map)
     }
 
-    fn matrix(&mut self) -> IslResult<BasicMap> {
+    fn matrix(&mut self) -> ParseResult<BasicMap> {
         let row = self.required()?;
         let col = self.next_number_token(true)?;
         let rows = size(&row)?;
@@ -645,7 +531,7 @@ impl Stream<'_> {
             .map_err(Into::into)
     }
 
-    fn polylib(&mut self) -> IslResult<Map> {
+    fn polylib(&mut self) -> ParseResult<Map> {
         let first = self.required()?;
         if let Some(next) = self.next_token_on_same_line()? {
             self.push_token(next);
@@ -667,12 +553,12 @@ impl Stream<'_> {
         Ok(result)
     }
 
-    fn parse_multi_val(&mut self) -> IslResult<MultiVal> {
+    fn parse_multi_val(&mut self) -> ParseResult<MultiVal> {
         self.parse_multi_literal(value)
             .map(|(space, values)| MultiVal::new(space, values))
     }
 
-    fn parse_multi_id(&mut self) -> IslResult<MultiId> {
+    fn parse_multi_id(&mut self) -> ParseResult<MultiId> {
         self.parse_multi_literal(|ctx, input| {
             if let [token] = input.tokens
                 && let Some(name) = token.as_str().filter(|_| {
@@ -688,8 +574,8 @@ impl Stream<'_> {
 
     fn parse_multi_literal<T>(
         &mut self,
-        read: impl Fn(&Context, Input<'_>) -> IslResult<T>,
-    ) -> IslResult<(SetSpace, Vec<T>)> {
+        read: impl Fn(&Context, Input<'_>) -> ParseResult<T>,
+    ) -> ParseResult<(SetSpace, Vec<T>)> {
         let tokens = self.braced()?;
         let (params, _, body) = header(&self.ctx, &tokens, false)?;
         let (shape, entries, rest) = tuple(body, false)?;
@@ -697,18 +583,18 @@ impl Stream<'_> {
         let values = entries
             .into_iter()
             .map(|entry| read(&self.ctx, entry))
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<ParseResult<Vec<_>>>()?;
         Ok((shape.space(&params, &[]), values))
     }
 
-    fn parse_multi_pw_aff(&mut self) -> IslResult<MultiPwAff> {
+    fn parse_multi_pw_aff(&mut self) -> ParseResult<MultiPwAff> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         multi_piece(&params, &names, body)
     }
 
-    fn parse_multi_aff(&mut self) -> IslResult<MultiAff> {
-        let multi = self.try_read_multi_pw_aff()?;
+    fn parse_multi_aff(&mut self) -> ParseResult<MultiAff> {
+        let multi = self.read_multi_pw_aff()?;
         if multi
             .explicit_domain()
             .is_some_and(|domain| !domain.plain_is_universe())
@@ -718,11 +604,11 @@ impl Stream<'_> {
         let values = multi
             .iter()
             .map(|item| self.extract_aff(&item))
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<ParseResult<Vec<_>>>()?;
         Ok(MultiAff::new_in_space(multi.space().clone(), values))
     }
 
-    fn extract_aff(&self, pw: &PwAff) -> IslResult<Aff> {
+    fn extract_aff(&self, pw: &PwAff) -> ParseResult<Aff> {
         if let Some((domain, value)) = pw.pieces().next()
             && pw.len() == 1
             && domain.plain_is_universe()
@@ -732,15 +618,15 @@ impl Stream<'_> {
         Err(self.error("expected one affine expression on a universe domain"))
     }
 
-    fn parse_aff(&mut self) -> IslResult<Aff> {
-        let multi = self.try_read_multi_aff()?;
+    fn parse_aff(&mut self) -> ParseResult<Aff> {
+        let multi = self.read_multi_aff()?;
         if multi.len() != 1 {
             return Err(self.error("expected one affine expression"));
         }
         Ok(multi.at(0).clone())
     }
 
-    fn parse_pw_multi_aff(&mut self) -> IslResult<PwMultiAff> {
+    fn parse_pw_multi_aff(&mut self) -> ParseResult<PwMultiAff> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let mut result: Option<PwMultiAff> = None;
@@ -755,8 +641,8 @@ impl Stream<'_> {
         result.ok_or_else(|| body.error("expected a tuple of affine expressions"))
     }
 
-    fn parse_pw_aff(&mut self) -> IslResult<PwAff> {
-        let pw = self.try_read_pw_multi_aff()?;
+    fn parse_pw_aff(&mut self) -> ParseResult<PwAff> {
+        let pw = self.read_pw_multi_aff()?;
         let n = pw
             .space()
             .tuple_dim(crate::aff::multi_result_tuple(pw.space()))
@@ -767,7 +653,7 @@ impl Stream<'_> {
         pw.pw_aff_at(0).map_err(Into::into)
     }
 
-    fn parse_union_pw_multi_aff(&mut self) -> IslResult<UnionPwMultiAff> {
+    fn parse_union_pw_multi_aff(&mut self) -> ParseResult<UnionPwMultiAff> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let mut result = UnionPwMultiAff::empty(params.clone());
@@ -787,12 +673,12 @@ impl Stream<'_> {
         Ok(result)
     }
 
-    fn parse_union_pw_aff(&mut self) -> IslResult<UnionPwAff> {
+    fn parse_union_pw_aff(&mut self) -> ParseResult<UnionPwAff> {
         let tokens = self.braced()?;
         union_scalar(&self.ctx, &tokens, None)
     }
 
-    fn parse_multi_union_pw_aff(&mut self) -> IslResult<MultiUnionPwAff> {
+    fn parse_multi_union_pw_aff(&mut self) -> ParseResult<MultiUnionPwAff> {
         let mut tokens = Vec::new();
         let first = self.required()?;
         let start = first.kind();
@@ -819,7 +705,7 @@ impl Stream<'_> {
         let members = entries
             .into_iter()
             .map(|entry| union_scalar(&self.ctx, entry.tokens, Some((&params, &names))))
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<ParseResult<Vec<_>>>()?;
         let explicit = if parenthesized && rest.first() == Some(Char(':')) {
             let domain_input = rest.tail(1);
             let (domain, maps) = if domain_input.first() == Some(Char('[')) {
@@ -864,7 +750,7 @@ impl Stream<'_> {
         }
     }
 
-    fn collect_union_tuple(&mut self, tokens: &mut Vec<Token>) -> IslResult<()> {
+    fn collect_union_tuple(&mut self, tokens: &mut Vec<Token>) -> ParseResult<()> {
         if self
             .peek_token()?
             .is_some_and(|t| t.kind() == Ident || t.is_keyword())
@@ -880,23 +766,13 @@ impl Stream<'_> {
     ///
     /// Returns an error for invalid input, unsupported syntax, I/O failure or interruption.
     #[cfg(feature = "stream")]
-    pub fn try_read_obj(&mut self) -> IslResult<StreamObj> {
+    #[track_caller]
+    pub fn read_obj(&mut self) -> ParseResult<StreamObj> {
         self.parse_obj()
-            .map_err(|err| parse_context(err, self.offset))
-    }
-
-    /// Read an object and infer its type from the input.
-    ///
-    /// # Panics
-    ///
-    /// Panics if parsing fails.
-    #[cfg(feature = "stream")]
-    pub fn read_obj(&mut self) -> StreamObj {
-        self.try_read_obj().expect("failed to parse isl object")
     }
 
     #[cfg(feature = "stream")]
-    fn parse_obj(&mut self) -> IslResult<StreamObj> {
+    fn parse_obj(&mut self) -> ParseResult<StreamObj> {
         let first = self.required()?;
         let kind = first.kind();
         let schedule = if kind == Char('{') {
@@ -909,7 +785,7 @@ impl Stream<'_> {
         };
         self.push_token(first);
         if schedule {
-            return self.try_read_schedule().map(StreamObj::Schedule);
+            return self.read_schedule().map(StreamObj::Schedule);
         }
         if kind == Value {
             let first = self.required()?;
@@ -927,10 +803,10 @@ impl Stream<'_> {
                     Ok(StreamObj::Map(map))
                 };
             }
-            return self.try_read_val().map(StreamObj::Val);
+            return self.read_val().map(StreamObj::Val);
         }
         if matches!(kind, Char('-' | '+') | TokenKind::Nan | TokenKind::Infty) {
-            return self.try_read_val().map(StreamObj::Val);
+            return self.read_val().map(StreamObj::Val);
         }
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
@@ -938,9 +814,7 @@ impl Stream<'_> {
             #[cfg(feature = "polynomial")]
             return super::polynomial::read_object(&params, &names, body);
             #[cfg(not(feature = "polynomial"))]
-            return Err(IslError::Parse(crate::ParseError::DisabledFeature(
-                "polynomial",
-            )));
+            return Err(crate::ParseError::DisabledFeature("polynomial"));
         }
         let members = relation_members(&params, &names, body)?;
         let Some(first) = members.first() else {
@@ -990,7 +864,7 @@ fn schedule_key(key: &str) -> bool {
     )
 }
 
-fn size(token: &Token) -> IslResult<usize> {
+fn size(token: &Token) -> ParseResult<usize> {
     token
         .int()?
         .to_u64()
@@ -1006,7 +880,7 @@ pub(super) fn token_input(tokens: &[Token]) -> Input<'_> {
     }
 }
 
-pub(super) fn require_end(input: Input<'_>) -> IslResult<()> {
+pub(super) fn require_end(input: Input<'_>) -> ParseResult<()> {
     if input.is_empty() {
         Ok(())
     } else {
@@ -1014,7 +888,7 @@ pub(super) fn require_end(input: Input<'_>) -> IslResult<()> {
     }
 }
 
-fn point_from_values(space: SetSpace, values: &[Val], input: Input<'_>) -> IslResult<Point> {
+fn point_from_values(space: SetSpace, values: &[Val], input: Input<'_>) -> ParseResult<Point> {
     let mut denominator = Int::one();
     for v in values {
         let (_, d) = v
@@ -1055,7 +929,7 @@ fn unprime(name: &str) -> &str {
     name.split_once('\'').map_or(name, |(base, _)| base)
 }
 
-fn declare_space_names(names: &mut Vec<Binding<'_>>, entries: &[Input<'_>]) -> IslResult<()> {
+fn declare_space_names(names: &mut Vec<Binding<'_>>, entries: &[Input<'_>]) -> ParseResult<()> {
     for entry in entries {
         let (name, expression) = definition(*entry)?;
         if name.is_none() && !matches!(entry.tokens, [token] if token.kind() == Char('*'))
@@ -1075,7 +949,10 @@ fn declare_space_names(names: &mut Vec<Binding<'_>>, entries: &[Input<'_>]) -> I
     Ok(())
 }
 
-pub(super) fn bindings<'a>(names: &mut Vec<Binding<'a>>, entries: Vec<Input<'a>>) -> IslResult<()> {
+pub(super) fn bindings<'a>(
+    names: &mut Vec<Binding<'a>>,
+    entries: Vec<Input<'a>>,
+) -> ParseResult<()> {
     for input in entries {
         let (mut name, mut expr) = definition(input)?;
         if matches!(input.tokens, [token] if token.kind() == Char('*')) {
@@ -1105,7 +982,7 @@ fn param_tuple<'a>(
     ctx: &Context,
     entries: Vec<Input<'a>>,
     allow_expr: bool,
-) -> IslResult<(Space, Vec<Binding<'a>>)> {
+) -> ParseResult<(Space, Vec<Binding<'a>>)> {
     let mut names = Vec::new();
     if allow_expr {
         bindings(&mut names, entries)?;
@@ -1132,7 +1009,7 @@ fn prefixed<'a>(
     ctx: &Context,
     input: Input<'a>,
     allow_expr: bool,
-) -> IslResult<(Space, Vec<Binding<'a>>, Input<'a>)> {
+) -> ParseResult<(Space, Vec<Binding<'a>>, Input<'a>)> {
     if input.first() == Some(Char('[')) {
         let (_, rest) = input.group('[')?;
         if rest.first() == Some(To) {
@@ -1151,7 +1028,7 @@ pub(super) fn header<'a>(
     ctx: &Context,
     tokens: &'a [Token],
     allow_expr: bool,
-) -> IslResult<(Space, Vec<Binding<'a>>, Input<'a>)> {
+) -> ParseResult<(Space, Vec<Binding<'a>>, Input<'a>)> {
     let (mut params, mut names, input) = prefixed(ctx, token_input(tokens), allow_expr)?;
     let (mut body, rest) = input.group('{')?;
     require_end(rest)?;
@@ -1210,7 +1087,7 @@ impl Relation {
     }
 }
 
-fn relations(ctx: &Context, tokens: &[Token]) -> IslResult<Vec<Relation>> {
+fn relations(ctx: &Context, tokens: &[Token]) -> ParseResult<Vec<Relation>> {
     let (params, names, body) = header(ctx, tokens, true)?;
     relation_members(&params, &names, body)
 }
@@ -1219,11 +1096,11 @@ fn relation_body(
     params: &Space,
     params_names: &[Binding<'_>],
     body: Input<'_>,
-) -> IslResult<(UnionSet, UnionMap)> {
+) -> ParseResult<(UnionSet, UnionMap)> {
     relation_union(params, relation_members(params, params_names, body)?)
 }
 
-fn relation_union(params: &Space, members: Vec<Relation>) -> IslResult<(UnionSet, UnionMap)> {
+fn relation_union(params: &Space, members: Vec<Relation>) -> ParseResult<(UnionSet, UnionMap)> {
     let mut sets = UnionSet::empty(params.clone());
     let mut maps = UnionMap::empty(params.clone());
     for member in members {
@@ -1250,7 +1127,7 @@ fn relation_members(
     params: &Space,
     params_names: &[Binding<'_>],
     body: Input<'_>,
-) -> IslResult<Vec<Relation>> {
+) -> ParseResult<Vec<Relation>> {
     let mut result = Vec::new();
     for part in pieces(body) {
         params.ctx().check_tick()?;
@@ -1292,7 +1169,7 @@ fn relation_members(
     Ok(result)
 }
 
-fn polynomial_expected(input: Input<'_>) -> IslError {
+fn polynomial_expected(input: Input<'_>) -> ParseError {
     if cfg!(feature = "polynomial") {
         input.error("expected a relation tuple")
     } else if matches!(
@@ -1307,14 +1184,14 @@ fn polynomial_expected(input: Input<'_>) -> IslError {
                 | TokenKind::Infty
         )
     ) {
-        IslError::Parse(crate::ParseError::DisabledFeature("polynomial"))
+        crate::ParseError::DisabledFeature("polynomial")
     } else {
         input.error("expected a relation tuple")
     }
 }
 
 #[cfg(feature = "stream")]
-pub(super) fn object_is_polynomial(body: Input<'_>) -> IslResult<bool> {
+pub(super) fn object_is_polynomial(body: Input<'_>) -> ParseResult<bool> {
     let (body, _) = rational(body);
     if body.is_empty() || matches!(body.first(), Some(Char(':') | Or)) {
         return Ok(false);
@@ -1331,7 +1208,7 @@ pub(super) fn eval_domain(
     bindings: &[Binding<'_>],
     rest: Input<'_>,
     rational: bool,
-) -> IslResult<Set> {
+) -> ParseResult<Set> {
     let names = names_of(bindings);
     let env = Env::new(space, &names, rational);
     let mut set = env.universe();
@@ -1345,7 +1222,7 @@ pub(super) fn eval_domain(
     condition(&env, rest, set)
 }
 
-fn condition(env: &Env<'_>, rest: Input<'_>, set: Set) -> IslResult<Set> {
+fn condition(env: &Env<'_>, rest: Input<'_>, set: Set) -> ParseResult<Set> {
     if rest.is_empty() {
         return Ok(set);
     }
@@ -1360,7 +1237,7 @@ fn condition(env: &Env<'_>, rest: Input<'_>, set: Set) -> IslResult<Set> {
     Err(rest.error("expected a formula separator"))
 }
 
-fn binding_constraint(env: &Env<'_>, input: Input<'_>, variable: PwAff) -> IslResult<Set> {
+fn binding_constraint(env: &Env<'_>, input: Input<'_>, variable: PwAff) -> ParseResult<Set> {
     let colon = input.position(Char(':'));
     if let Some(colon) = colon.filter(|&colon| {
         let tail = input.tail(colon + 1);
@@ -1393,7 +1270,7 @@ fn multi_piece(
     params: &Space,
     params_names: &[Binding<'_>],
     body: Input<'_>,
-) -> IslResult<MultiPwAff> {
+) -> ParseResult<MultiPwAff> {
     let mut names = params_names.to_vec();
     let (first_shape, first_vars, rest) = tuple(body, false)?;
     let (domain, shape, entries, rest) = if rest.first() == Some(To) {
@@ -1446,7 +1323,7 @@ fn union_scalar(
     ctx: &Context,
     tokens: &[Token],
     inherited: Option<(&Space, &[Binding<'_>])>,
-) -> IslResult<UnionPwAff> {
+) -> ParseResult<UnionPwAff> {
     let (params, names, body) = if let Some((params, names)) = inherited {
         let (body, rest) = token_input(tokens).group('{')?;
         require_end(rest)?;

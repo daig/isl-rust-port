@@ -184,11 +184,11 @@ rejects_foreign! {
     }
 
     fn mix_schedule(left, right) {
-        let _ = schedule(left).root().child(0).insert_mark(right.id("mark"));
+        let _ = schedule(left).root().child(0).insert_mark(right.id("mark")).unwrap();
     }
 
     fn mix_schedule_sequence(left, right) {
-        let _ = schedule(left).root().child(0).insert_sequence([union_set(left), union_set(right)]);
+        let _ = schedule(left).root().child(0).insert_sequence([union_set(left), union_set(right)]).unwrap();
     }
 
     fn mix_schedule_replacement(left, right) {
@@ -574,7 +574,7 @@ rejects_foreign! {
     fn stage4b_union_flow_context_precedes_cancellation(left, right) {
         let sink = union_map(left);
         left.cancel_token().cancel();
-        let _ = sink.try_compute_flow(union_map(left), union_map(left), union_map(right));
+        let _ = sink.compute_flow(union_map(left), union_map(left), union_map(right));
     }
 
     fn stage4b_union_access_context_precedes_cancellation(left, right) {
@@ -602,7 +602,7 @@ rejects_foreign! {
                 token.cancel();
                 Ok(isl::AccessRestriction::output(foreign.clone()))
             });
-        drop(input.try_compute_flow());
+        drop(input.compute_flow());
     }
 
     fn stage4b_schedule_position_context_precedes_cancellation(left, right) {
@@ -615,19 +615,17 @@ rejects_foreign! {
 
 #[test]
 fn stage4b_flow_and_schedule_operations_honor_limits() {
-    use isl::{AccessInfo, IslError, IslResult};
+    use isl::{AccessInfo, LimitResult, ScheduleError};
 
-    fn check_limits(ctx: &Context, mut run: impl FnMut() -> IslResult<()>) {
+    fn check_limits(ctx: &Context, mut run: impl FnMut() -> LimitResult<()>) {
         for max_operations in [1, 7] {
             assert_eq!(
                 ctx.with_max_operations(max_operations, |_| run()),
-                Err(IslError::Limit(isl::LimitError::QuotaExceeded {
-                    max_operations
-                }))
+                Err(isl::LimitError::QuotaExceeded { max_operations })
             );
         }
         ctx.cancel_token().cancel();
-        assert_eq!(run(), Err(IslError::Limit(isl::LimitError::Aborted)));
+        assert_eq!(run(), Err(isl::LimitError::Aborted));
         ctx.resume();
         run().unwrap();
     }
@@ -641,11 +639,11 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
     let union = UnionAccessInfo::from_sink(accesses.clone())
         .set_must_source(sources.clone())
         .set_schedule(tree.clone());
-    check_limits(&ctx, || union.clone().try_compute_flow().map(drop));
+    check_limits(&ctx, || union.clone().compute_flow().map(drop));
     check_limits(&ctx, || {
         accesses
             .clone()
-            .try_compute_flow(sources.clone(), union_map(&ctx), accesses.clone())
+            .compute_flow(sources.clone(), union_map(&ctx), accesses.clone())
             .map(drop)
     });
     check_limits(&ctx, || {
@@ -653,47 +651,58 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
             usize::from(first < second)
         })
         .add_source(access.clone(), true, 0)
-        .try_compute_flow()
+        .compute_flow()
         .map(drop)
     });
 
-    let leaf = tree.root().child(0).insert_mark(ctx.id("test")).child(0);
+    let leaf = tree
+        .root()
+        .child(0)
+        .insert_mark(ctx.id("test"))
+        .unwrap()
+        .child(0);
     for query in [
-        |n: &isl::ScheduleNode| n.try_prefix_schedule_multi_union_pw_aff().map(drop),
-        |n: &isl::ScheduleNode| n.try_prefix_schedule_union_pw_multi_aff().map(drop),
-        |n: &isl::ScheduleNode| n.try_prefix_schedule_union_map().map(drop),
-        |n: &isl::ScheduleNode| n.try_prefix_schedule_relation().map(drop),
-        |n: &isl::ScheduleNode| n.try_domain().map(drop),
-        |n: &isl::ScheduleNode| n.try_universe_domain().map(drop),
+        |n: &isl::ScheduleNode| n.prefix_schedule_multi_union_pw_aff().map(drop),
+        |n: &isl::ScheduleNode| n.prefix_schedule_union_pw_multi_aff().map(drop),
+        |n: &isl::ScheduleNode| n.prefix_schedule_union_map().map(drop),
+        |n: &isl::ScheduleNode| n.prefix_schedule_relation().map(drop),
+        |n: &isl::ScheduleNode| n.domain().map(drop),
+        |n: &isl::ScheduleNode| n.universe_domain().map(drop),
         |n: &isl::ScheduleNode| {
             n.schedule()
-                .try_foreach_schedule_node_top_down(|_| Ok(true))
+                .try_walk_top_down::<(), ScheduleError>(|_| {
+                    Ok(std::ops::ControlFlow::Continue(isl::Walk::Descend))
+                })
+                .map(drop)
         },
     ] {
         assert_eq!(
             ctx.with_max_operations(1, |_| query(&leaf)),
-            Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+            Err(ScheduleError::Limit(isl::LimitError::QuotaExceeded {
                 max_operations: 1
             }))
         );
         ctx.cancel_token().cancel();
-        assert_eq!(query(&leaf), Err(IslError::Limit(isl::LimitError::Aborted)));
+        assert_eq!(
+            query(&leaf),
+            Err(ScheduleError::Limit(isl::LimitError::Aborted))
+        );
         ctx.resume();
         query(&leaf).unwrap();
     }
     let root = leaf.schedule().root();
     let token = ctx.cancel_token();
     assert_eq!(
-        root.try_foreach_descendant_top_down(|_| {
+        root.try_walk_top_down::<(), ScheduleError>(|_| {
             token.cancel();
-            Ok(true)
+            Ok(std::ops::ControlFlow::Continue(isl::Walk::Descend))
         }),
-        Err(IslError::Limit(isl::LimitError::Aborted))
+        Err(ScheduleError::Limit(isl::LimitError::Aborted))
     );
     ctx.resume();
-    let stop = IslError::__Bridge("stop traversal".into());
+    let stop = ScheduleError::DomainRootRequired;
     assert_eq!(
-        root.try_foreach_descendant_top_down(|_| Err(stop.clone())),
+        root.try_walk_top_down::<(), ScheduleError>(|_| Err(stop.clone())),
         Err(stop)
     );
 }

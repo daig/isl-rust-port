@@ -1,5 +1,4 @@
-use super::operation;
-use super::{dim_offset, dim_size, invalid, normalize_range, set_space, space_dim};
+use super::{dim_offset, dim_size, normalize_range, set_space, space_dim};
 use crate::aff::{parameters_match, scalar_expression_space};
 use crate::int::Int;
 use crate::math::{Tick, seq};
@@ -8,7 +7,7 @@ use crate::storage::{DenseRows, IntVec};
 use crate::template::pw::PwDimValue;
 use crate::val::ValOwned;
 use crate::{
-    Aff, BasicMap, BasicSet, Constraint, Context, IntoName, IntoVal, IslResult, LocalSpace,
+    Aff, BasicMap, BasicSet, Constraint, Context, IntoName, IntoVal, LimitResult, LocalSpace,
     LocalSpaceDim, Point, Set, SetDim, SetSpace, Space, SpaceDim, Val,
 };
 use core::{cmp::Ordering, ops::RangeBounds};
@@ -140,7 +139,7 @@ impl PolynomialNode {
         position: usize,
         count: usize,
         tick: &mut crate::math::Tick<'_>,
-    ) -> IslResult<Rc<Self>> {
+    ) -> LimitResult<Rc<Self>> {
         tick()?;
         let Self::Polynomial {
             variable,
@@ -158,7 +157,7 @@ impl PolynomialNode {
         let coefficients = coefficients
             .iter()
             .map(|coefficient| Self::drop_variables(coefficient, position, count, tick))
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Self::normalized(variable - count, coefficients))
     }
 
@@ -229,6 +228,7 @@ impl QPolynomial {
     #[track_caller]
     pub fn constant(local_space: LocalSpace, value: Val) -> Self {
         local_space.ctx().assert_same(value.ctx());
+        local_space.ctx().record_op();
         validate_domain(&local_space);
         Self {
             core: crate::cow::new(QPolynomialInner {
@@ -403,7 +403,7 @@ impl QPolynomial {
             .expect("aligning parameters");
     }
 
-    fn align_params_with_tick(&mut self, model: &Space, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn align_params_with_tick(&mut self, model: &Space, tick: &mut Tick<'_>) -> LimitResult<()> {
         self.ctx().assert_same(model.ctx());
         tick()?;
         if parameters_match(self.local_space().space(), model) {
@@ -479,7 +479,7 @@ fn realign_polynomial_node(
     source_parameters: usize,
     reordering: &crate::space::Reordering,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<PolynomialNode>> {
+) -> LimitResult<Rc<PolynomialNode>> {
     tick()?;
     if matches!(node.as_ref(), PolynomialNode::Constant(_)) {
         return Ok(Rc::clone(node));
@@ -507,7 +507,7 @@ fn collect_monomials(
     powers: &mut Vec<(usize, u32)>,
     monomials: &mut Vec<PolynomialMonomial>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     match node {
         PolynomialNode::Constant(PolynomialCoeff::Finite(coefficient)) => {
@@ -543,7 +543,7 @@ fn collect_monomials(
 fn build_polynomial_node(
     monomials: Vec<PolynomialMonomial>,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<PolynomialNode>> {
+) -> LimitResult<Rc<PolynomialNode>> {
     tick()?;
     if monomials.is_empty() {
         return Ok(zero_polynomial_node());
@@ -590,7 +590,7 @@ fn build_polynomial_node(
     let coefficients = groups
         .into_iter()
         .map(|group| build_polynomial_node(group, tick))
-        .collect::<IslResult<_>>()?;
+        .collect::<LimitResult<_>>()?;
     Ok(PolynomialNode::normalized(variable, coefficients))
 }
 
@@ -735,7 +735,7 @@ impl PolynomialNode {
         Self::polynomial(variable, vec![zero_polynomial_node(), Self::one()])
     }
 
-    fn sum(left: &Rc<Self>, right: &Rc<Self>, ctx: &Context) -> IslResult<Rc<Self>> {
+    fn sum(left: &Rc<Self>, right: &Rc<Self>, ctx: &Context) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         match (left.as_ref(), right.as_ref()) {
             (Self::Constant(left), Self::Constant(right)) => {
@@ -778,7 +778,7 @@ impl PolynomialNode {
         }
     }
 
-    fn product(left: &Rc<Self>, right: &Rc<Self>, ctx: &Context) -> IslResult<Rc<Self>> {
+    fn product(left: &Rc<Self>, right: &Rc<Self>, ctx: &Context) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         if matches!(left.as_ref(), Self::Constant(PolynomialCoeff::NaN))
             || matches!(right.as_ref(), Self::Constant(PolynomialCoeff::NaN))
@@ -824,7 +824,7 @@ impl PolynomialNode {
                 let coefficients = coefficients
                     .iter()
                     .map(|coefficient| Self::product(coefficient, right, ctx))
-                    .collect::<IslResult<_>>()?;
+                    .collect::<LimitResult<_>>()?;
                 Ok(Self::normalized(*variable, coefficients))
             }
             _ => Self::product(right, left, ctx),
@@ -838,7 +838,7 @@ impl PolynomialNode {
         }
     }
 
-    fn pow(mut base: Rc<Self>, mut exponent: u32, ctx: &Context) -> IslResult<Rc<Self>> {
+    fn pow(mut base: Rc<Self>, mut exponent: u32, ctx: &Context) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         let mut result = None;
         while exponent != 0 {
@@ -857,7 +857,7 @@ impl PolynomialNode {
         Ok(result.unwrap_or_else(Self::one))
     }
 
-    fn affine(row: &[Int], denominator: &Int, ctx: &Context) -> IslResult<Rc<Self>> {
+    fn affine(row: &[Int], denominator: &Int, ctx: &Context) -> LimitResult<Rc<Self>> {
         let constant =
             |n: &Int| Self::from_val(Val::from_integers(ctx, n.clone(), denominator.clone()));
         let mut node = constant(&row[0]);
@@ -874,7 +874,7 @@ impl PolynomialNode {
         node: &Rc<Self>,
         ctx: &Context,
         replacement: &impl Fn(usize) -> Rc<Self>,
-    ) -> IslResult<Rc<Self>> {
+    ) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         let Self::Polynomial {
             variable,
@@ -897,7 +897,7 @@ impl PolynomialNode {
         first: usize,
         subs: &[Rc<Self>],
         ctx: &Context,
-    ) -> IslResult<Rc<Self>> {
+    ) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         if subs.is_empty() || node.top_variable().is_none_or(|variable| variable < first) {
             return Ok(node.clone());
@@ -911,7 +911,12 @@ impl PolynomialNode {
         })
     }
 
-    fn expand(node: &Rc<Self>, first: usize, map: &[usize], ctx: &Context) -> IslResult<Rc<Self>> {
+    fn expand(
+        node: &Rc<Self>,
+        first: usize,
+        map: &[usize],
+        ctx: &Context,
+    ) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         let Self::Polynomial {
             variable,
@@ -926,7 +931,7 @@ impl PolynomialNode {
         let coefficients = coefficients
             .iter()
             .map(|coefficient| Self::expand(coefficient, first, map, ctx))
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Self::normalized(
             first + map[*variable - first],
             coefficients,
@@ -938,7 +943,7 @@ impl PolynomialNode {
         first: usize,
         count: usize,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Rc<Self>> {
+    ) -> LimitResult<Rc<Self>> {
         tick()?;
         match node.as_ref() {
             Self::Polynomial {
@@ -948,7 +953,7 @@ impl PolynomialNode {
                 let coefficients = coefficients
                     .iter()
                     .map(|coefficient| Self::shift(coefficient, first, count, tick))
-                    .collect::<IslResult<_>>()?;
+                    .collect::<LimitResult<_>>()?;
                 Ok(Self::normalized(variable + count, coefficients))
             }
             _ => Ok(node.clone()),
@@ -960,7 +965,7 @@ impl PolynomialNode {
         position: usize,
         degree: usize,
         ctx: &Context,
-    ) -> IslResult<Rc<Self>> {
+    ) -> LimitResult<Rc<Self>> {
         ctx.check_tick()?;
         match node.as_ref() {
             Self::Polynomial {
@@ -977,7 +982,7 @@ impl PolynomialNode {
                 let coefficients = coefficients
                     .iter()
                     .map(|coefficient| Self::coeff(coefficient, position, degree, ctx))
-                    .collect::<IslResult<_>>()?;
+                    .collect::<LimitResult<_>>()?;
                 Ok(Self::normalized(*variable, coefficients))
             }
             _ if degree == 0 => Ok(node.clone()),
@@ -985,7 +990,7 @@ impl PolynomialNode {
         }
     }
 
-    fn degree(&self, first: usize, last: usize, tick: &mut Tick<'_>) -> IslResult<i32> {
+    fn degree(&self, first: usize, last: usize, tick: &mut Tick<'_>) -> LimitResult<i32> {
         tick()?;
         match self {
             Self::Constant(value) => Ok(if value.is_zero() { -1 } else { 0 }),
@@ -999,15 +1004,14 @@ impl PolynomialNode {
                     let degree = coefficient.degree(first, last, tick)?;
                     if degree >= 0 {
                         let power = if *variable < last {
-                            i32::try_from(power)
-                                .map_err(|_| invalid("polynomial degree overflow"))?
+                            i32::try_from(power).expect("polynomial degree overflow")
                         } else {
                             0
                         };
                         maximum = maximum.max(
                             degree
                                 .checked_add(power)
-                                .ok_or_else(|| invalid("polynomial degree overflow"))?,
+                                .expect("polynomial degree overflow"),
                         );
                     }
                 }
@@ -1016,7 +1020,7 @@ impl PolynomialNode {
         }
     }
 
-    fn mark_active(&self, active: &mut [bool], ctx: &Context) -> IslResult<()> {
+    fn mark_active(&self, active: &mut [bool], ctx: &Context) -> LimitResult<()> {
         ctx.check_tick()?;
         if let Self::Polynomial {
             variable,
@@ -1043,7 +1047,7 @@ impl QPolynomial {
         local_space: LocalSpace,
         row: &[Int],
         denominator: &Int,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let node = PolynomialNode::affine(row, denominator, local_space.ctx())?;
         Ok(Self::from_node(local_space, node))
     }
@@ -1097,6 +1101,7 @@ impl QPolynomial {
     }
 
     #[must_use]
+    #[track_caller]
     pub fn val_on_domain(domain: SetSpace, val: impl IntoVal) -> Self {
         let val = val.into_val(domain.ctx());
         Self::constant(LocalSpace::from(domain.into_space()), val)
@@ -1108,8 +1113,12 @@ impl QPolynomial {
     /// # Panics
     ///
     /// Panics if the selected position is outside its dimension category.
+    #[track_caller]
     pub fn var_on_domain(domain: SetSpace, dim: SetDim, pos: usize) -> Self {
-        Self::try_var_on_domain(domain, dim, pos).expect("polynomial variable construction failed")
+        domain.ctx().clone().structural(|| {
+            Self::checked_var_on_domain(domain, dim, pos)
+                .expect("polynomial variable construction failed")
+        })
     }
 
     /// Construct the variable for the selected domain dimension.
@@ -1117,12 +1126,18 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error for an invalid position or an interrupted computation.
-    pub fn try_var_on_domain(domain: SetSpace, dim: SetDim, pos: usize) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_var_on_domain(
+        domain: SetSpace,
+        dim: SetDim,
+        pos: usize,
+    ) -> LimitResult<Self> {
         domain.ctx().check_tick()?;
         let space = domain.into_space();
-        if pos >= dim_size(&space, dim) {
-            return Err(invalid("polynomial variable out of bounds"));
-        }
+        assert!(
+            pos < dim_size(&space, dim),
+            "polynomial variable out of bounds"
+        );
         let position = dim_offset(&space, dim) + pos;
         Ok(Self::variable(LocalSpace::from(space), position))
     }
@@ -1179,8 +1194,10 @@ impl QPolynomial {
     ///
     /// Panics for an invalid position or an interrupted computation.
     pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
-        self.try_set_dim_name(dim, pos, name)
-            .expect("polynomial dimension naming failed")
+        self.ctx().clone().structural(|| {
+            self.checked_set_dim_name(dim, pos, name)
+                .expect("polynomial dimension naming failed")
+        })
     }
 
     /// Set the name of the selected dimension.
@@ -1188,16 +1205,18 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error for an invalid position or an interrupted computation.
-    pub fn try_set_dim_name<'a>(
+    #[track_caller]
+    pub(crate) fn checked_set_dim_name<'a>(
         self,
         dim: SetDim,
         pos: usize,
         name: impl IntoName<'a>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        if pos >= self.dim(dim) {
-            return Err(invalid("polynomial dimension position out of bounds"));
-        }
+        assert!(
+            pos < self.dim(dim),
+            "polynomial dimension position out of bounds"
+        );
         let space = self
             .domain_space()
             .clone()
@@ -1210,19 +1229,23 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn align_params(self, model: &Space) -> Self {
-        self.ctx().assert_same(model.ctx());
-        self.try_align_params(model)
-            .expect("polynomial parameter alignment failed")
+        self.ctx().clone().structural(|| {
+            self.ctx().assert_same(model.ctx());
+            self.checked_align_params(model)
+                .expect("polynomial parameter alignment failed")
+        })
     }
 
     /// Align the parameters to the model by identifier.
     ///
     /// # Errors
     ///
-    /// Returns an error if parameter alignment requires unnamed parameters to be matched or the context interrupts the computation.
-    pub fn try_align_params(mut self, model: &Space) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_align_params(mut self, model: &Space) -> LimitResult<Self> {
         self.ctx().assert_same(model.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -1231,7 +1254,7 @@ impl QPolynomial {
         Ok(self)
     }
 
-    pub(super) fn active_variables(&self) -> IslResult<Vec<bool>> {
+    pub(super) fn active_variables(&self) -> LimitResult<Vec<bool>> {
         let total = self.domain_space().total_dim();
         let mut active = vec![false; total + self.n_div()];
         self.core.node.mark_active(&mut active, self.ctx())?;
@@ -1253,38 +1276,43 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn involves_dims(&self, dim: SetDim, range: impl RangeBounds<usize>) -> bool {
-        self.try_involves_dims(dim, range)
-            .expect("polynomial dimension test failed")
+        self.ctx().clone().structural(|| {
+            self.checked_involves_dims(dim, range)
+                .expect("polynomial dimension test failed")
+        })
     }
 
     /// Test whether the expression depends on any of the selected dimensions.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_involves_dims(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_involves_dims(
         &self,
         dim: SetDim,
         range: impl RangeBounds<usize>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         self.ctx().check_tick()?;
-        let (first, count) = normalize_range(self.dim(dim), range)?;
+        let (first, count) = normalize_range(self.dim(dim), range);
         let first = first + dim_offset(self.domain_space(), dim);
         Ok(self.active_variables()?[first..first + count].contains(&true))
     }
-
-    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(mul, try_mul, Self, other: impl std::borrow::Borrow<Self>);
 
     /// Add the two quasi-polynomials.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn add(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.combine(other, PolynomialNode::sum)
@@ -1294,19 +1322,29 @@ impl QPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn sub(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        self.try_add(other.try_neg()?)
+        self.add(other.neg()?)
     }
 
     /// Multiply the two quasi-polynomials.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_mul(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn mul(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.combine(other, PolynomialNode::product)
@@ -1319,13 +1357,14 @@ impl QPolynomial {
             &Rc<PolynomialNode>,
             &Rc<PolynomialNode>,
             &Context,
-        ) -> IslResult<Rc<PolynomialNode>>,
-    ) -> IslResult<Self> {
+        ) -> LimitResult<Rc<PolynomialNode>>,
+    ) -> LimitResult<Self> {
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != other.domain_space() {
-            return Err(invalid("polynomial domain spaces differ"));
-        }
+        assert!(
+            self.domain_space() == other.domain_space(),
+            "polynomial domain spaces differ"
+        );
         let left = Rc::unwrap_or_clone(self.core);
         let right = Rc::unwrap_or_clone(other.core);
         let ctx = left.local_space.ctx().clone();
@@ -1351,7 +1390,7 @@ impl QPolynomial {
         Self::from_node(LocalSpace::from_parts(space, divisions), node).remove_redundant_divs()
     }
 
-    fn compatible_divs(left: &DenseRows, right: &DenseRows, ctx: &Context) -> IslResult<bool> {
+    fn compatible_divs(left: &DenseRows, right: &DenseRows, ctx: &Context) -> LimitResult<bool> {
         if left.rows() < right.rows() {
             return Ok(false);
         }
@@ -1364,60 +1403,44 @@ impl QPolynomial {
         Ok(true)
     }
 
-    #[must_use]
-    /// Raise the expression to the given power.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn pow(self, power: u32) -> Self {
-        self.try_pow(power).expect("polynomial power failed")
-    }
-
     /// Raise the expression to the given power.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_pow(self, power: u32) -> IslResult<Self> {
+    #[track_caller]
+    pub fn pow(self, power: u32) -> LimitResult<Self> {
         let node = PolynomialNode::pow(self.core.node.clone(), power, self.ctx())?;
         Self::from_node(self.local_space().clone(), node).remove_redundant_divs()
     }
-
-    operation!(neg, try_neg, Self);
 
     /// Negate the expression.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_neg(self) -> IslResult<Self> {
-        self.try_scale_val(-1)
-    }
-
-    #[must_use]
-    /// Multiply by a rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_val(value)
-            .expect("polynomial scaling failed")
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn neg(self) -> LimitResult<Self> {
+        self.scale_val(-1)
     }
 
     /// Multiply by a rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the factor is not rational or the context interrupts the computation.
-    pub fn try_scale_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the factor is not rational.
+    pub fn scale_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        if !value.is_finite() {
-            return Err(invalid("expecting rational factor"));
-        }
+        assert!(value.is_finite(), "expecting rational factor");
         if value.is_zero() {
             return Ok(Self::zero_on_domain(set_space(self.domain_space().clone())));
         }
@@ -1429,49 +1452,35 @@ impl QPolynomial {
         Ok(Self::from_node(self.local_space().clone(), node))
     }
 
-    #[must_use]
-    /// Divide by a nonzero rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_down_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_down_val(value)
-            .expect("polynomial scaling failed")
-    }
-
     /// Divide by a nonzero rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the divisor is zero or not rational or the context interrupts the computation.
-    pub fn try_scale_down_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the divisor is zero or not rational.
+    pub fn scale_down_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        if !value.is_finite() || value.is_zero() {
-            return Err(invalid("expecting nonzero rational divisor"));
-        }
-        self.try_scale_val(value.inv())
-    }
-
-    #[must_use]
-    /// Replace the selected variables with the given quasi-polynomials.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn substitute(self, dim: SetDim, first: usize, subs: &[Self]) -> Self {
-        self.try_substitute(dim, first, subs)
-            .expect("polynomial substitution failed")
+        assert!(
+            value.is_finite() && !value.is_zero(),
+            "expecting nonzero rational divisor"
+        );
+        self.scale_val(value.inv())
     }
 
     /// Replace the selected variables with the given quasi-polynomials.
     ///
     /// # Errors
     ///
-    /// Returns an error if the substitution has an incompatible space, range, or local divisions or the context interrupts the computation.
-    pub fn try_substitute(self, dim: SetDim, first: usize, subs: &[Self]) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the range or substitution spaces are invalid.
+    pub fn substitute(self, dim: SetDim, first: usize, subs: &[Self]) -> LimitResult<Self> {
         for sub in subs {
             self.ctx().assert_same(sub.ctx());
         }
@@ -1479,17 +1488,17 @@ impl QPolynomial {
         if subs.is_empty() {
             return Ok(self);
         }
-        if self.n_div() != 0 || first > self.dim(dim) || subs.len() > self.dim(dim) - first {
-            return Err(invalid(
-                "invalid polynomial substitution range or local divisions",
-            ));
-        }
+        assert!(
+            !(self.n_div() != 0 || first > self.dim(dim) || subs.len() > self.dim(dim) - first),
+            "invalid polynomial substitution range or local divisions"
+        );
         let mut nodes = Vec::with_capacity(subs.len());
         for sub in subs {
             self.ctx().check_tick()?;
-            if sub.n_div() != 0 || self.domain_space() != sub.domain_space() {
-                return Err(invalid("incompatible polynomial substitution"));
-            }
+            assert!(
+                !(sub.n_div() != 0 || self.domain_space() != sub.domain_space()),
+                "incompatible polynomial substitution"
+            );
             nodes.push(sub.core.node.clone());
         }
         let first = first + dim_offset(self.domain_space(), dim);
@@ -1497,22 +1506,13 @@ impl QPolynomial {
         Ok(Self::from_node(self.local_space().clone(), node))
     }
 
-    #[must_use]
-    /// Return the total degree in the set dimensions.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn degree(&self) -> i32 {
-        self.try_degree().expect("polynomial degree failed")
-    }
-
     /// Return the degree in the set dimensions, with degree minus one for zero.
     ///
     /// # Errors
     ///
-    /// Returns an error if the degree exceeds the result range or the context interrupts the computation.
-    pub fn try_degree(&self) -> IslResult<i32> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn degree(&self) -> LimitResult<i32> {
         self.core.node.degree(
             self.domain_space().n_param(),
             self.domain_space().total_dim(),
@@ -1520,54 +1520,42 @@ impl QPolynomial {
         )
     }
 
-    #[must_use]
-    /// Extract the coefficient of the selected variable to the given power.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn coeff(&self, dim: SetDim, pos: usize, degree: u32) -> Self {
-        self.try_coeff(dim, pos, degree)
-            .expect("polynomial coefficient failed")
-    }
-
     /// Extract the coefficient of the selected variable to the given power.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_coeff(&self, dim: SetDim, pos: usize, degree: u32) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the dimension is out of bounds.
+    pub fn coeff(&self, dim: SetDim, pos: usize, degree: u32) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        if pos >= self.dim(dim) {
-            return Err(invalid("polynomial coefficient position out of bounds"));
-        }
+        assert!(
+            pos < self.dim(dim),
+            "polynomial coefficient position out of bounds"
+        );
         let variable = dim_offset(self.domain_space(), dim) + pos;
         let node = PolynomialNode::coeff(&self.core.node, variable, degree as usize, self.ctx())?;
         Ok(Self::from_node(self.local_space().clone(), node))
     }
 
-    #[must_use]
-    /// Evaluate at the point in the expression domain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn eval(&self, point: &Point) -> Val {
-        self.ctx().assert_same(point.ctx());
-        self.try_eval(point).expect("polynomial evaluation failed")
-    }
-
     /// Evaluate at the point in the expression domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_eval(&self, point: &Point) -> IslResult<Val> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the point is incompatible with the domain or the value is a list fold.
+    pub fn eval(&self, point: &Point) -> LimitResult<Val> {
         self.ctx().assert_same(point.ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != point.space() {
-            return Err(invalid("point and polynomial domain spaces differ"));
-        }
+        assert!(
+            self.domain_space() == point.space(),
+            "point and polynomial domain spaces differ"
+        );
         let Some((denominator, coordinates)) = point.rational_coordinates() else {
             return Ok(self.ctx().val_nan());
         };
@@ -1595,7 +1583,7 @@ impl QPolynomial {
 }
 
 impl PolynomialNode {
-    fn eval(&self, values: &[Val], ctx: &Context) -> IslResult<Val> {
+    fn eval(&self, values: &[Val], ctx: &Context) -> LimitResult<Val> {
         ctx.check_tick()?;
         match self {
             Self::Constant(value) => Ok(value.to_val(ctx)),
@@ -1634,14 +1622,14 @@ macro_rules! ring_operator {
     };
 }
 
-ring_operator!(Add, add, try_add);
-ring_operator!(Sub, sub, try_sub);
-ring_operator!(Mul, mul, try_mul);
+ring_operator!(Add, add, add);
+ring_operator!(Sub, sub, sub);
+ring_operator!(Mul, mul, mul);
 
 impl std::ops::Neg for QPolynomial {
     type Output = Self;
     fn neg(self) -> Self {
-        QPolynomial::neg(self)
+        QPolynomial::neg(self).expect("polynomial negation")
     }
 }
 
@@ -1660,7 +1648,7 @@ fn reduce_div(
     column: usize,
     adjustment: &mut [Int],
     ctx: &Context,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let denominator = row[0].clone();
     for i in 1..column {
         ctx.check_tick()?;
@@ -1680,7 +1668,7 @@ fn reduce_div(
     Ok(())
 }
 
-fn needs_invert(row: &[Int], ctx: &Context) -> IslResult<bool> {
+fn needs_invert(row: &[Int], ctx: &Context) -> LimitResult<bool> {
     for (i, coefficient) in row.iter().enumerate().skip(1).rev() {
         ctx.check_tick()?;
         if !coefficient.is_zero() {
@@ -1712,7 +1700,7 @@ impl QPolynomial {
         Self::from_node(LocalSpace::from_parts(space, divisions), node)
     }
 
-    fn sort_divs(&self, mut node: Rc<PolynomialNode>, rows: &[Vec<Int>]) -> IslResult<Self> {
+    fn sort_divs(&self, mut node: Rc<PolynomialNode>, rows: &[Vec<Int>]) -> LimitResult<Self> {
         let ctx = self.ctx();
         let first = self.domain_space().total_dim();
         let prefix = first + 2;
@@ -1753,7 +1741,7 @@ impl QPolynomial {
                     best = Some((i, expanded));
                 }
             }
-            let (i, row) = best.ok_or_else(|| invalid("unordered polynomial divisions"))?;
+            let (i, row) = best.expect("unordered polynomial divisions");
             if let Some(position) = sorted.iter().position(|other| *other == row) {
                 positions[i] = Some(position);
             } else {
@@ -1786,7 +1774,7 @@ impl QPolynomial {
         &self,
         node: &mut Rc<PolynomialNode>,
         rows: &mut Vec<Vec<Int>>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         let first = self.domain_space().total_dim();
         let mut i = 0;
         while i < rows.len() {
@@ -1822,7 +1810,7 @@ impl QPolynomial {
         Ok(())
     }
 
-    fn reduce_divs(mut self) -> IslResult<Self> {
+    fn reduce_divs(mut self) -> LimitResult<Self> {
         let first = self.domain_space().total_dim();
         let ctx = self.ctx().clone();
         while self.n_div() != 0 {
@@ -1833,9 +1821,7 @@ impl QPolynomial {
             for i in 0..count {
                 ctx.check_tick()?;
                 let (row, later) = rows[i..].split_first_mut().expect("division row");
-                if row[0].is_zero() {
-                    return Err(invalid("unknown polynomial division"));
-                }
+                assert!(!row[0].is_zero(), "unknown polynomial division");
                 let column = 2 + first + i;
                 let mut adjustment = vec![Int::zero(); column];
                 adjustment[column - 1] = Int::one();
@@ -1865,7 +1851,7 @@ impl QPolynomial {
         self.remove_redundant_divs()
     }
 
-    fn remove_redundant_divs(mut self) -> IslResult<Self> {
+    fn remove_redundant_divs(mut self) -> LimitResult<Self> {
         if self.n_div() == 0 {
             return Ok(self);
         }
@@ -1901,9 +1887,12 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_aff(aff: Aff) -> Self {
-        Self::try_from_aff(aff).expect("affine polynomial conversion failed")
+        aff.ctx().clone().structural(|| {
+            Self::checked_from_aff(aff).expect("affine polynomial conversion failed")
+        })
     }
 
     #[expect(
@@ -1915,7 +1904,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_from_aff(aff: Aff) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_from_aff(aff: Aff) -> LimitResult<Self> {
         aff.ctx().check_tick()?;
         let Some((denominator, row)) = aff.finite_parts() else {
             return Ok(Self::constant(
@@ -1931,9 +1921,12 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
     pub fn isa_aff(&self) -> bool {
-        self.try_isa_aff().expect("polynomial affine test failed")
+        self.ctx().clone().structural(|| {
+            self.checked_isa_aff()
+                .expect("polynomial affine test failed")
+        })
     }
 
     /// Test whether the quasi-polynomial can be represented by an affine expression.
@@ -1941,7 +1934,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_isa_aff(&self) -> IslResult<bool> {
+    #[track_caller]
+    pub(crate) fn checked_isa_aff(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         Ok(!self.is_infty()
             && !self.is_neginfty()
@@ -1952,18 +1946,26 @@ impl QPolynomial {
             )? <= 1)
     }
 
-    operation!(as_aff, try_as_aff, Aff);
+    #[track_caller]
+    #[must_use]
+    /// # Panics
+    /// Panics if the internal coefficient layout is inconsistent.
+    pub fn as_aff(self) -> Option<Aff> {
+        self.ctx().clone().structural(|| {
+            self.isa_aff()
+                .then(|| self.checked_as_aff().expect("affine polynomial"))
+        })
+    }
 
     /// Convert a quasi-affine polynomial to an affine expression.
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression cannot be represented by an affine expression or the context interrupts the computation.
-    pub fn try_as_aff(self) -> IslResult<Aff> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_as_aff(self) -> LimitResult<Aff> {
         self.ctx().check_tick()?;
-        if !self.try_isa_aff()? {
-            return Err(invalid("polynomial is not affine"));
-        }
+        assert!(self.checked_isa_aff()?, "polynomial is not affine");
         if self.is_nan() {
             return Ok(Aff::nan_on_domain(self.local_space().clone()));
         }
@@ -1998,10 +2000,13 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_constraint(constraint: Constraint, dim: SetDim, pos: usize) -> Self {
-        Self::try_from_constraint(constraint, dim, pos)
-            .expect("constraint polynomial conversion failed")
+        constraint.ctx().clone().structural(|| {
+            Self::checked_from_constraint(constraint, dim, pos)
+                .expect("constraint polynomial conversion failed")
+        })
     }
 
     #[expect(
@@ -2012,9 +2017,14 @@ impl QPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_from_constraint(constraint: Constraint, dim: SetDim, pos: usize) -> IslResult<Self> {
-        Self::try_from_aff(constraint.try_bound(dim, pos)?)
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_from_constraint(
+        constraint: Constraint,
+        dim: SetDim,
+        pos: usize,
+    ) -> LimitResult<Self> {
+        Self::checked_from_aff(constraint.bound(dim, pos)?)
     }
 
     #[must_use]
@@ -2022,9 +2032,12 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_term(term: Term) -> Self {
-        Self::try_from_term(term).expect("term polynomial conversion failed")
+        term.ctx().clone().structural(|| {
+            Self::checked_from_term(term).expect("term polynomial conversion failed")
+        })
     }
 
     /// Construct a quasi-polynomial with the given term.
@@ -2032,7 +2045,8 @@ impl QPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_from_term(term: Term) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_from_term(term: Term) -> LimitResult<Self> {
         term.ctx().check_tick()?;
         let TermInner {
             local_space,
@@ -2050,10 +2064,10 @@ impl QPolynomial {
                     let capacity = usize::try_from(exponent)
                         .ok()
                         .and_then(|power| power.checked_add(1))
-                        .ok_or_else(|| invalid("polynomial degree exceeds storage capacity"))?;
+                        .expect("polynomial degree exceeds storage capacity");
                     coefficients
                         .try_reserve_exact(capacity)
-                        .map_err(|_| invalid("polynomial degree exceeds storage capacity"))?;
+                        .expect("polynomial degree exceeds storage capacity");
                     let zero = zero_polynomial_node();
                     for _ in 0..exponent {
                         local_space.ctx().check_tick()?;
@@ -2067,15 +2081,10 @@ impl QPolynomial {
         Ok(Self::from_node(local_space, node))
     }
 
-    /// Nonzero terms in polynomial traversal order.
-    /// # Panics
-    /// Panics for nonfinite expressions or interruption.
-    pub fn terms(&self) -> impl ExactSizeIterator<Item = Term> + use<> {
-        self.try_terms().expect("term traversal failed")
-    }
     /// # Errors
     /// Returns an error for nonfinite expressions or interruption.
-    pub fn try_terms(&self) -> IslResult<impl ExactSizeIterator<Item = Term> + use<>> {
+    #[track_caller]
+    pub fn terms(&self) -> LimitResult<impl ExactSizeIterator<Item = Term> + use<>> {
         let mut terms = Vec::new();
         self.try_foreach_term(|term| {
             terms.push(term);
@@ -2083,7 +2092,7 @@ impl QPolynomial {
         })?;
         Ok(terms.into_iter())
     }
-    fn try_foreach_term(&self, mut f: impl FnMut(Term) -> IslResult<()>) -> IslResult<()> {
+    fn try_foreach_term(&self, mut f: impl FnMut(Term) -> LimitResult<()>) -> LimitResult<()> {
         let mut exponents = vec![0; self.domain_space().total_dim() + self.n_div()];
         self.core
             .node
@@ -2095,23 +2104,33 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn insert_dims(self, dim: SetDim, pos: usize, count: usize) -> Self {
-        self.try_insert_dims(dim, pos, count)
-            .expect("polynomial dimension insertion failed")
+        self.ctx().clone().structural(|| {
+            self.checked_insert_dims(dim, pos, count)
+                .expect("polynomial dimension insertion failed")
+        })
     }
 
     /// Insert dimensions at the given position.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_insert_dims(mut self, dim: SetDim, pos: usize, count: usize) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_insert_dims(
+        mut self,
+        dim: SetDim,
+        pos: usize,
+        count: usize,
+    ) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        if pos > self.dim(dim) {
-            return Err(invalid("polynomial dimension position out of bounds"));
-        }
+        assert!(
+            pos <= self.dim(dim),
+            "polynomial dimension position out of bounds"
+        );
         let first = dim_offset(self.domain_space(), dim) + pos;
         let inner = crate::cow::make_mut(&mut self.core);
         inner.node = PolynomialNode::shift(&inner.node, first, count, &mut || ctx.check_tick())?;
@@ -2126,20 +2145,24 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn add_dims(self, dim: SetDim, count: usize) -> Self {
-        self.try_add_dims(dim, count)
-            .expect("polynomial dimension insertion failed")
+        self.ctx().clone().structural(|| {
+            self.checked_add_dims(dim, count)
+                .expect("polynomial dimension insertion failed")
+        })
     }
 
     /// Append dimensions to the selected tuple or parameter list.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension insertion is invalid or the context interrupts the computation.
-    pub fn try_add_dims(self, dim: SetDim, count: usize) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_add_dims(self, dim: SetDim, count: usize) -> LimitResult<Self> {
         let pos = self.dim(dim);
-        self.try_insert_dims(dim, pos, count)
+        self.checked_insert_dims(dim, pos, count)
     }
 
     #[must_use]
@@ -2147,21 +2170,29 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn drop_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> Self {
-        self.try_drop_dims(dim, range)
-            .expect("polynomial dimension drop failed")
+        self.ctx().clone().structural(|| {
+            self.checked_drop_dims(dim, range)
+                .expect("polynomial dimension drop failed")
+        })
     }
 
     /// Drop the selected dimensions and their terms.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_drop_dims(mut self, dim: SetDim, range: impl RangeBounds<usize>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_drop_dims(
+        mut self,
+        dim: SetDim,
+        range: impl RangeBounds<usize>,
+    ) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        let (pos, count) = normalize_range(self.dim(dim), range)?;
+        let (pos, count) = normalize_range(self.dim(dim), range);
         self.drop_dimensions(space_dim(dim), pos, count, &mut || ctx.check_tick())?;
         Ok(self)
     }
@@ -2172,7 +2203,7 @@ impl QPolynomial {
         pos: usize,
         count: usize,
         tick: &mut Tick<'_>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         let position = if dim == SpaceDim::Param {
             pos
         } else {
@@ -2189,7 +2220,8 @@ impl QPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn move_dims(
         self,
         dst: SetDim,
@@ -2197,27 +2229,31 @@ impl QPolynomial {
         src: SetDim,
         src_range: impl RangeBounds<usize>,
     ) -> Self {
-        self.try_move_dims(dst, dst_pos, src, src_range)
-            .expect("polynomial dimension move failed")
+        self.ctx().clone().structural(|| {
+            self.checked_move_dims(dst, dst_pos, src, src_range)
+                .expect("polynomial dimension move failed")
+        })
     }
 
     /// Move the selected dimensions between parameters and the set tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_move_dims(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_move_dims(
         mut self,
         dst: SetDim,
         dst_pos: usize,
         src: SetDim,
         src_range: impl RangeBounds<usize>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        let (src_pos, count) = normalize_range(self.dim(src), src_range)?;
-        if dst_pos > self.dim(dst) || (dst == src && count != 0 && dst_pos != src_pos) {
-            return Err(invalid("invalid polynomial dimension move"));
-        }
+        let (src_pos, count) = normalize_range(self.dim(src), src_range);
+        assert!(
+            !(dst_pos > self.dim(dst) || (dst == src && count != 0 && dst_pos != src_pos)),
+            "invalid polynomial dimension move"
+        );
         let destination = dim_offset(self.domain_space(), dst) + dst_pos;
         let source = dim_offset(self.domain_space(), src) + src_pos;
         self = self.reorder_block(destination, source, count)?;
@@ -2230,7 +2266,12 @@ impl QPolynomial {
         self.reduce_divs()
     }
 
-    fn reorder_block(mut self, destination: usize, source: usize, count: usize) -> IslResult<Self> {
+    fn reorder_block(
+        mut self,
+        destination: usize,
+        source: usize,
+        count: usize,
+    ) -> LimitResult<Self> {
         if count == 0 || source == destination || destination == source + count {
             return Ok(self);
         }
@@ -2257,19 +2298,22 @@ impl QPolynomial {
         Ok(self)
     }
 
-    operation!(domain_reverse, try_domain_reverse, Self);
-
     /// Reverse the relation wrapped by the domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain does not wrap a relation or the context interrupts the computation.
-    pub fn try_domain_reverse(mut self) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the domain is not a wrapped relation.
+    pub fn domain_reverse(mut self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let old = set_space(self.domain_space().clone());
-        if !old.is_wrapping() {
-            return Err(invalid("polynomial domain is not a wrapped relation"));
-        }
+        assert!(
+            old.is_wrapping(),
+            "polynomial domain is not a wrapped relation"
+        );
         let unwrapped = old.clone().unwrap();
         let param = self.dim(SetDim::Param);
         let input = unwrapped.as_space().dim(SpaceDim::In).unwrap_or(0);
@@ -2284,23 +2328,24 @@ impl QPolynomial {
         self.reduce_divs()
     }
 
-    operation!(project_domain_on_params, try_project_domain_on_params, Self);
-
     /// Project the expression domain onto its parameter space.
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression still depends on set dimensions or the context interrupts the computation.
-    pub fn try_project_domain_on_params(self) -> IslResult<Self> {
-        if self.try_involves_dims(SetDim::Set, ..)? {
-            return Err(invalid("polynomial involves domain dimensions"));
-        }
-        let result = self.try_drop_dims(SetDim::Set, ..)?;
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the expression depends on set dimensions.
+    pub fn project_domain_on_params(self) -> LimitResult<Self> {
+        assert!(
+            !self.checked_involves_dims(SetDim::Set, ..)?,
+            "polynomial involves domain dimensions"
+        );
+        let result = self.checked_drop_dims(SetDim::Set, ..)?;
         let space = result.domain_space().clone().params();
         Ok(result.reset_domain_space(space))
     }
-
-    operation!(homogenize, try_homogenize, Self);
 
     /// Raise each term to the same total degree using a new set dimension.
     ///
@@ -2311,9 +2356,10 @@ impl QPolynomial {
     /// # Panics
     ///
     /// Panics if the total degree cannot be represented.
-    pub fn try_homogenize(self) -> IslResult<Self> {
-        let degree = self.try_degree()?;
-        let polynomial = self.try_insert_dims(SetDim::Set, 0, 1)?;
+    #[track_caller]
+    pub fn homogenize(self) -> LimitResult<Self> {
+        let degree = self.degree()?;
+        let polynomial = self.checked_insert_dims(SetDim::Set, 0, 1)?;
         if degree <= 0 {
             return Ok(polynomial);
         }
@@ -2324,7 +2370,7 @@ impl QPolynomial {
             let inner = crate::cow::make_mut(&mut term.core);
             let degree = u32::try_from(degree).expect("positive total degree");
             inner.exponents[start] = degree - inner.exponents[start..end].iter().sum::<u32>();
-            let term = Self::try_from_term(term)?;
+            let term = Self::checked_from_term(term)?;
             result = PolynomialNode::sum(&result, &term.core.node, polynomial.ctx())?;
             Ok(())
         })?;
@@ -2333,33 +2379,24 @@ impl QPolynomial {
 
     /// Visit the polynomial and the domain extended with its floor divisions.
     ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn as_polynomial_on_domain(&self, domain: &BasicSet, mut f: impl FnMut(BasicSet, Self)) {
-        self.ctx().assert_same(domain.ctx());
-        self.try_as_polynomial_on_domain(domain, |domain, poly| {
-            f(domain, poly);
-            Ok(())
-        })
-        .expect("polynomial domain lifting failed");
-    }
-
-    /// Visit the polynomial and the domain extended with its floor divisions.
-    ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation. Callback errors are propagated.
-    pub fn try_as_polynomial_on_domain(
+    /// Reports cancellation or quota exhaustion. Callback errors are propagated.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn as_polynomial_on_domain(
         &self,
         domain: &BasicSet,
-        f: impl FnOnce(BasicSet, Self) -> IslResult<()>,
-    ) -> IslResult<()> {
+        f: impl FnOnce(BasicSet, Self) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         self.ctx().assert_same(domain.ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != domain.space() {
-            return Err(invalid("polynomial and basic set domain spaces differ"));
-        }
+        assert!(
+            self.domain_space() == domain.space(),
+            "polynomial and basic set domain spaces differ"
+        );
         if self.n_div() == 0 {
             return f(domain.clone(), self.clone());
         }
@@ -2371,30 +2408,31 @@ impl QPolynomial {
         f(domain, polynomial)
     }
 
-    operation!(substitute_equalities, try_substitute_equalities, Self, equalities: impl std::borrow::Borrow<BasicSet>);
-    operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
-    operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
-
     /// Simplify the expression with the given equalities.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_substitute_equalities(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn substitute_equalities(
         self,
         equalities: impl std::borrow::Borrow<BasicSet>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let equalities = equalities.borrow().clone();
         self.ctx().assert_same(equalities.ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != equalities.space() {
-            return Err(invalid("polynomial and equality domains differ"));
-        }
+        assert!(
+            self.domain_space() == equalities.space(),
+            "polynomial and equality domains differ"
+        );
         let count = self.n_div();
         self.substitute_equalities_lifted(&equalities.add_set_dims(count))
     }
 
-    fn substitute_equalities_lifted(self, equalities: &BasicSet) -> IslResult<Self> {
+    fn substitute_equalities_lifted(self, equalities: &BasicSet) -> LimitResult<Self> {
         self.ctx().assert_same(equalities.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;
@@ -2437,14 +2475,19 @@ impl QPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn gist(self, context: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != context.space() {
-            return Err(invalid("polynomial and gist context spaces differ"));
-        }
+        assert!(
+            self.domain_space() == context.space(),
+            "polynomial and gist context spaces differ"
+        );
         if self.is_cst() {
             return Ok(self);
         }
@@ -2456,14 +2499,15 @@ impl QPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-    pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn gist_params(self, context: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         let context =
             Set::universe(set_space(self.domain_space().clone())).intersect_params(context)?;
-        self.try_align_params(context.space())?.try_gist(context)
+        self.checked_align_params(context.space())?.gist(context)
     }
 }
 
@@ -2472,8 +2516,8 @@ impl PolynomialNode {
         &self,
         space: &LocalSpace,
         exponents: &mut [u32],
-        f: &mut impl FnMut(Term) -> IslResult<()>,
-    ) -> IslResult<()> {
+        f: &mut impl FnMut(Term) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         space.ctx().check_tick()?;
         match self {
             Self::Constant(value) if value.is_zero() => Ok(()),
@@ -2484,14 +2528,14 @@ impl PolynomialNode {
                     exponents: exponents.to_vec(),
                 }),
             }),
-            Self::Constant(_) => Err(invalid("cannot handle NaN/infty polynomial")),
+            Self::Constant(_) => panic!("cannot handle NaN/infty polynomial"),
             Self::Polynomial {
                 variable,
                 coefficients,
             } => {
                 for (exponent, coefficient) in coefficients.iter().enumerate() {
-                    exponents[*variable] = u32::try_from(exponent)
-                        .map_err(|_| invalid("polynomial exponent overflow"))?;
+                    exponents[*variable] =
+                        u32::try_from(exponent).expect("polynomial exponent overflow");
                     coefficient.foreach_term(space, exponents, f)?;
                 }
                 exponents[*variable] = 0;
@@ -2530,21 +2574,26 @@ impl Term {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn div(&self, pos: usize) -> Aff {
-        self.try_div(pos).expect("term division lookup failed")
+        self.ctx()
+            .clone()
+            .structural(|| self.checked_div(pos).expect("term division lookup failed"))
     }
 
     /// Return the affine expression inside the selected floor division.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_div(&self, pos: usize) -> IslResult<Aff> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_div(&self, pos: usize) -> LimitResult<Aff> {
         self.ctx().check_tick()?;
-        if pos >= self.local_space().n_div() {
-            return Err(invalid("term division position out of bounds"));
-        }
+        assert!(
+            pos < self.local_space().n_div(),
+            "term division position out of bounds"
+        );
         let row = self.local_space().divisions().row(pos);
         Ok(Aff::from_coefficients(
             self.local_space().clone(),
@@ -2555,23 +2604,14 @@ impl Term {
 }
 
 impl BasicMap {
-    #[must_use]
-    /// Convert the quasi-polynomial to its graph.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn from_qpolynomial(qp: QPolynomial) -> Self {
-        Self::try_from_qpolynomial(qp).expect("polynomial graph conversion failed")
-    }
-
     /// Convert the quasi-polynomial to its graph.
     ///
     /// # Errors
     ///
-    /// Returns an error if the polynomial is not quasi-affine or the context interrupts the computation.
-    pub fn try_from_qpolynomial(qp: QPolynomial) -> IslResult<Self> {
-        Self::from_aff(qp.try_as_aff()?).map_err(Into::into)
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn from_qpolynomial(qp: QPolynomial) -> LimitResult<Self> {
+        Self::from_aff(qp.checked_as_aff()?)
     }
 }
 
@@ -2616,7 +2656,7 @@ impl PwDimValue for QPolynomial {
 }
 
 impl QPolynomial {
-    pub(super) fn terms_of_sign(&self, signs: &[i32], target: i32) -> IslResult<Self> {
+    pub(super) fn terms_of_sign(&self, signs: &[i32], target: i32) -> LimitResult<Self> {
         let mut node = zero_polynomial_node();
         self.try_foreach_term(|term| {
             let mut sign = val_sign(&term.coefficient());
@@ -2627,7 +2667,7 @@ impl QPolynomial {
                 }
             }
             if sign == target {
-                let term = Self::try_from_term(term)?;
+                let term = Self::checked_from_term(term)?;
                 node = PolynomialNode::sum(&node, &term.core.node, self.ctx())?;
             }
             Ok(())
@@ -2635,7 +2675,7 @@ impl QPolynomial {
         Ok(Self::from_node(self.local_space().clone(), node))
     }
 
-    pub(super) fn make_divs_pos(self, signs: &[i32]) -> IslResult<Self> {
+    pub(super) fn make_divs_pos(self, signs: &[i32]) -> LimitResult<Self> {
         let ctx = self.ctx();
         let first = self.domain_space().total_dim();
         let mut rows = self.div_rows();
@@ -2679,7 +2719,7 @@ impl QPolynomial {
         Ok(self.replace_divs(node, rows))
     }
 
-    pub(super) fn drop_floors(self, down: bool) -> IslResult<Self> {
+    pub(super) fn drop_floors(self, down: bool) -> LimitResult<Self> {
         let ctx = self.ctx();
         let first = self.domain_space().total_dim();
         let mut node = self.core.node.clone();
@@ -2699,7 +2739,7 @@ impl QPolynomial {
         ))
     }
 
-    pub(super) fn fix_div(self, i: usize, value: &Int) -> IslResult<Self> {
+    pub(super) fn fix_div(self, i: usize, value: &Int) -> LimitResult<Self> {
         let ctx = self.ctx();
         let column = 2 + self.domain_space().total_dim() + i;
         let mut rows = self.div_rows();
@@ -2715,16 +2755,16 @@ impl QPolynomial {
         Ok(self.replace_divs(node, rows))
     }
 
-    pub(super) fn lift_with_domain(&self, space: &Space) -> IslResult<Self> {
+    pub(super) fn lift_with_domain(&self, space: &Space) -> LimitResult<Self> {
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
         let extra = space.total_dim() - self.domain_space().total_dim();
         self.clone()
-            .try_add_dims(SetDim::Set, extra)
+            .checked_add_dims(SetDim::Set, extra)
             .map(|value| value.reset_domain_space(space.clone()))
     }
 
-    pub(super) fn try_opt_on_domain(&self, mut domain: Set, maximize: bool) -> IslResult<Val> {
+    pub(super) fn try_opt_on_domain(&self, mut domain: Set, maximize: bool) -> LimitResult<Val> {
         self.ctx().assert_same(domain.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;
@@ -2745,10 +2785,10 @@ impl QPolynomial {
             }
         }
         let mut optimum = None;
-        for point in domain.points()? {
+        for point in domain.points().map_err(crate::ScanError::bounded)? {
             let point = point?;
             ctx.check_tick()?;
-            let value = self.try_eval(&point)?;
+            let value = self.eval(&point)?;
             optimum = Some(match optimum.take() {
                 None => value,
                 Some(previous) => {
@@ -2811,7 +2851,7 @@ impl QPolynomial {
         self,
         space: Space,
         inverse: &crate::math::raw_mat::RawMat,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         self.ctx().assert_same(space.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;
@@ -2874,15 +2914,15 @@ mod arithmetic_tests {
         let infinity = QPolynomial::infty_on_domain(domain.clone());
         let negative_infinity = QPolynomial::neginfty_on_domain(domain.clone());
         let nan = QPolynomial::nan_on_domain(domain);
-        assert!(nan.clone().pow(0).is_one());
-        assert!(zero.clone().pow(0).is_one());
+        assert!(nan.clone().pow(0).unwrap().is_one());
+        assert!(zero.clone().pow(0).unwrap().is_one());
         assert!((zero.clone() * infinity.clone()).is_zero());
         assert!((zero * nan).is_nan());
         assert!((variable * infinity.clone()).is_nan());
         assert!((infinity.clone() + negative_infinity).is_nan());
-        assert!((one.clone().scale_val(-2) * infinity).is_neginfty());
+        assert!((one.clone().scale_val(-2).unwrap() * infinity).is_neginfty());
         assert_eq!(
-            one.scale_down_val(-2).constant_value(),
+            one.scale_down_val(-2).unwrap().constant_value(),
             Some(ctx.val_fraction(-1, 2))
         );
     }

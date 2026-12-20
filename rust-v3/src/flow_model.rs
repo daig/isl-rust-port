@@ -3,7 +3,7 @@ mod scheduled;
 
 pub use access::{AccessInfo, AccessLevelBefore, AccessRestriction, Flow};
 
-use crate::{Context, IslResult, Schedule, Space, SpaceTuple, UnionMap};
+use crate::{Context, LimitResult, Schedule, Space, SpaceTuple, UnionMap};
 use core::fmt;
 use std::rc::Rc;
 
@@ -286,7 +286,7 @@ impl UnionFlow {
         full_non_must_dependence: &UnionMap,
         must_no_source: UnionMap,
         non_must_no_source: &UnionMap,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let parameters = must_dependence.parameter_space();
         let operands = [
             non_must_dependence,

@@ -1,17 +1,17 @@
 use super::bound::{Bounds, constant_bound};
-use super::{dim_size, invalid, set_space};
+use super::{dim_size, set_space};
 use crate::int::Int;
 use crate::math::morph::factorize_basic_set;
 use crate::{
-    BasicSet, Cell, FoldKind, IslResult, LocalSpace, PwQPolynomial, PwQPolynomialFold, QPolynomial,
-    QPolynomialFold, Set, SetDim, Val,
+    BasicSet, Cell, FoldKind, LimitResult, LocalSpace, PwQPolynomial, PwQPolynomialFold,
+    QPolynomial, QPolynomialFold, Set, SetDim, Val,
 };
 
 pub(super) fn bound_on_domain(
     domain: BasicSet,
     qp: QPolynomial,
     kind: FoldKind,
-) -> IslResult<(PwQPolynomialFold, bool)> {
+) -> LimitResult<(PwQPolynomialFold, bool)> {
     domain.ctx().assert_same(qp.ctx());
     let ctx = domain.ctx().clone();
     let tick = &mut || ctx.check_tick();
@@ -38,40 +38,40 @@ fn recursive(
     qp: QPolynomial,
     kind: FoldKind,
     groups: &[usize],
-) -> IslResult<(PwQPolynomialFold, bool)> {
+) -> LimitResult<(PwQPolynomialFold, bool)> {
     domain.ctx().assert_same(qp.ctx());
     let ctx = domain.ctx().clone();
     ctx.check_tick()?;
     let n_param = qp.dim(SetDim::Param);
     let n_var = qp.dim(SetDim::Set);
     let last = groups.last().copied().expect("Bernstein variable group");
-    let problem = PwQPolynomial::try_from_piece(Set::from_basic_set(domain), qp)?.try_move_dims(
-        SetDim::Param,
-        n_param,
-        SetDim::Set,
-        ..n_var - last,
-    )?;
-    let (mut fold, mut tight) = problem.try_bound(kind)?;
+    let problem = PwQPolynomial::checked_from_piece(Set::from_basic_set(domain), qp)?
+        .checked_move_dims(SetDim::Param, n_param, SetDim::Set, ..n_var - last)?;
+    let (mut fold, mut tight) = problem.bound(kind)?;
     for &count in groups[..groups.len() - 1].iter().rev() {
         ctx.check_tick()?;
         let n_param = fold.dim(SetDim::Param);
-        let problem = fold.try_move_dims(SetDim::Set, 0, SetDim::Param, n_param - count..)?;
-        let (bound, exact) = problem.try_bound()?;
+        let problem = fold.checked_move_dims(SetDim::Set, 0, SetDim::Param, n_param - count..)?;
+        let (bound, exact) = problem.bound()?;
         tight &= exact;
         fold = bound;
     }
     Ok((fold, tight))
 }
 
-fn base(domain: BasicSet, qp: QPolynomial, kind: FoldKind) -> IslResult<(PwQPolynomialFold, bool)> {
+fn base(
+    domain: BasicSet,
+    qp: QPolynomial,
+    kind: FoldKind,
+) -> LimitResult<(PwQPolynomialFold, bool)> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
-    if qp.try_degree()? <= 0 {
+    if qp.degree()? <= 0 {
         return Ok((constant_bound(domain, qp, kind)?, true));
     }
     let param_space = qp.domain_space().clone().params();
     let mut bounds = Bounds::new(kind, param_space);
-    let poly = qp.try_homogenize()?;
+    let poly = qp.homogenize()?;
     let mut cells = Vec::new();
     domain.compute_vertices()?.foreach_disjoint_cell(|cell| {
         cells.push(cell);
@@ -83,7 +83,7 @@ fn base(domain: BasicSet, qp: QPolynomial, kind: FoldKind) -> IslResult<(PwQPoly
     bounds.finish()
 }
 
-fn vertex_rows(vertex: &BasicSet) -> IslResult<Vec<&[Int]>> {
+fn vertex_rows(vertex: &BasicSet) -> LimitResult<Vec<&[Int]>> {
     let ctx = vertex.ctx();
     let n_param = vertex.space().n_param();
     let n_var = dim_size(vertex.space(), SetDim::Set);
@@ -103,12 +103,13 @@ fn vertex_rows(vertex: &BasicSet) -> IslResult<Vec<&[Int]>> {
             rows[position] = Some(row);
         }
     }
-    rows.into_iter()
-        .map(|row| row.ok_or_else(|| invalid("vertex coordinate has no isolated pivot")))
-        .collect()
+    Ok(rows
+        .into_iter()
+        .map(|row| row.expect("vertex coordinate has no isolated pivot"))
+        .collect())
 }
 
-fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> IslResult<()> {
+fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> LimitResult<()> {
     cell.ctx().assert_same(poly.ctx());
     let ctx = cell.ctx();
     ctx.check_tick()?;
@@ -128,7 +129,7 @@ fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> Is
     if n_vertices == 0 {
         return Ok(());
     }
-    let poly = poly.clone().try_add_dims(SetDim::Set, n_vertices)?;
+    let poly = poly.clone().checked_add_dims(SetDim::Set, n_vertices)?;
     let domain = set_space(poly.domain_space().clone());
     let local = LocalSpace::from(domain.as_space().clone());
     let n_param = poly.dim(SetDim::Param);
@@ -138,8 +139,9 @@ fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> Is
         ctx.check_tick()?;
         let vertex = cell.vertex(i);
         let rows = vertex_rows(vertex.set())?;
-        let alpha = QPolynomial::try_var_on_domain(domain.clone(), SetDim::Set, n_original + i)?;
-        substitutions[0] = substitutions[0].clone().try_add(alpha.clone())?;
+        let alpha =
+            QPolynomial::checked_var_on_domain(domain.clone(), SetDim::Set, n_original + i)?;
+        substitutions[0] = substitutions[0].clone().add(alpha.clone())?;
         let mut is_integral = true;
         for (j, row) in rows.into_iter().enumerate() {
             ctx.check_tick()?;
@@ -148,15 +150,15 @@ fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> Is
             let denominator = -pivot;
             let coordinate =
                 QPolynomial::from_affine(local.clone(), &row[..=n_param], &denominator)?;
-            let term = coordinate.try_mul(alpha.clone())?;
-            substitutions[1 + j] = substitutions[1 + j].clone().try_add(term)?;
+            let term = coordinate.mul(alpha.clone())?;
+            substitutions[1 + j] = substitutions[1 + j].clone().add(term)?;
         }
         integral.push(is_integral);
     }
     let expanded = poly
-        .try_substitute(SetDim::Set, 0, &substitutions)?
-        .try_drop_dims(SetDim::Set, ..n_original)?;
-    let degree = expanded.try_degree()?.max(0);
+        .substitute(SetDim::Set, 0, &substitutions)?
+        .checked_drop_dims(SetDim::Set, ..n_original)?;
+    let degree = expanded.degree()?.max(0);
     let degree = usize::try_from(degree).expect("nonnegative degree");
     let mut factorials = Vec::with_capacity(degree + 1);
     factorials.push(Int::one());
@@ -176,11 +178,11 @@ fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> Is
     };
     coefficients.extract(&expanded, n_vertices - 1, degree, &Int::one(), None)?;
     bounds.add(
-        PwQPolynomialFold::try_from_piece(guard.clone(), coefficients.loose)?,
+        PwQPolynomialFold::checked_from_piece(guard.clone(), coefficients.loose)?,
         false,
     )?;
     bounds.add(
-        PwQPolynomialFold::try_from_piece(guard.clone(), coefficients.tight)?,
+        PwQPolynomialFold::checked_from_piece(guard.clone(), coefficients.tight)?,
         true,
     )
 }
@@ -201,7 +203,7 @@ impl Coefficients<'_> {
         remaining: usize,
         factor: &Int,
         vertex: Option<usize>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         let ctx = poly.ctx();
         ctx.check_tick()?;
         let degree = self.factorials.len() - 1;
@@ -217,10 +219,10 @@ impl Coefficients<'_> {
             } else {
                 exponent
             };
-            let next = poly.try_coeff(
+            let next = poly.coeff(
                 SetDim::Set,
                 position,
-                u32::try_from(power).map_err(|_| invalid("Bernstein exponent overflow"))?,
+                u32::try_from(power).expect("Bernstein exponent overflow"),
             )?;
             let factor = factor * &self.factorials[power];
             let vertex = if power == degree {
@@ -234,16 +236,16 @@ impl Coefficients<'_> {
             }
             let multinomial = self.factorials[degree].div_exact(&factor);
             let coefficient = next
-                .try_project_domain_on_params()?
+                .project_domain_on_params()?
                 .reset_domain_space(self.guard.space().clone())
-                .scale_down_val(Val::from_integer(ctx, multinomial));
+                .scale_down_val(Val::from_integer(ctx, multinomial))?;
             let fold = QPolynomialFold::from_qpolynomial(self.tight.kind(), coefficient);
             let destination = if degree == 0 || vertex.is_some_and(|i| self.integral[i]) {
                 &mut self.tight
             } else {
                 &mut self.loose
             };
-            *destination = destination.clone().try_fold_on_domain(self.guard, fold)?;
+            *destination = destination.clone().fold_on_domain(self.guard, fold)?;
         }
         Ok(())
     }

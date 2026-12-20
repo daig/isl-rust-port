@@ -1,5 +1,5 @@
 use super::{Printer, YamlStyle, printer_action};
-use crate::{IslError, IslResult};
+use crate::{PrintError, PrintResult};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
@@ -14,13 +14,13 @@ pub(super) enum State {
 }
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
-    printer_action!(try_yaml_start_mapping, yaml_start_mapping, begin_mapping);
-    printer_action!(try_yaml_end_mapping, yaml_end_mapping, finish_mapping);
-    printer_action!(try_yaml_start_sequence, yaml_start_sequence, begin_sequence);
-    printer_action!(try_yaml_end_sequence, yaml_end_sequence, finish_sequence);
-    printer_action!(try_yaml_next, yaml_next, next_yaml);
+    printer_action!(yaml_start_mapping, begin_mapping);
+    printer_action!(yaml_end_mapping, finish_mapping);
+    printer_action!(yaml_start_sequence, begin_sequence);
+    printer_action!(yaml_end_sequence, finish_sequence);
+    printer_action!(yaml_next, next_yaml);
 
-    pub(super) fn enter_yaml(&mut self, end_of_line: bool) -> IslResult<()> {
+    pub(super) fn enter_yaml(&mut self, end_of_line: bool) -> PrintResult<()> {
         let Some(state) = self.state.yaml.last().copied() else {
             return Ok(());
         };
@@ -59,7 +59,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn begin_mapping(&mut self) -> IslResult<()> {
+    pub(super) fn begin_mapping(&mut self) -> PrintResult<()> {
         self.enter_yaml(self.state.style == YamlStyle::Block)?;
         if self.state.style == YamlStyle::Flow {
             self.raw("{ ")?;
@@ -77,7 +77,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn finish_mapping(&mut self) -> IslResult<()> {
+    pub(super) fn finish_mapping(&mut self) -> PrintResult<()> {
         let state = self.state.yaml.pop().ok_or_else(no_yaml)?;
         if self.state.style == YamlStyle::Flow {
             return self.raw(" }");
@@ -95,7 +95,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    pub(super) fn begin_sequence(&mut self) -> IslResult<()> {
+    pub(super) fn begin_sequence(&mut self) -> PrintResult<()> {
         self.enter_yaml(self.state.style == YamlStyle::Block)?;
         self.state.yaml.push(State::FirstItem);
         if self.state.style == YamlStyle::Flow {
@@ -104,7 +104,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn finish_sequence(&mut self) -> IslResult<()> {
+    pub(super) fn finish_sequence(&mut self) -> PrintResult<()> {
         let state = self.state.yaml.pop().ok_or_else(no_yaml)?;
         if self.state.style == YamlStyle::Flow {
             return self.raw(" ]");
@@ -124,7 +124,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn next_yaml(&mut self) -> IslResult<()> {
+    pub(super) fn next_yaml(&mut self) -> PrintResult<()> {
         let state = self.state.yaml.last_mut().ok_or_else(no_yaml)?;
         *state = match *state {
             State::Key => State::ValueStart,
@@ -135,12 +135,12 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn yaml_key(&mut self, key: &str) -> IslResult<()> {
+    pub(super) fn yaml_key(&mut self, key: &str) -> PrintResult<()> {
         self.text(key)?;
         self.next_yaml()
     }
 }
 
-fn no_yaml() -> IslError {
-    IslError::__Bridge("not in YAML construct".into())
+fn no_yaml() -> PrintError {
+    PrintError::InvalidYamlState("not in YAML construct")
 }

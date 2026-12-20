@@ -12,7 +12,7 @@ mod yaml;
 
 pub use ast::AstPrintOptions;
 
-use crate::{AstOp, Context, Id, IslError, IslResult};
+use crate::{AstOp, Context, Id, PrintError, PrintResult};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
@@ -40,36 +40,36 @@ pub enum YamlStyle {
 }
 
 mod sealed {
-    use super::{IoWriter, IslResult, Write, write_error};
+    use super::{IoWriter, PrintResult, Write, write_error};
     pub trait Sink {
-        fn emit(&mut self, text: &str) -> IslResult<()>;
-        fn flush_sink(&mut self) -> IslResult<()>;
+        fn emit(&mut self, text: &str) -> PrintResult<()>;
+        fn flush_sink(&mut self) -> PrintResult<()>;
     }
     impl Sink for String {
-        fn emit(&mut self, text: &str) -> IslResult<()> {
+        fn emit(&mut self, text: &str) -> PrintResult<()> {
             self.push_str(text);
             Ok(())
         }
-        fn flush_sink(&mut self) -> IslResult<()> {
+        fn flush_sink(&mut self) -> PrintResult<()> {
             self.clear();
             Ok(())
         }
     }
     impl<W: Write> Sink for IoWriter<W> {
-        fn emit(&mut self, text: &str) -> IslResult<()> {
+        fn emit(&mut self, text: &str) -> PrintResult<()> {
             self.0
                 .write_all(text.as_bytes())
                 .map_err(|e| write_error(&e))
         }
-        fn flush_sink(&mut self) -> IslResult<()> {
+        fn flush_sink(&mut self) -> PrintResult<()> {
             self.0.flush().map_err(|e| write_error(&e))
         }
     }
     impl Sink for &mut dyn Sink {
-        fn emit(&mut self, text: &str) -> IslResult<()> {
+        fn emit(&mut self, text: &str) -> PrintResult<()> {
             (**self).emit(text)
         }
-        fn flush_sink(&mut self) -> IslResult<()> {
+        fn flush_sink(&mut self) -> PrintResult<()> {
             (**self).flush_sink()
         }
     }
@@ -118,26 +118,19 @@ impl<S> fmt::Debug for Printer<S> {
 }
 
 macro_rules! printer_action {
-    ($try:ident, $method:ident, $inner:ident $(, $arg:ident: $ty:ty)*) => {
+    ($method:ident, $inner:ident $(, $arg:ident: $ty:ty)*) => {
         /// Emits output or advances the printer state.
         ///
         /// # Errors
         ///
         /// Returns an error on cancellation, quota exhaustion, invalid state, or write failure.
-        pub fn $try(&mut self, $($arg: $ty),*) -> IslResult<&mut Self> {
+        #[track_caller]
+        pub fn $method(&mut self, $($arg: $ty),*) -> PrintResult<&mut Self> {
             self.ctx.check_tick()?;
             self.$inner($($arg),*)?;
             Ok(self)
         }
 
-        /// Emits output or advances the printer state.
-        ///
-        /// # Panics
-        ///
-        /// Panics if the corresponding fallible operation fails.
-        pub fn $method(&mut self, $($arg: $ty),*) -> &mut Self {
-            self.$try($($arg),*).expect("isl printer operation failed")
-        }
     };
 }
 
@@ -162,12 +155,6 @@ impl Printer<String> {
     #[must_use]
     pub fn into_string(self) -> String {
         self.output
-    }
-    /// # Errors
-    /// Returns cancellation or quota errors.
-    pub fn try_get_str(&self) -> IslResult<String> {
-        self.ctx.check_tick()?;
-        Ok(self.get_str())
     }
 }
 impl<W> Printer<IoWriter<W>> {
@@ -249,93 +236,62 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self
     }
 
-    /// # Errors
-    ///
-    /// Returns an error if checking the operation budget or cancellation fails.
-    ///
     /// # Panics
     ///
     /// Panics if the identifier belongs to a different context.
-    pub fn try_has_note(&self, id: &Id) -> IslResult<bool> {
-        self.ctx.assert_same(id.ctx());
-        self.ctx.check_tick()?;
-        Ok(self.state.notes.contains_key(&id.allocation_key()))
-    }
-
-    /// # Panics
-    ///
-    /// Panics if the identifier belongs to a different context or the operation fails.
     #[must_use]
+    #[track_caller]
     pub fn has_note(&self, id: &Id) -> bool {
-        self.try_has_note(id).expect("checking printer note")
+        self.ctx.assert_same(id.ctx());
+        self.ctx.record_op();
+        self.state.notes.contains_key(&id.allocation_key())
     }
 
-    /// # Errors
-    ///
-    /// Returns an error if checking the operation budget or cancellation fails.
-    ///
     /// # Panics
     ///
     /// Panics if the identifier belongs to a different context.
-    pub fn try_get_note(&self, id: &Id) -> IslResult<Option<Id>> {
+    #[must_use]
+    #[track_caller]
+    pub fn get_note(&self, id: &Id) -> Option<Id> {
         self.ctx.assert_same(id.ctx());
-        self.ctx.check_tick()?;
-        Ok(self
-            .state
+        self.ctx.record_op();
+        self.state
             .notes
             .get(&id.allocation_key())
-            .map(|(_, note)| note.clone()))
+            .map(|(_, note)| note.clone())
     }
 
-    /// # Panics
-    ///
-    /// Panics if the identifier belongs to a different context or the operation fails.
-    #[must_use]
-    pub fn get_note(&self, id: &Id) -> Option<Id> {
-        self.try_get_note(id).expect("getting printer note")
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if checking the operation budget or cancellation fails.
-    ///
     /// # Panics
     ///
     /// Panics if either identifier belongs to a different context.
-    pub fn try_set_note(&mut self, id: Id, note: Id) -> IslResult<&mut Self> {
+    #[track_caller]
+    pub fn set_note(&mut self, id: Id, note: Id) -> &mut Self {
         self.ctx.assert_same(id.ctx());
         self.ctx.assert_same(note.ctx());
-        self.ctx.check_tick()?;
+        self.ctx.record_op();
         self.state.notes.insert(id.allocation_key(), (id, note));
-        Ok(self)
+        self
     }
 
-    /// # Panics
-    ///
-    /// Panics if either identifier belongs to a different context or the operation fails.
-    pub fn set_note(&mut self, id: Id, note: Id) -> &mut Self {
-        self.try_set_note(id, note).expect("setting printer note")
-    }
-
-    printer_action!(try_start_line, start_line, begin_line);
-    printer_action!(try_end_line, end_line, finish_line);
-    printer_action!(try_print_str, print_str, text, value: &str);
-    printer_action!(try_print_int, print_int, small_int, value: i32);
-    printer_action!(try_print_double, print_double, double, value: f64);
-    printer_action!(try_flush, flush, flush_output);
+    printer_action!(start_line, begin_line);
+    printer_action!(end_line, finish_line);
+    printer_action!(print_str, text, value: &str);
+    printer_action!(print_int, small_int, value: i32);
+    printer_action!(print_double, double, value: f64);
+    printer_action!(flush, flush_output);
 
     fn adjust_indent(&mut self, delta: i32) {
         self.state.indent = self.state.indent.saturating_add_signed(delta as isize);
     }
 
-    fn write(output: &mut S, text: &str) -> IslResult<()> {
+    fn write(output: &mut S, text: &str) -> PrintResult<()> {
         output.emit(text)
     }
-    fn raw(&mut self, text: &str) -> IslResult<()> {
+    fn raw(&mut self, text: &str) -> PrintResult<()> {
         Self::write(&mut self.output, text)
     }
 
-    fn spaces(&mut self, mut n: usize) -> IslResult<()> {
+    fn spaces(&mut self, mut n: usize) -> PrintResult<()> {
         const SPACES: &str = "                                                                ";
         while n >= SPACES.len() {
             self.raw(SPACES)?;
@@ -344,7 +300,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.raw(&SPACES[..n])
     }
 
-    fn begin_line(&mut self) -> IslResult<()> {
+    fn begin_line(&mut self) -> PrintResult<()> {
         Self::write(
             &mut self.output,
             self.state.indent_prefix.as_deref().unwrap_or(""),
@@ -353,41 +309,44 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Self::write(&mut self.output, self.state.prefix.as_deref().unwrap_or(""))
     }
 
-    fn finish_line(&mut self) -> IslResult<()> {
+    fn finish_line(&mut self) -> PrintResult<()> {
         Self::write(&mut self.output, self.state.suffix.as_deref().unwrap_or(""))?;
         self.raw("\n")
     }
 
-    fn text(&mut self, value: &str) -> IslResult<()> {
+    fn text(&mut self, value: &str) -> PrintResult<()> {
         self.enter_yaml(false)?;
         self.raw(value)
     }
 
-    fn small_int(&mut self, value: i32) -> IslResult<()> {
+    fn small_int(&mut self, value: i32) -> PrintResult<()> {
         self.text(&value.to_string())
     }
 
-    fn integer(&mut self, value: &crate::int::Int) -> IslResult<()> {
+    fn integer(&mut self, value: &crate::int::Int) -> PrintResult<()> {
         let number = value.to_string();
         self.enter_yaml(false)?;
         self.spaces(self.state.int_width.saturating_sub(number.len()))?;
         self.raw(&number)
     }
 
-    fn double(&mut self, value: f64) -> IslResult<()> {
+    fn double(&mut self, value: f64) -> PrintResult<()> {
         self.text(&format_double(value))
     }
 
-    fn flush_output(&mut self) -> IslResult<()> {
+    fn flush_output(&mut self) -> PrintResult<()> {
         self.output.flush_sink()
     }
-    fn unsupported(&self, object: &str) -> IslError {
-        IslError::__Bridge(format!("{:?} output for {object}", self.state.format))
+    fn unsupported(&self, object: &'static str) -> PrintError {
+        PrintError::UnsupportedFormat {
+            format: self.state.format,
+            object,
+        }
     }
 }
 
-fn write_error(error: &std::io::Error) -> IslError {
-    IslError::__Bridge(format!("printer I/O failed: {error}"))
+fn write_error(error: &std::io::Error) -> PrintError {
+    PrintError::Io(error.to_string())
 }
 
 // %g rounds to six significant digits and chooses notation using the rounded exponent.

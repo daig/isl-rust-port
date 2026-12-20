@@ -9,19 +9,22 @@ fn borrowed_writer_and_dynamic_callbacks() {
     let ctx = Context::new();
     let user = AstNode::user(AstExpr::identifier(ctx.id("stmt")));
     let options = AstPrintOptions::new(&ctx).set_print_user(|p, _, _| {
-        p.try_print_str("body")?;
+        p.print_str("body")?;
         Ok(())
     });
     let mut bytes = Vec::new();
     let mut p = Printer::to_writer(&ctx, &mut bytes);
     p.writer_mut().push(b'<');
-    user.try_print(&mut p, &options).unwrap().print_str(">");
+    user.print(&mut p, &options)
+        .unwrap()
+        .print_str(">")
+        .unwrap();
     assert_eq!(p.writer().as_slice(), b"<body>");
-    assert!(p.try_yaml_next().is_err());
-    p.print_str("!");
+    assert!(p.yaml_next().is_err());
+    p.print_str("!").unwrap();
     assert_eq!(p.into_writer(), b"<body>!");
     let mut text = Printer::to_str(&ctx);
-    user.print(&mut text, &options);
+    user.print(&mut text, &options).unwrap();
     assert_eq!(text.as_str(), "body");
     assert_eq!(text.into_string(), "body");
 }
@@ -29,10 +32,12 @@ fn borrowed_writer_and_dynamic_callbacks() {
 #[test]
 fn sequence_of_bands() {
     let ctx = Context::new();
-    let domain = ctx.read_union_set("{ A[i,j]:0<=i<3 and 0<=j<2; B[i]:0<=i<3 }");
-    let first_filter = ctx.read_union_set("{ A[i,j] }");
-    let second_filter = ctx.read_union_set("{ B[i] }");
-    let partial = |s| MultiUnionPwAff::from_union_map(ctx.read_union_map(s));
+    let domain = ctx
+        .read_union_set("{ A[i,j]:0<=i<3 and 0<=j<2; B[i]:0<=i<3 }")
+        .unwrap();
+    let first_filter = ctx.read_union_set("{ A[i,j] }").unwrap();
+    let second_filter = ctx.read_union_set("{ B[i] }").unwrap();
+    let partial = |s| MultiUnionPwAff::from_union_map(ctx.read_union_map(s).unwrap());
     let i = partial("{ A[i,j]->[i] }");
     let j = partial("{ A[i,j]->[j] }");
     let k = partial("{ B[i]->[i] }");
@@ -51,7 +56,7 @@ fn sequence_of_bands() {
         ),
         (second_filter, Spec::band(k.unwrap().unwrap(), Spec::leaf())),
     ]);
-    let schedule = Schedule::from_spec(&domain, spec);
+    let schedule = Schedule::from_spec(&domain, spec).unwrap();
     let second = schedule.at([0, 1, 0]);
     assert_eq!(second.kind(), ScheduleNodeKind::Band);
     assert_eq!(
@@ -64,8 +69,8 @@ fn sequence_of_bands() {
     );
     let first = schedule.at([0]).at([0, 0]);
     assert!(first.band_is_permutable() && first.band_member_is_coincident(0));
-    let ast = AstBuild::new(&ctx).node_from_schedule(&schedule);
-    let code = ast.to_c_str();
+    let ast = AstBuild::new(&ctx).node_from_schedule(&schedule).unwrap();
+    let code = ast.to_c_str().unwrap();
     assert!(code.contains("A(") && code.contains("B("), "{code}");
     let mut seen = 0;
     let result = schedule.walk_top_down(|node| {
@@ -80,9 +85,9 @@ fn sequence_of_bands() {
     });
     assert_eq!(result, Break(3));
     assert_eq!(ast.walk_top_down(|n| Break(n.kind())), Break(ast.kind()));
-    assert!(Schedule::try_from_spec(&domain, Spec::set([])).is_err());
+    assert!(Schedule::from_spec(&domain, Spec::set([])).is_err());
     assert!(
-        Schedule::try_from_spec(
+        Schedule::from_spec(
             &domain,
             Spec::band_with_options(
                 i.unwrap().unwrap(),
@@ -100,18 +105,20 @@ fn sequence_of_bands() {
 #[test]
 fn filter_guard_and_mark() {
     let ctx = Context::new();
-    let domain = ctx.read_union_set("[N]->{ A[i]:0<=i<N }");
-    let guard = ctx.read_set("[N]->{ []:N>=1 }");
+    let domain = ctx.read_union_set("[N]->{ A[i]:0<=i<N }").unwrap();
+    let guard = ctx.read_set("[N]->{ []:N>=1 }").unwrap();
     let spec = Spec::filter(
         &domain,
         Spec::guard(&guard, Spec::mark(ctx.id("inside"), Spec::leaf())),
     );
-    let schedule = Schedule::from_spec(&domain, spec);
+    let schedule = Schedule::from_spec(&domain, spec).unwrap();
     assert_eq!(schedule.at([0, 0]).kind(), ScheduleNodeKind::Guard);
     assert!(
         AstBuild::new(&ctx)
             .node_from_schedule(&schedule)
+            .unwrap()
             .to_c_str()
+            .unwrap()
             .contains("A(")
     );
 }
@@ -119,8 +126,8 @@ fn filter_guard_and_mark() {
 #[test]
 fn shared_iterators_and_borrowed_algebra() {
     let ctx = Context::new();
-    let left = ctx.read_set("{ [i]:0<=i<=3 }");
-    let right = ctx.read_set("{ [i]:2<=i<=5 }");
+    let left = ctx.read_set("{ [i]:0<=i<=3 }").unwrap();
+    let right = ctx.read_set("{ [i]:2<=i<=5 }").unwrap();
     let shared = left.intersect(&right).unwrap();
     let basic = (&shared).into_iter().next().unwrap();
     assert_eq!(
@@ -139,7 +146,7 @@ fn shared_iterators_and_borrowed_algebra() {
         vertices.unwrap().n_cell()
     );
     assert!(right.is_equal(isl::Set::from(&right)).unwrap());
-    let unbounded = ctx.read_set("{ [i]:i>=100 or i=0 }");
+    let unbounded = ctx.read_set("{ [i]:i>=100 or i=0 }").unwrap();
     assert!(unbounded.points().is_err());
     let expr = AstExpr::operation(
         isl::AstOp::Min,
@@ -154,19 +161,27 @@ fn shared_iterators_and_borrowed_algebra() {
 fn borrowed_polynomial_terms() {
     let ctx = Context::new();
     let x = isl::QPolynomial::var_on_domain(ctx.set_space(0, 1), isl::SetDim::Set, 0);
-    let sum = isl::QPolynomial::from(&x).mul(&x).add(&x);
-    assert_eq!(sum.terms().len(), 2);
+    let sum = isl::QPolynomial::from(&x).mul(&x).unwrap().add(&x).unwrap();
+    assert_eq!(sum.terms().unwrap().len(), 2);
 }
 
 #[test]
 fn single_output_mapping() {
     let ctx = Context::new();
-    let mapping = ctx.read_pw_multi_aff("{ [7] }");
+    let mapping = ctx.read_pw_multi_aff("{ [7] }").unwrap();
     let build = AstBuild::new(&ctx);
-    assert_eq!(build.expr_from_pw_multi_aff(&mapping).to_c_str(), "7");
-    assert!(
+    assert_eq!(
         build
-            .try_expr_from_pw_multi_aff(ctx.read_pw_multi_aff("{ [7, 8] }"))
-            .is_err()
+            .expr_from_pw_multi_aff(&mapping)
+            .unwrap()
+            .to_c_str()
+            .unwrap(),
+        "7"
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || build.expr_from_pw_multi_aff(ctx.read_pw_multi_aff("{ [7, 8] }").unwrap())
+        ))
+        .is_err()
     );
 }

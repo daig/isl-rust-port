@@ -8,58 +8,31 @@ use crate::int::Int;
 use crate::math::{seq, simplify};
 use crate::storage::DenseRows;
 use crate::{
-    Aff, AstBuild, IslResult, MultiAff, MultiId, MultiPwAff, MultiUnionPwAff, MultiVal, PwAff,
+    Aff, AstBuild, MultiAff, MultiId, MultiPwAff, MultiUnionPwAff, MultiVal, PrintResult, PwAff,
     PwMultiAff, Set, Space, SpaceDim, UnionPwAff, UnionPwMultiAff,
 };
 
-printable!(Aff, try_print_aff, print_aff, write_aff);
-printable!(PwAff, try_print_pw_aff, print_pw_aff, write_pw_aff);
-printable!(
-    MultiAff,
-    try_print_multi_aff,
-    print_multi_aff,
-    write_multi_aff
-);
-printable!(
-    PwMultiAff,
-    try_print_pw_multi_aff,
-    print_pw_multi_aff,
-    write_pw_multi_aff
-);
-printable!(
-    MultiPwAff,
-    try_print_multi_pw_aff,
-    print_multi_pw_aff,
-    write_multi_pw_aff
-);
-printable!(
-    UnionPwAff,
-    try_print_union_pw_aff,
-    print_union_pw_aff,
-    write_union_pw_aff
-);
+printable!(Aff, print_aff, write_aff);
+printable!(PwAff, print_pw_aff, write_pw_aff);
+printable!(MultiAff, print_multi_aff, write_multi_aff);
+printable!(PwMultiAff, print_pw_multi_aff, write_pw_multi_aff);
+printable!(MultiPwAff, print_multi_pw_aff, write_multi_pw_aff);
+printable!(UnionPwAff, print_union_pw_aff, write_union_pw_aff);
 printable!(
     UnionPwMultiAff,
-    try_print_union_pw_multi_aff,
     print_union_pw_multi_aff,
     write_union_pw_multi_aff
 );
 printable!(
     MultiUnionPwAff,
-    try_print_multi_union_pw_aff,
     print_multi_union_pw_aff,
     write_multi_union_pw_aff
 );
-printable!(MultiId, try_print_multi_id, print_multi_id, write_multi_id);
-printable!(
-    MultiVal,
-    try_print_multi_val,
-    print_multi_val,
-    write_multi_val
-);
+printable!(MultiId, print_multi_id, write_multi_id);
+printable!(MultiVal, print_multi_val, write_multi_val);
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
-    pub(super) fn require_isl(&self, object: &str) -> IslResult<()> {
+    pub(super) fn require_isl(&self, object: &'static str) -> PrintResult<()> {
         if self.state.format == OutputFormat::Isl {
             Ok(())
         } else {
@@ -67,7 +40,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn write_aff(&mut self, aff: &Aff) -> IslResult<()> {
+    fn write_aff(&mut self, aff: &Aff) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(aff.local_space().space(), false)?;
@@ -80,7 +53,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn aff_body(&mut self, value: &Aff) -> IslResult<()> {
+    fn aff_body(&mut self, value: &Aff) -> PrintResult<()> {
         let space = value.local_space().space();
         if !space.is_params() {
             self.named_space_body(space, false, false)?;
@@ -91,7 +64,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text("]")
     }
 
-    fn aff_value(&mut self, space: &Space, value: &Aff) -> IslResult<()> {
+    fn aff_value(&mut self, space: &Space, value: &Aff) -> PrintResult<()> {
         let Some((denom, numerator)) = value.finite_parts() else {
             return self.text("NaN");
         };
@@ -105,7 +78,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn aff_numerator(&mut self, space: &Space, div: &DenseRows, coeff: &[Int]) -> IslResult<()> {
+    fn aff_numerator(&mut self, space: &Space, div: &DenseRows, coeff: &[Int]) -> PrintResult<()> {
         let start = 1 + space.total_dim();
         let modulo = (0..div.rows()).rev().find(|&i| {
             let v = &coeff[start + i];
@@ -143,7 +116,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn aff_c(&mut self, value: &Aff) -> IslResult<()> {
+    fn aff_c(&mut self, value: &Aff) -> PrintResult<()> {
         let Some((den, coeff)) = value.finite_parts() else {
             self.text("(")?;
             self.text("0")?;
@@ -167,7 +140,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         space: &Space,
         div: &DenseRows,
         coeff: &[Int],
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let mut first = true;
         for (pos, input) in coeff.iter().enumerate() {
             if input.is_zero() {
@@ -202,7 +175,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn affine_name_c(&mut self, space: &Space, div: &DenseRows, pos: usize) -> IslResult<()> {
+    fn affine_name_c(&mut self, space: &Space, div: &DenseRows, pos: usize) -> PrintResult<()> {
         if pos >= space.total_dim() {
             let (den, coeff) = div
                 .row(pos - space.total_dim())
@@ -226,7 +199,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         unreachable!("valid coordinate");
     }
 
-    fn write_pw_aff(&mut self, pw: &PwAff) -> IslResult<()> {
+    fn write_pw_aff(&mut self, pw: &PwAff) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(pw.space(), false)?;
@@ -235,20 +208,20 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
                 self.text(" }")
             }
             OutputFormat::C if !pw.plain_is_empty() => {
-                let build = AstBuild::try_from_context(pw.domain()?)?;
-                let expr = build.try_expr_from_pw_aff(pw.clone())?;
+                let build = AstBuild::checked_from_context(pw.domain()?)?;
+                let expr = build.expr_from_pw_aff(pw.clone())?;
                 self.write_ast_expr(&expr)
             }
             _ => Err(self.unsupported("pw_aff")),
         }
     }
 
-    fn empty_pw_body(&mut self, space: &Space) -> IslResult<()> {
+    fn empty_pw_body(&mut self, space: &Space) -> PrintResult<()> {
         self.space_body(space, false, false, &mut |p, _, _| p.text("0"))?;
         self.text(" : false")
     }
 
-    fn pw_aff_body(&mut self, pw: &PwAff) -> IslResult<()> {
+    fn pw_aff_body(&mut self, pw: &PwAff) -> PrintResult<()> {
         if pw.plain_is_empty() {
             return self.empty_pw_body(pw.space());
         }
@@ -262,7 +235,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn write_multi_aff(&mut self, ma: &MultiAff) -> IslResult<()> {
+    pub(super) fn write_multi_aff(&mut self, ma: &MultiAff) -> PrintResult<()> {
         self.require_isl("multi_aff")?;
         self.parameters(ma.space(), false)?;
         self.text("{ ")?;
@@ -270,7 +243,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn multi_aff_body(&mut self, ma: &MultiAff) -> IslResult<()> {
+    fn multi_aff_body(&mut self, ma: &MultiAff) -> PrintResult<()> {
         let domain = expression_domain_space(ma.space());
         let result = multi_result_dim(ma.space());
         self.space_body(ma.space(), false, false, &mut |p, t, i| {
@@ -282,7 +255,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         })
     }
 
-    fn write_pw_multi_aff(&mut self, pw: &PwMultiAff) -> IslResult<()> {
+    fn write_pw_multi_aff(&mut self, pw: &PwMultiAff) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(pw.space(), false)?;
@@ -295,7 +268,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn pw_multi_aff_body(&mut self, pw: &PwMultiAff) -> IslResult<()> {
+    fn pw_multi_aff_body(&mut self, pw: &PwMultiAff) -> PrintResult<()> {
         if pw.plain_is_empty() {
             return self.empty_pw_body(pw.space());
         }
@@ -310,7 +283,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn pw_multi_aff_c(&mut self, pw: &PwMultiAff) -> IslResult<()> {
+    fn pw_multi_aff_c(&mut self, pw: &PwMultiAff) -> PrintResult<()> {
         let space = pw.space();
         let name = space.range_tuple_id().and_then(crate::Id::name);
         match (name, dim(space, multi_result_dim(space))) {
@@ -334,7 +307,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    pub(super) fn set_c(&mut self, space: &Space, set: &Set) -> IslResult<()> {
+    pub(super) fn set_c(&mut self, space: &Space, set: &Set) -> PrintResult<()> {
         if set.n_basic_set() == 0 {
             return self.text("0");
         }
@@ -381,7 +354,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn write_multi_pw_aff(&mut self, value: &MultiPwAff) -> IslResult<()> {
+    fn write_multi_pw_aff(&mut self, value: &MultiPwAff) -> PrintResult<()> {
         self.require_isl("multi_pw_aff")?;
         let space = value.space();
         let domain = expression_domain_space(space);
@@ -421,13 +394,13 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn write_union_pw_aff(&mut self, value: &UnionPwAff) -> IslResult<()> {
+    fn write_union_pw_aff(&mut self, value: &UnionPwAff) -> PrintResult<()> {
         self.require_isl("union_pw_aff")?;
         self.parameters(value.parameter_space(), false)?;
         self.union_pw_aff_body(value)
     }
 
-    fn union_pw_aff_body(&mut self, value: &UnionPwAff) -> IslResult<()> {
+    fn union_pw_aff_body(&mut self, value: &UnionPwAff) -> PrintResult<()> {
         self.text("{ ")?;
         for (i, pw) in value.entries().enumerate() {
             if i != 0 {
@@ -438,7 +411,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    pub(super) fn write_union_pw_multi_aff(&mut self, value: &UnionPwMultiAff) -> IslResult<()> {
+    pub(super) fn write_union_pw_multi_aff(&mut self, value: &UnionPwMultiAff) -> PrintResult<()> {
         self.require_isl("union_pw_multi_aff")?;
         self.parameters(value.parameter_space(), false)?;
         self.text("{ ")?;
@@ -451,7 +424,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    pub(super) fn write_multi_union_pw_aff(&mut self, value: &MultiUnionPwAff) -> IslResult<()> {
+    pub(super) fn write_multi_union_pw_aff(&mut self, value: &MultiUnionPwAff) -> PrintResult<()> {
         self.require_isl("multi_union_pw_aff")?;
         let space = value.space();
         self.parameters(space, false)?;
@@ -475,7 +448,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    pub(super) fn write_multi_val(&mut self, value: &MultiVal) -> IslResult<()> {
+    pub(super) fn write_multi_val(&mut self, value: &MultiVal) -> PrintResult<()> {
         self.require_isl("multi_val")?;
         let space = value.space();
         self.parameters(space, false)?;
@@ -486,7 +459,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn write_multi_id(&mut self, value: &MultiId) -> IslResult<()> {
+    fn write_multi_id(&mut self, value: &MultiId) -> PrintResult<()> {
         self.require_isl("multi_id")?;
         let space = value.space();
         self.parameters(space, false)?;

@@ -1,5 +1,5 @@
 use crate::{
-    Aff, AstExpr, AstNode, AstNodeView, AstOp, BasicMap, BasicSet, Flow, Id, IslResult, Map,
+    Aff, AstExpr, AstNode, AstNodeView, AstOp, BasicMap, BasicSet, Flow, Id, LimitError, Map,
     MultiAff, MultiId, MultiPwAff, MultiUnionPwAff, MultiVal, PwAff, PwMultiAff, Schedule,
     ScheduleNode, Set, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet, Val,
 };
@@ -70,11 +70,10 @@ macro_rules! ops {
     ($handle:ty) => {
         impl $handle {
             /// Macro operators in min, max, floor division order.
-            /// # Panics
-            /// Panics if traversal is interrupted.
             pub fn ops(&self) -> impl Iterator<Item = AstOp> + use<> {
                 let mut ops = Vec::with_capacity(3);
-                self.foreach_ast_op(|op| ops.push(op));
+                self.ctx()
+                    .structural(|| self.collect_macro_ops(|op| ops.push(op)));
                 ops.into_iter()
             }
         }
@@ -91,38 +90,51 @@ pub enum Walk {
 }
 
 macro_rules! walk {
-    ($tree:ty,$node:ty,$this:ident,$callback:ident,$body:block) => {
+    ($tree:ty,$node:ty,$this:ident,$callback:ident,$tick:ident,$body:block) => {
         impl $tree {
             /// Visit in preorder, pruning children or breaking with a value.
             /// # Errors
             /// Propagates traversal and callback errors.
-            pub fn try_walk_top_down<B>(
+            pub fn try_walk_top_down<B, E: From<LimitError>>(
                 &self,
-                mut $callback: impl FnMut(&$node) -> IslResult<ControlFlow<B, Walk>>,
-            ) -> IslResult<ControlFlow<B>> {
+                $callback: impl FnMut(&$node) -> Result<ControlFlow<B, Walk>, E>,
+            ) -> Result<ControlFlow<B>, E> {
+                self.walk_with($callback, |ctx| ctx.check_tick().map_err(E::from))
+            }
+            fn walk_with<B, E>(
+                &self,
+                mut $callback: impl FnMut(&$node) -> Result<ControlFlow<B, Walk>, E>,
+                $tick: impl Fn(&crate::Context) -> Result<(), E>,
+            ) -> Result<ControlFlow<B>, E> {
                 let $this = self;
                 $body
             }
             /// Visit in preorder, pruning children or breaking with a value.
-            /// # Panics
-            /// Panics if traversal is interrupted.
             pub fn walk_top_down<B>(
                 &self,
                 mut f: impl FnMut(&$node) -> ControlFlow<B, Walk>,
             ) -> ControlFlow<B> {
-                self.try_walk_top_down(|n| Ok(f(n)))
-                    .expect("tree traversal interrupted")
+                match self.walk_with(
+                    |n| Ok::<_, std::convert::Infallible>(f(n)),
+                    |ctx| {
+                        ctx.record_op();
+                        Ok(())
+                    },
+                ) {
+                    Ok(flow) => flow,
+                    Err(never) => match never {},
+                }
             }
         }
     };
 }
-walk!(Schedule, ScheduleNode, tree, f, {
-    tree.root().try_walk_top_down(&mut f)
+walk!(Schedule, ScheduleNode, tree, f, tick, {
+    tree.root().walk_with(&mut f, tick)
 });
-walk!(ScheduleNode, ScheduleNode, root, f, {
+walk!(ScheduleNode, ScheduleNode, root, f, tick, {
     let mut node = root.clone();
     loop {
-        root.ctx().check_tick()?;
+        tick(root.ctx())?;
         match f(&node)? {
             ControlFlow::Break(b) => return Ok(ControlFlow::Break(b)),
             ControlFlow::Continue(Walk::Descend) if node.child_count() != 0 => {
@@ -132,7 +144,7 @@ walk!(ScheduleNode, ScheduleNode, root, f, {
             ControlFlow::Continue(_) => {}
         }
         while node.depth() > root.depth() && !node.has_next_sibling() {
-            root.ctx().check_tick()?;
+            tick(root.ctx())?;
             node = node.parent();
         }
         if node.depth() == root.depth() {
@@ -141,10 +153,10 @@ walk!(ScheduleNode, ScheduleNode, root, f, {
         node = node.next_sibling();
     }
 });
-walk!(AstNode, AstNode, root, f, {
+walk!(AstNode, AstNode, root, f, tick, {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        node.ctx().check_tick()?;
+        tick(node.ctx())?;
         match f(node)? {
             ControlFlow::Break(b) => return Ok(ControlFlow::Break(b)),
             ControlFlow::Continue(Walk::SkipChildren) => continue,

@@ -1,10 +1,9 @@
-use super::operation;
-use super::{bernstein, dim_size, invalid, range, set_space};
+use super::{bernstein, dim_size, range, set_space};
 use crate::aff::scalar_expression_space;
 use crate::math::morph::Morph;
 use crate::relation::RelationCore;
 use crate::{
-    BasicMap, BasicSet, BoundAlgorithm, FoldKind, IslResult, PwQPolynomial, PwQPolynomialFold,
+    BasicMap, BasicSet, BoundAlgorithm, FoldKind, LimitResult, PwQPolynomial, PwQPolynomialFold,
     QPolynomial, QPolynomialFold, Set, SetDim, Space, SpaceDim, UnionPwQPolynomial,
     UnionPwQPolynomialFold,
 };
@@ -27,14 +26,14 @@ impl Bounds {
         self.tight.kind()
     }
 
-    pub(super) fn add(&mut self, value: PwQPolynomialFold, tight: bool) -> IslResult<()> {
+    pub(super) fn add(&mut self, value: PwQPolynomialFold, tight: bool) -> LimitResult<()> {
         self.tight.ctx().assert_same(value.ctx());
         let destination = if tight {
             &mut self.tight
         } else {
             &mut self.loose
         };
-        *destination = destination.clone().try_fold(value)?;
+        *destination = destination.clone().fold(value)?;
         Ok(())
     }
 
@@ -43,31 +42,31 @@ impl Bounds {
         domain: BasicSet,
         qp: QPolynomial,
         tight: bool,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         self.tight.ctx().assert_same(domain.ctx());
         self.tight.ctx().assert_same(qp.ctx());
         self.tight.ctx().check_tick()?;
         self.add(constant_bound(domain, qp, self.kind())?, tight)
     }
 
-    pub(super) fn finish(self) -> IslResult<(PwQPolynomialFold, bool)> {
-        if self.tight.try_covers(&self.loose)? {
+    pub(super) fn finish(self) -> LimitResult<(PwQPolynomialFold, bool)> {
+        if self.tight.covers(&self.loose)? {
             Ok((self.tight, true))
         } else {
-            Ok((self.loose.try_fold(self.tight)?, false))
+            Ok((self.loose.fold(self.tight)?, false))
         }
     }
 
-    fn merge(&mut self, other: Self) -> IslResult<()> {
+    fn merge(&mut self, other: Self) -> LimitResult<()> {
         self.tight.ctx().assert_same(other.tight.ctx());
         self.add(other.loose, false)?;
         self.add(other.tight, true)
     }
 
-    fn try_map(
+    fn map(
         self,
-        mut f: impl FnMut(PwQPolynomialFold) -> IslResult<PwQPolynomialFold>,
-    ) -> IslResult<Self> {
+        mut f: impl FnMut(PwQPolynomialFold) -> LimitResult<PwQPolynomialFold>,
+    ) -> LimitResult<Self> {
         Ok(Self {
             loose: f(self.loose)?,
             tight: f(self.tight)?,
@@ -79,27 +78,29 @@ pub(super) fn constant_bound(
     domain: BasicSet,
     qp: QPolynomial,
     kind: FoldKind,
-) -> IslResult<PwQPolynomialFold> {
+) -> LimitResult<PwQPolynomialFold> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
     let domain = domain.params()?;
-    let qp = qp.try_project_domain_on_params()?;
-    PwQPolynomialFold::try_from_piece(
+    let qp = qp.project_domain_on_params()?;
+    PwQPolynomialFold::checked_from_piece(
         Set::from_basic_set(domain),
         QPolynomialFold::from_qpolynomial(kind, qp),
     )
 }
 
-fn affine_bound(domain: BasicSet, qp: QPolynomial, kind: FoldKind) -> IslResult<PwQPolynomialFold> {
+fn affine_bound(
+    domain: BasicSet,
+    qp: QPolynomial,
+    kind: FoldKind,
+) -> LimitResult<PwQPolynomialFold> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
     if qp.is_nan() {
         return constant_bound(domain, qp, kind);
     }
-    let affine = qp.try_as_aff()?;
-    let denominator = affine
-        .denominator()
-        .ok_or_else(|| invalid("non-finite affine bound"))?;
+    let affine = qp.checked_as_aff()?;
+    let denominator = affine.denominator().expect("non-finite affine bound");
     let affine = affine.scale_val(&denominator);
     let range = Set::from_basic_set(
         BasicMap::from_aff(affine)?
@@ -107,18 +108,25 @@ fn affine_bound(domain: BasicSet, qp: QPolynomial, kind: FoldKind) -> IslResult<
             .range()?,
     );
     let optimum = if kind == FoldKind::Min {
-        range.lexmin_pw_multi_aff()?
+        range
+            .lexmin_pw_multi_aff()
+            .map_err(crate::LexOptError::bounded)?
     } else {
-        range.lexmax_pw_multi_aff()?
+        range
+            .lexmax_pw_multi_aff()
+            .map_err(crate::LexOptError::bounded)?
     };
     let value = optimum.pw_aff_at(0)?.scale_down_val(denominator)?;
-    PwQPolynomialFold::try_from_pw_qpolynomial(kind, PwQPolynomial::from_pw_aff(value))
+    Ok(PwQPolynomialFold::from_pw_qpolynomial(
+        kind,
+        PwQPolynomial::from_pw_aff(value),
+    ))
 }
 
-fn compressed_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> IslResult<()> {
+fn compressed_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> LimitResult<()> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
-    if qp.try_degree()? <= 0 {
+    if qp.degree()? <= 0 {
         return bounds.add_guarded(domain, qp, true);
     }
     if domain.ctx().bound_algorithm() == BoundAlgorithm::Range || !domain.is_bounded()? {
@@ -128,7 +136,7 @@ fn compressed_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> I
     bounds.add(result, tight)
 }
 
-fn guarded_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> IslResult<()> {
+fn guarded_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> LimitResult<()> {
     domain.ctx().assert_same(qp.ctx());
     let ctx = domain.ctx().clone();
     let tick = &mut || ctx.check_tick();
@@ -144,7 +152,7 @@ fn guarded_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> IslR
     let mut sub = Bounds::new(bounds.kind(), qp.domain_space().clone().params());
     compressed_bound(domain, qp, &mut sub)?;
     let morph = morph.dom_params(tick)?.ran_params(tick)?.inverse();
-    bounds.merge(sub.try_map(|value| value.try_morph_domain(&morph))?)
+    bounds.merge(sub.map(|value| value.try_morph_domain(&morph))?)
 }
 
 fn unwrap_bound(
@@ -153,8 +161,8 @@ fn unwrap_bound(
     target: &Space,
     wrapping: bool,
     bounds: &mut Bounds,
-    f: impl FnOnce(BasicSet, QPolynomial, &mut Bounds) -> IslResult<()>,
-) -> IslResult<()> {
+    f: impl FnOnce(BasicSet, QPolynomial, &mut Bounds) -> LimitResult<()>,
+) -> LimitResult<()> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().assert_same(target.ctx());
     domain.ctx().check_tick()?;
@@ -168,29 +176,28 @@ fn unwrap_bound(
     let domain =
         BasicSet::from_core(core).move_dims((SetDim::Param, n_param), (SetDim::Set, 0), n_input);
     let qp = qp
-        .try_move_dims(SetDim::Param, n_param, SetDim::Set, ..n_input)?
+        .checked_move_dims(SetDim::Param, n_param, SetDim::Set, ..n_input)?
         .reset_domain_space(domain.space().clone());
     let mut sub = Bounds::new(bounds.kind(), domain.space().clone().params());
     f(domain, qp, &mut sub)?;
-    bounds.merge(sub.try_map(|value| {
+    bounds.merge(sub.map(|value| {
         if n_input == 0 {
-            return value.try_reset_domain_space(target.clone());
+            return value.reset_domain_space(target.clone());
         }
         value
-            .try_move_dims(SetDim::Set, 0, SetDim::Param, n_param..)?
-            .try_reset_domain_space(target.clone())
+            .checked_move_dims(SetDim::Set, 0, SetDim::Param, n_param..)?
+            .reset_domain_space(target.clone())
     })?)
 }
 
 impl PwQPolynomialFold {
-    operation!(bound, try_bound, (Self, bool));
-
     /// Compute the bound and report whether it is tight.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_bound(self) -> IslResult<(Self, bool)> {
+    #[track_caller]
+    pub fn bound(self) -> LimitResult<(Self, bool)> {
         self.ctx().check_tick()?;
         let original = self.domain_space();
         let wrapping = original.is_wrapping();
@@ -202,14 +209,14 @@ impl PwQPolynomialFold {
             (dim_size(original, SetDim::Set), original.clone().params())
         };
         if n_var == 0 {
-            return Ok((self.try_reset_space(scalar_expression_space(target))?, true));
+            return Ok((self.reset_space(scalar_expression_space(target))?, true));
         }
         let mut bounds = Bounds::new(self.kind(), target.clone());
-        self.try_foreach_lifted_piece(|domain, fold| {
+        self.foreach_lifted_piece(|domain, fold| {
             for basic in domain.make_disjoint()?.basic_sets() {
                 self.ctx().check_tick()?;
-                fold.try_foreach_qpolynomial(|qp| {
-                    if qp.try_isa_aff()? && basic.is_bounded()? {
+                fold.foreach_qpolynomial(|qp| {
+                    if qp.checked_isa_aff()? && basic.is_bounded()? {
                         return unwrap_bound(
                             basic.clone(),
                             qp,
@@ -221,7 +228,7 @@ impl PwQPolynomialFold {
                             },
                         );
                     }
-                    qp.try_as_polynomial_on_domain(&basic, |domain, qp| {
+                    qp.as_polynomial_on_domain(&basic, |domain, qp| {
                         unwrap_bound(domain, qp, &target, wrapping, &mut bounds, guarded_bound)
                     })
                 })?;
@@ -233,52 +240,33 @@ impl PwQPolynomialFold {
 }
 
 impl PwQPolynomial {
-    #[must_use]
-    /// Compute the bound and report whether it is tight.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn bound(self, kind: FoldKind) -> (PwQPolynomialFold, bool) {
-        self.try_bound(kind)
-            .expect("piecewise polynomial bound failed")
-    }
-
     /// Compute the bound and report whether it is tight.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_bound(self, kind: FoldKind) -> IslResult<(PwQPolynomialFold, bool)> {
+    #[track_caller]
+    pub fn bound(self, kind: FoldKind) -> LimitResult<(PwQPolynomialFold, bool)> {
         self.ctx().check_tick()?;
-        PwQPolynomialFold::try_from_pw_qpolynomial(kind, self)?.try_bound()
+        PwQPolynomialFold::from_pw_qpolynomial(kind, self).bound()
     }
 }
 
 impl UnionPwQPolynomial {
-    #[must_use]
-    /// Compute the bound and report whether it is tight.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn bound(self, kind: FoldKind) -> (UnionPwQPolynomialFold, bool) {
-        self.try_bound(kind).expect("union polynomial bound failed")
-    }
-
     /// Compute the bound and report whether it is tight.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_bound(self, kind: FoldKind) -> IslResult<(UnionPwQPolynomialFold, bool)> {
+    #[track_caller]
+    pub fn bound(self, kind: FoldKind) -> LimitResult<(UnionPwQPolynomialFold, bool)> {
         self.ctx().check_tick()?;
         let mut result = UnionPwQPolynomialFold::empty(kind, self.parameter_space().clone());
         let mut tight = true;
         for entry in self.entries() {
             self.ctx().check_tick()?;
-            let (bound, exact) = entry.try_bound(kind)?;
-            result = result.try_fold_pw_qpolynomial_fold(bound)?;
+            let (bound, exact) = entry.bound(kind)?;
+            result = result.fold_pw_qpolynomial_fold(bound)?;
             tight &= exact;
         }
         Ok((result, tight))
@@ -286,18 +274,19 @@ impl UnionPwQPolynomial {
 }
 
 impl QPolynomial {
-    pub(super) fn try_morph_domain(self, morph: &Morph) -> IslResult<Self> {
+    pub(super) fn try_morph_domain(self, morph: &Morph) -> LimitResult<Self> {
         self.ctx().assert_same(morph.dom.space().ctx());
         self.ctx().check_tick()?;
-        if self.domain_space() != morph.dom.space() {
-            return Err(invalid("polynomial and morphism domain spaces differ"));
-        }
+        assert!(
+            self.domain_space() == morph.dom.space(),
+            "polynomial and morphism domain spaces differ"
+        );
         self.apply_inverse_matrix(morph.ran.space().clone(), &morph.inv)
     }
 }
 
 impl PwQPolynomialFold {
-    fn try_morph_domain(self, morph: &Morph) -> IslResult<Self> {
+    fn try_morph_domain(self, morph: &Morph) -> LimitResult<Self> {
         self.ctx().assert_same(morph.dom.space().ctx());
         let ctx = self.ctx().clone();
         let mut result = Self::empty(self.kind(), set_space(morph.ran.space().clone()));
@@ -311,7 +300,7 @@ impl PwQPolynomialFold {
                 ctx.check_tick()?;
                 transformed = transformed.add_piece(qp.try_morph_domain(morph)?);
             }
-            result = result.try_add_disjoint(Self::try_from_piece(domain, transformed)?)?;
+            result = result.add_disjoint(Self::checked_from_piece(domain, transformed)?)?;
         }
         Ok(result)
     }

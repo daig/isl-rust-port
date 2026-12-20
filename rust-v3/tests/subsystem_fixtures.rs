@@ -320,7 +320,8 @@ fn ast_node_matrix_covers_views_optional_states_and_cow() {
         let schedule_mark = statement_schedule(&ctx)
             .root()
             .child_at(0)
-            .insert_mark(schedule_id);
+            .insert_mark(schedule_id)
+            .unwrap();
         let ScheduleNodeView::Mark(mark) = schedule_mark.view() else {
             panic!("expected schedule mark")
         };

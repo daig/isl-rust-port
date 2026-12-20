@@ -1,6 +1,6 @@
 use super::{ScheduleConstraints, ScheduleConstraintsData};
 use crate::relation::check_named_alignment;
-use crate::{IslResult, Space, UnionMap};
+use crate::{LimitResult, Space, UnionMap};
 
 impl ScheduleConstraints {
     /// Set the relations of a conditional validity constraint together.
@@ -24,8 +24,9 @@ impl ScheduleConstraints {
     ///
     /// Panics if parameter alignment fails or the computation is interrupted.
     #[must_use]
+    #[track_caller]
     pub fn align_params(self) -> Self {
-        self.try_align_params()
+        self.checked_align_params()
             .expect("cannot align schedule constraints")
     }
 
@@ -34,9 +35,10 @@ impl ScheduleConstraints {
     /// # Errors
     ///
     /// Returns an error if the operands are invalid or the computation is interrupted.
-    pub fn try_align_params(self) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_align_params(self) -> LimitResult<Self> {
         let ctx = self.ctx();
-        ctx.check_tick()?;
+        ctx.record_op();
         let mut parameters = self.domain().parameter_space().clone();
         for space in [
             self.context().space(),
@@ -46,18 +48,18 @@ impl ScheduleConstraints {
             self.conditional_validity().parameter_space(),
             self.proximity().parameter_space(),
         ] {
-            ctx.check_tick()?;
+            ctx.record_op();
             check_named_alignment(space, &parameters);
             parameters = parameters.align_params_to_owned(space).0;
         }
         self.try_align_to(&parameters)
     }
 
-    fn try_align_to(self, model: &Space) -> IslResult<Self> {
+    fn try_align_to(self, model: &Space) -> LimitResult<Self> {
         let ctx = self.ctx();
-        ctx.check_tick()?;
-        let align = |relation: &UnionMap| -> IslResult<UnionMap> {
-            ctx.check_tick()?;
+        ctx.record_op();
+        let align = |relation: &UnionMap| -> LimitResult<UnionMap> {
+            ctx.record_op();
             Ok(relation.clone().align_params(model))
         };
         Ok(Self::new(ScheduleConstraintsData {
@@ -71,17 +73,6 @@ impl ScheduleConstraints {
         }))
     }
 
-    /// Apply a relation to the domain and both ends of each dependence.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the mapping belongs to another context or the computation fails.
-    #[must_use]
-    pub fn apply(self, mapping: impl std::borrow::Borrow<UnionMap>) -> Self {
-        self.try_apply(mapping)
-            .expect("cannot apply schedule constraints")
-    }
-
     /// Apply a relation to the domain and both ends of each dependence, preserving tags.
     ///
     /// # Errors
@@ -91,7 +82,8 @@ impl ScheduleConstraints {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_apply(self, mapping: impl std::borrow::Borrow<UnionMap>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn apply(self, mapping: impl std::borrow::Borrow<UnionMap>) -> LimitResult<Self> {
         let mapping = mapping.borrow().clone();
         self.ctx().assert_same(mapping.ctx());
         let ctx = self.ctx();

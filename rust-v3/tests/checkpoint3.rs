@@ -61,11 +61,16 @@ fn scoped_limits_preserve_copyable_errors() {
 #[test]
 fn substitution_pulls_back_local_divisions_on_the_common_domain() -> LimitResult<()> {
     let ctx = Context::new();
-    let outer = ctx.read_pw_multi_aff("{ [i] -> [(i), (floor((i+1)/3))] : -5 <= i <= 9 }");
-    let sub = ctx.read_pw_aff("{ [i] -> [(floor(i/2))] : -9 <= i <= 6 }");
+    let outer = ctx
+        .read_pw_multi_aff("{ [i] -> [(i), (floor((i+1)/3))] : -5 <= i <= 9 }")
+        .unwrap();
+    let sub = ctx
+        .read_pw_aff("{ [i] -> [(floor(i/2))] : -9 <= i <= 6 }")
+        .unwrap();
     let actual = outer.substitute(0, &sub)?;
-    let expected =
-        ctx.read_pw_multi_aff("{ [i] -> [(floor(i/2)), (floor((i+2)/6))] : -5 <= i <= 6 }");
+    let expected = ctx
+        .read_pw_multi_aff("{ [i] -> [(floor(i/2)), (floor((i+2)/6))] : -5 <= i <= 6 }")
+        .unwrap();
     assert!(actual.is_equal(expected)?);
     Ok(())
 }
@@ -74,17 +79,22 @@ fn substitution_pulls_back_local_divisions_on_the_common_domain() -> LimitResult
 #[test]
 fn partial_results_are_distinct_from_contract_violations() -> LimitResult<()> {
     let ctx = Context::new();
-    let relation = ctx.read_map("{ [i] -> [j] : j >= i }");
+    let relation = ctx.read_map("{ [i] -> [j] : j >= i }").unwrap();
     assert!(MultiAff::from_basic_map(relation.basic_maps().next().unwrap())?.is_none());
     assert!(isl::PwMultiAff::from_map(&relation)?.is_none());
     assert_eq!(relation.lexmax().unwrap_err(), isl::LexOptError::Unbounded);
-    let set = ctx.read_set("{ [i] : i>=0 }");
+    let set = ctx.read_set("{ [i] : i>=0 }").unwrap();
     assert!(matches!(set.points(), Err(isl::ScanError::Unbounded)));
-    assert!(ctx.read_set("{ [i] : false }").sample_point()?.is_none());
+    assert!(
+        ctx.read_set("{ [i] : false }")
+            .unwrap()
+            .sample_point()?
+            .is_none()
+    );
     assert!(catch_unwind(AssertUnwindSafe(|| set.count_upto(-1))).is_err());
     assert!(matches!(
-        ctx.try_read_union_pw_multi_aff("{ A[i] -> X[i]; A[i] -> Y[i] }"),
-        Err(isl::IslError::Parse(_))
+        ctx.read_union_pw_multi_aff("{ A[i] -> X[i]; A[i] -> Y[i] }"),
+        Err(isl::ParseError::Syntax { .. })
     ));
     for text in [
         "{ [i] -> [(i/0)] }",
@@ -92,7 +102,7 @@ fn partial_results_are_distinct_from_contract_violations() -> LimitResult<()> {
         "{ [i] -> [(floord(i,0))] }",
     ] {
         assert!(
-            matches!(ctx.try_read_pw_aff(text), Err(isl::IslError::Parse(_))),
+            matches!(ctx.read_pw_aff(text), Err(isl::ParseError::Syntax { .. })),
             "{text}"
         );
     }

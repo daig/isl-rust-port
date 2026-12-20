@@ -1,8 +1,8 @@
 use super::Printer;
-use crate::{Id, IntVec, IslResult, Val};
+use crate::{Id, IntVec, PrintResult, Val};
 
 macro_rules! printable {
-    ($type:ty, $try:ident, $print:ident, $write:ident $(, $style:expr)?) => {
+    ($type:ty, $print:ident, $write:ident $(, $style:expr)?) => {
         impl<S: crate::printer::sealed::Sink> Printer<S> {
             /// Prints the object in the selected format.
             ///
@@ -13,21 +13,14 @@ macro_rules! printable {
             /// # Panics
             ///
             /// Panics if the object belongs to a different context.
-            pub fn $try(&mut self, value: &$type) -> IslResult<&mut Self> {
+            #[track_caller]
+            pub fn $print(&mut self, value: &$type) -> PrintResult<&mut Self> {
                 self.ctx().assert_same(value.ctx());
                 self.ctx().check_tick()?;
                 self.$write(value)?;
                 Ok(self)
             }
 
-            /// Prints the object in the selected format.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the object belongs to a different context or printing fails.
-            pub fn $print(&mut self, value: &$type) -> &mut Self {
-                self.$try(value).expect("printing isl object")
-            }
         }
 
         impl $type {
@@ -36,16 +29,21 @@ macro_rules! printable {
             /// # Errors
             ///
             /// Returns an error if printing fails or the operation is interrupted.
-            pub fn try_to_str(&self) -> IslResult<String> {
+            #[track_caller]
+            pub fn to_str(&self) -> crate::LimitResult<String> {
                 let mut printer = Printer::to_str(self.ctx());
                 $(printer.set_yaml_style($style);)?
-                printer.$try(self)?.try_get_str()
+                printer.$print(self).map_err(|error| match error {
+                    crate::PrintError::Limit(e) => e,
+                    _ => unreachable!("default string formatting failed: {error}"),
+                })?;
+                Ok(printer.into_string())
             }
         }
 
         impl std::fmt::Display for $type {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                let text = self.try_to_str().map_err(|_| std::fmt::Error)?;
+                let text = self.ctx().structural(|| self.to_str()).map_err(|_| std::fmt::Error)?;
                 f.write_str(&text)
             }
         }
@@ -54,9 +52,9 @@ macro_rules! printable {
 
 pub(super) use printable;
 
-printable!(Id, try_print_id, print_id, write_id);
-printable!(Val, try_print_val, print_val, write_val);
-printable!(IntVec, try_print_int_vec, print_int_vec, write_int_vec);
+printable!(Id, print_id, write_id);
+printable!(Val, print_val, write_val);
+printable!(IntVec, print_int_vec, write_int_vec);
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
     /// Prints a vector of isl integers.
@@ -68,28 +66,20 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
     /// # Panics
     ///
     /// Panics if the vector belongs to a different context.
-    pub fn try_print_vec(&mut self, value: &IntVec) -> IslResult<&mut Self> {
-        self.try_print_int_vec(value)
-    }
-
-    /// Prints a vector of isl integers.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the vector belongs to a different context or printing fails.
-    pub fn print_vec(&mut self, value: &IntVec) -> &mut Self {
+    #[track_caller]
+    pub fn print_vec(&mut self, value: &IntVec) -> PrintResult<&mut Self> {
         self.print_int_vec(value)
     }
 
     // Owner tokens have no portable pointer representation.
-    pub(super) fn write_id(&mut self, value: &Id) -> IslResult<()> {
+    pub(super) fn write_id(&mut self, value: &Id) -> PrintResult<()> {
         if let Some(name) = value.name() {
             self.text(name)?;
         }
         Ok(())
     }
 
-    pub(super) fn write_val(&mut self, value: &Val) -> IslResult<()> {
+    pub(super) fn write_val(&mut self, value: &Val) -> PrintResult<()> {
         if let Some((numerator, denominator)) = value.finite_parts() {
             if numerator < &0 {
                 self.text("-")?;
@@ -111,7 +101,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn write_int_vec(&mut self, vec: &IntVec) -> IslResult<()> {
+    fn write_int_vec(&mut self, vec: &IntVec) -> PrintResult<()> {
         self.text("[")?;
         for (i, value) in vec.values().iter().enumerate() {
             self.ctx().check_tick()?;

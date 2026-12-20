@@ -1,8 +1,8 @@
 use super::AstNode;
 use crate::{
-    Aff, AstLoopType, Context, Id, IslError, IslResult, LocalSpace, Map, MapSpace, MultiAff, PwAff,
-    ScheduleNode, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, StrideInfo,
-    UnionMap,
+    Aff, AstLoopType, Context, Id, LimitError, LimitResult, LocalSpace, Map, MapSpace, MultiAff,
+    PwAff, ScheduleNode, ScheduleNodeKind, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple,
+    StrideInfo, UnionMap,
 };
 use std::{fmt, rc::Rc};
 
@@ -47,27 +47,22 @@ impl AstBuild {
     #[must_use]
     #[track_caller]
     pub fn from_context(context: impl std::borrow::Borrow<Set>) -> Self {
-        Self::try_from_context(context).expect("AST build context")
+        let context = context.borrow().clone();
+        context
+            .ctx()
+            .clone()
+            .structural(|| Self::checked_from_context(context).expect("AST build context"))
     }
 
     /// Creates a build with a universal parameter context.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the operation is interrupted.
-    pub fn try_new(ctx: &Context) -> IslResult<Self> {
-        Self::try_from_context(Set::universe(set_space(&ctx.params_space(0))?))
-    }
-
-    /// Creates a build with a universal parameter context.
-    ///
     /// # Panics
-    ///
-    /// Panics if the operation is interrupted.
+    /// Panics if the context fails to construct a parameter space.
     #[must_use]
     #[track_caller]
     pub fn new(ctx: &Context) -> Self {
-        Self::try_new(ctx).expect("new AST build")
+        Self::from_context(Set::universe(
+            SetSpace::try_from_space(ctx.params_space(0)).expect("parameter space is set-shaped"),
+        ))
     }
 
     /// Creates a build and computes explicit representations of existential divisions.
@@ -75,7 +70,10 @@ impl AstBuild {
     /// # Errors
     ///
     /// Returns an error for an invalid context or interruption.
-    pub fn try_from_context(context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_from_context(
+        context: impl std::borrow::Borrow<Set>,
+    ) -> LimitResult<Self> {
         let context = context.borrow().clone();
         let context = known_context(context)?;
         let iterators = default_iterators(&context)?;
@@ -134,7 +132,10 @@ impl AstBuild {
     pub fn set_context(mut self, context: impl std::borrow::Borrow<Set>) -> Self {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
-        let context = known_context(context).expect("AST build context");
+        let context = context
+            .ctx()
+            .clone()
+            .structural(|| known_context(context).expect("AST build context"));
         let mut iterators = default_iterators(&context).expect("AST build iterators");
         if let Some(node) = &self.0.schedule_node {
             validate_ast_build_schedule(&context, node);
@@ -222,8 +223,8 @@ fn validate_ast_build_schedule(context: &Set, node: &ScheduleNode) {
     );
 }
 
-fn known_context(context: Set) -> IslResult<Set> {
-    context.ctx().check_tick()?;
+fn known_context(context: Set) -> LimitResult<Set> {
+    context.ctx().record_op();
     for basic in context.basic_sets() {
         let local = basic.local_space();
         if local.divs_known() {
@@ -235,15 +236,15 @@ fn known_context(context: Set) -> IslResult<Set> {
             .start;
         let mut used = vec![false; local.n_div()];
         for constraint in basic.constraints() {
-            context.ctx().check_tick()?;
+            context.ctx().record_op();
             let row = constraint.coefficients().into_values();
             for (used, coefficient) in used.iter_mut().zip(&row[first..]) {
-                context.ctx().check_tick()?;
+                context.ctx().record_op();
                 *used |= !coefficient.is_zero();
             }
         }
         for i in (0..local.n_div()).rev() {
-            context.ctx().check_tick()?;
+            context.ctx().record_op();
             if !used[i] {
                 if local.div_is_marked_unknown(i) {
                     return Err(unknown_division());
@@ -252,14 +253,14 @@ fn known_context(context: Set) -> IslResult<Set> {
             }
             let row = local.divisions().row(i);
             for (used, coefficient) in used[..i].iter_mut().zip(&row[first + 1..]) {
-                context.ctx().check_tick()?;
+                context.ctx().record_op();
                 *used |= !coefficient.is_zero();
             }
         }
     }
     let context = context.compute_divs()?;
     for basic in context.basic_sets() {
-        context.ctx().check_tick()?;
+        context.ctx().record_op();
         if !basic.local_space().divs_known() {
             return Err(unknown_division());
         }
@@ -267,16 +268,16 @@ fn known_context(context: Set) -> IslResult<Set> {
     Ok(context)
 }
 
-fn unknown_division() -> IslError {
-    IslError::__Bridge("AST build context contains an unknown local division".into())
+fn unknown_division() -> LimitError {
+    panic!("AST build context contains an unknown local division")
 }
 
-fn default_iterators(context: &Set) -> IslResult<Vec<Id>> {
+fn default_iterators(context: &Set) -> LimitResult<Vec<Id>> {
     let space = context.space();
     let dimensions = space.tuple_dim(SpaceTuple::Set).unwrap_or(0);
     (0..dimensions)
         .map(|position| {
-            context.ctx().check_tick()?;
+            context.ctx().record_op();
             Ok(space
                 .dim_id(SpaceDim::Set, position)
                 .cloned()
@@ -304,10 +305,10 @@ fn parameter_has_name(space: &crate::Space, name: &str) -> bool {
         .any(|position| space.dim_id(SpaceDim::Param, position).and_then(Id::name) == Some(name))
 }
 
-type NodeCallback = Rc<dyn Fn(AstNode, &AstBuild) -> IslResult<AstNode>>;
-type BeforeFor = Rc<dyn Fn(&AstBuild) -> IslResult<Id>>;
-type BeforeMark = Rc<dyn Fn(&Id, &AstBuild) -> IslResult<()>>;
-type CreateLeaf = Rc<dyn Fn(AstBuild) -> IslResult<AstNode>>;
+type NodeCallback = Rc<dyn Fn(AstNode, &AstBuild) -> crate::CodegenResult<AstNode>>;
+type BeforeFor = Rc<dyn Fn(&AstBuild) -> crate::CodegenResult<Id>>;
+type BeforeMark = Rc<dyn Fn(&Id, &AstBuild) -> crate::CodegenResult<()>>;
+type CreateLeaf = Rc<dyn Fn(AstBuild) -> crate::CodegenResult<AstNode>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Callbacks {
@@ -336,7 +337,7 @@ macro_rules! callback {
     ($field:ident, $set:ident, $($arg:ty),+ => $out:ty) => {
         #[doc = concat!("Registers the `", stringify!($field), "` callback.")]
         #[must_use]
-        pub fn $set(mut self, callback: impl Fn($($arg),+) -> IslResult<$out> + 'static) -> Self {
+        pub fn $set(mut self, callback: impl Fn($($arg),+) -> crate::CodegenResult<$out> + 'static) -> Self {
             Rc::make_mut(&mut self.0).callbacks.$field = Some(Rc::new(callback));
             self
         }
@@ -374,7 +375,8 @@ impl AstBuild {
     /// # Panics
     ///
     /// Panics if the set belongs to a different context.
-    pub fn try_restrict(self, set: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn restrict(self, set: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let mut set = set.borrow().clone();
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
@@ -386,18 +388,7 @@ impl AstBuild {
         self.restrict_generated(set)
     }
 
-    /// Restricts the build to a subset of its external schedule space or parameter space.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the spaces are incompatible, the contexts differ, or the operation is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn restrict(self, set: impl std::borrow::Borrow<Set>) -> Self {
-        self.try_restrict(set).expect("AST build restriction")
-    }
-
-    pub(super) fn replace_pending(mut self, guard: Set) -> IslResult<Self> {
+    pub(super) fn replace_pending(mut self, guard: Set) -> LimitResult<Self> {
         self = self.restrict_generated(guard)?;
         let state = crate::cow::make_mut(&mut self.0);
         state.context = state.generated.clone();
@@ -405,7 +396,7 @@ impl AstBuild {
         Ok(self)
     }
 
-    pub(super) fn restrict_generated(mut self, set: Set) -> IslResult<Self> {
+    pub(super) fn restrict_generated(mut self, set: Set) -> LimitResult<Self> {
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
         let set = set.compute_divs()?;
@@ -415,7 +406,7 @@ impl AstBuild {
         Ok(self)
     }
 
-    pub(super) fn external_space(&self) -> IslResult<Space> {
+    pub(super) fn external_space(&self) -> LimitResult<Space> {
         let mut space = self.context().space().clone();
         let dimensions = space.tuple_dim(SpaceTuple::Set).unwrap_or(0);
         for i in (0..dimensions).rev() {
@@ -427,7 +418,7 @@ impl AstBuild {
         Ok(space)
     }
 
-    pub(super) fn schedule_projection(&self) -> IslResult<Option<MultiAff>> {
+    pub(super) fn schedule_projection(&self) -> LimitResult<Option<MultiAff>> {
         let internal = self.context().space();
         let external = self.external_space()?;
         if internal == &external {
@@ -450,7 +441,8 @@ impl AstBuild {
     /// # Errors
     ///
     /// Returns an error if the operation is interrupted.
-    pub fn try_schedule_space(&self) -> IslResult<Space> {
+    #[track_caller]
+    pub fn schedule_space(&self) -> LimitResult<Space> {
         self.ctx().check_tick()?;
         let mut space = self.external_space()?;
         let mut output = 0;
@@ -469,59 +461,39 @@ impl AstBuild {
         Ok(space)
     }
 
-    /// Returns the external schedule space, named with the active iterators.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn schedule_space(&self) -> Space {
-        self.try_schedule_space().expect("AST schedule space")
-    }
-
     /// Returns the schedule active at a generation callback.
     ///
     /// # Errors
     ///
     /// Returns an error if there is no active schedule or the operation is interrupted.
-    pub fn try_schedule(&self) -> IslResult<UnionMap> {
+    #[track_caller]
+    /// # Panics
+    /// Panics if there is no active schedule.
+    pub fn schedule(&self) -> LimitResult<UnionMap> {
         self.ctx().check_tick()?;
         let mut executed = self
             .0
             .executed
             .clone()
-            .ok_or_else(|| IslError::__Bridge("AST build has no active schedule".into()))?;
+            .ok_or_else(|| panic!("AST build has no active schedule"))?;
         if let Some(projection) = self.schedule_projection()? {
             let map = Map::from_multi_aff(projection)?;
             executed = executed.apply_domain(UnionMap::from_map(map))?;
         }
-        executed.reverse().map_err(Into::into)
-    }
-
-    /// Returns the schedule active at a generation callback.
-    ///
-    /// # Panics
-    ///
-    /// Panics if there is no active schedule or the operation is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn schedule(&self) -> UnionMap {
-        self.try_schedule().expect("AST build schedule")
+        executed.reverse()
     }
 }
 
-pub(super) fn set_space(space: &Space) -> IslResult<SetSpace> {
-    SetSpace::try_from_space(space.clone())
-        .map_err(|_| IslError::__Bridge("expecting a set space".into()))
+pub(super) fn set_space(space: &Space) -> LimitResult<SetSpace> {
+    SetSpace::try_from_space(space.clone()).map_err(|_| panic!("expecting a set space"))
 }
 
-pub(super) fn intersect_domain(left: Set, right: Set) -> IslResult<Set> {
+pub(super) fn intersect_domain(left: Set, right: Set) -> LimitResult<Set> {
     if right.space().is_params() {
-        left.intersect_params(right).map_err(Into::into)
+        left.intersect_params(right)
     } else if left.space().is_params() {
-        right.intersect_params(left).map_err(Into::into)
+        right.intersect_params(left)
     } else {
-        left.intersect(right).map_err(Into::into)
+        left.intersect(right)
     }
 }

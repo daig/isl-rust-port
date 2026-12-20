@@ -709,7 +709,8 @@ mod tests {
             let band = schedule
                 .root()
                 .child(0)
-                .insert_partial_schedule(partial_schedule);
+                .insert_partial_schedule(partial_schedule)
+                .unwrap();
             let scheduled = configured.clone().set_schedule_node(Some(band));
             assert_eq!(
                 scheduled.0.schedule_node.as_ref().map(ScheduleNode::kind),

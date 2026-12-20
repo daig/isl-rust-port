@@ -53,19 +53,19 @@
 //!
 //! # fn main() -> IslResult<()> {
 //! let ctx = Context::new();
-//! let domain = ctx.try_read_union_set("{ S[i] : 1 <= i < 16 }")?;
-//! let reads = ctx.try_read_union_map("{ S[i] -> A[i - 1] : 1 <= i < 16 }")?;
-//! let writes = ctx.try_read_union_map("{ S[i] -> A[i] : 1 <= i < 16 }")?;
-//! let order = ctx.try_read_union_map("{ S[i] -> [i] }")?;
+//! let domain = ctx.read_union_set("{ S[i] : 1 <= i < 16 }")?;
+//! let reads = ctx.read_union_map("{ S[i] -> A[i - 1] : 1 <= i < 16 }")?;
+//! let writes = ctx.read_union_map("{ S[i] -> A[i] : 1 <= i < 16 }")?;
+//! let order = ctx.read_union_map("{ S[i] -> [i] }")?;
 //! let flow = UnionAccessInfo::from_sink(reads)
 //!     .set_must_source(writes)
 //!     .set_schedule_map(order)
-//!     .try_compute_flow()?;
+//!     .compute_flow()?;
 //! let schedule = ScheduleConstraints::on_domain(domain)
 //!     .set_validity(flow.must_dependence())
-//!     .try_compute_schedule()?;
-//! let ast = AstBuild::try_new(&ctx)?.try_node_from_schedule(schedule)?;
-//! let c = ast.try_to_c_str()?;
+//!     .compute_schedule()?;
+//! let ast = AstBuild::new(&ctx).node_from_schedule(schedule)?;
+//! let c = ast.to_c_str()?;
 //! assert!(c.contains("for ("));
 //! assert!(c.contains("S(c0);"));
 //! println!("{c}");
@@ -75,9 +75,9 @@
 //!
 //! # Text and YAML I/O
 //!
-//! Object types provide `read_from_str` and `try_read_from_str` for isl text,
+//! Object types provide `read_from_str` and `read_from` for isl text,
 //! or YAML for objects such as schedules and ASTs. A context also provides
-//! readers such as [`Context::read_set`] and [`Context::try_read_schedule`].
+//! readers such as [`Context::read_set`] and [`Context::read_schedule`].
 //! Use `Display` for the default text representation and [`Printer`] to select
 //! an output format or YAML style.
 //!

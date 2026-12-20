@@ -1,5 +1,4 @@
-use super::operation;
-use super::{dim_offset, dim_size, invalid, normalize_range, set_space, space_dim};
+use super::{dim_offset, dim_size, normalize_range, set_space, space_dim};
 use crate::aff::{
     expression_domain_space, multi_result_tuple, parameters_match, scalar_expression_space,
 };
@@ -13,7 +12,7 @@ use crate::template::pw::{
 };
 use crate::template::union::{UnionSingleCore, impl_union_entry, union_methods};
 use crate::{
-    BasicSet, Constraint, Id, IntoName, IntoVal, IslResult, LocalSpace, LpResult, Point, PwAff,
+    BasicSet, Constraint, Id, IntoName, IntoVal, LimitResult, LocalSpace, LpResult, Point, PwAff,
     QPolynomial, Set, SetDim, SetSpace, Space, SpaceDim, UnionSet, Val,
 };
 use core::{fmt, ops::RangeBounds};
@@ -36,14 +35,13 @@ pub(super) fn with_expression_domain(full: Space, domain: &Space) -> Space {
 
 macro_rules! coalesce_pieces {
     ($value:ty) => {
-        operation!(coalesce, try_coalesce, Self);
-
         /// Merge equal pieces and coalesce their domains.
         ///
         /// # Errors
         ///
         /// Returns an error if the computation fails or is interrupted.
-        pub fn try_coalesce(self) -> IslResult<Self> {
+        #[track_caller]
+        pub fn coalesce(self) -> LimitResult<Self> {
             let mut core = PwCore::empty(self.space().clone(), self.core.meta().clone());
             core.ctx().check_tick()?;
             let mut groups: Vec<(Set, $value)> = Vec::new();
@@ -73,19 +71,18 @@ macro_rules! coalesce_pieces {
 
 macro_rules! coalesce_union_pieces {
     ($empty:expr, $insert:ident) => {
-        operation!(coalesce, try_coalesce, Self);
-
         /// Coalesce the pieces of every polynomial in the union.
         ///
         /// # Errors
         ///
         /// Returns an error if the computation fails or is interrupted.
-        pub fn try_coalesce(self) -> IslResult<Self> {
+        #[track_caller]
+        pub fn coalesce(self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             let mut result = ($empty)(&self);
             for entry in self.entries() {
                 self.ctx().check_tick()?;
-                result.core = result.core.$insert(entry.try_coalesce()?)?;
+                result.core = result.core.$insert(entry.coalesce()?)?;
             }
             Ok(result)
         }
@@ -120,16 +117,15 @@ pub(super) fn partition_binary<V: PwValue, M: PwMeta<V>>(
     left: PwCore<V, M>,
     right: PwCore<V, M>,
     include_remainders: bool,
-    mut combine: impl FnMut(&Set, V, V) -> IslResult<V>,
-) -> IslResult<PwCore<V, M>> {
+    mut combine: impl FnMut(&Set, V, V) -> LimitResult<V>,
+) -> LimitResult<PwCore<V, M>> {
     left.ctx().assert_same(right.ctx());
     let ctx = left.ctx().clone();
     ctx.check_tick()?;
-    if left.space() != right.space() || !left.meta().same_kind(right.meta()) {
-        return Err(invalid(
-            "incompatible piecewise polynomial spaces or fold kinds",
-        ));
-    }
+    assert!(
+        left.space() == right.space() && left.meta().same_kind(right.meta()),
+        "incompatible piecewise polynomial spaces or fold kinds"
+    );
     let mut result = PwCore::empty(left.space().clone(), left.meta().clone());
     let left = left.into_pieces();
     let mut right = right.into_pieces();
@@ -166,8 +162,8 @@ pub(super) fn partition_binary<V: PwValue, M: PwMeta<V>>(
 pub(super) fn transform_pieces<V: PwValue, M: PwMeta<V>>(
     core: PwCore<V, M>,
     mut result: PwCore<V, M>,
-    mut transform: impl FnMut(Set, V) -> IslResult<(Set, V)>,
-) -> IslResult<PwCore<V, M>> {
+    mut transform: impl FnMut(Set, V) -> LimitResult<(Set, V)>,
+) -> LimitResult<PwCore<V, M>> {
     core.ctx().assert_same(result.ctx());
     for piece in core.into_pieces() {
         result.ctx().check_tick()?;
@@ -177,7 +173,7 @@ pub(super) fn transform_pieces<V: PwValue, M: PwMeta<V>>(
     Ok(result)
 }
 
-pub(super) fn restrict_wrapped(domain: Set, restriction: Set, range: bool) -> IslResult<Set> {
+pub(super) fn restrict_wrapped(domain: Set, restriction: Set, range: bool) -> LimitResult<Set> {
     domain.ctx().assert_same(restriction.ctx());
     let map = domain.unwrap();
     if range {
@@ -190,13 +186,19 @@ pub(super) fn restrict_wrapped(domain: Set, restriction: Set, range: bool) -> Is
 macro_rules! piecewise_operations {
     ($value:ty) => {
         #[must_use]
-        pub fn is_zero(&self) -> bool { self.is_empty() }
+        pub fn is_zero(&self) -> bool {
+            self.is_empty()
+        }
 
         #[must_use]
-        pub fn involves_nan(&self) -> bool { self.core.involves_nan() }
+        pub fn involves_nan(&self) -> bool {
+            self.core.involves_nan()
+        }
 
         #[must_use]
-        pub fn dim(&self, dim: SetDim) -> usize { dim_size(self.domain_space(), dim) }
+        pub fn dim(&self, dim: SetDim) -> usize {
+            dim_size(self.domain_space(), dim)
+        }
 
         #[must_use]
         pub fn has_equal_space(&self, other: impl std::borrow::Borrow<Self>) -> bool {
@@ -211,9 +213,13 @@ macro_rules! piecewise_operations {
         }
 
         #[must_use]
+        #[track_caller]
         pub fn involves_param_id(&self, id: &Id) -> bool {
-            self.ctx().assert_same(id.ctx());
-            self.try_involves_param_id(id).expect("piecewise parameter test failed")
+            self.ctx().clone().structural(|| {
+                self.ctx().assert_same(id.ctx());
+                self.checked_involves_param_id(id)
+                    .expect("piecewise parameter test failed")
+            })
         }
 
         /// Test whether the parameter with the given identifier is used.
@@ -221,13 +227,14 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation.
-        pub fn try_involves_param_id(&self, id: &Id) -> IslResult<bool> {
+        #[track_caller]
+        pub(crate) fn checked_involves_param_id(&self, id: &Id) -> LimitResult<bool> {
             self.ctx().assert_same(id.ctx());
-            self.ctx().check_tick()?;
+            self.ctx().record_op();
             for pos in 0..self.dim(SetDim::Param) {
-                self.ctx().check_tick()?;
+                self.ctx().record_op();
                 if self.domain_space().dim_id(SpaceDim::Param, pos) == Some(id)
-                    && self.try_involves_dims(SetDim::Param, pos..=pos)?
+                    && self.checked_involves_dims(SetDim::Param, pos..=pos)?
                 {
                     return Ok(true);
                 }
@@ -236,29 +243,36 @@ macro_rules! piecewise_operations {
         }
 
         #[must_use]
+        #[track_caller]
         pub fn involves_dims(&self, dim: SetDim, range: impl RangeBounds<usize>) -> bool {
-            self.try_involves_dims(dim, range).expect("piecewise dimension test failed")
+            self.ctx().clone().structural(|| {
+                self.checked_involves_dims(dim, range)
+                    .expect("piecewise dimension test failed")
+            })
         }
 
         /// Test whether the expression depends on any of the selected dimensions.
         ///
         /// # Errors
         ///
-        /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-        pub fn try_involves_dims(&self, dim: SetDim, range: impl RangeBounds<usize>) -> IslResult<bool> {
-            self.ctx().check_tick()?;
-            let (first, count) = normalize_range(self.dim(dim), range)?;
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_involves_dims(
+            &self,
+            dim: SetDim,
+            range: impl RangeBounds<usize>,
+        ) -> LimitResult<bool> {
+            self.ctx().record_op();
+            let (first, count) = normalize_range(self.dim(dim), range);
             for (domain, value) in self.pieces() {
-                self.ctx().check_tick()?;
-                if set_involves_dims(&domain, dim, first, count)? || value.try_involves_dims(dim, first..first + count)? {
+                self.ctx().record_op();
+                if set_involves_dims(&domain, dim, first, count)?
+                    || value.checked_involves_dims(dim, first..first + count)?
+                {
                     return Ok(true);
                 }
             }
             Ok(false)
-        }
-
-        pub fn every_piece(&self, mut f: impl FnMut(Set, $value) -> bool) -> bool {
-            self.try_every_piece(|domain, value| Ok(f(domain, value))).expect("piecewise polynomial traversal failed")
         }
 
         /// Test a predicate on all the pieces.
@@ -266,7 +280,11 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-        pub fn try_every_piece(&self, mut f: impl FnMut(Set, $value) -> IslResult<bool>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn every_piece(
+            &self,
+            mut f: impl FnMut(Set, $value) -> LimitResult<bool>,
+        ) -> LimitResult<bool> {
             self.ctx().check_tick()?;
             for (domain, value) in self.pieces() {
                 self.ctx().check_tick()?;
@@ -277,19 +295,23 @@ macro_rules! piecewise_operations {
             Ok(true)
         }
 
-        pub fn foreach_lifted_piece(&self, mut f: impl FnMut(Set, $value)) {
-            self.try_foreach_lifted_piece(|domain, value| { f(domain, value); Ok(()) })
-                .expect("piecewise polynomial lifting failed");
-        }
-
         /// Visit pieces with the local variables in their guards lifted into the domain.
         ///
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-        pub fn try_foreach_lifted_piece(&self, mut f: impl FnMut(Set, $value) -> IslResult<()>) -> IslResult<()> {
-            self.ctx().check_tick()?;self.pieces().try_for_each(|(domain, value)| { self.ctx().check_tick()?;
-                if domain.basic_sets().all(|basic| basic.local_space().n_div() == 0) {
+        #[track_caller]
+        pub fn foreach_lifted_piece(
+            &self,
+            mut f: impl FnMut(Set, $value) -> LimitResult<()>,
+        ) -> LimitResult<()> {
+            self.ctx().check_tick()?;
+            self.pieces().try_for_each(|(domain, value)| {
+                self.ctx().check_tick()?;
+                if domain
+                    .basic_sets()
+                    .all(|basic| basic.local_space().n_div() == 0)
+                {
                     return f(domain, value);
                 }
                 for basic in domain.compute_divs()?.basic_sets() {
@@ -306,48 +328,40 @@ macro_rules! piecewise_operations {
             })
         }
 
-        operation!(add_disjoint, try_add_disjoint, Self, other: impl std::borrow::Borrow<Self>);
-
         /// Combine expressions whose piece domains are disjoint.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domains overlap or the operand spaces are incompatible or the context interrupts the computation.
-        pub fn try_add_disjoint(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn add_disjoint(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
             check_named_alignment(self.space(), other.space());
-            let mut left = self.try_align_params(other.space())?;
-            let right = other.try_align_params(left.space())?;
-            if left.domain_space() != right.domain_space() || !PwMeta::<$value>::same_kind(left.core.meta(), right.core.meta()) {
-                return Err(invalid("incompatible piecewise polynomial spaces or fold kinds"));
+            let mut left = self.checked_align_params(other.space())?;
+            let right = other.checked_align_params(left.space())?;
+            if left.domain_space() != right.domain_space()
+                || !PwMeta::<$value>::same_kind(left.core.meta(), right.core.meta())
+            {
+                panic!("incompatible piecewise polynomial spaces or fold kinds");
             }
             left.core.try_union_add_same_space_mut(right.core)?;
             Ok(left)
         }
 
-        operation!(intersect_domain, try_intersect_domain, Self, domain: impl std::borrow::Borrow<Set>);
-        operation!(subtract_domain, try_subtract_domain, Self, domain: impl std::borrow::Borrow<Set>);
-        operation!(intersect_params, try_intersect_params, Self, domain: impl std::borrow::Borrow<Set>);
-        operation!(intersect_domain_wrapped_domain, try_intersect_domain_wrapped_domain, Self, domain: impl std::borrow::Borrow<Set>);
-        operation!(intersect_domain_wrapped_range, try_intersect_domain_wrapped_range, Self, domain: impl std::borrow::Borrow<Set>);
-        operation!(gist, try_gist, Self, context: impl std::borrow::Borrow<Set>);
-        operation!(gist_params, try_gist_params, Self, context: impl std::borrow::Borrow<Set>);
-        operation!(reset_domain_space, try_reset_domain_space, Self, space: impl std::borrow::Borrow<Space>);
-        operation!(project_domain_on_params, try_project_domain_on_params, Self);
-
         /// Restrict the expression to the given domain.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain(self, domain: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             if value.domain_space() != domain.space() {
-                return Err(invalid("piecewise polynomial and restriction spaces differ"));
+                panic!("piecewise polynomial and restriction spaces differ");
             }
             value.restrict(|set| set.intersect(domain.clone()).map_err(Into::into))
         }
@@ -356,13 +370,14 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_subtract_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn subtract_domain(self, domain: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             if value.domain_space() != domain.space() {
-                return Err(invalid("piecewise polynomial and restriction spaces differ"));
+                panic!("piecewise polynomial and restriction spaces differ");
             }
             value.restrict(|set| set.subtract(domain.clone()).map_err(Into::into))
         }
@@ -371,8 +386,9 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_params(self, params: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
             let (value, params) = self.align_set(params)?;
@@ -383,8 +399,12 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain_wrapped_domain(
+            self,
+            domain: impl std::borrow::Borrow<Set>,
+        ) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
@@ -395,30 +415,29 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_range(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain_wrapped_range(
+            self,
+            domain: impl std::borrow::Borrow<Set>,
+        ) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (value, domain) = self.align_set(domain)?;
             value.restrict(|set| restrict_wrapped(set, domain.clone(), true))
         }
 
-        #[must_use]
-        pub fn fix_val(self, dim: SetDim, pos: usize, value: impl IntoVal) -> Self {
-            let value = value.into_val(self.ctx());
-            self.try_fix_val(dim, pos, value).expect("piecewise polynomial fix failed")
-        }
-
         /// Fix a domain dimension to an integer value and simplify the expressions.
         ///
         /// # Errors
         ///
-        /// Returns an error if the position or fixing value is invalid or the context interrupts the computation.
-        pub fn try_fix_val(self, dim: SetDim, pos: usize, value: impl IntoVal) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn fix_val(self, dim: SetDim, pos: usize, value: impl IntoVal) -> LimitResult<Self> {
             let value = value.into_val(self.ctx());
             self.ctx().check_tick()?;
             if pos >= self.dim(dim) || !value.is_integer() {
-                return Err(invalid("invalid piecewise polynomial fix dimension or value"));
+                panic!("invalid piecewise polynomial fix dimension or value");
             }
             self.restrict(|domain| domain.fix_val(dim, pos, &value).map_err(Into::into))
         }
@@ -427,10 +446,11 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if parameter alignment requires unnamed parameters to be matched or the context interrupts the computation.
-        pub fn try_align_params(self, model: &Space) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_align_params(self, model: &Space) -> LimitResult<Self> {
             self.ctx().assert_same(model.ctx());
-            self.ctx().check_tick()?;
+            self.ctx().record_op();
             check_named_alignment(self.space(), model);
             if parameters_match(self.space(), model) {
                 return Ok(self);
@@ -438,31 +458,36 @@ macro_rules! piecewise_operations {
             let (space, _) = self.space().align_params_to(model);
             let (domain_space, _) = self.domain_space().align_params_to(model);
             let mut meta = self.core.meta().clone();
-            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") = domain_space;
+            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") =
+                domain_space;
             let result = PwCore::empty(space, meta);
-            Ok(Self { core: transform_pieces(self.core, result, |mut domain, value| {
-                domain.align_params_to_mut(model);
-                Ok((domain, value.try_align_params(model)?))
-            })? })
+            Ok(Self {
+                core: transform_pieces(self.core, result, |mut domain, value| {
+                    domain.align_params_to_mut(model);
+                    Ok((domain, value.checked_align_params(model)?))
+                })?,
+            })
         }
 
-        fn align_set(self, mut set: Set) -> IslResult<(Self, Set)> {
+        fn align_set(self, mut set: Set) -> LimitResult<(Self, Set)> {
             self.ctx().assert_same(set.ctx());
             self.ctx().check_tick()?;
             check_named_alignment(self.space(), set.space());
-            let value = self.try_align_params(set.space())?;
+            let value = self.checked_align_params(set.space())?;
             set.align_params_to_mut(value.space());
             Ok((value, set))
         }
 
-        fn restrict(self, mut f: impl FnMut(Set) -> IslResult<Set>) -> IslResult<Self> {
+        fn restrict(self, mut f: impl FnMut(Set) -> LimitResult<Set>) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             let mut result = PwCore::empty(self.space().clone(), self.core.meta().clone());
             for piece in self.core.into_pieces() {
                 result.ctx().check_tick()?;
                 let domain = f(piece.domain)?;
                 if !domain.plain_is_empty() {
-                    let value = piece.value.try_substitute_equalities(domain.clone().affine_hull()?)?;
+                    let value = piece
+                        .value
+                        .substitute_equalities(domain.clone().affine_hull()?)?;
                     result = result.add_piece(domain, value);
                 }
             }
@@ -473,8 +498,9 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn gist(self, context: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let context = context.borrow().clone();
             self.ctx().assert_same(context.ctx());
             self.gist_internal(context, false)
@@ -484,17 +510,18 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn gist_params(self, context: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let context = context.borrow().clone();
             self.ctx().assert_same(context.ctx());
             self.gist_internal(context, true)
         }
 
-        fn gist_internal(self, context: Set, params: bool) -> IslResult<Self> {
+        fn gist_internal(self, context: Set, params: bool) -> LimitResult<Self> {
             let (value, mut context) = self.align_set(context)?;
             if !params && value.domain_space() != context.space() {
-                return Err(invalid("piecewise polynomial and gist spaces differ"));
+                panic!("piecewise polynomial and gist spaces differ");
             }
             if value.is_empty() {
                 return Ok(value);
@@ -533,9 +560,12 @@ macro_rules! piecewise_operations {
                 if domain.space() == context.space()
                     && (domain.plain_is_equal(&context) || domain.is_equal(&context)?)
                 {
-                    let item = item.try_gist(context.clone())?;
+                    let item = item.gist(context.clone())?;
                     let universe = Set::universe(domain.set_space());
-                    return Ok(Self { core: PwCore::empty(result.space().clone(), result.meta().clone()).add_piece(universe, item) });
+                    return Ok(Self {
+                        core: PwCore::empty(result.space().clone(), result.meta().clone())
+                            .add_piece(universe, item),
+                    });
                 }
                 let intersection = if params {
                     domain.clone().intersect_params(context.clone())?
@@ -545,25 +575,28 @@ macro_rules! piecewise_operations {
                 if intersection.plain_is_empty() {
                     continue;
                 }
-                let item = item.try_gist(intersection)?;
-                let domain = if params { domain.gist_params(context.clone())? } else { domain.gist(context.clone())? };
+                let item = item.gist(intersection)?;
+                let domain = if params {
+                    domain.gist_params(context.clone())?
+                } else {
+                    domain.gist(context.clone())?
+                };
                 result = result.add_piece(domain, item);
             }
             Ok(Self { core: result })
         }
-
-        operation!(reset_user, try_reset_user, Self);
 
         /// Remove user data from the identifiers in the expression space.
         ///
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation.
-        pub fn try_reset_user(self) -> IslResult<Self> {
+        #[track_caller]
+        pub fn reset_user(self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
-            let full = self.space().clone().try_reset_user()?;
+            let full = self.space().clone().reset_user()?;
             let space = expression_domain_space(&full);
-            let mut value = self.try_reset_domain_space(space)?;
+            let mut value = self.reset_domain_space(space)?;
             let core = PwCore::empty(full, value.core.meta().clone());
             value.core = transform_pieces(value.core, core, |domain, value| Ok((domain, value)))?;
             Ok(value)
@@ -573,24 +606,32 @@ macro_rules! piecewise_operations {
         ///
         /// # Errors
         ///
-        /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-        pub fn try_reset_domain_space(self, space:impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn reset_domain_space(
+            self,
+            space: impl std::borrow::Borrow<Space>,
+        ) -> LimitResult<Self> {
             let space = space.borrow().clone();
             self.ctx().assert_same(space.ctx());
             self.ctx().check_tick()?;
-            if !space.is_set() || space.n_param() != self.dim(SetDim::Param)
+            if !space.is_set()
+                || space.n_param() != self.dim(SetDim::Param)
                 || dim_size(&space, SetDim::Set) != self.dim(SetDim::Set)
             {
-                return Err(invalid("incompatible replacement polynomial domain"));
+                panic!("incompatible replacement polynomial domain");
             }
             let full = with_expression_domain(self.space().clone(), &space);
             let mut meta = self.core.meta().clone();
-            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") = space.clone();
+            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") =
+                space.clone();
             let result = PwCore::empty(full, meta);
-            Ok(Self { core: transform_pieces(self.core, result, |mut domain, value| {
-                domain.reset_equal_dim_space(space.clone());
-                Ok((domain, value.reset_domain_space(space.clone())))
-            })? })
+            Ok(Self {
+                core: transform_pieces(self.core, result, |mut domain, value| {
+                    domain.reset_equal_dim_space(space.clone());
+                    Ok((domain, value.reset_domain_space(space.clone())))
+                })?,
+            })
         }
 
         #[must_use]
@@ -600,7 +641,10 @@ macro_rules! piecewise_operations {
         ///
         /// Panics for an invalid position or an interrupted computation.
         pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
-            self.try_set_dim_name(dim, pos, name).expect("polynomial dimension naming failed")
+            self.ctx().clone().structural(|| {
+                self.checked_set_dim_name(dim, pos, name)
+                    .expect("polynomial dimension naming failed")
+            })
         }
 
         /// Set the name of the selected dimension.
@@ -608,159 +652,228 @@ macro_rules! piecewise_operations {
         /// # Errors
         ///
         /// Returns an error for an invalid position or an interrupted computation.
-        pub fn try_set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> IslResult<Self> {
-            self.ctx().check_tick()?;
+        #[track_caller]
+        pub(crate) fn checked_set_dim_name<'a>(
+            self,
+            dim: SetDim,
+            pos: usize,
+            name: impl IntoName<'a>,
+        ) -> LimitResult<Self> {
+            self.ctx().record_op();
             if pos >= self.dim(dim) {
-                return Err(invalid("polynomial dimension position out of bounds"));
+                panic!("polynomial dimension position out of bounds");
             }
-            let space = self.domain_space().clone().set_dim_name(space_dim(dim), pos, name);
-            self.try_reset_domain_space(space)
+            let space = self
+                .domain_space()
+                .clone()
+                .set_dim_name(space_dim(dim), pos, name);
+            self.reset_domain_space(space)
         }
 
         /// Project the expression domain onto its parameter space.
         ///
         /// # Errors
         ///
-        /// Returns an error if the expression still depends on set dimensions or the context interrupts the computation.
-        pub fn try_project_domain_on_params(self) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn project_domain_on_params(self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             let space = self.domain_space().clone().params();
             let mut meta = self.core.meta().clone();
-            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") = space.clone();
+            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") =
+                space.clone();
             let result = PwCore::empty(with_expression_domain(self.space().clone(), &space), meta);
-            Ok(Self { core: transform_pieces(self.core, result, |domain, value| {
-                Ok((domain.params()?, value.try_project_domain_on_params()?))
-            })? })
+            Ok(Self {
+                core: transform_pieces(self.core, result, |domain, value| {
+                    Ok((domain.params()?, value.project_domain_on_params()?))
+                })?,
+            })
         }
 
         #[must_use]
+        #[track_caller]
         pub fn insert_dims(self, dim: SetDim, pos: usize, count: usize) -> Self {
-            self.try_insert_dims(dim, pos, count).expect("piecewise dimension insertion failed")
+            self.ctx().clone().structural(|| {
+                self.checked_insert_dims(dim, pos, count)
+                    .expect("piecewise dimension insertion failed")
+            })
         }
 
         /// Insert dimensions at the given position.
         ///
         /// # Errors
         ///
-        /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-        pub fn try_insert_dims(self, dim: SetDim, pos: usize, count: usize) -> IslResult<Self> {
-            self.ctx().check_tick()?;
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_insert_dims(
+            self,
+            dim: SetDim,
+            pos: usize,
+            count: usize,
+        ) -> LimitResult<Self> {
+            self.ctx().record_op();
             if pos > self.dim(dim) {
-                return Err(invalid("piecewise dimension position out of bounds"));
+                panic!("piecewise dimension position out of bounds");
             }
             self.change_dimensions(
                 |space| space.insert_dims(space_dim(dim), pos, count),
-                |domain| if dim == SetDim::Param { domain.insert_params(pos, count) } else { domain.insert_set_dims(pos, count) },
-                |value| value.try_insert_dims(dim, pos, count),
+                |domain| {
+                    if dim == SetDim::Param {
+                        domain.insert_params(pos, count)
+                    } else {
+                        domain.insert_set_dims(pos, count)
+                    }
+                },
+                |value| value.checked_insert_dims(dim, pos, count),
             )
         }
 
         #[must_use]
+        #[track_caller]
         pub fn add_dims(self, dim: SetDim, count: usize) -> Self {
-            self.try_add_dims(dim, count).expect("piecewise dimension insertion failed")
+            self.ctx().clone().structural(|| {
+                self.checked_add_dims(dim, count)
+                    .expect("piecewise dimension insertion failed")
+            })
         }
 
         /// Append dimensions to the selected tuple or parameter list.
         ///
         /// # Errors
         ///
-        /// Returns an error if the dimension insertion is invalid or the context interrupts the computation.
-        pub fn try_add_dims(self, dim: SetDim, count: usize) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_add_dims(self, dim: SetDim, count: usize) -> LimitResult<Self> {
             let pos = self.dim(dim);
-            self.try_insert_dims(dim, pos, count)
+            self.checked_insert_dims(dim, pos, count)
         }
 
         #[must_use]
+        #[track_caller]
         pub fn drop_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> Self {
-            self.try_drop_dims(dim, range).expect("piecewise dimension drop failed")
+            self.ctx().clone().structural(|| {
+                self.checked_drop_dims(dim, range)
+                    .expect("piecewise dimension drop failed")
+            })
         }
 
         /// Drop the selected dimensions and their terms.
         ///
         /// # Errors
         ///
-        /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-        pub fn try_drop_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> IslResult<Self> {
-            self.ctx().check_tick()?;
-            let (pos, count) = normalize_range(self.dim(dim), range)?;
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_drop_dims(
+            self,
+            dim: SetDim,
+            range: impl RangeBounds<usize>,
+        ) -> LimitResult<Self> {
+            self.ctx().record_op();
+            let (pos, count) = normalize_range(self.dim(dim), range);
             self.change_dimensions(
                 |space| space.drop_dims(space_dim(dim), pos, count),
-                |domain| if dim == SetDim::Param { domain.remove_params(pos..pos + count) } else { domain.remove_set_dims(pos..pos + count) },
-                |value| value.try_drop_dims(dim, pos..pos + count),
+                |domain| {
+                    if dim == SetDim::Param {
+                        domain.remove_params(pos..pos + count)
+                    } else {
+                        domain.remove_set_dims(pos..pos + count)
+                    }
+                },
+                |value| value.checked_drop_dims(dim, pos..pos + count),
             )
         }
 
         #[must_use]
-        pub fn move_dims(self, dst: SetDim, dst_pos: usize, src: SetDim, range: impl RangeBounds<usize>) -> Self {
-            self.try_move_dims(dst, dst_pos, src, range).expect("piecewise dimension move failed")
+        #[track_caller]
+        pub fn move_dims(
+            self,
+            dst: SetDim,
+            dst_pos: usize,
+            src: SetDim,
+            range: impl RangeBounds<usize>,
+        ) -> Self {
+            self.ctx().clone().structural(|| {
+                self.checked_move_dims(dst, dst_pos, src, range)
+                    .expect("piecewise dimension move failed")
+            })
         }
 
         /// Move the selected dimensions between parameters and the set tuple.
         ///
         /// # Errors
         ///
-        /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-        pub fn try_move_dims(self, dst: SetDim, dst_pos: usize, src: SetDim, range: impl RangeBounds<usize>) -> IslResult<Self> {
-            self.ctx().check_tick()?;
-            let (pos, count) = normalize_range(self.dim(src), range)?;
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_move_dims(
+            self,
+            dst: SetDim,
+            dst_pos: usize,
+            src: SetDim,
+            range: impl RangeBounds<usize>,
+        ) -> LimitResult<Self> {
+            self.ctx().record_op();
+            let (pos, count) = normalize_range(self.dim(src), range);
             if dst_pos > self.dim(dst) || (dst == src && count != 0 && dst_pos != pos) {
-                return Err(invalid("invalid piecewise dimension move"));
+                panic!("invalid piecewise dimension move");
             }
             self.change_dimensions(
                 |space| space.move_dims(space_dim(dst), dst_pos, space_dim(src), pos, count),
                 |domain| domain.move_dims((dst, dst_pos), (src, pos), count),
-                |value| value.try_move_dims(dst, dst_pos, src, pos..pos + count),
+                |value| value.checked_move_dims(dst, dst_pos, src, pos..pos + count),
             )
         }
 
         fn change_dimensions(
-            self, space: impl FnOnce(Space) -> Space, domain: impl Fn(Set) -> Set,
-            value: impl Fn($value) -> IslResult<$value>,
-        ) -> IslResult<Self> {
+            self,
+            space: impl FnOnce(Space) -> Space,
+            domain: impl Fn(Set) -> Set,
+            value: impl Fn($value) -> LimitResult<$value>,
+        ) -> LimitResult<Self> {
             let space = space(self.domain_space().clone());
             let full = with_expression_domain(self.space().clone(), &space);
             let mut meta = self.core.meta().clone();
-            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") = space.clone();
+            *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") =
+                space.clone();
             let result = PwCore::empty(full, meta);
-            Ok(Self { core: transform_pieces(self.core, result, |set, item| {
-                let mut set = domain(set);
-                set.reset_equal_dim_space(space.clone());
-                Ok((set, value(item)?))
-            })? })
+            Ok(Self {
+                core: transform_pieces(self.core, result, |set, item| {
+                    let mut set = domain(set);
+                    set.reset_equal_dim_space(space.clone());
+                    Ok((set, value(item)?))
+                })?,
+            })
         }
-
-        operation!(drop_unused_params, try_drop_unused_params, Self);
 
         /// Drop parameters that do not occur in any expression or its domain.
         ///
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation.
-        pub fn try_drop_unused_params(mut self) -> IslResult<Self> {
+        #[track_caller]
+        pub fn drop_unused_params(mut self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             for i in (0..self.dim(SetDim::Param)).rev() {
                 self.ctx().check_tick()?;
-                if !self.try_involves_dims(SetDim::Param, i..=i)? {
-                    self = self.try_drop_dims(SetDim::Param, i..=i)?;
+                if !self.checked_involves_dims(SetDim::Param, i..=i)? {
+                    self = self.checked_drop_dims(SetDim::Param, i..=i)?;
                 }
             }
             Ok(self)
         }
 
-        operation!(from_range, try_from_range, Self);
-
         /// Reinterpret a parameter domain as a zero-dimensional set domain.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain is not a parameter space or the context interrupts the computation.
-        pub fn try_from_range(self) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn from_range(self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             if !self.domain_space().is_params() {
-                return Err(invalid("piecewise polynomial is not a parameter expression"));
+                panic!("piecewise polynomial is not a parameter expression");
             }
             let space = SetSpace::set_from_params(self.domain_space().clone()).into_space();
-            self.try_reset_domain_space(space)
+            self.reset_domain_space(space)
         }
     };
 }
@@ -771,19 +884,24 @@ macro_rules! union_polynomial_domain {
         ///
         /// # Errors
         ///
-        /// Returns an error if parameter alignment requires unnamed parameters to be matched or the context interrupts the computation.
-        pub fn try_align_params(self, model: &Space) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_align_params(self, model: &Space) -> LimitResult<Self> {
             self.ctx().assert_same(model.ctx());
-            self.ctx().check_tick()?;
+            self.ctx().record_op();
             check_named_alignment(self.parameter_space(), model);
             if parameters_match(self.parameter_space(), model) {
                 return Ok(self);
             }
             let (space, _) = self.parameter_space().align_params_to(model);
-            let mut result = Self { core: UnionSingleCore::empty(*self.core.meta(), space) };
+            let mut result = Self {
+                core: UnionSingleCore::empty(*self.core.meta(), space),
+            };
             for entry in self.entries() {
-                self.ctx().check_tick()?;
-                result.core = result.core.try_insert_separate_space(entry.try_align_params(model)?)?;
+                self.ctx().record_op();
+                result.core = result
+                    .core
+                    .try_insert_separate_space(entry.checked_align_params(model)?)?;
             }
             Ok(result)
         }
@@ -795,59 +913,70 @@ macro_rules! union_polynomial_domain {
 
         #[must_use]
         pub fn find_dim_by_name(&self, dim: SetDim, name: &str) -> Option<usize> {
-            self.parameter_space().find_dim_by_name(space_dim(dim), name)
+            self.parameter_space()
+                .find_dim_by_name(space_dim(dim), name)
         }
 
         #[must_use]
         pub fn set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> Self {
-            self.try_set_dim_name(dim, pos, name).expect("union polynomial dimension naming failed")
+            self.ctx().clone().structural(|| {
+                self.checked_set_dim_name(dim, pos, name)
+                    .expect("union polynomial dimension naming failed")
+            })
         }
 
         /// Set the name of the selected dimension.
         ///
         /// # Errors
         ///
-        /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-        pub fn try_set_dim_name<'a>(self, dim: SetDim, pos: usize, name: impl IntoName<'a>) -> IslResult<Self> {
-            self.ctx().check_tick()?;
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub(crate) fn checked_set_dim_name<'a>(
+            self,
+            dim: SetDim,
+            pos: usize,
+            name: impl IntoName<'a>,
+        ) -> LimitResult<Self> {
+            self.ctx().record_op();
             if dim != SetDim::Param || pos >= self.dim(SetDim::Param) {
-                return Err(invalid("union polynomial parameter position out of bounds"));
+                panic!("union polynomial parameter position out of bounds");
             }
-            let space = self.parameter_space().clone().set_dim_name(space_dim(dim), pos, name);
-            let mut result = Self { core: UnionSingleCore::empty(*self.core.meta(), space.clone()) };
+            let space = self
+                .parameter_space()
+                .clone()
+                .set_dim_name(space_dim(dim), pos, name);
+            let mut result = Self {
+                core: UnionSingleCore::empty(*self.core.meta(), space.clone()),
+            };
             for entry in self.entries() {
-                self.ctx().check_tick()?;
+                self.ctx().record_op();
                 let mut domain = entry.domain_space().clone();
                 domain.replace_param_ids(&space);
-                result = result.$insert(entry.try_reset_domain_space(domain)?)?;
+                result = result.$insert(entry.reset_domain_space(domain)?)?;
             }
             Ok(result)
         }
-
-        operation!(reset_user, try_reset_user, Self);
 
         /// Remove user data from the identifiers in the expression space.
         ///
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation.
-        pub fn try_reset_user(self) -> IslResult<Self> {
+        #[track_caller]
+        pub fn reset_user(self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
-            let params = self.parameter_space().clone().try_reset_user()?;
-            let mut result = Self { core: UnionSingleCore::empty(*self.core.meta(), params.clone()) };
+            let params = self.parameter_space().clone().reset_user()?;
+            let mut result = Self {
+                core: UnionSingleCore::empty(*self.core.meta(), params.clone()),
+            };
             for entry in self.entries() {
                 self.ctx().check_tick()?;
-                let part = entry.try_reset_user()?;
+                let part = entry.reset_user()?;
                 let mut domain = part.domain_space().clone();
                 domain.replace_param_ids(&params);
-                result = result.$insert(part.try_reset_domain_space(domain)?)?;
+                result = result.$insert(part.reset_domain_space(domain)?)?;
             }
             Ok(result)
-        }
-
-        #[must_use]
-        pub fn domain(&self) -> UnionSet {
-            self.try_domain().expect("union polynomial domain failed")
         }
 
         /// Collect the domains of the entries.
@@ -855,7 +984,8 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation.
-        pub fn try_domain(&self) -> IslResult<UnionSet> {
+        #[track_caller]
+        pub fn domain(&self) -> LimitResult<UnionSet> {
             self.ctx().check_tick()?;
             let mut domain = UnionSet::empty(self.parameter_space().clone());
             for entry in self.entries() {
@@ -865,64 +995,66 @@ macro_rules! union_polynomial_domain {
             Ok(domain)
         }
 
-        operation!(intersect_domain, try_intersect_domain, Self, domain: impl std::borrow::Borrow<UnionSet>);
-        operation!(subtract_domain, try_subtract_domain, Self, domain: impl std::borrow::Borrow<UnionSet>);
-        operation!(gist, try_gist, Self, domain: impl std::borrow::Borrow<UnionSet>);
-        operation!(intersect_domain_space, try_intersect_domain_space, Self, space: impl std::borrow::Borrow<Space>);
-        operation!(subtract_domain_space, try_subtract_domain_space, Self, space: impl std::borrow::Borrow<Space>);
-        operation!(intersect_domain_wrapped_domain, try_intersect_domain_wrapped_domain, Self, domain: impl std::borrow::Borrow<UnionSet>);
-        operation!(intersect_domain_wrapped_range, try_intersect_domain_wrapped_range, Self, domain: impl std::borrow::Borrow<UnionSet>);
-        operation!(intersect_params, try_intersect_params, Self, params: impl std::borrow::Borrow<Set>);
-        operation!(gist_params, try_gist_params, Self, params: impl std::borrow::Borrow<Set>);
-        operation!(drop_unused_params, try_drop_unused_params, Self);
-
         /// Restrict the expression to the given domain.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain(
+            self,
+            domain: impl std::borrow::Borrow<UnionSet>,
+        ) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             if domain.is_params() {
-                return self.try_intersect_params(domain.as_set()?);
+                return self.intersect_params(domain.as_set()?);
             }
-            self.match_domains(domain, false, <$entry>::try_intersect_domain)
+            self.match_domains(domain, false, <$entry>::intersect_domain)
         }
 
         /// Remove the given domain from the expression.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_subtract_domain(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn subtract_domain(
+            self,
+            domain: impl std::borrow::Borrow<UnionSet>,
+        ) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
-            self.match_domains(domain, true, <$entry>::try_subtract_domain)
+            self.match_domains(domain, true, <$entry>::subtract_domain)
         }
 
         /// Simplify the expression using the given context.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn gist(self, domain: impl std::borrow::Borrow<UnionSet>) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             if domain.is_params() {
-                return self.try_gist_params(domain.as_set()?);
+                return self.gist_params(domain.as_set()?);
             }
-            self.match_domains(domain, false, <$entry>::try_gist)
+            self.match_domains(domain, false, <$entry>::gist)
         }
 
         /// Keep entries on the selected domain space.
         ///
         /// # Errors
         ///
-        /// Returns an error if the space cannot be used as a domain or the context interrupts the computation.
-        pub fn try_intersect_domain_space(self, space: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain_space(
+            self,
+            space: impl std::borrow::Borrow<Space>,
+        ) -> LimitResult<Self> {
             let space = space.borrow().clone();
             self.ctx().assert_same(space.ctx());
             self.filter_space(space, true)
@@ -932,21 +1064,25 @@ macro_rules! union_polynomial_domain {
         ///
         /// # Errors
         ///
-        /// Returns an error if the space cannot be used as a domain or the context interrupts the computation.
-        pub fn try_subtract_domain_space(self, space: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn subtract_domain_space(
+            self,
+            space: impl std::borrow::Borrow<Space>,
+        ) -> LimitResult<Self> {
             let space = space.borrow().clone();
             self.ctx().assert_same(space.ctx());
             self.filter_space(space, false)
         }
 
-        fn filter_space(self, space: Space, keep: bool) -> IslResult<Self> {
+        fn filter_space(self, space: Space, keep: bool) -> LimitResult<Self> {
             self.ctx().assert_same(space.ctx());
             self.ctx().check_tick()?;
             if !space.is_set() {
-                return Err(invalid("expected set space"));
+                panic!("expected set space");
             }
             check_named_alignment(self.parameter_space(), &space);
-            let value = self.try_align_params(&space)?;
+            let value = self.checked_align_params(&space)?;
             let (space, _) = space.align_params_to(value.parameter_space());
             value.map_entries(|entry| {
                 Ok(((entry.domain_space() == &space) == keep).then_some(entry))
@@ -957,8 +1093,12 @@ macro_rules! union_polynomial_domain {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_domain(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain_wrapped_domain(
+            self,
+            domain: impl std::borrow::Borrow<UnionSet>,
+        ) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.match_wrapped(domain, false)
@@ -968,44 +1108,55 @@ macro_rules! union_polynomial_domain {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_domain_wrapped_range(self, domain: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_domain_wrapped_range(
+            self,
+            domain: impl std::borrow::Borrow<UnionSet>,
+        ) -> LimitResult<Self> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             self.match_wrapped(domain, true)
         }
 
-        fn match_wrapped(self, domain: UnionSet, range: bool) -> IslResult<Self> {
+        fn match_wrapped(self, domain: UnionSet, range: bool) -> LimitResult<Self> {
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             check_named_alignment(self.parameter_space(), domain.parameter_space());
-            let value = self.try_align_params(domain.parameter_space())?;
+            let value = self.checked_align_params(domain.parameter_space())?;
             let domain = domain.align_params(value.parameter_space());
             value.map_entries(|entry| {
                 if !entry.domain_space().is_wrapping() {
                     return Ok(None);
                 }
                 let wrapped = set_space(entry.domain_space().clone()).unwrap();
-                let target = if range { wrapped.range() } else { wrapped.domain() };
+                let target = if range {
+                    wrapped.range()
+                } else {
+                    wrapped.domain()
+                };
                 let restriction = domain.extract_set(target);
                 if restriction.plain_is_empty() {
                     return Ok(None);
                 }
                 if range {
-                    entry.try_intersect_domain_wrapped_range(restriction).map(Some)
+                    entry.intersect_domain_wrapped_range(restriction).map(Some)
                 } else {
-                    entry.try_intersect_domain_wrapped_domain(restriction).map(Some)
+                    entry.intersect_domain_wrapped_domain(restriction).map(Some)
                 }
             })
         }
 
         fn match_domains(
-            self, domain: UnionSet, keep_missing: bool, f: impl Fn($entry, Set) -> IslResult<$entry>,
-        ) -> IslResult<Self> {
+            self,
+            domain: UnionSet,
+            keep_missing: bool,
+            f: impl Fn($entry, Set) -> LimitResult<$entry>,
+        ) -> LimitResult<Self> {
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             check_named_alignment(self.parameter_space(), domain.parameter_space());
-            let value = self.try_align_params(domain.parameter_space())?;
+            let value = self.checked_align_params(domain.parameter_space())?;
             let domain = domain.align_params(value.parameter_space());
             value.map_entries(|entry| {
                 let restriction = domain.extract_set(set_space(entry.domain_space().clone()));
@@ -1020,34 +1171,43 @@ macro_rules! union_polynomial_domain {
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_intersect_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn intersect_params(self, params: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
-            self.with_params(params, <$entry>::try_intersect_params)
+            self.with_params(params, <$entry>::intersect_params)
         }
 
         /// Simplify the expression using the given parameter constraints.
         ///
         /// # Errors
         ///
-        /// Returns an error if the domain or parameters are incompatible or the context interrupts the computation.
-        pub fn try_gist_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn gist_params(self, params: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
-            self.with_params(params, <$entry>::try_gist_params)
+            self.with_params(params, <$entry>::gist_params)
         }
 
-        fn with_params(self, mut params: Set, f: impl Fn($entry, Set) -> IslResult<$entry>) -> IslResult<Self> {
+        fn with_params(
+            self,
+            mut params: Set,
+            f: impl Fn($entry, Set) -> LimitResult<$entry>,
+        ) -> LimitResult<Self> {
             self.ctx().assert_same(params.ctx());
             self.ctx().check_tick()?;
             check_named_alignment(self.parameter_space(), params.space());
-            let value = self.try_align_params(params.space())?;
+            let value = self.checked_align_params(params.space())?;
             params.align_params_to_mut(value.parameter_space());
             value.map_entries(|entry| f(entry, params.clone()).map(Some))
         }
 
-        fn map_entries(self, mut f: impl FnMut($entry) -> IslResult<Option<$entry>>) -> IslResult<Self> {
+        fn map_entries(
+            self,
+            mut f: impl FnMut($entry) -> LimitResult<Option<$entry>>,
+        ) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             let mut result = ($empty)(&self);
             for entry in self.entries() {
@@ -1059,25 +1219,20 @@ macro_rules! union_polynomial_domain {
             Ok(result)
         }
 
-        #[must_use]
-        pub fn eval(&self, point: &Point) -> Val {
-            self.ctx().assert_same(point.ctx());
-            self.try_eval(point).expect("union polynomial evaluation failed")
-        }
-
         /// Evaluate at the point in the expression domain.
         ///
         /// # Errors
         ///
-        /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-        pub fn try_eval(&self, point: &Point) -> IslResult<Val> {
+        /// Reports cancellation or quota exhaustion.
+        #[track_caller]
+        pub fn eval(&self, point: &Point) -> LimitResult<Val> {
             self.ctx().assert_same(point.ctx());
             self.ctx().check_tick()?;
             if point.is_void() {
                 return Ok(self.ctx().val_nan());
             }
             if let Some(entry) = self.core.entry_at_space(point.space()) {
-                return entry.try_eval(point);
+                return entry.eval(point);
             }
             Ok(self.ctx().val(0))
         }
@@ -1087,14 +1242,15 @@ macro_rules! union_polynomial_domain {
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation.
-        pub fn try_drop_unused_params(mut self) -> IslResult<Self> {
+        #[track_caller]
+        pub fn drop_unused_params(mut self) -> LimitResult<Self> {
             self.ctx().check_tick()?;
             for i in (0..self.parameter_space().n_param()).rev() {
                 self.ctx().check_tick()?;
                 let mut involved = false;
                 for entry in self.entries() {
                     self.ctx().check_tick()?;
-                    if entry.try_involves_dims(SetDim::Param, i..=i)? {
+                    if entry.checked_involves_dims(SetDim::Param, i..=i)? {
                         involved = true;
                         break;
                     }
@@ -1105,22 +1261,17 @@ macro_rules! union_polynomial_domain {
             }
             Ok(self)
         }
-    }
+    };
 }
 
 macro_rules! union_polynomial_visitors {
-    ($entry:ty, $every:ident, $try_every:ident) => {
-        pub fn $every(&self, mut f: impl FnMut($entry) -> bool) -> bool {
-            self.$try_every(|entry| Ok(f(entry)))
-                .expect("union polynomial traversal failed")
-        }
-
+    ($entry:ty, $every:ident) => {
         /// Test a predicate on each member of the union.
         ///
         /// # Errors
         ///
         /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-        pub fn $try_every(&self, mut f: impl FnMut($entry) -> IslResult<bool>) -> IslResult<bool> {
+        pub fn $every(&self, mut f: impl FnMut($entry) -> LimitResult<bool>) -> LimitResult<bool> {
             self.ctx().check_tick()?;
             for entry in self.entries() {
                 self.ctx().check_tick()?;
@@ -1303,27 +1454,33 @@ impl PwQPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_piece(domain: Set, qp: QPolynomial) -> Self {
-        domain.ctx().assert_same(qp.ctx());
-        Self::try_from_piece(domain, qp).expect("piecewise polynomial construction failed")
+        domain.ctx().clone().structural(|| {
+            domain.ctx().assert_same(qp.ctx());
+            Self::checked_from_piece(domain, qp).expect("piecewise polynomial construction failed")
+        })
     }
 
     /// Construct a piecewise expression with the given guard.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_from_piece(domain: Set, qp: QPolynomial) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub(crate) fn checked_from_piece(domain: Set, qp: QPolynomial) -> LimitResult<Self> {
         domain.ctx().assert_same(qp.ctx());
         domain.ctx().check_tick()?;
-        if domain.space() != qp.domain_space() {
-            return Err(invalid("piece and polynomial domain spaces differ"));
-        }
+        assert!(
+            domain.space() == qp.domain_space(),
+            "piece and polynomial domain spaces differ"
+        );
         Ok(Self::empty(domain.set_space()).add_piece(domain, qp))
     }
 
     #[must_use]
+    #[track_caller]
     pub fn from_qpolynomial(qp: QPolynomial) -> Self {
         let space = set_space(qp.domain_space().clone());
         Self::empty(space.clone()).add_piece(Set::universe(space), qp)
@@ -1334,25 +1491,17 @@ impl PwQPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_pw_aff(value: PwAff) -> Self {
-        Self::try_from_pw_aff(value).expect("piecewise affine polynomial conversion failed")
-    }
-
-    /// Convert each piece of a piecewise affine expression.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the context interrupts the computation.
-    pub fn try_from_pw_aff(value: PwAff) -> IslResult<Self> {
-        value.ctx().check_tick()?;
+        value.ctx().record_op();
         let mut result =
             Self::empty_with_domain(value.space().clone(), value.domain_space().clone());
         for (domain, aff) in value.into_pieces() {
-            result.ctx().check_tick()?;
+            result.ctx().record_op();
             result = result.add_piece(domain, QPolynomial::from_aff(aff));
         }
-        Ok(result)
+        result
     }
 
     #[must_use]
@@ -1365,18 +1514,21 @@ impl PwQPolynomial {
                     .is_some_and(|(domain, _)| domain.plain_is_universe()))
     }
 
-    operation!(as_qpolynomial, try_as_qpolynomial, QPolynomial);
-
     /// Extract a single quasi-polynomial defined on the full domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression has more than one piece or a restricted domain or the context interrupts the computation.
-    pub fn try_as_qpolynomial(self) -> IslResult<QPolynomial> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the expression is not a single polynomial on the full domain.
+    pub fn as_qpolynomial(self) -> LimitResult<QPolynomial> {
         self.ctx().check_tick()?;
-        if !self.isa_qpolynomial() {
-            return Err(invalid("piecewise polynomial is not a single polynomial"));
-        }
+        assert!(
+            self.isa_qpolynomial(),
+            "piecewise polynomial is not a single polynomial"
+        );
         Ok(self.pieces().next().map_or_else(
             || QPolynomial::zero_on_domain(set_space(self.domain_space().clone())),
             |(_, qp)| qp,
@@ -1388,20 +1540,21 @@ impl PwQPolynomial {
         UnionPwQPolynomial::from_pw_qpolynomial(self)
     }
 
-    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(mul, try_mul, Self, other: impl std::borrow::Borrow<Self>);
-
     /// Add the expressions on their common domain and keep unmatched pieces.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn add(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.binary(other, true, |domain, left, right| {
-            left.try_add(right)?.try_gist(domain.clone())
+            left.add(right)?.gist(domain.clone())
         })
     }
 
@@ -1409,60 +1562,62 @@ impl PwQPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn sub(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        self.try_add(other.try_neg()?)
+        self.add(other.neg()?)
     }
 
     /// Multiply the expressions on their common domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_mul(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn mul(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        self.binary(other, false, |_, left, right| left.try_mul(right))
+        self.binary(other, false, |_, left, right| left.mul(right))
     }
 
     fn binary(
         self,
         other: Self,
         include_remainders: bool,
-        combine: impl FnMut(&Set, QPolynomial, QPolynomial) -> IslResult<QPolynomial>,
-    ) -> IslResult<Self> {
+        combine: impl FnMut(&Set, QPolynomial, QPolynomial) -> LimitResult<QPolynomial>,
+    ) -> LimitResult<Self> {
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.space(), other.space());
-        let left = self.try_align_params(other.space())?;
-        let right = other.try_align_params(left.space())?;
+        let left = self.checked_align_params(other.space())?;
+        let right = other.checked_align_params(left.space())?;
         Ok(Self {
             core: partition_binary(left.core, right.core, include_remainders, combine)?,
         })
     }
-
-    operation!(neg, try_neg, Self);
 
     /// Negate the expression.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_neg(self) -> IslResult<Self> {
-        self.map_values(QPolynomial::try_neg)
-    }
-
-    #[must_use]
-    /// Raise the expression to the given power.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn pow(self, exponent: u32) -> Self {
-        self.try_pow(exponent)
-            .expect("piecewise polynomial power failed")
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn neg(self) -> LimitResult<Self> {
+        self.map_values(QPolynomial::neg)
     }
 
     /// Raise the expression to the given power.
@@ -1470,14 +1625,15 @@ impl PwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_pow(self, exponent: u32) -> IslResult<Self> {
-        self.map_values(|qp| qp.try_pow(exponent))
+    #[track_caller]
+    pub fn pow(self, exponent: u32) -> LimitResult<Self> {
+        self.map_values(|qp| qp.pow(exponent))
     }
 
     fn map_values(
         self,
-        mut f: impl FnMut(QPolynomial) -> IslResult<QPolynomial>,
-    ) -> IslResult<Self> {
+        mut f: impl FnMut(QPolynomial) -> LimitResult<QPolynomial>,
+    ) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let result = PwCore::empty(self.space().clone(), self.core.meta().clone());
         Ok(Self {
@@ -1485,99 +1641,73 @@ impl PwQPolynomial {
         })
     }
 
-    #[must_use]
-    /// Multiply by a rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_val(value)
-            .expect("piecewise polynomial scaling failed")
-    }
-
     /// Multiply by a rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the factor is not rational or the context interrupts the computation.
-    pub fn try_scale_val(self, value: impl IntoVal) -> IslResult<Self> {
-        let value = value.into_val(self.ctx());
-        self.ctx().check_tick()?;
-        if !value.is_finite() {
-            return Err(invalid("expecting rational factor"));
-        }
-        self.map_values(|qp| qp.try_scale_val(&value))
-    }
-
-    #[must_use]
-    /// Divide by a nonzero rational value.
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
     ///
     /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_down_val(self, value: impl IntoVal) -> Self {
+    /// Panics if the factor is not rational.
+    pub fn scale_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
-        self.try_scale_down_val(value)
-            .expect("piecewise polynomial scaling failed")
+        self.ctx().check_tick()?;
+        assert!(value.is_finite(), "expecting rational factor");
+        self.map_values(|qp| qp.scale_val(&value))
     }
 
     /// Divide by a nonzero rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the divisor is zero or not rational or the context interrupts the computation.
-    pub fn try_scale_down_val(self, value: impl IntoVal) -> IslResult<Self> {
-        let value = value.into_val(self.ctx());
-        self.ctx().check_tick()?;
-        if !value.is_finite() || value.is_zero() {
-            return Err(invalid("expecting nonzero rational divisor"));
-        }
-        self.try_scale_val(value.inv())
-    }
-
-    #[must_use]
-    /// Evaluate at the point in the expression domain.
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
     ///
     /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn eval(&self, point: &Point) -> Val {
-        self.ctx().assert_same(point.ctx());
-        self.try_eval(point)
-            .expect("piecewise polynomial evaluation failed")
+    /// Panics if the divisor is zero or not rational.
+    pub fn scale_down_val(self, value: impl IntoVal) -> LimitResult<Self> {
+        let value = value.into_val(self.ctx());
+        self.ctx().check_tick()?;
+        assert!(
+            value.is_finite() && !value.is_zero(),
+            "expecting nonzero rational divisor"
+        );
+        self.scale_val(value.inv())
     }
 
     /// Evaluate at the point in the expression domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the spaces are incompatible or the context interrupts the computation.
-    pub fn try_eval(&self, point: &Point) -> IslResult<Val> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the point is incompatible with the domain or the value is a list fold.
+    pub fn eval(&self, point: &Point) -> LimitResult<Val> {
         self.ctx().assert_same(point.ctx());
         self.ctx().check_tick()?;
         if parameters_match(self.domain_space(), point.space()) {
             return eval_aligned_pw_qpolynomial(self, point);
         }
         check_named_alignment(self.domain_space(), point.space());
-        let aligned = self.clone().try_align_params(point.space())?;
-        if point.space().n_param() != aligned.domain_space().n_param() {
-            return Err(invalid("no value specified for some parameters"));
-        }
+        let aligned = self.clone().checked_align_params(point.space())?;
+        assert!(
+            point.space().n_param() == aligned.domain_space().n_param(),
+            "no value specified for some parameters"
+        );
         let point = point.clone().align_params(aligned.domain_space());
         eval_aligned_pw_qpolynomial(&aligned, &point)
     }
-
-    operation!(max, try_max, Val);
-    operation!(min, try_min, Val);
 
     /// Compute the maximum over the piece domains.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_max(self) -> IslResult<Val> {
+    #[track_caller]
+    pub fn max(self) -> LimitResult<Val> {
         self.opt(true)
     }
 
@@ -1586,11 +1716,12 @@ impl PwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_min(self) -> IslResult<Val> {
+    #[track_caller]
+    pub fn min(self) -> LimitResult<Val> {
         self.opt(false)
     }
 
-    fn opt(self, maximize: bool) -> IslResult<Val> {
+    fn opt(self, maximize: bool) -> LimitResult<Val> {
         self.ctx().check_tick()?;
         let mut optimum = None;
         for (domain, qp) in self.pieces() {
@@ -1601,19 +1732,22 @@ impl PwQPolynomial {
         Ok(optimum.unwrap_or_else(|| self.ctx().val(0)))
     }
 
-    operation!(domain_reverse, try_domain_reverse, Self);
-
     /// Reverse the relation wrapped by the domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain does not wrap a relation or the context interrupts the computation.
-    pub fn try_domain_reverse(self) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the domain is not a wrapped relation.
+    pub fn domain_reverse(self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let space = set_space(self.domain_space().clone());
-        if !space.is_wrapping() {
-            return Err(invalid("polynomial domain is not a wrapped relation"));
-        }
+        assert!(
+            space.is_wrapping(),
+            "polynomial domain is not a wrapped relation"
+        );
         let new_domain = space.wrapped_reverse();
         let result = Self::empty_with_domain(
             self.space()
@@ -1623,47 +1757,26 @@ impl PwQPolynomial {
         );
         Ok(Self {
             core: transform_pieces(self.core, result.core, |domain, qp| {
-                Ok((domain.wrapped_reverse(), qp.try_domain_reverse()?))
+                Ok((domain.wrapped_reverse(), qp.domain_reverse()?))
             })?,
         })
-    }
-
-    #[must_use]
-    /// Split the domain into nonnegative and negative parts for the selected dimensions.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn split_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> Self {
-        self.try_split_dims(dim, range)
-            .expect("piecewise polynomial dimension split failed")
     }
 
     /// Split the domain into nonnegative and negative parts for the selected dimensions.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_split_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn split_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        let (first, count) = normalize_range(self.dim(dim), range)?;
+        let (first, count) = normalize_range(self.dim(dim), range);
         let result = PwCore::empty(self.space().clone(), self.core.meta().clone());
         Ok(Self {
             core: transform_pieces(self.core, result, |domain, qp| {
-                Ok((domain.try_split_dims(dim, first..first + count)?, qp))
+                Ok((domain.split_dims(dim, first..first + count)?, qp))
             })?,
         })
-    }
-
-    #[must_use]
-    /// Split pieces where a floor division takes at most the given number of values.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn split_periods(self, max_periods: usize) -> Self {
-        self.try_split_periods(max_periods)
-            .expect("piecewise polynomial period split failed")
     }
 
     /// Split pieces where a floor division takes at most the given number of values.
@@ -1671,7 +1784,8 @@ impl PwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_split_periods(self, max_periods: usize) -> IslResult<Self> {
+    #[track_caller]
+    pub fn split_periods(self, max_periods: usize) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let mut result = Self::empty_with_domain(self.space().clone(), self.domain_space().clone());
         let max_periods = Int::from_i128(max_periods as i128);
@@ -1682,23 +1796,13 @@ impl PwQPolynomial {
         Ok(result)
     }
 
-    #[must_use]
-    /// Replace floor divisions with rational expressions in the requested approximation direction.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn to_polynomial(self, sign: i32) -> Self {
-        self.try_to_polynomial(sign)
-            .expect("piecewise polynomial approximation failed")
-    }
-
     /// Replace floor divisions with rational expressions in the requested approximation direction.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_to_polynomial(self, sign: i32) -> IslResult<Self> {
+    #[track_caller]
+    pub fn to_polynomial(self, sign: i32) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         if sign == 0 {
             return self.map_values(|qp| qp.drop_floors(false));
@@ -1719,7 +1823,7 @@ impl PwQPolynomial {
                 let lower = positive_divs
                     .terms_of_sign(signs, -sign)?
                     .drop_floors(true)?;
-                result = result.clone().add_piece(orthant, upper.try_add(lower)?);
+                result = result.clone().add_piece(orthant, upper.add(lower)?);
                 Ok(())
             })?;
         }
@@ -1740,17 +1844,18 @@ pub(super) fn update_optimum(previous: Option<Val>, value: Val, maximize: bool) 
     }
 }
 
-fn eval_aligned_pw_qpolynomial(pw: &PwQPolynomial, point: &Point) -> IslResult<Val> {
-    if pw.domain_space() != point.space() {
-        return Err(invalid("point and piecewise polynomial spaces differ"));
-    }
+fn eval_aligned_pw_qpolynomial(pw: &PwQPolynomial, point: &Point) -> LimitResult<Val> {
+    assert!(
+        pw.domain_space() == point.space(),
+        "point and piecewise polynomial spaces differ"
+    );
     if point.is_void() {
         return Ok(pw.ctx().val_nan());
     }
     for (domain, qp) in pw.pieces() {
         pw.ctx().check_tick()?;
         if domain.contains_point(point)? {
-            return qp.try_eval(point);
+            return qp.eval(point);
         }
     }
     Ok(pw.ctx().val(0))
@@ -1761,7 +1866,7 @@ fn split_periods(
     domain: Set,
     qp: QPolynomial,
     max_periods: &Int,
-) -> IslResult<PwQPolynomial> {
+) -> LimitResult<PwQPolynomial> {
     let ctx = qp.ctx();
     ctx.check_tick()?;
     let width = 1 + qp.domain_space().total_dim();
@@ -1815,14 +1920,10 @@ fn split_periods(
 }
 
 impl UnionPwQPolynomial {
-    union_polynomial_domain!(PwQPolynomial, try_add_pw_qpolynomial, |value: &Self| {
+    union_polynomial_domain!(PwQPolynomial, add_pw_qpolynomial, |value: &Self| {
         Self::empty(value.parameter_space().clone())
     });
-    union_polynomial_visitors!(
-        PwQPolynomial,
-        every_pw_qpolynomial,
-        try_every_pw_qpolynomial
-    );
+    union_polynomial_visitors!(PwQPolynomial, every_pw_qpolynomial);
 
     #[must_use]
     pub fn zero(space: Space) -> Self {
@@ -1834,9 +1935,12 @@ impl UnionPwQPolynomial {
     ///
     /// # Panics
     ///
-    /// Panics if the operation fails or the context interrupts it.
+    /// Panics for incompatible inputs or invalid dimensions.
+    #[track_caller]
     pub fn from_pw_qpolynomial(value: PwQPolynomial) -> Self {
-        Self::try_from_pw_qpolynomial(value).expect("union polynomial construction failed")
+        value.ctx().clone().structural(|| {
+            Self::checked_from_pw_qpolynomial(value).expect("union polynomial construction failed")
+        })
     }
 
     /// Construct the expression from a piecewise quasi-polynomial.
@@ -1844,51 +1948,34 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_from_pw_qpolynomial(value: PwQPolynomial) -> IslResult<Self> {
-        Self::zero(value.space().clone()).try_add_pw_qpolynomial(value)
+    #[track_caller]
+    pub(crate) fn checked_from_pw_qpolynomial(value: PwQPolynomial) -> LimitResult<Self> {
+        Self::zero(value.space().clone()).add_pw_qpolynomial(value)
     }
-
-    operation!(add_pw_qpolynomial, try_add_pw_qpolynomial, Self, value: impl std::borrow::Borrow<PwQPolynomial>);
-    operation!(add, try_add, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(sub, try_sub, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(mul, try_mul, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(neg, try_neg, Self);
-    operation!(domain_reverse, try_domain_reverse, Self);
 
     /// Add a piecewise quasi-polynomial to the union.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add_pw_qpolynomial(
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn add_pw_qpolynomial(
         self,
         value: impl std::borrow::Borrow<PwQPolynomial>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         self.ctx().check_tick()?;
         if value.is_empty() {
             return Ok(self);
         }
-        let result = self.try_align_params(value.space())?;
-        let value = value.try_align_params(result.parameter_space())?;
+        let result = self.checked_align_params(value.space())?;
+        let value = value.checked_align_params(result.parameter_space())?;
         let core = result.core.insert_with(value, |entry, other| {
-            *entry = entry.clone().try_add(other)?;
-            IslResult::Ok(())
+            *entry = entry.clone().add(other)?;
+            LimitResult::Ok(())
         })?;
         Ok(Self { core })
-    }
-
-    #[must_use]
-    /// Extract the polynomial on the requested expression space.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn extract_pw_qpolynomial(&self, space: Space) -> PwQPolynomial {
-        self.ctx().assert_same(space.ctx());
-        self.try_extract_pw_qpolynomial(space)
-            .expect("union polynomial extraction failed")
     }
 
     /// Extract the polynomial on the requested expression space.
@@ -1896,12 +1983,17 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error for an invalid scalar expression space or if the context interrupts the computation.
-    pub fn try_extract_pw_qpolynomial(&self, space: Space) -> IslResult<PwQPolynomial> {
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the operand spaces or fold kinds are incompatible.
+    pub fn extract_pw_qpolynomial(&self, space: Space) -> LimitResult<PwQPolynomial> {
         self.ctx().assert_same(space.ctx());
         self.ctx().check_tick()?;
-        if space.tuple_dim(multi_result_tuple(&space)) != Some(1) {
-            return Err(invalid("scalar expression requires one result coordinate"));
-        }
+        assert!(
+            space.tuple_dim(multi_result_tuple(&space)) == Some(1),
+            "scalar expression requires one result coordinate"
+        );
         let domain = expression_domain_space(&space);
         Ok(self
             .core
@@ -1914,15 +2006,20 @@ impl UnionPwQPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_add(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn add(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.parameter_space(), other.parameter_space());
-        let mut result = self.try_align_params(other.parameter_space())?;
+        let mut result = self.checked_align_params(other.parameter_space())?;
         for entry in other.core.into_entries() {
-            result = result.try_add_pw_qpolynomial(entry)?;
+            result = result.add_pw_qpolynomial(entry)?;
         }
         Ok(result)
     }
@@ -1931,30 +2028,40 @@ impl UnionPwQPolynomial {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_sub(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn sub(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        self.try_add(other.try_neg()?)
+        self.add(other.neg()?)
     }
 
     /// Multiply the expressions on their common domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operands have incompatible spaces or fold kinds or the context interrupts the computation.
-    pub fn try_mul(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn mul(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
         check_named_alignment(self.parameter_space(), other.parameter_space());
-        let value = self.try_align_params(other.parameter_space())?;
-        let other = other.try_align_params(value.parameter_space())?;
+        let value = self.checked_align_params(other.parameter_space())?;
+        let other = other.checked_align_params(value.parameter_space())?;
         value.map_entries(|entry| {
             other
                 .core
                 .entry_at_space(entry.domain_space())
-                .map(|other| entry.try_mul(other))
+                .map(|other| entry.mul(other))
                 .transpose()
         })
     }
@@ -1964,86 +2071,64 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_neg(self) -> IslResult<Self> {
-        self.map_entries(|entry| entry.try_neg().map(Some))
-    }
-
-    #[must_use]
-    /// Multiply by a rational value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_val(self, value: impl IntoVal) -> Self {
-        let value = value.into_val(self.ctx());
-        self.try_scale_val(value)
-            .expect("union polynomial scaling failed")
+    #[track_caller]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Named arithmetic propagates operation limits"
+    )]
+    pub fn neg(self) -> LimitResult<Self> {
+        self.map_entries(|entry| entry.neg().map(Some))
     }
 
     /// Multiply by a rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the factor is not rational or the context interrupts the computation.
-    pub fn try_scale_val(self, value: impl IntoVal) -> IslResult<Self> {
-        let value = value.into_val(self.ctx());
-        self.ctx().check_tick()?;
-        if !value.is_finite() {
-            return Err(invalid("expecting rational factor"));
-        }
-        self.map_entries(|entry| entry.try_scale_val(&value).map(Some))
-    }
-
-    #[must_use]
-    /// Divide by a nonzero rational value.
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
     ///
     /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn scale_down_val(self, value: impl IntoVal) -> Self {
+    /// Panics if the factor is not rational.
+    pub fn scale_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
-        self.try_scale_down_val(value)
-            .expect("union polynomial scaling failed")
+        self.ctx().check_tick()?;
+        assert!(value.is_finite(), "expecting rational factor");
+        self.map_entries(|entry| entry.scale_val(&value).map(Some))
     }
 
     /// Divide by a nonzero rational value.
     ///
     /// # Errors
     ///
-    /// Returns an error if the divisor is zero or not rational or the context interrupts the computation.
-    pub fn try_scale_down_val(self, value: impl IntoVal) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the divisor is zero or not rational.
+    pub fn scale_down_val(self, value: impl IntoVal) -> LimitResult<Self> {
         let value = value.into_val(self.ctx());
         self.ctx().check_tick()?;
-        if !value.is_finite() || value.is_zero() {
-            return Err(invalid("expecting nonzero rational divisor"));
-        }
-        self.try_scale_val(value.inv())
+        assert!(
+            value.is_finite() && !value.is_zero(),
+            "expecting nonzero rational divisor"
+        );
+        self.scale_val(value.inv())
     }
 
     /// Reverse the relation wrapped by the domain.
     ///
     /// # Errors
     ///
-    /// Returns an error if the domain does not wrap a relation or the context interrupts the computation.
-    pub fn try_domain_reverse(self) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn domain_reverse(self) -> LimitResult<Self> {
         self.map_entries(|entry| {
             if entry.domain_space().is_wrapping() {
-                entry.try_domain_reverse().map(Some)
+                entry.domain_reverse().map(Some)
             } else {
                 Ok(None)
             }
         })
-    }
-
-    #[must_use]
-    /// Replace floor divisions with rational expressions in the requested approximation direction.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn to_polynomial(self, sign: i32) -> Self {
-        self.try_to_polynomial(sign)
-            .expect("union polynomial approximation failed")
     }
 
     /// Replace floor divisions with rational expressions in the requested approximation direction.
@@ -2051,13 +2136,14 @@ impl UnionPwQPolynomial {
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_to_polynomial(self, sign: i32) -> IslResult<Self> {
-        self.map_entries(|entry| entry.try_to_polynomial(sign).map(Some))
+    #[track_caller]
+    pub fn to_polynomial(self, sign: i32) -> LimitResult<Self> {
+        self.map_entries(|entry| entry.to_polynomial(sign).map(Some))
     }
 }
 
 impl PwQPolynomial {
-    fn try_morph_domain(self, morph: &crate::math::morph::Morph) -> IslResult<Self> {
+    fn try_morph_domain(self, morph: &crate::math::morph::Morph) -> LimitResult<Self> {
         self.ctx().assert_same(morph.dom.space().ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -2073,34 +2159,24 @@ impl PwQPolynomial {
 }
 
 impl BasicSet {
-    #[must_use]
-    /// Factor the domain and multiply the results of applying the callback to each factor.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn multiplicative_call(self, mut f: impl FnMut(Self) -> PwQPolynomial) -> PwQPolynomial {
-        self.try_multiplicative_call(|set| Ok(f(set)))
-            .expect("multiplicative polynomial call failed")
-    }
-
     /// Factor the domain and multiply the results of applying the callback to each factor.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation. Callback errors are propagated.
-    pub fn try_multiplicative_call(
+    #[track_caller]
+    pub fn multiplicative_call(
         self,
-        mut f: impl FnMut(Self) -> IslResult<PwQPolynomial>,
-    ) -> IslResult<PwQPolynomial> {
+        mut f: impl FnMut(Self) -> LimitResult<PwQPolynomial>,
+    ) -> LimitResult<PwQPolynomial> {
         multiplicative(self, &mut f)
     }
 }
 
 fn multiplicative(
     domain: BasicSet,
-    f: &mut impl FnMut(BasicSet) -> IslResult<PwQPolynomial>,
-) -> IslResult<PwQPolynomial> {
+    f: &mut impl FnMut(BasicSet) -> LimitResult<PwQPolynomial>,
+) -> LimitResult<PwQPolynomial> {
     let ctx = domain.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
@@ -2119,7 +2195,7 @@ fn multiplicative(
     if let Some(value) = constant {
         let domain = domain.params()?;
         let value = QPolynomial::val_on_domain(domain.set_space(), value);
-        return PwQPolynomial::try_from_piece(Set::from_basic_set(domain), value);
+        return PwQPolynomial::checked_from_piece(Set::from_basic_set(domain), value);
     }
     if domain.n_equality() == 0 {
         return multiplicative_compressed(domain, f);
@@ -2134,8 +2210,8 @@ fn multiplicative(
 
 fn multiplicative_compressed(
     domain: BasicSet,
-    f: &mut impl FnMut(BasicSet) -> IslResult<PwQPolynomial>,
-) -> IslResult<PwQPolynomial> {
+    f: &mut impl FnMut(BasicSet) -> LimitResult<PwQPolynomial>,
+) -> LimitResult<PwQPolynomial> {
     let ctx = domain.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
@@ -2150,8 +2226,8 @@ fn multiplicative_compressed(
         |factor, _| {
             ctx.check_tick()?;
             let factor = multiplicative_base(BasicSet::from_core(factor), f)?;
-            result = result.clone().try_mul(factor)?;
-            IslResult::Ok(true)
+            result = result.clone().mul(factor)?;
+            LimitResult::Ok(true)
         },
         tick,
     )?;
@@ -2160,8 +2236,8 @@ fn multiplicative_compressed(
 
 fn multiplicative_base(
     domain: BasicSet,
-    f: &mut impl FnMut(BasicSet) -> IslResult<PwQPolynomial>,
-) -> IslResult<PwQPolynomial> {
+    f: &mut impl FnMut(BasicSet) -> LimitResult<PwQPolynomial>,
+) -> LimitResult<PwQPolynomial> {
     let ctx = domain.ctx().clone();
     let count = domain.n_equality() + domain.n_inequality();
     let domain = domain.remove_redundancies()?.detect_equalities()?;
@@ -2178,7 +2254,7 @@ pub(super) fn set_involves_dims(
     dim: SetDim,
     first: usize,
     count: usize,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let start = 1 + dim_offset(domain.space(), dim) + first;
     for basic in domain.basic_sets() {
         domain.ctx().check_tick()?;

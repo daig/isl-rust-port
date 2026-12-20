@@ -141,6 +141,7 @@ impl From<LimitError> for ParseError {
 /// Failures while writing an isl object.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PrintError {
+    UnnamedIdentifier,
     Io(String),
     UnsupportedFormat {
         format: OutputFormat,
@@ -156,6 +157,7 @@ impl fmt::Display for PrintError {
         match self {
             Self::Limit(e) => e.fmt(f),
             Self::Io(s) | Self::Callback(s) => f.write_str(s),
+            Self::UnnamedIdentifier => f.write_str("C AST identifier has no name"),
             Self::InvalidYamlState(s) => f.write_str(s),
             Self::UnsupportedFormat { format, object } => {
                 write!(f, "unsupported {format:?} format for {object}")
@@ -175,11 +177,20 @@ impl From<LimitError> for PrintError {
 /// Failures while constructing or transforming a schedule.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScheduleError {
+    CannotCarryDependences,
+    DomainRootRequired,
+    AnchoredBandDelete,
+    AnchoredBandInsert,
+    AnchoredBandTransform,
     NonDisjointDomains,
     AnchoredDomainGraft,
     ExpansionPullback,
     ExtendedTreeGrouping,
     ExtensionSubtreeSchedule,
+    GroupAlreadyPresent,
+    GroupOutsideDomain,
+    GroupOutsideExpansion,
+    GroupLocalParameter,
     InvalidSpec(String),
     Limit(LimitError),
 }
@@ -189,7 +200,32 @@ impl fmt::Display for ScheduleError {
         match self {
             Self::Limit(e) => e.fmt(f),
             Self::InvalidSpec(s) => f.write_str(s),
-            e => write!(f, "{e:?}"),
+            Self::CannotCarryDependences => f.write_str("unable to carry dependences"),
+            Self::DomainRootRequired => f.write_str("root node not a domain node"),
+            Self::AnchoredBandDelete => {
+                f.write_str("cannot delete band node with anchored subtree")
+            }
+            Self::AnchoredBandInsert => f.write_str("cannot insert band node in anchored subtree"),
+            Self::AnchoredBandTransform => {
+                f.write_str("cannot transform band node with anchored subtree")
+            }
+            Self::NonDisjointDomains => f.write_str("schedule domains not disjoint"),
+            Self::AnchoredDomainGraft => f.write_str("cannot graft anchored tree with domain root"),
+            Self::ExpansionPullback => f.write_str("cannot pullback expansion node"),
+            Self::ExtendedTreeGrouping => f.write_str("grouping not allowed in extended tree"),
+            Self::ExtensionSubtreeSchedule => {
+                f.write_str("cannot construct subtree schedule of tree with extension nodes")
+            }
+            Self::GroupAlreadyPresent => f.write_str("group instances already reach node"),
+            Self::GroupOutsideDomain => {
+                f.write_str("grouped domain should be part of outer domain")
+            }
+            Self::GroupOutsideExpansion => {
+                f.write_str("grouped domain should be part of outer expansion domain")
+            }
+            Self::GroupLocalParameter => {
+                f.write_str("grouping above context uses a local parameter")
+            }
         }
     }
 }
@@ -240,8 +276,6 @@ pub enum IslError {
     Matrix(MatrixError),
     Schedule(ScheduleError),
     Codegen(CodegenError),
-    #[doc(hidden)]
-    __Bridge(String),
 }
 
 pub type IslResult<T> = Result<T, IslError>;
@@ -257,7 +291,6 @@ impl fmt::Display for IslError {
             Self::Print(e) => e.fmt(f),
             Self::Schedule(e) => e.fmt(f),
             Self::Codegen(e) => e.fmt(f),
-            Self::__Bridge(s) => f.write_str(s),
         }
     }
 }
@@ -273,7 +306,6 @@ impl std::error::Error for IslError {
             Self::Print(e) => Some(e),
             Self::Schedule(e) => Some(e),
             Self::Codegen(e) => Some(e),
-            Self::__Bridge(_) => None,
         }
     }
 }
@@ -340,6 +372,32 @@ impl MatrixError {
         match self {
             Self::Limit(e) => e,
             _ => panic!("matrix invariant failed: {self}"),
+        }
+    }
+}
+
+pub type ParseResult<T> = Result<T, ParseError>;
+
+pub type PrintResult<T> = Result<T, PrintError>;
+
+pub type ScheduleResult<T> = Result<T, ScheduleError>;
+
+pub type CodegenResult<T> = Result<T, CodegenError>;
+
+impl ScheduleError {
+    #[track_caller]
+    pub(crate) fn limit(self) -> LimitError {
+        match self {
+            Self::Limit(e) => e,
+            _ => panic!("invalid schedule: {self}"),
+        }
+    }
+}
+impl ScanError {
+    pub(crate) fn bounded(self) -> LimitError {
+        match self {
+            Self::Limit(e) => e,
+            Self::Unbounded => panic!("expected a bounded domain"),
         }
     }
 }

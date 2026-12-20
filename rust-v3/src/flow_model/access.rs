@@ -1,5 +1,5 @@
 use crate::relation::check_named_alignment;
-use crate::{BasicMap, Context, IslError, IslResult, Map, MapDim, MapSpace, Set, Space};
+use crate::{BasicMap, Context, LimitResult, Map, MapDim, MapSpace, Set, Space};
 use std::collections::VecDeque;
 
 /// Restriction on a source search. An output restriction filters the selected
@@ -48,9 +48,9 @@ impl AccessRestriction {
 /// precedes the second within their innermost shared loop.
 pub type AccessLevelBefore<T> = dyn Fn(&T, &T) -> usize;
 
-type LevelBefore<T> = dyn Fn(&T, &T) -> IslResult<usize>;
-type Coscheduled<T> = dyn Fn(&T, &T) -> IslResult<bool>;
-type Restrict<T> = dyn Fn(&Map, &Set, &T, bool) -> IslResult<AccessRestriction>;
+type LevelBefore<T> = dyn Fn(&T, &T) -> LimitResult<usize>;
+type Coscheduled<T> = dyn Fn(&T, &T) -> LimitResult<bool>;
+type Restrict<T> = dyn Fn(&Map, &Set, &T, bool) -> LimitResult<AccessRestriction>;
 
 struct Source<T> {
     map: Map,
@@ -93,7 +93,8 @@ impl<T> Flow<T> {
     /// # Errors
     ///
     /// Returns the first callback error or an interruption.
-    pub fn try_foreach(&self, mut f: impl FnMut(Map, bool, &T) -> IslResult<()>) -> IslResult<()> {
+    #[track_caller]
+    pub fn foreach(&self, mut f: impl FnMut(Map, bool, &T) -> LimitResult<()>) -> LimitResult<()> {
         self.ctx().check_tick()?;
         for source in &self.sources {
             self.ctx().check_tick()?;
@@ -107,19 +108,6 @@ impl<T> Flow<T> {
         Ok(())
     }
 
-    /// Visit each nonempty dependence with its certainty and source payload.
-    ///
-    /// # Panics
-    ///
-    /// Panics if interrupted.
-    pub fn foreach(&self, mut f: impl FnMut(Map, bool, &T)) {
-        self.try_foreach(|dep, must, payload| {
-            f(dep, must, payload);
-            Ok(())
-        })
-        .expect("flow traversal interrupted");
-    }
-
     /// Return the sink accesses definitely without a source when `must` is
     /// true, or possibly without a source but outside that definite subset
     /// when `must` is false.
@@ -127,24 +115,14 @@ impl<T> Flow<T> {
     /// # Errors
     ///
     /// Returns an error if interrupted.
-    pub fn try_no_source(&self, must: bool) -> IslResult<Map> {
+    #[track_caller]
+    pub fn no_source(&self, must: bool) -> LimitResult<Map> {
         self.must_no_source.ctx().check_tick()?;
         if must {
             Ok(self.must_no_source.clone().unwrap())
         } else {
             Ok(self.may_no_source.clone().unwrap())
         }
-    }
-
-    /// Return the requested subset of sink accesses without a source.
-    ///
-    /// # Panics
-    ///
-    /// Panics if interrupted.
-    #[must_use]
-    pub fn no_source(&self, must: bool) -> Map {
-        self.try_no_source(must)
-            .expect("flow no-source query failed")
     }
 }
 
@@ -158,7 +136,7 @@ impl<T> AccessInfo<T> {
     pub(super) fn new_fallible(
         sink: Map,
         sink_payload: T,
-        level_before: impl Fn(&T, &T) -> IslResult<usize> + 'static,
+        level_before: impl Fn(&T, &T) -> LimitResult<usize> + 'static,
     ) -> Self {
         Self {
             sink,
@@ -183,6 +161,7 @@ impl<T> AccessInfo<T> {
     ///
     /// Panics if the source belongs to a different context.
     #[must_use]
+    #[track_caller]
     pub fn add_source(
         mut self,
         map: impl std::borrow::Borrow<Map>,
@@ -204,6 +183,13 @@ impl<T> AccessInfo<T> {
         self
     }
 
+    /// Set the common nesting level and ordering callback for access pairs.
+    #[must_use]
+    pub fn set_level_before(mut self, f: impl Fn(&T, &T) -> usize + 'static) -> Self {
+        self.level_before = Box::new(move |a, b| Ok(f(a, b)));
+        self
+    }
+
     /// Specify which pairs of accesses may occur at the same schedule point.
     #[must_use]
     pub fn set_coscheduled(self, f: impl Fn(&T, &T) -> bool + 'static) -> Self {
@@ -212,7 +198,7 @@ impl<T> AccessInfo<T> {
 
     pub(super) fn set_coscheduled_fallible(
         mut self,
-        f: impl Fn(&T, &T) -> IslResult<bool> + 'static,
+        f: impl Fn(&T, &T) -> LimitResult<bool> + 'static,
     ) -> Self {
         self.coscheduled = Some(Box::new(f));
         self
@@ -224,7 +210,7 @@ impl<T> AccessInfo<T> {
     #[must_use]
     pub fn set_restrict(
         mut self,
-        f: impl Fn(&Map, &Set, &T, bool) -> IslResult<AccessRestriction> + 'static,
+        f: impl Fn(&Map, &Set, &T, bool) -> LimitResult<AccessRestriction> + 'static,
     ) -> Self {
         self.restrict = Some(Box::new(f));
         self
@@ -240,7 +226,8 @@ impl<T> AccessInfo<T> {
     /// # Panics
     ///
     /// Panics if a callback returns sets from a different context.
-    pub fn try_compute_flow(self) -> IslResult<Flow<T>> {
+    #[track_caller]
+    pub fn compute_flow(self) -> LimitResult<Flow<T>> {
         let mut flow = self.compute_full_flow()?;
         for source in &mut flow.sources {
             flow.must_no_source.ctx().check_tick()?;
@@ -254,19 +241,7 @@ impl<T> AccessInfo<T> {
         Ok(flow)
     }
 
-    /// Compute the dependences, projecting accessed elements out of them.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the computation fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn compute_flow(self) -> Flow<T> {
-        self.try_compute_flow()
-            .expect("could not compute access flow")
-    }
-
-    pub(super) fn compute_full_flow(mut self) -> IslResult<Flow<T>> {
+    pub(super) fn compute_full_flow(mut self) -> LimitResult<Flow<T>> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         self.align_access_parameters()?;
@@ -335,7 +310,7 @@ impl<T> AccessInfo<T> {
         })
     }
 
-    fn align_access_parameters(&mut self) -> IslResult<()> {
+    fn align_access_parameters(&mut self) -> LimitResult<()> {
         let ctx = self.ctx().clone();
         let mut parameters = self.sink.space().clone().params();
         for source in self.must.iter().chain(&self.may) {
@@ -348,16 +323,15 @@ impl<T> AccessInfo<T> {
         for source in self.must.iter_mut().chain(&mut self.may) {
             ctx.check_tick()?;
             source.map = source.map.clone().align_params(parameters.clone());
-            if range_space(&source.map) != array {
-                return Err(IslError::__Bridge(
-                    "accesses must share an array space".into(),
-                ));
-            }
+            assert!(
+                range_space(&source.map) == array,
+                "accesses must share an array space"
+            );
         }
         Ok(())
     }
 
-    fn sort_must_sources(&mut self) -> IslResult<()> {
+    fn sort_must_sources(&mut self) -> LimitResult<()> {
         let ctx = self.ctx().clone();
         // Use a fallible merge sort because the order callback can describe
         // incomparable accesses.
@@ -372,7 +346,7 @@ impl<T> AccessInfo<T> {
             hashes.push(std::cell::Cell::new(None));
         }
         let mut scratch = indices.clone();
-        let hash = |i: usize| -> IslResult<u32> {
+        let hash = |i: usize| -> LimitResult<u32> {
             if let Some(hash) = hashes[i].get() {
                 return Ok(hash);
             }
@@ -385,10 +359,10 @@ impl<T> AccessInfo<T> {
             &mut scratch,
             &|a, b| {
                 ctx.check_tick()?;
-                if self.before(&self.must[a], &self.must[b].payload)? % 2 == 1 {
+                if self.before(&self.must[a], &self.must[b].payload, &self.must[b].map)? % 2 == 1 {
                     return Ok(true);
                 }
-                if self.before(&self.must[b], &self.must[a].payload)? % 2 == 1 {
+                if self.before(&self.must[b], &self.must[a].payload, &self.must[a].map)? % 2 == 1 {
                     return Ok(false);
                 }
                 Ok(hash(a)? <= hash(b)?)
@@ -409,17 +383,23 @@ impl<T> AccessInfo<T> {
         Ok(())
     }
 
-    fn before(&self, first: &Source<T>, second: &T) -> IslResult<usize> {
-        (self.level_before)(&first.payload, second)
+    #[track_caller]
+    fn before(&self, first: &Source<T>, second: &T, map: &Map) -> LimitResult<usize> {
+        let level = (self.level_before)(&first.payload, second)?;
+        assert!(
+            level <= depth(first.map.space()).min(depth(map.space())),
+            "shared loop depth exceeds access dimensions"
+        );
+        Ok(level)
     }
 }
 
 fn sort_indices(
     indices: &mut [usize],
     scratch: &mut [usize],
-    precedes: &impl Fn(usize, usize) -> IslResult<bool>,
+    precedes: &impl Fn(usize, usize) -> LimitResult<bool>,
     ctx: &Context,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     ctx.check_tick()?;
     if indices.len() < 2 {
         return Ok(());
@@ -469,13 +449,11 @@ fn can_precede(shared: usize, level: usize) -> bool {
     shared >= level && (level.is_multiple_of(2) || level == shared)
 }
 
-fn equal_prefix(space: MapSpace, n: usize) -> IslResult<BasicMap> {
+fn equal_prefix(space: MapSpace, n: usize) -> LimitResult<BasicMap> {
     if n > space.as_space().tuple_dim(crate::SpaceTuple::In).unwrap()
         || n > space.as_space().tuple_dim(crate::SpaceTuple::Out).unwrap()
     {
-        return Err(IslError::__Bridge(
-            "shared loop depth exceeds access dimensions".into(),
-        ));
+        panic!("shared loop depth exceeds access dimensions");
     }
     let mut equal = BasicMap::universe(space);
     for i in 0..n {
@@ -484,7 +462,7 @@ fn equal_prefix(space: MapSpace, n: usize) -> IslResult<BasicMap> {
     Ok(equal)
 }
 
-fn after_at_level(space: MapSpace, level: usize) -> IslResult<Map> {
+fn after_at_level(space: MapSpace, level: usize) -> LimitResult<Map> {
     let n = (level - 1) / 2;
     let mut relation = equal_prefix(space, n)?;
     if level.is_multiple_of(2) {
@@ -505,11 +483,13 @@ struct Search<'a, T> {
 }
 
 impl<T> Search<'_, T> {
-    fn memory_flow(&self, dependences: &mut [Map], unmatched: Set) -> IslResult<(Set, Set)> {
+    fn memory_flow(&self, dependences: &mut [Map], unmatched: Set) -> LimitResult<(Set, Set)> {
         let mut must_no_source = unmatched.clone();
         for (source, result) in self.input.may.iter().zip(dependences) {
             self.sink.ctx().check_tick()?;
-            let level = self.input.before(source, &self.input.sink_payload)?;
+            let level = self
+                .input
+                .before(source, &self.input.sink_payload, &self.input.sink)?;
             let space = space(result);
             let before = if level.is_multiple_of(2) {
                 Map::lex_lt_first(space, level / 2)?
@@ -528,13 +508,13 @@ impl<T> Search<'_, T> {
     }
 
     // Candidate sink-to-source relation. The sink domain is [Sink -> Data].
-    fn candidates(&self, source: &Source<T>, level: usize) -> IslResult<Map> {
+    fn candidates(&self, source: &Source<T>, level: usize) -> LimitResult<Map> {
         let dep = self
             .sink
             .clone()
             .apply_range(source.map.clone().try_reverse_for_predicate()?)?;
         let after = after_at_level(space(&dep), level)?;
-        dep.intersect(after).map_err(Into::into)
+        dep.intersect(after)
     }
 
     fn last_source(
@@ -542,7 +522,7 @@ impl<T> Search<'_, T> {
         mut candidates: Map,
         mut sinks: Set,
         source: &Source<T>,
-    ) -> IslResult<(Map, Set)> {
+    ) -> LimitResult<(Map, Set)> {
         let mut output = None;
         if let (Some(callback), Some(projection)) = (&self.input.restrict, &self.projection) {
             let map = candidates.clone().apply_domain(projection.clone())?;
@@ -563,7 +543,9 @@ impl<T> Search<'_, T> {
                 }
             }
         }
-        let (mut best, rest) = candidates.partial_lexmax(sinks)?;
+        let (mut best, rest) = candidates
+            .partial_lexmax(sinks)
+            .map_err(crate::LexOptError::bounded)?;
         if let Some(output) = output {
             best = best.intersect_range(output)?;
         }
@@ -578,13 +560,13 @@ impl<T> Search<'_, T> {
         source: &Source<T>,
         before: usize,
         after: usize,
-    ) -> IslResult<Map> {
+    ) -> LimitResult<Map> {
         let dep = self.candidates(source, before)?;
         let order = MapSpace::from_domain_and_range(domain_space(&source.map), domain_space(old));
         let later = after_at_level(order, after)?
             .apply_range(old.clone())?
             .try_reverse_for_predicate()?;
-        dep.intersect(later).map_err(Into::into)
+        dep.intersect(later)
     }
 
     fn intermediate_sources(
@@ -592,7 +574,7 @@ impl<T> Search<'_, T> {
         relations: &mut [Map],
         current: usize,
         sink_level: usize,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         if relations[current].plain_is_empty() {
             return Ok(());
         }
@@ -601,12 +583,13 @@ impl<T> Search<'_, T> {
             self.sink.ctx().check_tick()?;
             let other = &self.input.must[earlier];
             if !can_precede(
-                self.input.before(other, &self.input.sink_payload)?,
+                self.input
+                    .before(other, &self.input.sink_payload, &self.input.sink)?,
                 sink_level,
             ) {
                 continue;
             }
-            let shared = self.input.before(source, &other.payload)?;
+            let shared = self.input.before(source, &other.payload, &other.map)?;
             for level in sink_level..=depth(source.map.space()) {
                 self.sink.ctx().check_tick()?;
                 if !can_precede(shared, level) {
@@ -632,15 +615,15 @@ impl<T> Search<'_, T> {
         source: &Source<T>,
         sink_level: usize,
         result: &mut Map,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         for (index, (must, may)) in must.iter_mut().zip(may).enumerate() {
             self.sink.ctx().check_tick()?;
             if must.plain_is_empty() && may.plain_is_empty() {
                 continue;
             }
-            let shared = self
-                .input
-                .before(&self.input.must[index], &source.payload)?;
+            let shared =
+                self.input
+                    .before(&self.input.must[index], &source.payload, &source.map)?;
             for level in sink_level..=depth(source.map.space()) {
                 self.sink.ctx().check_tick()?;
                 if !can_precede(shared, level) {
@@ -665,7 +648,7 @@ impl<T> Search<'_, T> {
         Ok(())
     }
 
-    fn coscheduled_source(&self, old: &Map, source: &Source<T>, depth: usize) -> IslResult<Map> {
+    fn coscheduled_source(&self, old: &Map, source: &Source<T>, depth: usize) -> LimitResult<Map> {
         let order = MapSpace::from_domain_and_range(domain_space(old), domain_space(&source.map));
         let equal = Map::from_basic_map(equal_prefix(order, depth)?);
         let writes = source
@@ -677,7 +660,6 @@ impl<T> Search<'_, T> {
         joint
             .try_reset_space(uncurried)?
             .intersect_domain_factor_range(writes)
-            .map_err(Into::into)
     }
 
     fn handle_coscheduled(
@@ -685,7 +667,7 @@ impl<T> Search<'_, T> {
         must: &mut [Map],
         may: &mut [Map],
         possible: &mut [Map],
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         let Some(coscheduled) = &self.input.coscheduled else {
             return Ok(());
         };
@@ -706,7 +688,7 @@ impl<T> Search<'_, T> {
                 if !coscheduled(&source.payload, &other.payload)? {
                     continue;
                 }
-                let depth = self.input.before(source, &other.payload)? / 2;
+                let depth = self.input.before(source, &other.payload, &other.map)? / 2;
                 let joint = self.coscheduled_source(&must[i], other, depth)?;
                 *destination = destination
                     .clone()
@@ -724,7 +706,7 @@ impl<T> Search<'_, T> {
         definite: &mut [DefiniteFlow],
         possible: &mut [Map],
         mut must_do: Set,
-    ) -> IslResult<(Set, Set)> {
+    ) -> LimitResult<(Set, Set)> {
         let ctx = self.sink.ctx();
         // Process the innermost levels first. The remaining sinks are split
         // between those with no known source and those with only may sources.
@@ -745,7 +727,11 @@ impl<T> Search<'_, T> {
 
             for (index, source) in self.input.must.iter().enumerate().rev() {
                 ctx.check_tick()?;
-                if !can_precede(self.input.before(source, &self.input.sink_payload)?, level) {
+                if !can_precede(
+                    self.input
+                        .before(source, &self.input.sink_payload, &self.input.sink)?,
+                    level,
+                ) {
                     continue;
                 }
                 if !must_do.plain_is_empty() || !may_do.plain_is_empty() {
@@ -770,7 +756,11 @@ impl<T> Search<'_, T> {
             // between a definite source and its sink.
             for (source, result) in self.input.may.iter().zip(possible.iter_mut()) {
                 ctx.check_tick()?;
-                if !can_precede(self.input.before(source, &self.input.sink_payload)?, level) {
+                if !can_precede(
+                    self.input
+                        .before(source, &self.input.sink_payload, &self.input.sink)?,
+                    level,
+                ) {
                     continue;
                 }
                 let candidates = self.candidates(source, level)?;

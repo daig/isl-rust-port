@@ -4,8 +4,8 @@ use super::{
     stage4d::collect_paths,
 };
 use isl::{
-    AstBuild, AstExpr, AstNode, AstOp, AstPrintOptions, Context, IslError, IslResult, OutputFormat,
-    Printer, YamlStyle,
+    AstBuild, AstExpr, AstNode, AstOp, AstPrintOptions, Context, OutputFormat, PrintError,
+    PrintResult, Printer, YamlStyle,
 };
 use std::path::PathBuf;
 
@@ -70,7 +70,7 @@ fn stage5a_all_upstream_ast_printers_match_c() {
             let ast = match lines.next() {
                 Some("tree") => {
                     let schedule = Tree::read(&ctx, &mut lines).schedule();
-                    AstBuild::new(&ctx).node_from_schedule(schedule)
+                    AstBuild::new(&ctx).node_from_schedule(schedule).unwrap()
                 }
                 Some("map") => {
                     let schedule = union_map(&ctx, &mut lines);
@@ -79,18 +79,24 @@ fn stage5a_all_upstream_ast_printers_match_c() {
                     AstBuild::from_context(context)
                         .set_options(options)
                         .node_from_schedule_map(schedule)
+                        .unwrap()
                 }
                 kind => panic!("unexpected fixture kind {kind:?}"),
             };
             let code = Printer::to_str(&ctx)
                 .set_output_format(OutputFormat::C)
                 .print_ast_node(&ast)
+                .unwrap()
                 .get_str();
-            let macros = ast.print_macros(&mut Printer::to_str(&ctx)).get_str();
+            let macros = ast
+                .print_macros(&mut Printer::to_str(&ctx))
+                .unwrap()
+                .get_str();
             let flow = ast.to_string();
             let block = Printer::to_str(&ctx)
                 .set_yaml_style(YamlStyle::Block)
                 .print_ast_node(&ast)
+                .unwrap()
                 .get_str();
             for (label, actual) in [
                 ("C", &code),
@@ -122,7 +128,7 @@ fn matrix(
     kind: &str,
     repr: &str,
     arg: Option<&str>,
-    print: impl Fn(&mut Printer) -> IslResult<&mut Printer>,
+    print: impl Fn(&mut Printer) -> PrintResult<&mut Printer>,
 ) {
     let mut args = vec!["matrix", kind, repr];
     args.extend(arg);
@@ -152,7 +158,7 @@ fn matrix(
                 let expected = expected.next().unwrap();
                 let actual = match print(&mut printer) {
                     Ok(printer) => Some(printer.get_str()),
-                    Err(IslError::__Bridge(_)) => None,
+                    Err(PrintError::UnsupportedFormat { .. }) => None,
                     Err(e) => panic!("{kind}: {e}"),
                 };
                 assert_eq!(
@@ -194,6 +200,7 @@ fn stage5a_upstream_output_cases() {
         Printer::to_str(&ctx)
             .set_output_format(OutputFormat::C)
             .print_pw_aff(&value)
+            .unwrap()
             .get_str(),
         "4 * floord(x, 4) + 2 >= x ? 1 : 2"
     );
@@ -203,30 +210,28 @@ fn stage5a_upstream_output_cases() {
 fn stage5a_printer_matrix() {
     let ctx = Context::new();
     let id = ctx.id("i");
-    matrix(&ctx, "id", "i", None, |p| p.try_print_id(&id));
+    matrix(&ctx, "id", "i", None, |p| p.print_id(&id));
     for (repr, val) in [
         ("-2/3", ctx.val_fraction(-2, 3)),
         ("infty", ctx.val_infty()),
         ("-infty", ctx.val_neg_infty()),
         ("NaN", ctx.val_nan()),
     ] {
-        matrix(&ctx, "val", repr, None, |p| p.try_print_val(&val));
+        matrix(&ctx, "val", repr, None, |p| p.print_val(&val));
     }
     let vector = ctx.int_vec([9, -2, 1337]);
-    matrix(&ctx, "vec", "", None, |p| p.try_print_vec(&vector));
+    matrix(&ctx, "vec", "", None, |p| p.print_vec(&vector));
 
     let repr = "[N] -> { S[i] : 0 <= i < N }";
     let value = c_set(&ctx, repr);
     matrix(&ctx, "space", "[N] -> { S[i] }", None, |p| {
-        p.try_print_space(value.space())
+        p.print_space(value.space())
     });
-    matrix(&ctx, "set", repr, None, |p| p.try_print_set(&value));
+    matrix(&ctx, "set", repr, None, |p| p.print_set(&value));
     let basic = value.basic_sets().next().unwrap();
-    matrix(&ctx, "basic_set", repr, None, |p| {
-        p.try_print_basic_set(&basic)
-    });
+    matrix(&ctx, "basic_set", repr, None, |p| p.print_basic_set(&basic));
     matrix(&ctx, "local_space", repr, None, |p| {
-        p.try_print_local_space(basic.local_space())
+        p.print_local_space(basic.local_space())
     });
     let equality = "{ [i] : i = 7 }";
     let singleton = c_set(&ctx, equality);
@@ -237,23 +242,21 @@ fn stage5a_printer_matrix() {
         .constraints()
         .remove(0);
     matrix(&ctx, "constraint", equality, None, |p| {
-        p.try_print_constraint(&constraint)
+        p.print_constraint(&constraint)
     });
     let point = singleton.sample_point().unwrap().unwrap();
-    matrix(&ctx, "point", equality, None, |p| p.try_print_point(&point));
+    matrix(&ctx, "point", equality, None, |p| p.print_point(&point));
     let void = isl::Point::void(point.set_space());
     matrix(&ctx, "point", "{ [i] : false }", None, |p| {
-        p.try_print_point(&void)
+        p.print_point(&void)
     });
 
     let repr = "{ A[i] -> B[j] : j = 1 + i and i >= 0 }";
     let union = c_map(&ctx, repr);
     let value = union.entries().next().unwrap();
-    matrix(&ctx, "map", repr, None, |p| p.try_print_map(&value));
+    matrix(&ctx, "map", repr, None, |p| p.print_map(&value));
     let basic = value.basic_maps().next().unwrap();
-    matrix(&ctx, "basic_map", repr, None, |p| {
-        p.try_print_basic_map(&basic)
-    });
+    matrix(&ctx, "basic_map", repr, None, |p| p.print_basic_map(&basic));
 
     let a = AstExpr::identifier(ctx.id("A"));
     let b = AstExpr::identifier(ctx.id("B"));
@@ -262,7 +265,7 @@ fn stage5a_printer_matrix() {
     let sub = AstExpr::operation(AstOp::Sub, vec![AstExpr::identifier(ctx.id("C")), add]);
     for expr in [neg, sub] {
         matrix(&ctx, "ast_expr", &expr.to_string(), None, |p| {
-            p.try_print_ast_expr(&expr)
+            p.print_ast_expr(&expr)
         });
     }
     let user = AstNode::user(AstExpr::operation(
@@ -270,7 +273,7 @@ fn stage5a_printer_matrix() {
         vec![AstExpr::identifier(ctx.id("A"))],
     ));
     matrix(&ctx, "ast_node", &user.to_string(), None, |p| {
-        p.try_print_ast_node(&user)
+        p.print_ast_node(&user)
     });
 }
 
@@ -298,22 +301,22 @@ fn stage5a_operations_and_context_isolation() {
         assert_eq!(ctx.operations(), start);
     };
     panic_first(&|| {
-        let _ = printer().try_print_set(&set);
+        let _ = printer().print_set(&set);
     });
     panic_first(&|| {
-        let _ = printer().try_set_note(key.clone(), unrelated.clone());
+        let _ = printer().set_note(key.clone(), unrelated.clone());
     });
     panic_first(&|| {
-        let _ = printer().try_has_note(&unrelated);
+        let _ = printer().has_note(&unrelated);
     });
     panic_first(&|| {
-        let _ = printer().try_get_note(&unrelated);
+        let _ = printer().get_note(&unrelated);
     });
     panic_first(&|| {
-        let _ = node.try_print(&mut Printer::to_str(&foreign), &options());
+        let _ = node.print(&mut Printer::to_str(&foreign), &options());
     });
     panic_first(&|| {
-        let _ = node.try_print(&mut printer(), &AstPrintOptions::new(&foreign));
+        let _ = node.print(&mut printer(), &AstPrintOptions::new(&foreign));
     });
 
     let cancel = options().set_print_user(|_, options, _| {
@@ -321,38 +324,33 @@ fn stage5a_operations_and_context_isolation() {
         Ok(())
     });
     assert!(matches!(
-        node.try_print(&mut printer(), &cancel),
-        Err(IslError::Limit(isl::LimitError::Aborted))
+        node.print(&mut printer(), &cancel),
+        Err(PrintError::Limit(isl::LimitError::Aborted))
     ));
     assert!(ctx.is_aborted());
     assert_eq!(
-        node.try_to_c_str(),
-        Err(IslError::Limit(isl::LimitError::Aborted))
+        node.to_c_str(),
+        Err(PrintError::Limit(isl::LimitError::Aborted))
     );
-    assert_eq!(
-        node.try_to_str(),
-        Err(IslError::Limit(isl::LimitError::Aborted))
-    );
+    assert_eq!(node.to_str(), Err(isl::LimitError::Aborted));
     assert!(matches!(
-        printer().try_print_ast_node(&node).map(|_| ()),
-        Err(IslError::Limit(isl::LimitError::Aborted))
+        printer().print_ast_node(&node).map(|_| ()),
+        Err(PrintError::Limit(isl::LimitError::Aborted))
     ));
     ctx.resume();
     assert_eq!(
-        ctx.with_max_operations(1, |_| node.try_to_str()),
-        Err(IslError::Limit(isl::LimitError::QuotaExceeded {
-            max_operations: 1
-        }))
+        ctx.with_max_operations(1, |_| node.to_str()),
+        Err(isl::LimitError::QuotaExceeded { max_operations: 1 })
     );
     assert_eq!(
-        ctx.with_max_operations(1, |_| node.try_to_c_str()),
-        Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+        ctx.with_max_operations(1, |_| node.to_c_str()),
+        Err(PrintError::Limit(isl::LimitError::QuotaExceeded {
             max_operations: 1
         }))
     );
     assert!(matches!(
-        ctx.with_max_operations(1, |_| printer().try_print_ast_node(&node).map(|_| ())),
-        Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+        ctx.with_max_operations(1, |_| printer().print_ast_node(&node).map(|_| ())),
+        Err(PrintError::Limit(isl::LimitError::QuotaExceeded {
             max_operations: 1
         }))
     ));
@@ -451,15 +449,18 @@ fn stage5a_upstream_flow_roundtrips() {
         ]);
         let ctx = Context::new();
         let access = super::stage4b::input(&ctx, &mut data.lines());
-        let flow = access.clone().compute_flow();
+        let flow = access.clone().compute_flow().unwrap();
         for style in [YamlStyle::Flow, YamlStyle::Block] {
             let printer = || {
                 let mut p = Printer::to_str(&ctx);
                 p.set_yaml_style(style);
                 p
             };
-            let ai = printer().print_union_access_info(&access).get_str();
-            let result = printer().print_union_flow(&flow).get_str();
+            let ai = printer()
+                .print_union_access_info(&access)
+                .unwrap()
+                .get_str();
+            let result = printer().print_union_flow(&flow).unwrap().get_str();
             assert_eq!(
                 oracle(&["flow-roundtrip", &repr, &ai, &result]),
                 "1",
@@ -481,6 +482,7 @@ fn stage5a_upstream_schedule_roundtrips() {
             let text = Printer::to_str(&ctx)
                 .set_yaml_style(style)
                 .print_schedule_constraints(&value)
+                .unwrap()
                 .get_str();
             assert_eq!(
                 oracle(&["constraints-roundtrip", &repr, &text]),
@@ -499,6 +501,7 @@ fn stage5a_upstream_schedule_roundtrips() {
             let text = Printer::to_str(&ctx)
                 .set_yaml_style(style)
                 .print_schedule(&value)
+                .unwrap()
                 .get_str();
             roundtrip("schedule", &repr, &text);
         }
@@ -553,15 +556,25 @@ fn stage5a_primitives_and_writer() {
                 .set_suffix(Some("<"))
                 .set_int_width(4)
                 .start_line()
+                .unwrap()
                 .yaml_start_mapping()
+                .unwrap()
                 .print_str("empty")
+                .unwrap()
                 .yaml_next()
+                .unwrap()
                 .yaml_start_sequence()
+                .unwrap()
                 .yaml_end_sequence()
+                .unwrap()
                 .yaml_next()
+                .unwrap()
                 .print_str("numbers")
+                .unwrap()
                 .yaml_next()
-                .yaml_start_sequence();
+                .unwrap()
+                .yaml_start_sequence()
+                .unwrap();
             for n in [
                 -0.0,
                 123_456.7,
@@ -571,24 +584,29 @@ fn stage5a_primitives_and_writer() {
                 -1.2345,
                 999_999.9,
             ] {
-                p.print_double(n).yaml_next();
+                p.print_double(n).unwrap().yaml_next().unwrap();
             }
-            p.print_int(-42).yaml_end_sequence().yaml_end_mapping();
+            p.print_int(-42)
+                .unwrap()
+                .yaml_end_sequence()
+                .unwrap()
+                .yaml_end_mapping()
+                .unwrap();
         }};
     }
     let mut string = Printer::to_str(&ctx);
     emit!(string);
     assert_eq!(string.get_str(), expected);
-    assert_eq!(string.flush().get_str(), "");
+    assert_eq!(string.flush().unwrap().get_str(), "");
     let sink = Sink::default();
     let mut writer = Printer::to_writer(&ctx, sink.clone());
     emit!(writer);
-    writer.flush();
+    writer.flush().unwrap();
 
     assert_eq!(*sink.0.borrow(), (expected.into_bytes(), 1));
     assert!(matches!(
-        Printer::to_str(&ctx).try_yaml_next(),
-        Err(IslError::__Bridge(_))
+        Printer::to_str(&ctx).yaml_next(),
+        Err(PrintError::InvalidYamlState(_))
     ));
     let key = ctx.id("key");
     let note = ctx.id("note");
@@ -624,20 +642,15 @@ fn stage5a_ast_callbacks_and_options() {
             let isl::AstNodeView::User { expr } = node.view() else {
                 unreachable!()
             };
-            p.try_start_line()?
-                .try_print_str("emit(")?
-                .try_print_ast_expr(expr)?
-                .try_print_str(");")?
-                .try_end_line()?;
+            p.start_line()?
+                .print_str("emit(")?
+                .print_ast_expr(expr)?
+                .print_str(");")?
+                .end_line()?;
             Ok(())
         })
         .set_print_for(|p, options, node| {
-            node.try_for_print(
-                p.try_start_line()?
-                    .try_print_str("// loop")?
-                    .try_end_line()?,
-                options,
-            )?;
+            node.for_print(p.start_line()?.print_str("// loop")?.end_line()?, options)?;
             Ok(())
         });
     let mut output = Printer::to_str(&ctx);
@@ -650,8 +663,10 @@ fn stage5a_ast_callbacks_and_options() {
         .set_int_width(4)
         .set_ast_op_print_name(AstOp::Min, "imin")
         .set_ast_op_print_name(AstOp::FloorDivQ, "divide_floor");
-    let printer = root.print_macros(root.print_macros(printer));
-    assert_eq!(root.print(printer, &options).get_str(), expected);
+    let printer = root
+        .print_macros(root.print_macros(printer).unwrap())
+        .unwrap();
+    assert_eq!(root.print(printer, &options).unwrap().get_str(), expected);
 }
 
 #[test]
@@ -663,36 +678,34 @@ fn stage5a_affine_matrix() {
     let val_space = isl::SetSpace::try_from_space(val_space).unwrap();
     let vals = isl::MultiVal::from_iter(val_space.clone(), [ctx.val(1), ctx.val_fraction(-2, 3)]);
     matrix(&ctx, "multi_val", "{ T[1, -2/3] }", None, |p| {
-        p.try_print_multi_val(&vals)
+        p.print_multi_val(&vals)
     });
     let ids = isl::MultiId::from_iter(val_space, [ctx.id("i"), ctx.id("j")]);
     matrix(&ctx, "multi_id", "{ T[i, j] }", None, |p| {
-        p.try_print_multi_id(&ids)
+        p.print_multi_id(&ids)
     });
 
     let repr = "{ A[i] -> [(i) mod 5] }";
     let pw = c_pw_aff(&ctx, repr);
     let (_, aff) = pw.pieces().next().unwrap();
-    matrix(&ctx, "aff", repr, None, |p| p.try_print_aff(&aff));
-    matrix(&ctx, "pw_aff", repr, None, |p| p.try_print_pw_aff(&pw));
+    matrix(&ctx, "aff", repr, None, |p| p.print_aff(&aff));
+    matrix(&ctx, "pw_aff", repr, None, |p| p.print_pw_aff(&pw));
     let ma = isl::MultiAff::new_in_space(pw.space().clone(), vec![aff]);
-    matrix(&ctx, "multi_aff", repr, None, |p| {
-        p.try_print_multi_aff(&ma)
-    });
+    matrix(&ctx, "multi_aff", repr, None, |p| p.print_multi_aff(&ma));
     let pma = isl::PwMultiAff::from_pw_aff(pw);
     matrix(&ctx, "pw_multi_aff", repr, None, |p| {
-        p.try_print_pw_multi_aff(&pma)
+        p.print_pw_multi_aff(&pma)
     });
     let mpa = isl::MultiPwAff::from_pw_multi_aff(pma).unwrap();
     matrix(&ctx, "multi_pw_aff", repr, None, |p| {
-        p.try_print_multi_pw_aff(&mpa)
+        p.print_multi_pw_aff(&mpa)
     });
 
     let repr = "{ A[i] -> B[j] : i <= j <= i + 3 }";
     let map = c_map(&ctx, repr).as_map();
     let value = map.unwrap().range_simple_fixed_box_hull().unwrap();
     matrix(&ctx, "fixed_box", &value.to_string(), None, |p| {
-        p.try_print_fixed_box(&value)
+        p.print_fixed_box(&value)
     });
 }
 
@@ -708,12 +721,12 @@ fn stage5a_schedule_and_cursor_matrix() {
         let data = oracle(&["tree-input", repr]);
         let schedule = Tree::read(&ctx, &mut data.lines()).schedule();
         matrix(&ctx, "schedule", repr, None, |p| {
-            p.try_print_schedule(&schedule)
+            p.print_schedule(&schedule)
         });
         let mut cursors = vec![(String::new(), schedule.root())];
         while let Some((path, node)) = cursors.pop() {
             matrix(&ctx, "schedule_node", repr, Some(&path), |p| {
-                p.try_print_schedule_node(&node)
+                p.print_schedule_node(&node)
             });
             assert!(node.to_string().contains("# YOU ARE HERE"));
             for position in 0..node.child_count() {
@@ -745,15 +758,15 @@ fn stage5a_polynomial_matrix() {
         p
     };
     assert_eq!(
-        c().print_term(&term).get_str(),
-        c().print_qpolynomial(&monomial).get_str()
+        c().print_term(&term).unwrap().get_str(),
+        c().print_qpolynomial(&monomial).unwrap().get_str()
     );
 
     matrix(&ctx, "qpolynomial", repr, None, |p| {
-        p.try_print_qpolynomial(&qp)
+        p.print_qpolynomial(&qp)
     });
     matrix(&ctx, "pw_qpolynomial", repr, None, |p| {
-        p.try_print_pw_qpolynomial(&pw)
+        p.print_pw_qpolynomial(&pw)
     });
 
     let repr = "{ [i] -> max(i^2, 2i) : 0 <= i <= 8 }";
@@ -761,10 +774,10 @@ fn stage5a_polynomial_matrix() {
     let pw = read_fold(&ctx, &mut data.lines());
     let (_, fold) = pw.pieces().next().unwrap();
     matrix(&ctx, "qpolynomial_fold", repr, None, |p| {
-        p.try_print_qpolynomial_fold(&fold)
+        p.print_qpolynomial_fold(&fold)
     });
     matrix(&ctx, "pw_qpolynomial_fold", repr, None, |p| {
-        p.try_print_pw_qpolynomial_fold(&pw)
+        p.print_pw_qpolynomial_fold(&pw)
     });
 }
 
@@ -775,7 +788,7 @@ fn stage5a_flow_and_constraints_matrix() {
     let data = oracle(&["constraints-input", repr]);
     let constraints = super::stage4c::read_constraints(&ctx, &mut data.lines());
     matrix(&ctx, "schedule_constraints", repr, None, |p| {
-        p.try_print_schedule_constraints(&constraints)
+        p.print_schedule_constraints(&constraints)
     });
 
     let path = source().join("test_inputs/flow/loop.ai");
@@ -788,10 +801,10 @@ fn stage5a_flow_and_constraints_matrix() {
     ]);
     let access = super::stage4b::input(&ctx, &mut data.lines());
     matrix(&ctx, "union_access_info", &repr, None, |p| {
-        p.try_print_union_access_info(&access)
+        p.print_union_access_info(&access)
     });
-    let flow = access.compute_flow();
+    let flow = access.compute_flow().unwrap();
     matrix(&ctx, "union_flow", &repr, None, |p| {
-        p.try_print_union_flow(&flow)
+        p.print_union_flow(&flow)
     });
 }

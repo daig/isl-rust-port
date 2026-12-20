@@ -10,33 +10,41 @@ use super::{
     TokenKind::{Ceil, Ceild, Floor, Floord, Ident, Infty, Max, Min, Nan, To, Value},
 };
 use crate::{
-    FoldKind, IslResult, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, SetDim,
+    FoldKind, ParseResult, PwQPolynomial, PwQPolynomialFold, QPolynomial, QPolynomialFold, SetDim,
     Space, UnionPwQPolynomial, UnionPwQPolynomialFold, Val,
 };
 
 impl Stream<'_> {
-    pub(super) fn parse_qpolynomial(&mut self) -> IslResult<QPolynomial> {
-        self.parse_pw_qpolynomial()?.try_as_qpolynomial()
+    pub(super) fn parse_qpolynomial(&mut self) -> ParseResult<QPolynomial> {
+        let value = self.parse_pw_qpolynomial()?;
+        if !value.isa_qpolynomial() {
+            return Err(self.error("expected one polynomial expression on the full domain"));
+        }
+        value.as_qpolynomial().map_err(Into::into)
     }
 
-    pub(super) fn parse_qpolynomial_fold(&mut self) -> IslResult<QPolynomialFold> {
+    pub(super) fn parse_qpolynomial_fold(&mut self) -> ParseResult<QPolynomialFold> {
         if self.next_token_is(Min)? || self.next_token_is(Max)? {
             let mut tokens = vec![self.required()?];
             self.collect_group(&mut tokens)?;
             let env = Env::new(checked_set(self.ctx.params_space(0)), &[], false);
             return fold(&env, token_input(&tokens), fold_kind(token_input(&tokens)));
         }
-        self.parse_pw_qpolynomial_fold()?.try_as_qpolynomial_fold()
+        let value = self.parse_pw_qpolynomial_fold()?;
+        if !value.isa_qpolynomial_fold() {
+            return Err(self.error("expected one polynomial expression on the full domain"));
+        }
+        value.as_qpolynomial_fold().map_err(Into::into)
     }
 
-    pub(super) fn parse_pw_qpolynomial(&mut self) -> IslResult<PwQPolynomial> {
+    pub(super) fn parse_pw_qpolynomial(&mut self) -> ParseResult<PwQPolynomial> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let mut result: Option<PwQPolynomial> = None;
         for part in pieces(body) {
             let next = read_piece(&params, &names, part, polynomial)?;
             result = Some(match result {
-                Some(old) if old.domain_space() == next.domain_space() => old.try_add(next)?,
+                Some(old) if old.domain_space() == next.domain_space() => old.add(next)?,
                 Some(_) => return Err(part.error("incompatible polynomial domain spaces")),
                 None => next,
             });
@@ -44,27 +52,34 @@ impl Stream<'_> {
         result.ok_or_else(|| body.error("expected a piecewise polynomial"))
     }
 
-    pub(super) fn parse_pw_qpolynomial_fold(&mut self) -> IslResult<PwQPolynomialFold> {
+    pub(super) fn parse_pw_qpolynomial_fold(&mut self) -> ParseResult<PwQPolynomialFold> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let mut result: Option<PwQPolynomialFold> = None;
         for part in pieces(body) {
             let next = read_piece(&params, &names, part, polynomial_fold)?;
             result = Some(match result {
-                Some(old) => old.try_fold(next)?,
+                Some(old)
+                    if old.kind() == next.kind() && old.domain_space() == next.domain_space() =>
+                {
+                    old.fold(next)?
+                }
+                Some(_) => return Err(part.error("incompatible fold kind or domain")),
                 None => next,
             });
         }
         Ok(result.unwrap_or_else(|| PwQPolynomialFold::empty(FoldKind::Max, checked_set(params))))
     }
 
-    pub(super) fn parse_union_pw_qpolynomial(&mut self) -> IslResult<UnionPwQPolynomial> {
+    pub(super) fn parse_union_pw_qpolynomial(&mut self) -> ParseResult<UnionPwQPolynomial> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         union_polynomial(&params, &names, body)
     }
 
-    pub(super) fn parse_union_pw_qpolynomial_fold(&mut self) -> IslResult<UnionPwQPolynomialFold> {
+    pub(super) fn parse_union_pw_qpolynomial_fold(
+        &mut self,
+    ) -> ParseResult<UnionPwQPolynomialFold> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         union_fold(&params, &names, body)
@@ -76,7 +91,7 @@ pub(super) fn read_object(
     params: &Space,
     names: &[Binding<'_>],
     body: Input<'_>,
-) -> IslResult<StreamObj> {
+) -> ParseResult<StreamObj> {
     let first = pieces(body)
         .next()
         .ok_or_else(|| body.error("expected polynomial"))?;
@@ -110,10 +125,10 @@ fn union_polynomial(
     params: &Space,
     names: &[Binding<'_>],
     body: Input<'_>,
-) -> IslResult<UnionPwQPolynomial> {
+) -> ParseResult<UnionPwQPolynomial> {
     let mut result = UnionPwQPolynomial::empty(params.clone());
     for part in pieces(body) {
-        result = result.try_add_pw_qpolynomial(read_piece(params, names, part, polynomial)?)?;
+        result = result.add_pw_qpolynomial(read_piece(params, names, part, polynomial)?)?;
     }
     Ok(result)
 }
@@ -122,13 +137,14 @@ fn union_fold(
     params: &Space,
     names: &[Binding<'_>],
     body: Input<'_>,
-) -> IslResult<UnionPwQPolynomialFold> {
+) -> ParseResult<UnionPwQPolynomialFold> {
     let mut result: Option<UnionPwQPolynomialFold> = None;
     for part in pieces(body) {
         let next = read_piece(params, names, part, polynomial_fold)?;
         result = Some(match result {
-            Some(old) => old.try_fold_pw_qpolynomial_fold(next)?,
-            None => UnionPwQPolynomialFold::try_from_pw_qpolynomial_fold(next)?,
+            Some(old) if old.kind() == next.kind() => old.fold_pw_qpolynomial_fold(next)?,
+            Some(_) => return Err(part.error("incompatible fold kind")),
+            None => UnionPwQPolynomialFold::checked_from_pw_qpolynomial_fold(next)?,
         });
     }
     Ok(result.unwrap_or_else(|| UnionPwQPolynomialFold::empty(FoldKind::Max, params.clone())))
@@ -138,7 +154,7 @@ fn polynomial_domain<'a>(
     params: &Space,
     names: &[Binding<'a>],
     part: Input<'a>,
-) -> IslResult<(crate::SetSpace, Vec<Binding<'a>>, Input<'a>, bool)> {
+) -> ParseResult<(crate::SetSpace, Vec<Binding<'a>>, Input<'a>, bool)> {
     let (mut expr, rational) = rational(part);
     let mut vars = names.to_vec();
     let space = if next_tuple(expr) && expr.position(To).is_some() {
@@ -159,8 +175,8 @@ fn read_piece<'a, T>(
     params: &Space,
     names: &[Binding<'a>],
     part: Input<'a>,
-    read: impl FnOnce(&Env<'_>, Input<'_>, crate::Set) -> IslResult<T>,
-) -> IslResult<T> {
+    read: impl FnOnce(&Env<'_>, Input<'_>, crate::Set) -> ParseResult<T>,
+) -> ParseResult<T> {
     params.ctx().check_tick()?;
     let (space, vars, mut expr, rational) = polynomial_domain(params, names, part)?;
     let separator = expr
@@ -178,18 +194,19 @@ fn read_piece<'a, T>(
     read(&Env::new(space, &names, rational), expr, guard)
 }
 
-fn polynomial(env: &Env<'_>, expr: Input<'_>, guard: crate::Set) -> IslResult<PwQPolynomial> {
-    sum(env, expr)?.try_intersect_domain(guard)
+fn polynomial(env: &Env<'_>, expr: Input<'_>, guard: crate::Set) -> ParseResult<PwQPolynomial> {
+    sum(env, expr)?.intersect_domain(guard).map_err(Into::into)
 }
 
 fn polynomial_fold(
     env: &Env<'_>,
     expr: Input<'_>,
     guard: crate::Set,
-) -> IslResult<PwQPolynomialFold> {
+) -> ParseResult<PwQPolynomialFold> {
     let kind = fold_kind(expr);
     if matches!(expr.first(), Some(Min | Max)) {
-        return PwQPolynomialFold::try_from_piece(guard, fold(env, expr, kind)?);
+        return PwQPolynomialFold::checked_from_piece(guard, fold(env, expr, kind)?)
+            .map_err(Into::into);
     }
     let zero = sum(env, expr)?;
     if !zero.is_zero() {
@@ -206,28 +223,28 @@ fn fold_kind(input: Input<'_>) -> FoldKind {
     }
 }
 
-fn fold(env: &Env<'_>, input: Input<'_>, kind: FoldKind) -> IslResult<QPolynomialFold> {
+fn fold(env: &Env<'_>, input: Input<'_>, kind: FoldKind) -> ParseResult<QPolynomialFold> {
     let (args, rest) = input.tail(1).group('(')?;
     require_end(rest)?;
     let mut value = QPolynomialFold::empty(kind, env.space.clone());
     if !args.is_empty() {
         for arg in args.split(Char(',')) {
-            let qp = sum(env, arg)?.try_as_qpolynomial()?;
-            value = value.try_fold(QPolynomialFold::from_qpolynomial(kind, qp))?;
+            let qp = sum(env, arg)?.as_qpolynomial()?;
+            value = value.fold(QPolynomialFold::from_qpolynomial(kind, qp))?;
         }
     }
     Ok(value)
 }
 
-fn sum(env: &Env<'_>, input: Input<'_>) -> IslResult<PwQPolynomial> {
+fn sum(env: &Env<'_>, input: Input<'_>) -> ParseResult<PwQPolynomial> {
     env.descend(input, |env, input| {
         let (mut value, mut rest) = product(env, input)?;
         while let Some(op @ Char('+' | '-')) = rest.first() {
             let (right, next) = product(env, rest.tail(1))?;
             value = if op == Char('+') {
-                value.try_add(right)?
+                value.add(right)?
             } else {
-                value.try_sub(right)?
+                value.sub(right)?
             };
             rest = next;
         }
@@ -236,7 +253,7 @@ fn sum(env: &Env<'_>, input: Input<'_>) -> IslResult<PwQPolynomial> {
     })
 }
 
-fn product<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Input<'a>)> {
+fn product<'a>(env: &Env<'_>, input: Input<'a>) -> ParseResult<(PwQPolynomial, Input<'a>)> {
     let (mut value, mut rest) = factor(env, input)?;
     loop {
         if rest.first() == Some(Char('*')) {
@@ -245,13 +262,13 @@ fn product<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inp
             break;
         }
         let (right, next) = factor(env, rest)?;
-        value = value.try_mul(right)?;
+        value = value.mul(right)?;
         rest = next;
     }
     Ok((value, rest))
 }
 
-fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Input<'a>)> {
+fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> ParseResult<(PwQPolynomial, Input<'a>)> {
     env.ctx().check_tick()?;
     let token = input
         .tokens
@@ -261,7 +278,7 @@ fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inpu
         Char('-') => {
             return env.descend(input, |env, _| {
                 let (value, rest) = factor(env, input.tail(1))?;
-                Ok((value.try_neg()?, rest))
+                Ok((value.neg()?, rest))
             });
         }
         Char('(') => {
@@ -321,7 +338,7 @@ fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inpu
         value = if exponent == 0 {
             PwQPolynomial::from_qpolynomial(QPolynomial::val_on_domain(env.space.clone(), 1))
         } else {
-            value.try_pow(exponent)?
+            value.pow(exponent)?
         };
         rest = rest.tail(2);
     }
@@ -330,7 +347,7 @@ fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inpu
         if denominator.is_zero() {
             return Err(rest.error("zero denominator"));
         }
-        value = value.scale_down_val(Val::from_integer(env.ctx(), denominator));
+        value = value.scale_down_val(Val::from_integer(env.ctx(), denominator))?;
         rest = next;
     }
     Ok((value, rest))

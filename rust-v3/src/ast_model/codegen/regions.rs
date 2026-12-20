@@ -1,11 +1,11 @@
 use super::loops::iterator_map;
 use super::{
-    AstBuild, Graft, coalesce_preserve, coordinate_mapping, dimensions, graft, invalid, map_space,
+    AstBuild, Graft, coalesce_preserve, coordinate_mapping, dimensions, graft, map_space,
     order_executed, set_space,
 };
 use crate::int::Int;
 use crate::{
-    Aff, AstLoopType, BasicMap, BasicSet, Constraint, IntVec, IslResult, Map, MapDim, MultiAff,
+    Aff, AstLoopType, BasicMap, BasicSet, CodegenResult, Constraint, IntVec, Map, MapDim, MultiAff,
     PwMultiAff, ScheduleNode, Set, SetDim, Space, SpaceTuple, UnionMap, UnionSet, Val,
 };
 
@@ -15,7 +15,7 @@ impl AstBuild {
         executed: &UnionMap,
         domain: Set,
         kind: AstLoopType,
-    ) -> IslResult<Vec<Graft>> {
+    ) -> CodegenResult<Vec<Graft>> {
         if kind == AstLoopType::Unroll {
             let mut result = Vec::new();
             for bounds in self.unroll_regions(domain)? {
@@ -36,7 +36,7 @@ impl AstBuild {
         self.generate_parallel_regions(executed, regions)
     }
 
-    fn pure_outer_disjunction(&self, domain: &Set) -> IslResult<bool> {
+    fn pure_outer_disjunction(&self, domain: &Set) -> CodegenResult<bool> {
         if domain.n_basic_set() <= 1 {
             return Ok(false);
         }
@@ -50,7 +50,7 @@ impl AstBuild {
         Ok(inner.plain_is_equal(&hull))
     }
 
-    pub(super) fn isolate_domain(&self, band: &ScheduleNode) -> IslResult<Set> {
+    pub(super) fn isolate_domain(&self, band: &ScheduleNode) -> CodegenResult<Set> {
         let domain = self.context().space();
         let mut isolated = Set::empty(set_space(domain)?);
         for option in band.band_ast_build_options().entries() {
@@ -69,15 +69,11 @@ impl AstBuild {
         band: &ScheduleNode,
         executed: &UnionMap,
         domain: Set,
-    ) -> IslResult<Vec<Graft>> {
+    ) -> CodegenResult<Vec<Graft>> {
         let depth = self.0.depth;
         let position = depth - self.0.outer_pos;
         let ordinary = self.0.loop_types[position];
-        let isolated = self
-            .0
-            .isolated
-            .as_ref()
-            .ok_or_else(|| invalid("missing isolation domain"))?;
+        let isolated = self.0.isolated.as_ref().expect("missing isolation domain");
         let isolated = isolated.clone().intersect(domain.clone())?;
         if self.specialize(isolated.clone())?.is_empty()? {
             return self.tree_base(executed, domain, ordinary);
@@ -123,7 +119,7 @@ impl AstBuild {
         scope: Set,
         kind: AstLoopType,
         isolated: bool,
-    ) -> IslResult<Vec<Graft>> {
+    ) -> CodegenResult<Vec<Graft>> {
         let count = executed.len();
         let executed = executed
             .clone()
@@ -158,7 +154,7 @@ impl AstBuild {
         &self,
         executed: &UnionMap,
         domain: &Set,
-    ) -> IslResult<Vec<BasicSet>> {
+    ) -> CodegenResult<Vec<BasicSet>> {
         let space = domain.space();
         let atomic = self.option_domain("atomic", space)?;
         let unroll = self
@@ -191,7 +187,7 @@ impl AstBuild {
         domain: &Set,
         mut class: Set,
         options: &[Set; 3],
-    ) -> IslResult<Vec<BasicSet>> {
+    ) -> CodegenResult<Vec<BasicSet>> {
         let [atomic, unroll, separate] = options;
         let mut regions = Vec::new();
         let atomic = atomic
@@ -236,7 +232,7 @@ impl AstBuild {
         Ok(regions)
     }
 
-    fn separation_classes(&self, schedule_domain: &Set) -> IslResult<Vec<Set>> {
+    fn separation_classes(&self, schedule_domain: &Set) -> CodegenResult<Vec<Set>> {
         let mut classes = Vec::new();
         for map in self.options().entries() {
             self.ctx().check_tick()?;
@@ -250,7 +246,7 @@ impl AstBuild {
             let position = self.ctx().val(self.0.depth - self.0.outer_pos);
             let map = map.fix_val(MapDim::Out, 0, position)?.coalesce()?;
             let range = map.clone().range()?.project_out_all_params()?;
-            for point in range.points()? {
+            for point in range.points().map_err(crate::ScanError::bounded)? {
                 let point = point?;
                 self.ctx().check_tick()?;
                 let class = point.coordinate(SetDim::Set, 1);
@@ -265,7 +261,7 @@ impl AstBuild {
         Ok(classes)
     }
 
-    pub(super) fn eliminate_inner(&self, domain: Set) -> IslResult<Set> {
+    pub(super) fn eliminate_inner(&self, domain: Set) -> CodegenResult<Set> {
         let first = self.0.depth + 1;
         let width = dimensions(domain.space());
         domain
@@ -274,22 +270,22 @@ impl AstBuild {
             .map_err(Into::into)
     }
 
-    pub(super) fn eliminate_divs(&self, domain: Set) -> IslResult<Set> {
+    pub(super) fn eliminate_divs(&self, domain: Set) -> CodegenResult<Set> {
         domain
             .remove_unknown_divs()?
             .remove_divs_involving_dims(SetDim::Set, self.0.depth, 1)
             .map_err(Into::into)
     }
 
-    fn eliminate(&self, domain: Set) -> IslResult<Set> {
+    fn eliminate(&self, domain: Set) -> CodegenResult<Set> {
         self.eliminate_divs(self.eliminate_inner(domain)?)
     }
 
-    fn eliminate_for_bounds(&self, domain: Set) -> IslResult<Set> {
+    fn eliminate_for_bounds(&self, domain: Set) -> CodegenResult<Set> {
         self.eliminate_divs(self.split_off_fixed(self.eliminate_inner(domain)?)?)
     }
 
-    fn split_off_fixed(&self, domain: Set) -> IslResult<Set> {
+    fn split_off_fixed(&self, domain: Set) -> CodegenResult<Set> {
         if domain.n_basic_set() <= 1
             || domain
                 .basic_sets()
@@ -357,7 +353,7 @@ impl AstBuild {
         }
     }
 
-    fn option_domain(&self, name: &str, space: &Space) -> IslResult<Set> {
+    fn option_domain(&self, name: &str, space: &Space) -> CodegenResult<Set> {
         let mut domain = Set::empty(set_space(space)?);
         let position = self.ctx().val(self.0.depth - self.0.outer_pos);
         for option in self.options().entries() {
@@ -376,7 +372,7 @@ impl AstBuild {
         self.eliminate(domain)
     }
 
-    fn separate_regions(&self, executed: &UnionMap, space: &Space) -> IslResult<Vec<BasicSet>> {
+    fn separate_regions(&self, executed: &UnionMap, space: &Space) -> CodegenResult<Vec<BasicSet>> {
         let depth = self.0.depth;
         let tail = dimensions(space) - depth - 1;
         let explicit =
@@ -405,7 +401,7 @@ impl AstBuild {
         Ok(domain.basic_sets().collect())
     }
 
-    fn unroll_regions(&self, domain: Set) -> IslResult<Vec<BasicSet>> {
+    fn unroll_regions(&self, domain: Set) -> CodegenResult<Vec<BasicSet>> {
         let domain = self
             .eliminate_inner(domain)?
             .intersect(self.context().clone())?;
@@ -451,7 +447,7 @@ impl AstBuild {
         domain: &Set,
         iterator: &Aff,
         expansion: &BasicMap,
-    ) -> IslResult<(Aff, i64)> {
+    ) -> CodegenResult<(Aff, i64)> {
         let hull = domain.clone().simple_hull()?;
         let local = hull.local_space();
         let column = 1 + local.space().n_param() + self.0.depth;
@@ -482,9 +478,7 @@ impl AstBuild {
             if *denominator != Int::one() || width > &Int::from_i64(i64::from(i32::MAX)) {
                 continue;
             }
-            let n = width
-                .to_i64()
-                .ok_or_else(|| invalid("invalid unroll iteration count"))?;
+            let n = width.to_i64().expect("invalid unroll iteration count");
             if let Some((previous, previous_n)) = &best {
                 if n > *previous_n {
                     continue;
@@ -502,7 +496,7 @@ impl AstBuild {
             }
             best = Some((bound, n));
         }
-        best.ok_or_else(|| invalid("cannot find lower bound for unrolling"))
+        Ok(best.expect("cannot find lower bound for unrolling"))
     }
 
     fn expanded_n_div(
@@ -511,7 +505,7 @@ impl AstBuild {
         iterator: &Aff,
         lower: &Aff,
         expansion: &BasicMap,
-    ) -> IslResult<usize> {
+    ) -> CodegenResult<usize> {
         let slice = unroll_slice(iterator, lower, 0)?;
         let expanded = domain
             .clone()
@@ -527,11 +521,9 @@ impl AstBuild {
     }
 }
 
-fn unroll_slice(iterator: &Aff, lower: &Aff, offset: i64) -> IslResult<BasicSet> {
+fn unroll_slice(iterator: &Aff, lower: &Aff, offset: i64) -> CodegenResult<BasicSet> {
     let value = lower.clone().sub(iterator.clone()).add_constant_val(offset);
-    let (_, row) = value
-        .finite_parts()
-        .ok_or_else(|| invalid("invalid unroll bound"))?;
+    let (_, row) = value.finite_parts().expect("invalid unroll bound");
     let slice = Constraint::equality(
         value.local_space().clone(),
         IntVec::from_ints(value.ctx(), row.to_vec()),

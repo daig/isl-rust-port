@@ -4,13 +4,13 @@ use super::{
 };
 use crate::stream::{Stream, yaml::append_params};
 use crate::{
-    IslError, IslResult, MultiUnionPwAff, Set, SetDim, Space, SpaceTuple, UnionMap,
-    UnionPwMultiAff, UnionSet,
+    MultiUnionPwAff, ParseResult, Set, SetDim, Space, SpaceTuple, UnionMap, UnionPwMultiAff,
+    UnionSet,
 };
 use std::rc::Rc;
 
 impl Stream<'_> {
-    pub(crate) fn parse_schedule(&mut self) -> IslResult<Schedule> {
+    pub(crate) fn parse_schedule(&mut self) -> ParseResult<Schedule> {
         let tree = self.read_schedule_tree()?;
         if !matches!(
             tree.kind(),
@@ -22,34 +22,34 @@ impl Stream<'_> {
         aligned_tree(&tree, &model).map(Schedule::from_root)
     }
 
-    fn read_schedule_tree(&mut self) -> IslResult<Rc<ScheduleTree>> {
+    fn read_schedule_tree(&mut self) -> ParseResult<Rc<ScheduleTree>> {
         self.nested(Self::schedule_tree)
     }
 
-    fn schedule_tree(&mut self) -> IslResult<Rc<ScheduleTree>> {
+    fn schedule_tree(&mut self) -> ParseResult<Rc<ScheduleTree>> {
         self.yaml_read_start_mapping()?;
         let key = self
             .yaml_key_with_bare_leaf(true)?
             .ok_or_else(|| self.error("expected schedule node key"))?;
         let kind = match key.as_str() {
             "domain" => ScheduleTreeKind::Domain {
-                domain: self.in_string(UnionSet::try_read_from_str, Self::try_read_union_set)?,
+                domain: self.in_string(UnionSet::read_from_str, Self::read_union_set)?,
                 child: self.schedule_child()?,
             },
             "extension" => ScheduleTreeKind::Extension {
-                extension: self.in_string(UnionMap::try_read_from_str, Self::try_read_union_map)?,
+                extension: self.in_string(UnionMap::read_from_str, Self::read_union_map)?,
                 child: self.schedule_child()?,
             },
             "filter" => ScheduleTreeKind::Filter {
-                filter: self.in_string(UnionSet::try_read_from_str, Self::try_read_union_set)?,
+                filter: self.in_string(UnionSet::read_from_str, Self::read_union_set)?,
                 child: self.schedule_child()?,
             },
             "context" => ScheduleTreeKind::Context {
-                context: self.in_string(Set::try_read_from_str, Self::try_read_set)?,
+                context: self.in_string(Set::read_from_str, Self::read_set)?,
                 child: self.schedule_child()?,
             },
             "guard" => ScheduleTreeKind::Guard {
-                guard: self.in_string(Set::try_read_from_str, Self::try_read_set)?,
+                guard: self.in_string(Set::read_from_str, Self::read_set)?,
                 child: self.schedule_child()?,
             },
             "mark" => {
@@ -88,7 +88,7 @@ impl Stream<'_> {
         Ok(ScheduleTree::new(kind))
     }
 
-    fn schedule_child(&mut self) -> IslResult<Option<Rc<ScheduleTree>>> {
+    fn schedule_child(&mut self) -> ParseResult<Option<Rc<ScheduleTree>>> {
         match self.yaml_key()?.as_deref() {
             Some("child") => self.required_child().map(Some),
             None => Ok(None),
@@ -96,7 +96,7 @@ impl Stream<'_> {
         }
     }
 
-    fn required_child(&mut self) -> IslResult<Rc<ScheduleTree>> {
+    fn required_child(&mut self) -> ParseResult<Rc<ScheduleTree>> {
         let child = self.read_schedule_tree()?;
         if child.kind() == ScheduleNodeKind::Domain {
             return Err(self.error("domain nodes must be schedule roots"));
@@ -104,7 +104,7 @@ impl Stream<'_> {
         Ok(child)
     }
 
-    fn schedule_expansion(&mut self, mut key: String) -> IslResult<ScheduleTreeKind> {
+    fn schedule_expansion(&mut self, mut key: String) -> ParseResult<ScheduleTreeKind> {
         let mut contraction = None;
         let mut expansion = None;
         let mut child = None;
@@ -112,14 +112,13 @@ impl Stream<'_> {
             match key.as_str() {
                 "contraction" => {
                     contraction = Some(self.in_string(
-                        UnionPwMultiAff::try_read_from_str,
-                        Self::try_read_union_pw_multi_aff,
+                        UnionPwMultiAff::read_from_str,
+                        Self::read_union_pw_multi_aff,
                     )?);
                 }
                 "expansion" => {
-                    expansion = Some(
-                        self.in_string(UnionMap::try_read_from_str, Self::try_read_union_map)?,
-                    );
+                    expansion =
+                        Some(self.in_string(UnionMap::read_from_str, Self::read_union_map)?);
                 }
                 "child" => child = Some(self.required_child()?),
                 _ => return Err(self.error("unknown expansion field")),
@@ -136,7 +135,7 @@ impl Stream<'_> {
         })
     }
 
-    fn schedule_band(&mut self, mut key: String) -> IslResult<ScheduleTreeKind> {
+    fn schedule_band(&mut self, mut key: String) -> ParseResult<ScheduleTreeKind> {
         let mut partial = None;
         let mut permutable = false;
         let mut coincident = None;
@@ -146,16 +145,14 @@ impl Stream<'_> {
             match key.as_str() {
                 "schedule" => {
                     partial = Some(self.in_string(
-                        MultiUnionPwAff::try_read_from_str,
-                        Self::try_read_multi_union_pw_aff,
+                        MultiUnionPwAff::read_from_str,
+                        Self::read_multi_union_pw_aff,
                     )?);
                 }
                 "permutable" => permutable = self.yaml_flag()?,
                 "coincident" => coincident = Some(self.yaml_sequence(Self::yaml_flag)?),
                 "options" => {
-                    options = Some(
-                        self.in_string(UnionSet::try_read_from_str, Self::try_read_union_set)?,
-                    );
+                    options = Some(self.in_string(UnionSet::read_from_str, Self::read_union_set)?);
                 }
                 "child" => child = Some(self.required_child()?),
                 _ => return Err(self.error("unknown band field")),
@@ -193,7 +190,7 @@ struct BandOptions {
     isolate_types: Vec<AstLoopType>,
 }
 
-fn read_band_options(options: &UnionSet, members: usize) -> IslResult<BandOptions> {
+fn read_band_options(options: &UnionSet, members: usize) -> ParseResult<BandOptions> {
     let params = options.parameter_space();
     let mut result = BandOptions {
         options: UnionSet::empty(params.clone()),
@@ -223,10 +220,10 @@ fn read_band_options(options: &UnionSet, members: usize) -> IslResult<BandOption
             for (i, current) in types.iter_mut().enumerate() {
                 if !option.clone().fix_val(SetDim::Set, 0, i)?.is_empty()? {
                     if *current != AstLoopType::Default {
-                        return Err(IslError::Parse(crate::ParseError::Syntax {
+                        return Err(crate::ParseError::Syntax {
                             message: "conflicting band loop type options".into(),
                             offset: None,
-                        }));
+                        });
                     }
                     *current = *kind;
                 }
@@ -237,16 +234,22 @@ fn read_band_options(options: &UnionSet, members: usize) -> IslResult<BandOption
             result.options = result.options.add_set(option);
         }
     }
-    result.options = add_loop_types_with(result.options, &result.types, false, |ctx| {
-        ctx.check_tick().map_err(Into::into)
-    })?;
-    result.options = add_loop_types_with(result.options, &result.isolate_types, true, |ctx| {
-        ctx.check_tick().map_err(Into::into)
-    })?;
+    result.options = add_loop_types_with(
+        result.options,
+        &result.types,
+        false,
+        crate::Context::check_tick,
+    )?;
+    result.options = add_loop_types_with(
+        result.options,
+        &result.isolate_types,
+        true,
+        crate::Context::check_tick,
+    )?;
     Ok(result)
 }
 
-fn collect_params(tree: &ScheduleTree, mut model: Space) -> IslResult<Space> {
+fn collect_params(tree: &ScheduleTree, mut model: Space) -> ParseResult<Space> {
     model.ctx().check_tick()?;
     match &tree.kind {
         ScheduleTreeKind::Band { state, .. } => {
@@ -280,7 +283,7 @@ fn collect_params(tree: &ScheduleTree, mut model: Space) -> IslResult<Space> {
     Ok(model)
 }
 
-fn aligned_tree(tree: &ScheduleTree, model: &Space) -> IslResult<Rc<ScheduleTree>> {
+fn aligned_tree(tree: &ScheduleTree, model: &Space) -> ParseResult<Rc<ScheduleTree>> {
     model.ctx().check_tick()?;
     let align = |child: &Option<Rc<ScheduleTree>>| {
         child
@@ -335,7 +338,7 @@ fn aligned_tree(tree: &ScheduleTree, model: &Space) -> IslResult<Rc<ScheduleTree
             let children = children
                 .iter()
                 .map(|tree| aligned_tree(tree, model))
-                .collect::<IslResult<_>>()?;
+                .collect::<ParseResult<_>>()?;
             if tree.kind() == ScheduleNodeKind::Sequence {
                 ScheduleTreeKind::Sequence(children)
             } else {
@@ -348,7 +351,7 @@ fn aligned_tree(tree: &ScheduleTree, model: &Space) -> IslResult<Rc<ScheduleTree
 }
 
 impl Schedule {
-    pub(crate) fn try_align_read_params(&self, model: &Space) -> IslResult<Self> {
+    pub(crate) fn try_align_read_params(&self, model: &Space) -> ParseResult<Self> {
         self.ctx().assert_same(model.ctx());
         aligned_tree(&self.0.root, model).map(Self::from_root)
     }

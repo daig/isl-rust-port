@@ -85,20 +85,28 @@ fn build_model(ctx: &Context) {
 }
 
 fn print_loop(ctx: &Context) {
-    let domain = ctx.read_union_set("[N] -> { Update[i] : 1 <= i < N }");
-    let reads = ctx.read_union_map("[N] -> { Update[i] -> A[i - 1] : 1 <= i < N }");
-    let writes = ctx.read_union_map("[N] -> { Update[i] -> A[i] : 1 <= i < N }");
-    let order = ctx.read_union_map("[N] -> { Update[i] -> [i] }");
+    let domain = ctx
+        .read_union_set("[N] -> { Update[i] : 1 <= i < N }")
+        .unwrap();
+    let reads = ctx
+        .read_union_map("[N] -> { Update[i] -> A[i - 1] : 1 <= i < N }")
+        .unwrap();
+    let writes = ctx
+        .read_union_map("[N] -> { Update[i] -> A[i] : 1 <= i < N }")
+        .unwrap();
+    let order = ctx.read_union_map("[N] -> { Update[i] -> [i] }").unwrap();
 
     let flow = UnionAccessInfo::from_sink(reads)
         .set_must_source(writes)
         .set_schedule_map(order)
-        .compute_flow();
+        .compute_flow()
+        .unwrap();
     let schedule = ScheduleConstraints::on_domain(domain)
         .set_validity(flow.must_dependence())
-        .compute_schedule();
-    let ast = AstBuild::new(ctx).node_from_schedule(schedule);
-    println!("{}", ast.to_c_str());
+        .compute_schedule()
+        .unwrap();
+    let ast = AstBuild::new(ctx).node_from_schedule(schedule).unwrap();
+    println!("{}", ast.to_c_str().unwrap());
 }
 
 struct Summary {

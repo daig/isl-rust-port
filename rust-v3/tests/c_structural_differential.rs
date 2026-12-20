@@ -3575,7 +3575,7 @@ fn same_source_schedule_invariants_and_loop_options_match_c() {
         let base = Schedule::from_domain(domain);
         let root = base.root();
         let root_rejected = catch_unwind(AssertUnwindSafe(|| {
-            root.clone().insert_mark(ctx.id("outside"))
+            root.clone().insert_mark(ctx.id("outside")).unwrap()
         }))
         .is_err();
         let extension = Schedule::from_extension(UnionMap::empty(p.clone()));
@@ -3590,9 +3590,10 @@ fn same_source_schedule_invariants_and_loop_options_match_c() {
         );
         let context = root
             .child_at(0)
-            .insert_context(Set::universe(SetSpace::try_from_space(p.clone()).unwrap()));
+            .insert_context(Set::universe(SetSpace::try_from_space(p.clone()).unwrap()))
+            .unwrap();
         let anchored_rejected = catch_unwind(AssertUnwindSafe(|| {
-            context.insert_partial_schedule(partial.clone())
+            context.insert_partial_schedule(partial.clone()).unwrap()
         }))
         .is_err();
         let mut rust = format!(
@@ -3603,16 +3604,16 @@ fn same_source_schedule_invariants_and_loop_options_match_c() {
             u8::from(extension.root().is_subtree_anchored()),
             u8::from(anchored_rejected)
         );
-        let band = root.child_at(0).insert_partial_schedule(partial);
+        let band = root.child_at(0).insert_partial_schedule(partial).unwrap();
         let local = LocalSpace::from(domain_space);
         let filters = [[0, -1], [-1, 1]].map(|row| {
             let basic = BasicSet::universe(typed_domain.clone())
                 .add_constraint(Constraint::inequality(local.clone(), ctx.int_vec(row)));
             UnionSet::empty(p.clone()).add_set(Set::from_basic_set(basic))
         });
-        let sequence = band.child_at(0).insert_sequence(filters);
+        let sequence = band.child_at(0).insert_sequence(filters).unwrap();
         let filter_rejected = catch_unwind(AssertUnwindSafe(|| {
-            sequence.child_at(0).insert_mark(ctx.id("between"))
+            sequence.child_at(0).insert_mark(ctx.id("between")).unwrap()
         }))
         .is_err();
         // The crate-private ancestor and schedule-depth helpers are covered by the
@@ -14050,7 +14051,7 @@ fn stage3d_closure_and_power_propagate_interruption() {
 mod stage4a {
     use super::*;
     use isl::{
-        BernsteinRecurse, BoundAlgorithm, FoldKind, IslError, PwQPolynomial, PwQPolynomialFold,
+        BernsteinRecurse, BoundAlgorithm, FoldKind, LimitError, PwQPolynomial, PwQPolynomialFold,
         QPolynomialFold, Term, UnionPwQPolynomial, UnionPwQPolynomialFold, Val,
     };
     use num_bigint::{BigInt, Sign};
@@ -14145,7 +14146,7 @@ mod stage4a {
             let denominator = integer(ctx, fields.next().unwrap());
             let exponents = fields.map(|value| value.parse::<u32>().unwrap()).collect();
             let term = Term::new(local.clone(), numerator / denominator, exponents);
-            result = result.add(QPolynomial::from_term(term));
+            result = result.add(QPolynomial::from_term(term)).unwrap();
         }
         result
     }
@@ -14157,7 +14158,9 @@ mod stage4a {
         for _ in 0..len {
             let guard = read_set(ctx, lines);
             let qp = read_qp(domain.clone(), lines);
-            result = result.add_disjoint(PwQPolynomial::from_piece(guard, qp));
+            result = result
+                .add_disjoint(PwQPolynomial::from_piece(guard, qp))
+                .unwrap();
         }
         result
     }
@@ -14187,7 +14190,9 @@ mod stage4a {
             for _ in 0..len {
                 fold = fold.add_piece(read_qp(domain.clone(), lines));
             }
-            result = result.add_disjoint(PwQPolynomialFold::from_piece(guard, fold));
+            result = result
+                .add_disjoint(PwQPolynomialFold::from_piece(guard, fold))
+                .unwrap();
         }
         result
     }
@@ -14196,7 +14201,7 @@ mod stage4a {
         let space = stage3c_space(ctx, lines.next().unwrap());
         let mut result = UnionPwQPolynomial::empty(space);
         for _ in 0..lines.next().unwrap().parse::<usize>().unwrap() {
-            result = result.add_pw_qpolynomial(read_pwqp(ctx, lines));
+            result = result.add_pw_qpolynomial(read_pwqp(ctx, lines)).unwrap();
         }
         result
     }
@@ -14210,7 +14215,9 @@ mod stage4a {
         let (kind, len) = fold_header(lines);
         let mut result = UnionPwQPolynomialFold::empty(kind, space);
         for _ in 0..len {
-            result = result.fold_pw_qpolynomial_fold(read_fold(ctx, lines));
+            result = result
+                .fold_pw_qpolynomial_fold(read_fold(ctx, lines))
+                .unwrap();
         }
         result
     }
@@ -14221,7 +14228,8 @@ mod stage4a {
 
     fn assert_pieces(actual: &PwQPolynomial, expected: &PwQPolynomial, case: &str) {
         assert!(
-            actual.plain_is_equal(expected) || actual.clone().sub(expected.clone()).is_zero(),
+            actual.plain_is_equal(expected)
+                || actual.clone().sub(expected.clone()).unwrap().is_zero(),
             "{case}\nactual: {actual:?}\nexpected: {expected:?}"
         );
     }
@@ -14243,8 +14251,8 @@ mod stage4a {
             let sample = guard.clone().sample_point();
             if let Some(sample) = sample.unwrap() {
                 assert_eq!(
-                    actual.eval(&sample),
-                    expected.eval(&sample),
+                    actual.eval(&sample).unwrap(),
+                    expected.eval(&sample).unwrap(),
                     "bound at {} for {case}",
                     stage3c_point_key(&sample)
                 );
@@ -14261,8 +14269,8 @@ mod stage4a {
                     .sample_point();
                 if let Some(sample) = sample.unwrap() {
                     assert_eq!(
-                        actual.eval(&sample),
-                        expected.eval(&sample),
+                        actual.eval(&sample).unwrap(),
+                        expected.eval(&sample).unwrap(),
                         "bound at {} for {case}",
                         stage3c_point_key(&sample)
                     );
@@ -14276,8 +14284,8 @@ mod stage4a {
                     if common.clone().unwrap().is_empty().unwrap() {
                         continue;
                     }
-                    let left = fold.clone().gist(common.clone().unwrap());
-                    let right = other_fold.gist(common.unwrap());
+                    let left = fold.clone().gist(common.clone().unwrap()).unwrap();
+                    let right = other_fold.gist(common.unwrap()).unwrap();
                     assert!(
                         left.plain_is_equal(&right),
                         "bound fold structure differs for {case}"
@@ -14304,10 +14312,10 @@ mod stage4a {
         let expected = read_fold(ctx, &mut lines);
         let polynomial = pwqp(ctx, input);
         let polynomial = match context {
-            Some(context) => polynomial.intersect_domain(set(ctx, context)),
+            Some(context) => polynomial.intersect_domain(set(ctx, context)).unwrap(),
             None => polynomial,
         };
-        let (actual, tight) = polynomial.try_bound(kind).unwrap_or_else(|error| {
+        let (actual, tight) = polynomial.bound(kind).unwrap_or_else(|error| {
             panic!("bound computation failed ({algorithm}, {recurse}, {triangulate}) for {input}: {error:?}")
         });
         assert_eq!(
@@ -14333,7 +14341,11 @@ mod stage4a {
                 );
             let point = Point::new(space.clone(), 1, coordinates);
             let oracle_value = value(ctx, fields.next().unwrap());
-            assert_eq!(actual.eval(&point), oracle_value, "{input} at {line}");
+            assert_eq!(
+                actual.eval(&point).unwrap(),
+                oracle_value,
+                "{input} at {line}"
+            );
         }
     }
 
@@ -14351,13 +14363,13 @@ mod stage4a {
             ),
         ];
         for (input, context) in gist_cases {
-            let actual = pwqp(&ctx, input).gist(set(&ctx, context));
+            let actual = pwqp(&ctx, input).gist(set(&ctx, context)).unwrap();
             let expected = read_pwqp(&ctx, &mut oracle("gist", input, &[context]).lines());
             assert_pieces(&actual, &expected, input);
         }
         let input = "{ [x=2:9, y] -> floor((x + 1)/4)^3 - floor((2x)/3)^2 }";
         assert_eq!(
-            pwqp(&ctx, input).max(),
+            pwqp(&ctx, input).max().unwrap(),
             value(&ctx, &oracle("max", input, &[]))
         );
         let inputs = [
@@ -14392,10 +14404,10 @@ mod stage4a {
             let actual = pwqp(&ctx, input);
             let actual = match op {
                 "move" => actual.move_domain_to_params(0, 1..2),
-                "coalesce" => actual.coalesce(),
-                "intersect" => actual.intersect_domain(set(&ctx, arg)),
-                "fix" => actual.fix_val(SetDim::Set, 1, 1),
-                "split" => actual.split_periods(2),
+                "coalesce" => actual.coalesce().unwrap(),
+                "intersect" => actual.intersect_domain(set(&ctx, arg)).unwrap(),
+                "fix" => actual.fix_val(SetDim::Set, 1, 1).unwrap(),
+                "split" => actual.split_periods(2).unwrap(),
                 _ => unreachable!(),
             };
             assert_pieces(&actual, &expected, op);
@@ -14403,12 +14415,13 @@ mod stage4a {
         assert!(
             pwqp(&ctx, "{ [i] -> ([([i/2] + [i/2])/5]) }")
                 .sub(pwqp(&ctx, "{ [i] -> ([(2 * [i/2])/5]) }"))
+                .unwrap()
                 .is_zero()
         );
         let left = pwqp(&ctx, "{ [x] -> ([x/2]) }");
         let right = pwqp(&ctx, "{ [x] -> ([(x+1)/2]) }");
         assert_pieces(
-            &left.add(right),
+            &left.add(right).unwrap(),
             &pwqp(&ctx, "{ [x] -> x }"),
             "division inversion",
         );
@@ -14509,7 +14522,7 @@ mod stage4a {
             let input = benchmark(name);
             let exact = pwqp(&ctx, &input);
             let produce = |sign: i32| {
-                let actual = exact.clone().to_polynomial(sign);
+                let actual = exact.clone().to_polynomial(sign).unwrap();
                 let expected = read_pwqp(
                     &ctx,
                     &mut oracle("approx", &input, &[&sign.to_string()]).lines(),
@@ -14528,9 +14541,10 @@ mod stage4a {
                     });
                     for point in scan.points().unwrap() {
                         let point = point.unwrap();
-                        let value = exact.eval(&point);
+                        let value = exact.eval(&point).unwrap();
                         assert!(
-                            under.eval(&point) <= value && value <= over.eval(&point),
+                            under.eval(&point).unwrap() <= value
+                                && value <= over.eval(&point).unwrap(),
                             "{name}: {}",
                             stage3c_point_key(&point)
                         );
@@ -14559,10 +14573,13 @@ mod stage4a {
         ] {
             let left = union(&ctx, a);
             let actual = match op {
-                "union-intersect" => left.clone().intersect_domain(left.domain()),
-                "union-add" => left.add(union(&ctx, b)),
-                "union-sub" => left.sub(union(&ctx, b)),
-                "union-reverse" => left.domain_reverse(),
+                "union-intersect" => left
+                    .clone()
+                    .intersect_domain(left.domain().unwrap())
+                    .unwrap(),
+                "union-add" => left.add(union(&ctx, b)).unwrap(),
+                "union-sub" => left.sub(union(&ctx, b)).unwrap(),
+                "union-reverse" => left.domain_reverse().unwrap(),
                 _ => unreachable!(),
             };
             let expected = read_union(&ctx, &mut oracle(op, a, &[b]).lines());
@@ -14570,14 +14587,16 @@ mod stage4a {
         }
         let input = "{ A[x] -> x^2; B[x] -> -x^2 }";
         let sample = "{ A[6] }";
-        let actual = union(&ctx, input).eval(&set(&ctx, sample).sample_point().unwrap().unwrap());
+        let actual = union(&ctx, input)
+            .eval(&set(&ctx, sample).sample_point().unwrap().unwrap())
+            .unwrap();
         assert_eq!(actual, value(&ctx, &oracle("union-eval", input, &[sample])));
         let input = "{ [x] -> x^2 }";
         let x_squared = pwqp(&ctx, input);
         let empty = "{ [x] : false }";
         let empty_set = set(&ctx, empty);
         assert!(empty_set.sample_point().unwrap().is_none());
-        let void = x_squared.eval(&Point::void(empty_set.set_space()));
+        let void = x_squared.eval(&Point::void(empty_set.set_space())).unwrap();
         assert!(void.is_nan() && value(&ctx, &oracle("eval", input, &[empty])).is_nan());
         let half = Point::new(
             SetSpace::try_from_space(x_squared.domain_space().clone()).unwrap(),
@@ -14585,7 +14604,7 @@ mod stage4a {
             ctx.int_vec([1]),
         );
         assert_eq!(
-            x_squared.eval(&half),
+            x_squared.eval(&half).unwrap(),
             value(&ctx, &oracle("eval-half", input, &[]))
         );
     }
@@ -14602,12 +14621,15 @@ mod stage4a {
             (
                 "apply-set",
                 context,
-                domain.clone().apply_pw_qpolynomial_fold(fold.clone()),
+                domain
+                    .clone()
+                    .apply_pw_qpolynomial_fold(fold.clone())
+                    .unwrap(),
             ),
             (
                 "apply-map",
                 relation,
-                map.clone().apply_pw_qpolynomial_fold(fold.clone()),
+                map.clone().apply_pw_qpolynomial_fold(fold.clone()).unwrap(),
             ),
         ] {
             let output = oracle(op, input, &[text]);
@@ -14617,7 +14639,7 @@ mod stage4a {
         }
         let zero = "{ B[x] -> max(0) }";
         let zero_fold = read_fold(&ctx, &mut oracle("fold", zero, &[]).lines());
-        let actual = domain.clone().apply_pw_qpolynomial_fold(zero_fold);
+        let actual = domain.clone().apply_pw_qpolynomial_fold(zero_fold).unwrap();
         let output = oracle("apply-set", context, &[zero]);
         let mut output = output.lines();
         assert_eq!(actual.1, output.next().unwrap() == "1");
@@ -14635,19 +14657,23 @@ mod stage4a {
                 "union-apply-set",
                 context,
                 text,
-                union_set.apply_union_pw_qpolynomial_fold(union_fold.clone()),
+                union_set
+                    .apply_union_pw_qpolynomial_fold(union_fold.clone())
+                    .unwrap(),
             ),
             (
                 "union-apply-map",
                 relation,
                 text,
-                union_map.apply_union_pw_qpolynomial_fold(union_fold),
+                union_map
+                    .apply_union_pw_qpolynomial_fold(union_fold)
+                    .unwrap(),
             ),
             (
                 "union-bound",
                 polynomial,
                 "1",
-                union(&ctx, polynomial).bound(FoldKind::Max),
+                union(&ctx, polynomial).bound(FoldKind::Max).unwrap(),
             ),
         ] {
             let output = oracle(op, input, &[arg]);
@@ -14658,7 +14684,9 @@ mod stage4a {
             for entry in actual.0.entries() {
                 assert_folds(
                     &entry,
-                    &expected.extract_pw_qpolynomial_fold(entry.space().clone()),
+                    &expected
+                        .extract_pw_qpolynomial_fold(entry.space().clone())
+                        .unwrap(),
                     op,
                 );
             }
@@ -14669,7 +14697,7 @@ mod stage4a {
     fn polynomial_operations_observe_quota_and_cancellation() {
         let ctx = Context::new();
         let poly = pwqp(&ctx, "{ [x] -> x^2 + floor((x+1)/3) : 0 <= x <= 8 }");
-        let check = |operation: &dyn Fn() -> Result<(), IslError>| {
+        let check = |operation: &dyn Fn() -> Result<(), LimitError>| {
             let cost = ctx
                 .with_max_operations(0, |ctx| {
                     operation()?;
@@ -14679,23 +14707,20 @@ mod stage4a {
             for quota in [2, cost / 4, cost / 2] {
                 let budget = ctx.with_max_operations(quota, |_| operation());
                 assert!(
-                    matches!(
-                        budget,
-                        Err(IslError::Limit(isl::LimitError::QuotaExceeded { .. }))
-                    ),
+                    matches!(budget, Err(isl::LimitError::QuotaExceeded { .. })),
                     "quota {quota} of {cost}: {budget:?}"
                 );
             }
             ctx.cancel_token().cancel();
-            assert_eq!(operation(), Err(IslError::Limit(isl::LimitError::Aborted)));
+            assert_eq!(operation(), Err(isl::LimitError::Aborted));
             ctx.resume();
         };
         for algorithm in [BoundAlgorithm::Bernstein, BoundAlgorithm::Range] {
             ctx.set_bound_algorithm(algorithm);
-            check(&|| poly.clone().try_bound(FoldKind::Max).map(drop));
+            check(&|| poly.clone().bound(FoldKind::Max).map(drop));
         }
-        check(&|| poly.clone().try_max().map(drop));
-        check(&|| poly.clone().try_split_periods(2).map(drop));
+        check(&|| poly.clone().max().map(drop));
+        check(&|| poly.clone().split_periods(2).map(drop));
     }
 
     #[test]
@@ -14738,56 +14763,53 @@ mod stage4a {
             }
         };
         assert_first(&|| {
-            let _ = lhs.clone().add(rhs.clone());
+            let _ = lhs.clone().add(rhs.clone()).unwrap();
         });
         assert_first(&|| {
-            let _ = lhs.clone().try_mul(rhs.clone());
+            let _ = lhs.clone().mul(rhs.clone());
         });
         assert_first(&|| {
-            let _ = local.clone().sub(foreign.clone());
+            let _ = local.clone().sub(foreign.clone()).unwrap();
         });
         assert_first(&|| {
-            let _ = fold.clone().try_fold(other_fold.clone());
+            let _ = fold.clone().fold(other_fold.clone());
         });
         assert_first(&|| {
-            let _ = lhs.clone().scale_val(b.val(2));
+            let _ = lhs.clone().scale_val(b.val(2)).unwrap();
         });
         assert_first(&|| {
-            let _ = fold.clone().scale_down_val(b.val(2));
+            let _ = fold.clone().scale_down_val(b.val(2)).unwrap();
         });
         assert_first(&|| {
-            let _ = local.clone().fix_val(SetDim::Set, 0, b.val(1));
+            let _ = local.clone().fix_val(SetDim::Set, 0, b.val(1)).unwrap();
         });
         assert_first(&|| {
-            let _ = lhs.eval(&point);
+            let _ = lhs.eval(&point).unwrap();
         });
         assert_first(&|| {
-            let _ = fold.eval(&point);
+            let _ = fold.eval(&point).unwrap();
         });
         assert_first(&|| {
             let _ = lhs
                 .clone()
-                .substitute(SetDim::Set, 0, std::slice::from_ref(&rhs));
+                .substitute(SetDim::Set, 0, std::slice::from_ref(&rhs))
+                .unwrap();
         });
         assert_first(&|| {
-            let _ = set
-                .clone()
-                .try_apply_pw_qpolynomial_fold(other_fold.clone());
+            let _ = set.clone().apply_pw_qpolynomial_fold(other_fold.clone());
         });
         assert_first(&|| {
-            let _ = map
-                .clone()
-                .try_apply_pw_qpolynomial_fold(other_fold.clone());
+            let _ = map.clone().apply_pw_qpolynomial_fold(other_fold.clone());
         });
         assert_first(&|| {
             let _ = union_set
                 .clone()
-                .try_apply_union_pw_qpolynomial_fold(other_union_fold.clone());
+                .apply_union_pw_qpolynomial_fold(other_union_fold.clone());
         });
         assert_first(&|| {
             let _ = union_map
                 .clone()
-                .try_apply_union_pw_qpolynomial_fold(other_union_fold.clone());
+                .apply_union_pw_qpolynomial_fold(other_union_fold.clone());
         });
     }
 }

@@ -1,49 +1,36 @@
 use super::{Printer, YamlStyle, objects::printable};
 use crate::{
-    ExecutionOrder, FixedBox, IslResult, Schedule, ScheduleConstraints, ScheduleNode,
+    ExecutionOrder, FixedBox, PrintResult, Schedule, ScheduleConstraints, ScheduleNode,
     ScheduleNodeView, UnionAccessInfo, UnionFlow,
 };
 
-printable!(
-    FixedBox,
-    try_print_fixed_box,
-    print_fixed_box,
-    write_fixed_box
-);
-printable!(Schedule, try_print_schedule, print_schedule, write_schedule);
+printable!(FixedBox, print_fixed_box, write_fixed_box);
+printable!(Schedule, print_schedule, write_schedule);
 printable!(
     ScheduleNode,
-    try_print_schedule_node,
     print_schedule_node,
     write_schedule_node,
     YamlStyle::Block
 );
 printable!(
     ScheduleConstraints,
-    try_print_schedule_constraints,
     print_schedule_constraints,
     write_schedule_constraints
 );
 printable!(
     UnionAccessInfo,
-    try_print_union_access_info,
     print_union_access_info,
     write_union_access_info
 );
-printable!(
-    UnionFlow,
-    try_print_union_flow,
-    print_union_flow,
-    write_union_flow
-);
+printable!(UnionFlow, print_union_flow, write_union_flow);
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
     fn quoted_field<T>(
         &mut self,
         key: &str,
         value: &T,
-        print: fn(&mut Self, &T) -> IslResult<()>,
-    ) -> IslResult<()> {
+        print: fn(&mut Self, &T) -> PrintResult<()>,
+    ) -> PrintResult<()> {
         self.yaml_key(key)?;
         self.text("\"")?;
         print(self, value)?;
@@ -51,14 +38,14 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.next_yaml()
     }
 
-    fn write_fixed_box(&mut self, value: &FixedBox) -> IslResult<()> {
+    fn write_fixed_box(&mut self, value: &FixedBox) -> PrintResult<()> {
         self.begin_mapping()?;
         self.quoted_field("offset", value.offset(), Self::write_multi_aff)?;
         self.quoted_field("size", value.size(), Self::write_multi_val)?;
         self.finish_mapping()
     }
 
-    fn write_schedule_constraints(&mut self, value: &ScheduleConstraints) -> IslResult<()> {
+    fn write_schedule_constraints(&mut self, value: &ScheduleConstraints) -> PrintResult<()> {
         self.begin_mapping()?;
         self.quoted_field("domain", value.domain(), Self::write_union_set)?;
         if !value.context().plain_is_universe() {
@@ -78,7 +65,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.finish_mapping()
     }
 
-    fn write_union_access_info(&mut self, value: &UnionAccessInfo) -> IslResult<()> {
+    fn write_union_access_info(&mut self, value: &UnionAccessInfo) -> PrintResult<()> {
         self.begin_mapping()?;
         self.quoted_field("sink", value.sink(), Self::write_union_map)?;
         for (key, map) in [
@@ -103,7 +90,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.finish_mapping()
     }
 
-    fn write_union_flow(&mut self, value: &UnionFlow) -> IslResult<()> {
+    fn write_union_flow(&mut self, value: &UnionFlow) -> PrintResult<()> {
         self.begin_mapping()?;
         for (key, map) in [
             ("must_dependence", value.full_must_dependence()),
@@ -116,11 +103,11 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.finish_mapping()
     }
 
-    fn write_schedule(&mut self, value: &Schedule) -> IslResult<()> {
+    fn write_schedule(&mut self, value: &Schedule) -> PrintResult<()> {
         self.schedule_tree(&value.root(), None)
     }
 
-    fn write_schedule_node(&mut self, node: &ScheduleNode) -> IslResult<()> {
+    fn write_schedule_node(&mut self, node: &ScheduleNode) -> PrintResult<()> {
         let mut cursor = node.clone();
         let mut path = Vec::with_capacity(node.depth());
         if self.state.style == YamlStyle::Block {
@@ -139,7 +126,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         )
     }
 
-    fn schedule_tree(&mut self, node: &ScheduleNode, path: Option<&[usize]>) -> IslResult<()> {
+    fn schedule_tree(&mut self, node: &ScheduleNode, path: Option<&[usize]>) -> PrintResult<()> {
         self.ctx().check_tick()?;
         self.begin_mapping()?;
         if path == Some(&[]) {
@@ -188,7 +175,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.finish_mapping()
     }
 
-    fn schedule_fields(&mut self, view: ScheduleNodeView<'_>) -> IslResult<()> {
+    fn schedule_fields(&mut self, view: ScheduleNodeView<'_>) -> PrintResult<()> {
         match view {
             ScheduleNodeView::Leaf => self.yaml_key("leaf"),
             ScheduleNodeView::Context(context) => {

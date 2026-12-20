@@ -1,6 +1,6 @@
 // Based on isl_scheduler_scc.c, copyright 2021 Sven Verdoolaege, MIT license.
 use super::{CONDITIONAL, Graph, ScheduleTree, ScheduleTreeKind, VALIDITY};
-use crate::{Context, IslResult, UnionSet};
+use crate::{Context, ScheduleResult, UnionSet};
 use std::rc::Rc;
 
 pub(super) type Subtree = Option<Rc<ScheduleTree>>;
@@ -9,8 +9,8 @@ pub(super) fn decompose(
     ctx: &Context,
     graph: &Graph,
     groups: &[Vec<usize>],
-    mut finish: impl FnMut(usize) -> IslResult<Subtree>,
-) -> IslResult<Subtree> {
+    mut finish: impl FnMut(usize) -> ScheduleResult<Subtree>,
+) -> ScheduleResult<Subtree> {
     if groups.len() == 1 {
         return finish(0);
     }
@@ -40,7 +40,7 @@ pub(super) fn decompose(
     dag.split(&nodes, &mut finish)
 }
 
-fn reduce(ctx: &Context, arcs: &mut [Vec<bool>]) -> IslResult<()> {
+fn reduce(ctx: &Context, arcs: &mut [Vec<bool>]) -> ScheduleResult<()> {
     let n = arcs.len();
     let mut reachable = vec![vec![false; n]; n];
     for i in (0..n).rev() {
@@ -74,8 +74,8 @@ impl Dag<'_> {
     fn split(
         &self,
         nodes: &[usize],
-        finish: &mut impl FnMut(usize) -> IslResult<Subtree>,
-    ) -> IslResult<Subtree> {
+        finish: &mut impl FnMut(usize) -> ScheduleResult<Subtree>,
+    ) -> ScheduleResult<Subtree> {
         self.ctx.check_tick()?;
         if nodes.len() == 1 {
             return finish(nodes[0]);
@@ -122,7 +122,7 @@ impl Dag<'_> {
         ))))
     }
 
-    fn domain(&self, nodes: &[usize]) -> IslResult<UnionSet> {
+    fn domain(&self, nodes: &[usize]) -> ScheduleResult<UnionSet> {
         let mut domain = UnionSet::empty(self.domains[nodes[0]].parameter_space().clone());
         for &node in nodes {
             self.ctx.check_tick()?;
@@ -134,8 +134,8 @@ impl Dag<'_> {
     fn components(
         &self,
         nodes: &[usize],
-        finish: &mut impl FnMut(usize) -> IslResult<Subtree>,
-    ) -> IslResult<Subtree> {
+        finish: &mut impl FnMut(usize) -> ScheduleResult<Subtree>,
+    ) -> ScheduleResult<Subtree> {
         let mut parent: Vec<_> = (0..nodes.len()).collect();
         for (i, &a) in nodes.iter().enumerate() {
             self.ctx.check_tick()?;
@@ -175,7 +175,7 @@ pub(super) fn append_sequence_branch(
     children: &mut Vec<Rc<ScheduleTree>>,
     filter: UnionSet,
     child: Subtree,
-) -> IslResult<()> {
+) -> ScheduleResult<()> {
     ctx.check_tick()?;
     if let Some(tree) = &child
         && let ScheduleTreeKind::Sequence(inner) = &tree.kind
@@ -203,7 +203,7 @@ pub(super) fn append_sequence_branch(
     Ok(())
 }
 
-fn representative(ctx: &Context, parent: &[usize], mut i: usize) -> IslResult<usize> {
+fn representative(ctx: &Context, parent: &[usize], mut i: usize) -> ScheduleResult<usize> {
     while parent[i] != i {
         ctx.check_tick()?;
         i = parent[i];

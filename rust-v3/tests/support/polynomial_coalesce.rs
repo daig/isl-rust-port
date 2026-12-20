@@ -26,8 +26,8 @@ fn stage3a_polynomial_coalescing_matches_c() {
     let union = UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise.clone());
     let expected = PwQPolynomial::empty(space.clone()).add_piece(full.clone().unwrap(), x.clone());
     for actual in [
-        piecewise.coalesce(),
-        union.coalesce().entries().next().unwrap(),
+        piecewise.coalesce().unwrap(),
+        union.coalesce().unwrap().entries().next().unwrap(),
     ] {
         let counts = format!("{} {} 1", actual.len(), actual.domain().n_basic_set());
         assert!(actual.plain_is_equal(&expected));
@@ -52,8 +52,8 @@ fn stage3a_polynomial_coalescing_matches_c() {
         .add_piece(piecewise.clone());
     let expected = PwQPolynomialFold::empty(FoldKind::Max, space).add_piece(full.unwrap(), fold);
     for actual in [
-        piecewise.coalesce(),
-        union.coalesce().entries().next().unwrap(),
+        piecewise.coalesce().unwrap(),
+        union.coalesce().unwrap().entries().next().unwrap(),
     ] {
         let counts = format!("{} {} 1", actual.len(), actual.domain().n_basic_set());
         assert!(actual.plain_is_equal(&expected));

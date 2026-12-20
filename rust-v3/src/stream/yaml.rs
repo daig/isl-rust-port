@@ -1,7 +1,7 @@
-use super::{Char, Ident, Stream, TokenKind, parse_context, parse_error};
+use super::{Char, Ident, Stream, TokenKind, parse_error};
 use crate::{
-    AstExpr, AstNode, AstOp, Context, ExecutionOrder, FixedBox, IslError, IslResult, MultiAff,
-    MultiVal, Schedule, ScheduleConstraints, ScheduleConstraintsData, Set, Space, SpaceTuple,
+    AstExpr, AstNode, AstOp, Context, ExecutionOrder, FixedBox, MultiAff, MultiVal, ParseResult,
+    Schedule, ScheduleConstraints, ScheduleConstraintsData, Set, Space, SpaceTuple,
     UnionAccessInfo, UnionAccessInfoData, UnionMap, UnionSet,
 };
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ impl Stream<'_> {
     /// # Errors
     ///
     /// Returns an error for malformed input or interruption.
-    pub fn yaml_read_start_mapping(&mut self) -> IslResult<()> {
+    pub fn yaml_read_start_mapping(&mut self) -> ParseResult<()> {
         self.start_container(true)
     }
 
@@ -36,18 +36,18 @@ impl Stream<'_> {
     /// # Errors
     ///
     /// Returns an error for malformed input or interruption.
-    pub fn yaml_read_start_sequence(&mut self) -> IslResult<()> {
+    pub fn yaml_read_start_sequence(&mut self) -> ParseResult<()> {
         self.start_container(false)
     }
 
-    fn next_col(&mut self) -> IslResult<Option<usize>> {
+    fn next_col(&mut self) -> ParseResult<Option<usize>> {
         if let Some(token) = self.tokens.last() {
             return Ok(Some(token.col()));
         }
         Ok(self.skip_layout(false)?.map(|_| self.col))
     }
 
-    fn start_container(&mut self, mapping: bool) -> IslResult<()> {
+    fn start_container(&mut self, mapping: bool) -> ParseResult<()> {
         self.ctx.check_tick()?;
         let opening = if mapping { b'{' } else { b'[' };
         let indent = if self.peek_punct(opening)? {
@@ -80,7 +80,7 @@ impl Stream<'_> {
     /// # Errors
     ///
     /// Returns an error for an unfinished mapping or interruption.
-    pub fn yaml_read_end_mapping(&mut self) -> IslResult<()> {
+    pub fn yaml_read_end_mapping(&mut self) -> ParseResult<()> {
         self.end_container(true)
     }
 
@@ -89,11 +89,11 @@ impl Stream<'_> {
     /// # Errors
     ///
     /// Returns an error for an unfinished sequence or interruption.
-    pub fn yaml_read_end_sequence(&mut self) -> IslResult<()> {
+    pub fn yaml_read_end_sequence(&mut self) -> ParseResult<()> {
         self.end_container(false)
     }
 
-    fn end_container(&mut self, mapping: bool) -> IslResult<()> {
+    fn end_container(&mut self, mapping: bool) -> ParseResult<()> {
         self.ctx.check_tick()?;
         let frame = self
             .yaml
@@ -121,7 +121,7 @@ impl Stream<'_> {
     /// # Errors
     ///
     /// Returns an error for malformed delimiters or indentation, or interruption.
-    pub fn yaml_next(&mut self) -> IslResult<bool> {
+    pub fn yaml_next(&mut self) -> ParseResult<bool> {
         self.ctx.check_tick()?;
         let frame = self
             .yaml
@@ -180,11 +180,14 @@ impl Stream<'_> {
         Ok(true)
     }
 
-    pub(crate) fn yaml_key(&mut self) -> IslResult<Option<String>> {
+    pub(crate) fn yaml_key(&mut self) -> ParseResult<Option<String>> {
         self.yaml_key_with_bare_leaf(false)
     }
 
-    pub(crate) fn yaml_key_with_bare_leaf(&mut self, bare_leaf: bool) -> IslResult<Option<String>> {
+    pub(crate) fn yaml_key_with_bare_leaf(
+        &mut self,
+        bare_leaf: bool,
+    ) -> ParseResult<Option<String>> {
         if !self.yaml_next()? {
             return Ok(None);
         }
@@ -210,17 +213,17 @@ impl Stream<'_> {
 
     pub(crate) fn in_string<T>(
         &mut self,
-        parse_text: impl FnOnce(&Context, &str) -> IslResult<T>,
-        parse_stream: impl FnOnce(&mut Self) -> IslResult<T>,
-    ) -> IslResult<T> {
+        parse_text: impl FnOnce(&Context, &str) -> ParseResult<T>,
+        parse_stream: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
         if self.next_token_is(TokenKind::String)? {
             let token = self.required()?;
             let start = token.offset() + 1;
             parse_text(&self.ctx, token.as_str().unwrap_or_default()).map_err(|err| {
-                if let IslError::Parse(crate::ParseError::Syntax { message, offset }) = err {
+                if let crate::ParseError::Syntax { message, offset } = err {
                     parse_error(message, start + offset.unwrap_or(0))
                 } else {
-                    parse_context(err, start)
+                    err
                 }
             })
         } else {
@@ -230,8 +233,8 @@ impl Stream<'_> {
 
     pub(crate) fn yaml_sequence<T>(
         &mut self,
-        read: impl Fn(&mut Self) -> IslResult<T>,
-    ) -> IslResult<Vec<T>> {
+        read: impl Fn(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<Vec<T>> {
         self.yaml_read_start_sequence()?;
         let mut result = Vec::new();
         while self.yaml_next()? {
@@ -241,29 +244,25 @@ impl Stream<'_> {
         Ok(result)
     }
 
-    pub(crate) fn yaml_flag(&mut self) -> IslResult<bool> {
+    pub(crate) fn yaml_flag(&mut self) -> ParseResult<bool> {
         Ok(!self.parse_val()?.is_zero())
     }
 
-    pub(crate) fn yaml_id(&mut self) -> IslResult<crate::Id> {
+    pub(crate) fn yaml_id(&mut self) -> ParseResult<crate::Id> {
         self.parse_id()
     }
 
-    pub(super) fn parse_fixed_box(&mut self) -> IslResult<FixedBox> {
+    pub(super) fn parse_fixed_box(&mut self) -> ParseResult<FixedBox> {
         self.yaml_read_start_mapping()?;
         let mut offset = None;
         let mut size = None;
         while let Some(key) = self.yaml_key()? {
             match key.as_str() {
                 "offset" => {
-                    offset = Some(
-                        self.in_string(MultiAff::try_read_from_str, Self::try_read_multi_aff)?,
-                    );
+                    offset = Some(self.in_string(MultiAff::read_from_str, Self::read_multi_aff)?);
                 }
                 "size" => {
-                    size = Some(
-                        self.in_string(MultiVal::try_read_from_str, Self::try_read_multi_val)?,
-                    );
+                    size = Some(self.in_string(MultiVal::read_from_str, Self::read_multi_val)?);
                 }
                 _ => return Err(self.error(format!("unknown fixed box key '{key}'"))),
             }
@@ -293,11 +292,11 @@ impl Stream<'_> {
         Ok(FixedBox::new(offset, size))
     }
 
-    pub(crate) fn require_field<T>(&self, value: Option<T>, name: &str) -> IslResult<T> {
+    pub(crate) fn require_field<T>(&self, value: Option<T>, name: &str) -> ParseResult<T> {
         value.ok_or_else(|| self.error(format!("missing '{name}'")))
     }
 
-    pub(super) fn parse_schedule_constraints(&mut self) -> IslResult<ScheduleConstraints> {
+    pub(super) fn parse_schedule_constraints(&mut self) -> ParseResult<ScheduleConstraints> {
         self.yaml_read_start_mapping()?;
         let mut domain = None;
         let mut context = None;
@@ -305,17 +304,15 @@ impl Stream<'_> {
         while let Some(key) = self.yaml_key()? {
             match key.as_str() {
                 "domain" => {
-                    domain = Some(
-                        self.in_string(UnionSet::try_read_from_str, Self::try_read_union_set)?,
-                    );
+                    domain = Some(self.in_string(UnionSet::read_from_str, Self::read_union_set)?);
                 }
                 "context" => {
-                    context = Some(self.in_string(Set::try_read_from_str, Self::try_read_set)?);
+                    context = Some(self.in_string(Set::read_from_str, Self::read_set)?);
                 }
                 "validity" | "proximity" | "coincidence" | "condition" | "conditional_validity" => {
                     relations.insert(
                         key,
-                        self.in_string(UnionMap::try_read_from_str, Self::try_read_union_map)?,
+                        self.in_string(UnionMap::read_from_str, Self::read_union_map)?,
                     );
                 }
                 _ => return Err(self.error(format!("unknown schedule constraints key '{key}'"))),
@@ -358,7 +355,7 @@ impl Stream<'_> {
         Ok(ScheduleConstraints::new(data))
     }
 
-    pub(super) fn parse_union_access_info(&mut self) -> IslResult<UnionAccessInfo> {
+    pub(super) fn parse_union_access_info(&mut self) -> ParseResult<UnionAccessInfo> {
         self.yaml_read_start_mapping()?;
         let mut relations = HashMap::new();
         let mut order = None;
@@ -367,17 +364,17 @@ impl Stream<'_> {
                 "sink" | "must_source" | "may_source" | "kill" => {
                     relations.insert(
                         key,
-                        self.in_string(UnionMap::try_read_from_str, Self::try_read_union_map)?,
+                        self.in_string(UnionMap::read_from_str, Self::read_union_map)?,
                     );
                 }
                 "schedule_map" => {
                     order = Some(ExecutionOrder::ScheduleMap(
-                        self.in_string(UnionMap::try_read_from_str, Self::try_read_union_map)?,
+                        self.in_string(UnionMap::read_from_str, Self::read_union_map)?,
                     ));
                 }
                 "schedule" => {
                     order = Some(ExecutionOrder::Schedule(
-                        self.in_string(Schedule::try_read_from_str, Self::try_read_schedule)?,
+                        self.in_string(Schedule::read_from_str, Self::read_schedule)?,
                     ));
                 }
                 _ => return Err(self.error(format!("unknown access info key '{key}'"))),
@@ -416,11 +413,11 @@ impl Stream<'_> {
         Ok(UnionAccessInfo::new(data))
     }
 
-    pub(super) fn parse_ast_expr(&mut self) -> IslResult<AstExpr> {
+    pub(super) fn parse_ast_expr(&mut self) -> ParseResult<AstExpr> {
         self.nested(Self::ast_expr)
     }
 
-    fn ast_expr(&mut self) -> IslResult<AstExpr> {
+    fn ast_expr(&mut self) -> ParseResult<AstExpr> {
         self.yaml_read_start_mapping()?;
         let key = self
             .yaml_key()?
@@ -456,11 +453,11 @@ impl Stream<'_> {
         Ok(expr)
     }
 
-    pub(super) fn parse_ast_node(&mut self) -> IslResult<AstNode> {
+    pub(super) fn parse_ast_node(&mut self) -> ParseResult<AstNode> {
         self.nested(Self::ast_node)
     }
 
-    fn ast_node(&mut self) -> IslResult<AstNode> {
+    fn ast_node(&mut self) -> ParseResult<AstNode> {
         if self.peek_punct(b'[')? || self.peek_punct(b'-')? {
             let nodes = self.yaml_sequence(Self::parse_ast_node)?;
             return Ok(self.ctx.ast_block(nodes));
@@ -487,7 +484,7 @@ impl Stream<'_> {
         Ok(node)
     }
 
-    fn eat_key(&mut self, expected: &str) -> IslResult<()> {
+    fn eat_key(&mut self, expected: &str) -> ParseResult<()> {
         if self.yaml_key()?.as_deref() == Some(expected) {
             Ok(())
         } else {
@@ -495,7 +492,7 @@ impl Stream<'_> {
         }
     }
 
-    fn ast_for(&mut self) -> IslResult<AstNode> {
+    fn ast_for(&mut self) -> ParseResult<AstNode> {
         let expr = self.parse_ast_expr()?;
         let iterator = expr
             .identifier_id()
@@ -527,7 +524,7 @@ impl Stream<'_> {
         })
     }
 
-    fn ast_if(&mut self) -> IslResult<AstNode> {
+    fn ast_if(&mut self) -> ParseResult<AstNode> {
         let guard = self.parse_ast_expr()?;
         let mut then_node = None;
         let mut else_node = None;
@@ -546,7 +543,7 @@ impl Stream<'_> {
     }
 }
 
-pub(crate) fn append_params(current: &Space, incoming: &Space) -> IslResult<Space> {
+pub(crate) fn append_params(current: &Space, incoming: &Space) -> ParseResult<Space> {
     current.ctx().assert_same(incoming.ctx());
     current.ctx().check_tick()?;
     Ok(incoming.clone().params().align_params_to_owned(current).0)

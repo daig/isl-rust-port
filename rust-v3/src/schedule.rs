@@ -15,8 +15,8 @@ mod tree_queries;
 use crate::aff::parameters_match;
 use crate::int::Int;
 use crate::{
-    BasicSet, Constraint, Context, Id, IntVec, IslResult, LocalSpace, MapSpace, MultiUnionPwAff,
-    Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
+    BasicSet, Constraint, Context, Id, IntVec, LocalSpace, MapSpace, MultiUnionPwAff,
+    ScheduleResult, Set, SetSpace, Space, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 use core::fmt;
 use std::rc::Rc;
@@ -218,8 +218,8 @@ fn add_loop_types_with(
     mut options: UnionSet,
     types: &[AstLoopType],
     isolate: bool,
-    mut tick: impl FnMut(&Context) -> IslResult<()>,
-) -> IslResult<UnionSet> {
+    mut tick: impl FnMut(&Context) -> crate::LimitResult<()>,
+) -> crate::LimitResult<UnionSet> {
     let mut first = 0;
     while first < types.len() {
         tick(options.ctx())?;
@@ -811,15 +811,15 @@ impl ScheduleNode {
             .expect("infallible position comparison")
     }
 
-    pub(crate) fn try_same_position(&self, other: &Self) -> IslResult<bool> {
-        self.same_position_with(other, || self.ctx().check_tick().map_err(Into::into))
+    pub(crate) fn try_same_position(&self, other: &Self) -> crate::LimitResult<bool> {
+        self.same_position_with(other, || self.ctx().check_tick())
     }
 
     fn same_position_with(
         &self,
         other: &Self,
-        mut tick: impl FnMut() -> IslResult<()>,
-    ) -> IslResult<bool> {
+        mut tick: impl FnMut() -> crate::LimitResult<()>,
+    ) -> crate::LimitResult<bool> {
         self.ctx().assert_same(other.ctx());
         if !Rc::ptr_eq(&self.0.schedule.0, &other.0.schedule.0) || self.depth() != other.depth() {
             return Ok(false);
@@ -846,7 +846,10 @@ impl ScheduleNode {
     /// # Errors
     ///
     /// Returns an error if the computation fails or is interrupted.
-    pub fn try_schedule_depth(&self) -> IslResult<usize> {
+    #[track_caller]
+    /// # Panics
+    /// Panics if the depth overflows usize.
+    pub fn schedule_depth(&self) -> crate::LimitResult<usize> {
         let mut depth = 0usize;
         let mut path = self.0.path.as_deref();
         while let Some(frame) = path {
@@ -854,7 +857,7 @@ impl ScheduleNode {
             if let ScheduleTreeKind::Band { state, .. } = &frame.parent_tree.kind {
                 depth = depth
                     .checked_add(state.partial_schedule.len())
-                    .ok_or_else(|| crate::IslError::__Bridge("schedule depth overflow".into()))?;
+                    .expect("schedule depth overflow");
             }
             path = frame.parent.as_deref();
         }
@@ -862,8 +865,13 @@ impl ScheduleNode {
     }
 
     /// The closest shared ancestor, including either node itself.
-    pub(crate) fn try_shared_ancestor(&self, other: &Self) -> IslResult<Self> {
-        fn indices(node: &ScheduleNode) -> IslResult<Vec<usize>> {
+    /// # Panics
+    /// Panics if the nodes belong to different schedules.
+    /// # Errors
+    /// Reports interruption during traversal.
+    #[track_caller]
+    pub fn shared_ancestor(&self, other: &Self) -> crate::LimitResult<Self> {
+        fn indices(node: &ScheduleNode) -> crate::LimitResult<Vec<usize>> {
             let mut indices = Vec::with_capacity(node.depth());
             let mut path = node.0.path.as_deref();
             while let Some(frame) = path {
@@ -891,7 +899,7 @@ impl ScheduleNode {
         self.try_ancestor(self.depth() - common)
     }
 
-    fn try_ancestor(&self, generation: usize) -> IslResult<Self> {
+    fn try_ancestor(&self, generation: usize) -> crate::LimitResult<Self> {
         let mut node = self.clone();
         for _ in 0..generation {
             self.ctx().check_tick()?;
@@ -901,7 +909,7 @@ impl ScheduleNode {
     }
 
     /// Child of `ancestor` whose subtree contains this strict descendant.
-    pub(crate) fn try_ancestor_child_position(&self, ancestor: &Self) -> IslResult<usize> {
+    pub(crate) fn try_ancestor_child_position(&self, ancestor: &Self) -> crate::LimitResult<usize> {
         self.ctx().assert_same(ancestor.ctx());
         assert!(self.depth() > ancestor.depth(), "not a descendant");
         let child = self.try_ancestor(self.depth() - ancestor.depth() - 1)?;
@@ -913,19 +921,6 @@ impl ScheduleNode {
         Ok(position)
     }
 
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if parameter spaces differ, the insertion crosses the root or
-    /// a sequence/set filter edge, or the subtree is anchored.
-    pub fn insert_partial_schedule(
-        self,
-        partial_schedule: impl std::borrow::Borrow<MultiUnionPwAff>,
-    ) -> Self {
-        self.try_insert_partial_schedule(partial_schedule)
-            .expect("cannot insert partial schedule")
-    }
-
     /// Insert an integral band immediately above this node.
     ///
     /// # Errors
@@ -935,18 +930,17 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_partial_schedule(
+    #[track_caller]
+    pub fn insert_partial_schedule(
         self,
         partial_schedule: impl std::borrow::Borrow<MultiUnionPwAff>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let partial_schedule = partial_schedule.borrow().clone();
         self.ctx().assert_same(partial_schedule.ctx());
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
+        self.check_insert();
         if self.is_subtree_anchored() {
-            return Err(crate::IslError::__Bridge(
-                "cannot insert band node in anchored subtree".into(),
-            ));
+            return Err(crate::ScheduleError::AnchoredBandInsert);
         }
         crate::relation::check_named_alignment(
             self.schedule().parameter_space(),
@@ -959,71 +953,17 @@ impl ScheduleNode {
         )))
     }
 
-    /// Insert a context immediately above this node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operands are incompatible, insertion is invalid or
-    /// computation is interrupted.
     #[track_caller]
-    pub fn insert_context(self, context: impl std::borrow::Borrow<Set>) -> Self {
-        self.try_insert_context(context)
-            .expect("cannot insert schedule context")
-    }
-
-    /// Insert a filter immediately above this node, merging with a current filter node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operands are incompatible, insertion is invalid or
-    /// computation is interrupted.
-    #[track_caller]
-    pub fn insert_filter(self, filter: impl std::borrow::Borrow<UnionSet>) -> Self {
-        self.try_insert_filter(filter)
-            .expect("cannot insert schedule filter")
-    }
-
-    /// Insert a guard immediately above this node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operands are incompatible, insertion is invalid or
-    /// computation is interrupted.
-    #[track_caller]
-    pub fn insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> Self {
-        self.try_insert_guard(guard)
-            .expect("cannot insert schedule guard")
-    }
-
-    #[track_caller]
-    pub fn insert_mark(self, mark: impl std::borrow::Borrow<Id>) -> Self {
+    /// # Errors
+    /// Reports interruption during traversal.
+    pub fn insert_mark(self, mark: impl std::borrow::Borrow<Id>) -> ScheduleResult<Self> {
         let mark = mark.borrow().clone();
         self.ctx().assert_same(mark.ctx());
-        self.insert_unary(|child| ScheduleTreeKind::Mark { mark, child })
-    }
-
-    /// Insert a sequence node with the given child filters above this subtree.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operands are incompatible, the filter list is empty,
-    /// insertion is invalid or computation is interrupted.
-    #[track_caller]
-    pub fn insert_sequence(self, filters: impl IntoIterator<Item = UnionSet>) -> Self {
-        self.try_insert_sequence(filters)
-            .expect("cannot insert schedule sequence")
-    }
-
-    /// Insert a set node with the given child filters above this subtree.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operands are incompatible, the filter list is empty,
-    /// insertion is invalid or computation is interrupted.
-    #[track_caller]
-    pub fn insert_set(self, filters: impl IntoIterator<Item = UnionSet>) -> Self {
-        self.try_insert_set(filters)
-            .expect("cannot insert schedule set")
+        self.check_insert();
+        let child = self.current_subtree();
+        self.try_replace_subtree(CursorSubtree::Explicit(ScheduleTree::new(
+            ScheduleTreeKind::Mark { mark, child },
+        )))
     }
 
     fn validate_parameter_payload(&self, payload_space: &Space, name: &str) {
@@ -1046,23 +986,6 @@ impl ScheduleNode {
         );
     }
 
-    fn try_check_insert(&self) -> IslResult<()> {
-        if !self.has_parent() {
-            return Err(crate::IslError::__Bridge(
-                "cannot insert node outside of root".into(),
-            ));
-        }
-        if matches!(
-            self.parent_kind(),
-            ScheduleNodeKind::Sequence | ScheduleNodeKind::Set
-        ) {
-            return Err(crate::IslError::__Bridge(
-                "cannot insert node between set or sequence node and its filter children".into(),
-            ));
-        }
-        Ok(())
-    }
-
     fn insert_unary(
         self,
         make_kind: impl FnOnce(Option<Rc<ScheduleTree>>) -> ScheduleTreeKind,
@@ -1080,7 +1003,7 @@ impl ScheduleNode {
         self.replace_current_subtree(CursorSubtree::Explicit(replacement))
     }
 
-    fn try_replace_subtree(self, replacement: CursorSubtree) -> IslResult<Self> {
+    fn try_replace_subtree(self, replacement: CursorSubtree) -> ScheduleResult<Self> {
         self.replace_current_subtree_with(replacement, |ctx| ctx.check_tick().map_err(Into::into))
     }
 
@@ -1092,8 +1015,8 @@ impl ScheduleNode {
     fn replace_current_subtree_with(
         mut self,
         replacement: CursorSubtree,
-        mut tick: impl FnMut(&Context) -> IslResult<()>,
-    ) -> IslResult<Self> {
+        mut tick: impl FnMut(&Context) -> ScheduleResult<()>,
+    ) -> ScheduleResult<Self> {
         tick(self.ctx())?;
         let mut ancestors = Vec::with_capacity(self.depth());
         let mut path = self.0.path.as_deref();
@@ -1884,26 +1807,34 @@ mod tests {
 
     fn schedule_kind_matrix(ctx: &Context, base: &Schedule, params: &Space) -> Vec<ScheduleNode> {
         vec![
-            leaf(base).insert_partial_schedule(partial_schedule(ctx)),
-            leaf(base).insert_context(zero_set(ctx)),
+            leaf(base)
+                .insert_partial_schedule(partial_schedule(ctx))
+                .unwrap(),
+            leaf(base).insert_context(zero_set(ctx)).unwrap(),
             base.root(),
             leaf(base).insert_expansion(
                 UnionPwMultiAff::empty(params.clone()),
                 UnionMap::empty(params.clone()),
             ),
             leaf(base).insert_extension(UnionMap::empty(params.clone())),
-            leaf(base).insert_filter(UnionSet::empty(params.clone())),
+            leaf(base)
+                .insert_filter(UnionSet::empty(params.clone()))
+                .unwrap(),
             leaf(base),
-            leaf(base).insert_guard(zero_set(ctx)),
-            leaf(base).insert_mark(ctx.id("matrix_mark")),
-            leaf(base).insert_sequence([
-                UnionSet::empty(params.clone()),
-                UnionSet::empty(params.clone()),
-            ]),
-            leaf(base).insert_set([
-                UnionSet::empty(params.clone()),
-                UnionSet::empty(params.clone()),
-            ]),
+            leaf(base).insert_guard(zero_set(ctx)).unwrap(),
+            leaf(base).insert_mark(ctx.id("matrix_mark")).unwrap(),
+            leaf(base)
+                .insert_sequence([
+                    UnionSet::empty(params.clone()),
+                    UnionSet::empty(params.clone()),
+                ])
+                .unwrap(),
+            leaf(base)
+                .insert_set([
+                    UnionSet::empty(params.clone()),
+                    UnionSet::empty(params.clone()),
+                ])
+                .unwrap(),
         ]
     }
 
@@ -1916,7 +1847,9 @@ mod tests {
             assert!(matches!(base.root().view(), ScheduleNodeView::Domain(_)));
             assert!(matches!(leaf(&base).view(), ScheduleNodeView::Leaf));
 
-            let band = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
+            let band = leaf(&base)
+                .insert_partial_schedule(partial_schedule(&ctx))
+                .unwrap();
             let ScheduleNodeView::Band {
                 partial_schedule,
                 permutable,
@@ -1940,7 +1873,7 @@ mod tests {
             ));
             assert!(!band.is_subtree_anchored());
 
-            let context = leaf(&base).insert_context(zero_set(&ctx));
+            let context = leaf(&base).insert_context(zero_set(&ctx)).unwrap();
             assert!(matches!(context.view(), ScheduleNodeView::Context(_)));
             assert!(context.is_subtree_anchored());
 
@@ -1965,24 +1898,28 @@ mod tests {
             ));
             assert!(extension_node.is_subtree_anchored());
 
-            let filter = leaf(&base).insert_filter(UnionSet::empty(params.clone()));
+            let filter = leaf(&base)
+                .insert_filter(UnionSet::empty(params.clone()))
+                .unwrap();
             assert!(matches!(filter.view(), ScheduleNodeView::Filter(_)));
 
-            let guard = leaf(&base).insert_guard(zero_set(&ctx));
+            let guard = leaf(&base).insert_guard(zero_set(&ctx)).unwrap();
             assert!(matches!(guard.view(), ScheduleNodeView::Guard(_)));
             assert!(guard.is_subtree_anchored());
 
             let mark_id = ctx.id("mark");
-            let mark = leaf(&base).insert_mark(mark_id.clone());
+            let mark = leaf(&base).insert_mark(mark_id.clone()).unwrap();
             match mark.view() {
                 ScheduleNodeView::Mark(id) => assert_eq!(id, &mark_id),
                 _ => panic!("expected mark"),
             }
 
-            let sequence = leaf(&base).insert_sequence([
-                UnionSet::empty(params.clone()),
-                UnionSet::empty(params.clone()),
-            ]);
+            let sequence = leaf(&base)
+                .insert_sequence([
+                    UnionSet::empty(params.clone()),
+                    UnionSet::empty(params.clone()),
+                ])
+                .unwrap();
             assert_eq!(sequence.child_count(), 2);
             assert!(matches!(sequence.view(), ScheduleNodeView::Sequence));
             assert!(matches!(
@@ -1990,8 +1927,9 @@ mod tests {
                 ScheduleNodeView::Filter(_)
             ));
 
-            let set =
-                leaf(&base).insert_set([UnionSet::empty(params.clone()), UnionSet::empty(params)]);
+            let set = leaf(&base)
+                .insert_set([UnionSet::empty(params.clone()), UnionSet::empty(params)])
+                .unwrap();
             assert_eq!(set.child_count(), 2);
             assert!(matches!(set.view(), ScheduleNodeView::Set));
         });
@@ -2057,13 +1995,16 @@ mod tests {
                 }
                 let changed = node
                     .clone()
-                    .insert_mark(ctx.id(format!("cow_{:?}", node.kind())));
+                    .insert_mark(ctx.id(format!("cow_{:?}", node.kind())))
+                    .unwrap();
                 assert_eq!(original.kind(), node.kind());
                 assert_eq!(changed.kind(), ScheduleNodeKind::Mark);
                 assert_eq!(changed.child(0).kind(), node.kind());
             }
 
-            let band = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
+            let band = leaf(&base)
+                .insert_partial_schedule(partial_schedule(&ctx))
+                .unwrap();
             for loop_type in [
                 AstLoopType::Default,
                 AstLoopType::Atomic,
@@ -2084,14 +2025,16 @@ mod tests {
     fn band_semantic_state_setters_are_persistent_and_bounds_checked() {
         Context::with(|ctx| {
             let base = schedule(&ctx);
-            let original = leaf(&base).insert_partial_schedule(partial_schedule(&ctx));
+            let original = leaf(&base)
+                .insert_partial_schedule(partial_schedule(&ctx))
+                .unwrap();
             let zero_range = ctx.set_space(0, 0);
             let zero_partial = MultiUnionPwAff::new(
                 zero_range,
                 Vec::new(),
                 Some(UnionSet::empty(parameters(&ctx))),
             );
-            let zero_band = leaf(&base).insert_partial_schedule(zero_partial);
+            let zero_band = leaf(&base).insert_partial_schedule(zero_partial).unwrap();
             assert_eq!(zero_band.band_n_member(), 0);
             let changed = original
                 .clone()
@@ -2147,14 +2090,15 @@ mod tests {
     fn persistent_surgery_preserves_shared_subtrees_and_exact_positions() {
         Context::with(|ctx| {
             let base = schedule(&ctx);
-            let marked = leaf(&base).insert_mark(ctx.id("shared"));
+            let marked = leaf(&base).insert_mark(ctx.id("shared")).unwrap();
             let old_marked = marked.clone();
             let cloned_cursor = marked.clone();
             assert!(Rc::ptr_eq(&marked.0, &cloned_cursor.0));
 
             let params = parameters(&ctx);
-            let sequence =
-                marked.insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)]);
+            let sequence = marked
+                .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)])
+                .unwrap();
             let first_filter = sequence.child_at(0);
             let second_filter = sequence.child_at(1);
             assert!(!first_filter.has_previous_sibling());
@@ -2203,7 +2147,7 @@ mod tests {
                 assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).is_err());
             };
             rejected(&mut || {
-                let _ = root.clone().insert_mark(ctx.id("outside"));
+                let _ = root.clone().insert_mark(ctx.id("outside")).unwrap();
             });
             rejected(&mut || {
                 let _ = root.clone().replace_with(&leaf_node);
@@ -2217,23 +2161,25 @@ mod tests {
                     UnionSet::empty(parameters(&ctx)),
                 ];
                 let parent = if sequence {
-                    leaf_node.clone().insert_sequence(filters)
+                    leaf_node.clone().insert_sequence(filters).unwrap()
                 } else {
-                    leaf_node.clone().insert_set(filters)
+                    leaf_node.clone().insert_set(filters).unwrap()
                 };
                 let filter = parent.child_at(0);
                 rejected(&mut || {
-                    let _ = filter.clone().insert_mark(ctx.id("between"));
+                    let _ = filter.clone().insert_mark(ctx.id("between")).unwrap();
                 });
                 rejected(&mut || {
                     let _ = filter
                         .clone()
-                        .insert_filter(UnionSet::empty(parameters(&ctx)));
+                        .insert_filter(UnionSet::empty(parameters(&ctx)))
+                        .unwrap();
                 });
                 rejected(&mut || {
                     let _ = filter
                         .clone()
-                        .insert_partial_schedule(partial_schedule(&ctx));
+                        .insert_partial_schedule(partial_schedule(&ctx))
+                        .unwrap();
                 });
                 rejected(&mut || {
                     let _ = filter.clone().replace_with(&leaf_node);
@@ -2255,13 +2201,17 @@ mod tests {
                 let _ = extension.domain();
             });
             rejected(&mut || {
-                let _ = extension_root.clone().insert_mark(ctx.id("outside"));
+                let _ = extension_root
+                    .clone()
+                    .insert_mark(ctx.id("outside"))
+                    .unwrap();
             });
             assert_eq!(
                 extension
                     .root()
                     .child(0)
                     .insert_mark(ctx.id("inside"))
+                    .unwrap()
                     .parent_kind(),
                 ScheduleNodeKind::Extension
             );
@@ -2281,24 +2231,26 @@ mod tests {
                 vec![UnionPwAff::empty(parameters(&ctx)); 4],
                 None,
             );
-            let band = leaf(&base).insert_partial_schedule(partial);
-            let mark = band.child(0).insert_mark(ctx.id("shared"));
-            let sequence = mark.insert_sequence([
-                UnionSet::empty(parameters(&ctx)),
-                UnionSet::empty(parameters(&ctx)),
-            ]);
+            let band = leaf(&base).insert_partial_schedule(partial).unwrap();
+            let mark = band.child(0).insert_mark(ctx.id("shared")).unwrap();
+            let sequence = mark
+                .insert_sequence([
+                    UnionSet::empty(parameters(&ctx)),
+                    UnionSet::empty(parameters(&ctx)),
+                ])
+                .unwrap();
             let left = sequence.clone().grandchild(0, 0);
             let right = sequence.clone().grandchild(1, 0);
-            assert_eq!(left.try_schedule_depth().unwrap(), 4);
-            assert_eq!(sequence.try_schedule_depth().unwrap(), 4);
-            assert_eq!(sequence.clone().parent().try_schedule_depth().unwrap(), 0);
+            assert_eq!(left.schedule_depth().unwrap(), 4);
+            assert_eq!(sequence.schedule_depth().unwrap(), 4);
+            assert_eq!(sequence.clone().parent().schedule_depth().unwrap(), 0);
             assert!(
-                left.try_shared_ancestor(&right)
+                left.shared_ancestor(&right)
                     .unwrap()
                     .same_position(&sequence)
             );
             assert!(
-                left.try_shared_ancestor(&sequence)
+                left.shared_ancestor(&sequence)
                     .unwrap()
                     .same_position(&sequence)
             );
@@ -2312,7 +2264,7 @@ mod tests {
             );
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| left
-                    .try_shared_ancestor(&base.root())
+                    .shared_ancestor(&base.root())
                     .unwrap()))
                 .is_err()
             );
@@ -2326,7 +2278,7 @@ mod tests {
             let p = parameters(&ctx);
             let range = ctx.set_space(0, 4);
             let partial = MultiUnionPwAff::new(range, vec![UnionPwAff::empty(p.clone()); 4], None);
-            let band = leaf(&base).insert_partial_schedule(partial);
+            let band = leaf(&base).insert_partial_schedule(partial).unwrap();
             let option = |name, isolate| Set::universe(loop_type_space(&p, name, isolate));
             let anchored = band.clone().band_set_ast_build_options(
                 UnionSet::empty(p.clone())
@@ -2399,11 +2351,11 @@ mod tests {
                     AstLoopType::Default
                 ]
             );
-            let context = leaf(&base).insert_context(zero_set(&ctx));
+            let context = leaf(&base).insert_context(zero_set(&ctx)).unwrap();
             assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    || context.insert_partial_schedule(partial_schedule(&ctx))
-                ))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context
+                    .insert_partial_schedule(partial_schedule(&ctx))
+                    .unwrap()))
                 .is_err()
             );
         });
@@ -2418,7 +2370,7 @@ mod tests {
             let base = Schedule::from_domain(UnionSet::empty(p.clone()));
             let range = SetSpace::set_from_params(p.clone()).insert_set_dims(0, 3);
             let partial = MultiUnionPwAff::new(range, vec![UnionPwAff::empty(p.clone()); 3], None);
-            let band = leaf(&base).insert_partial_schedule(partial);
+            let band = leaf(&base).insert_partial_schedule(partial).unwrap();
             let local =
                 LocalSpace::from(loop_type_space(&p, "atomic", false).into_space()).add_unknown();
             let option = Set::from_basic_set(BasicSet::from_constraints(
@@ -2439,11 +2391,11 @@ mod tests {
     fn invalid_structure_and_wrong_kind_preserve_invariants() {
         Context::with(|ctx| {
             let base = schedule(&ctx);
-            let anchored = leaf(&base).insert_context(zero_set(&ctx));
+            let anchored = leaf(&base).insert_context(zero_set(&ctx)).unwrap();
             assert!(anchored.is_subtree_anchored());
             assert!(anchored.schedule().root().is_subtree_anchored());
             assert_panics(|| {
-                let _ = leaf(&base).insert_sequence([]);
+                let _ = leaf(&base).insert_sequence([]).unwrap();
             });
 
             let mismatched_parameters = ctx.params_space(1);
@@ -2454,7 +2406,9 @@ mod tests {
                 None,
             );
             assert_panics(|| {
-                let _ = leaf(&base).insert_partial_schedule(mismatched_partial);
+                let _ = leaf(&base)
+                    .insert_partial_schedule(mismatched_partial)
+                    .unwrap();
             });
 
             let original = leaf(&base);
@@ -2540,7 +2494,9 @@ mod tests {
             let base = schedule(&ctx);
             let mut cursor = leaf(&base);
             for index in 0..DEPTH {
-                cursor = cursor.insert_mark(ctx.id(format!("depth-{index}")));
+                cursor = cursor
+                    .insert_mark(ctx.id(format!("depth-{index}")))
+                    .unwrap();
             }
             for _ in 0..DEPTH {
                 cursor = cursor.child(0);
@@ -2562,7 +2518,7 @@ mod tests {
             assert_eq!(outer_allocations(), 0);
 
             reset_cursor_costs();
-            let changed = cloned.insert_mark(ctx.id("deep-replacement"));
+            let changed = cloned.insert_mark(ctx.id("deep-replacement")).unwrap();
             assert_eq!(cursor_costs().1, 2 * cursor.depth());
             assert_eq!(cursor.kind(), ScheduleNodeKind::Leaf);
             assert_eq!(changed.kind(), ScheduleNodeKind::Mark);
@@ -2577,10 +2533,12 @@ mod tests {
             let params = parameters(&ctx);
             let unique = leaf(&base)
                 .insert_mark(ctx.id("unique-child"))
+                .unwrap()
                 .insert_sequence([
                     UnionSet::empty(params.clone()),
                     UnionSet::empty(params.clone()),
-                ]);
+                ])
+                .unwrap();
 
             reset_outer_allocations();
             let child = unique.child(0);
@@ -2597,7 +2555,9 @@ mod tests {
 
             let shared = leaf(&base)
                 .insert_mark(ctx.id("shared-child"))
-                .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)]);
+                .unwrap()
+                .insert_sequence([UnionSet::empty(params.clone()), UnionSet::empty(params)])
+                .unwrap();
             let preserved = shared.clone();
             reset_outer_allocations();
             let first = shared.child(0);

@@ -3,7 +3,8 @@ use super::{
 };
 use crate::relation::check_named_alignment;
 use crate::{
-    IslError, IslResult, MultiUnionPwAff, Set, SetSpace, Space, UnionMap, UnionPwMultiAff, UnionSet,
+    MultiUnionPwAff, ScheduleError, ScheduleResult, Set, SetSpace, Space, UnionMap,
+    UnionPwMultiAff, UnionSet,
 };
 use std::rc::Rc;
 
@@ -11,26 +12,15 @@ type Subtree = Option<Rc<ScheduleTree>>;
 use ScheduleNodeKind as Kind;
 use ScheduleTreeKind as Tree;
 
-macro_rules! transform {
-    ($name:ident, $fallible:ident $(, $arg:ident: $ty:ty)*) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self $(, $arg: $ty)*) -> Self {
-            self.$fallible($($arg),*).expect("schedule transformation failed")
-        }
-    };
-}
-
-pub(super) fn invalid(message: &str) -> IslError {
-    IslError::__Bridge(message.into())
+pub(super) fn invalid(message: &str) -> ScheduleError {
+    ScheduleError::InvalidSpec(message.into())
 }
 
 fn filter_tree(filter: UnionSet, child: Subtree) -> Rc<ScheduleTree> {
     ScheduleTree::new(Tree::Filter { filter, child })
 }
 
-fn insert_filter_tree(filter: UnionSet, child: Subtree) -> IslResult<Rc<ScheduleTree>> {
+fn insert_filter_tree(filter: UnionSet, child: Subtree) -> ScheduleResult<Rc<ScheduleTree>> {
     if let Some(tree) = &child
         && let Tree::Filter {
             filter: current,
@@ -54,16 +44,16 @@ fn branched_tree(children: Vec<Rc<ScheduleTree>>, sequence: bool) -> Rc<Schedule
 }
 
 impl Schedule {
-    transform!(insert_context, try_insert_context, context: impl std::borrow::Borrow<Set>);
-    transform!(insert_guard, try_insert_guard, guard: impl std::borrow::Borrow<Set>);
-    transform!(insert_partial_schedule, try_insert_partial_schedule, partial: impl std::borrow::Borrow<MultiUnionPwAff>);
-    transform!(sequence, try_sequence, other: impl std::borrow::Borrow<Self>);
-    transform!(set, try_set, other: impl std::borrow::Borrow<Self>);
-    transform!(intersect_domain, try_intersect_domain, domain: impl std::borrow::Borrow<UnionSet>);
-    transform!(gist_domain_params, try_gist_domain_params, context: impl std::borrow::Borrow<Set>);
-    transform!(align_params, try_align_params, model: impl std::borrow::Borrow<Space>);
-    transform!(pullback_union_pw_multi_aff, try_pullback_union_pw_multi_aff, mapping: impl std::borrow::Borrow<UnionPwMultiAff>);
-    transform!(expand, try_expand, contraction: impl std::borrow::Borrow<UnionPwMultiAff>, expansion: impl std::borrow::Borrow<Self>);
+    #[track_caller]
+    /// # Panics
+    /// Panics if the parameters cannot be aligned.
+    #[must_use]
+    pub fn align_params(self, model: impl std::borrow::Borrow<Space>) -> Self {
+        self.ctx().clone().structural(|| {
+            self.checked_align_params(model)
+                .expect("align schedule parameters")
+        })
+    }
 
     /// Insert a context below the root.
     ///
@@ -74,13 +64,14 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_context(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn insert_context(self, context: impl std::borrow::Borrow<Set>) -> ScheduleResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         Ok(self
             .root()
             .first_child()
-            .try_insert_context(context)?
+            .insert_context(context)?
             .schedule()
             .clone())
     }
@@ -94,13 +85,14 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> ScheduleResult<Self> {
         let guard = guard.borrow().clone();
         self.ctx().assert_same(guard.ctx());
         Ok(self
             .root()
             .first_child()
-            .try_insert_guard(guard)?
+            .insert_guard(guard)?
             .schedule()
             .clone())
     }
@@ -114,16 +106,17 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_partial_schedule(
+    #[track_caller]
+    pub fn insert_partial_schedule(
         self,
         partial: impl std::borrow::Borrow<MultiUnionPwAff>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let partial = partial.borrow().clone();
         self.ctx().assert_same(partial.ctx());
         let root = self.try_domain_root()?;
         Ok(root
             .first_child()
-            .try_insert_partial_schedule(partial)?
+            .insert_partial_schedule(partial)?
             .schedule()
             .clone())
     }
@@ -137,7 +130,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_sequence(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn sequence(self, other: impl std::borrow::Borrow<Self>) -> ScheduleResult<Self> {
         self.try_pair(other.borrow().clone(), true)
     }
 
@@ -150,17 +144,18 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_set(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn set(self, other: impl std::borrow::Borrow<Self>) -> ScheduleResult<Self> {
         self.try_pair(other.borrow().clone(), false)
     }
 
-    fn try_pair(self, other: Self, sequence: bool) -> IslResult<Self> {
+    fn try_pair(self, other: Self, sequence: bool) -> ScheduleResult<Self> {
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let a = self.try_into_domain_root()?;
         let b = other.try_into_domain_root()?;
         if !a.domain_set().is_disjoint(b.domain_set())? {
-            return Err(invalid("schedule domains not disjoint"));
+            return Err(crate::ScheduleError::NonDisjointDomains);
         }
         let domain = a.domain_set().clone().union(b.domain_set().clone())?;
         let mut children = Vec::new();
@@ -208,10 +203,11 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_intersect_domain(
+    #[track_caller]
+    pub fn intersect_domain(
         self,
         domain: impl std::borrow::Borrow<UnionSet>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         let root = self.try_domain_root()?;
@@ -240,7 +236,11 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_gist_domain_params(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn gist_domain_params(
+        self,
+        context: impl std::borrow::Borrow<Set>,
+    ) -> ScheduleResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let root = self.try_domain_root()?;
@@ -261,11 +261,15 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_align_params(self, model: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_align_params(
+        self,
+        model: impl std::borrow::Borrow<Space>,
+    ) -> ScheduleResult<Self> {
         let model = model.borrow().clone();
         self.ctx().assert_same(model.ctx());
         let model = model.params();
-        self.try_map_schedule_node_bottom_up(move |node| node.try_align_params(model.clone()))
+        self.map_schedule_node_bottom_up(move |node| node.checked_align_params(model.clone()))
     }
 
     /// Substitute the iteration mapping in the bands, domains, filters and extensions.
@@ -277,14 +281,15 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_pullback_union_pw_multi_aff(
+    #[track_caller]
+    pub fn pullback_union_pw_multi_aff(
         self,
         mapping: impl std::borrow::Borrow<UnionPwMultiAff>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let mapping = mapping.borrow().clone();
         self.ctx().assert_same(mapping.ctx());
-        self.try_map_schedule_node_bottom_up(move |node| {
-            node.try_pullback_union_pw_multi_aff(mapping.clone())
+        self.map_schedule_node_bottom_up(move |node| {
+            node.pullback_union_pw_multi_aff(mapping.clone())
         })
     }
 
@@ -297,48 +302,47 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_expand(
+    #[track_caller]
+    pub fn expand(
         self,
         contraction: impl std::borrow::Borrow<UnionPwMultiAff>,
         expansion: impl std::borrow::Borrow<Self>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let contraction = contraction.borrow().clone();
         let expansion = expansion.borrow().clone();
         self.ctx().assert_same(contraction.ctx());
         self.ctx().assert_same(expansion.ctx());
         Ok(self
             .root()
-            .try_expand(contraction, expansion)?
+            .expand(contraction, expansion)?
             .schedule()
             .clone())
     }
 
-    pub(super) fn try_domain_root(&self) -> IslResult<ScheduleNode> {
+    pub(super) fn try_domain_root(&self) -> ScheduleResult<ScheduleNode> {
         self.clone().try_into_domain_root()
     }
 
-    fn try_into_domain_root(self) -> IslResult<ScheduleNode> {
+    fn try_into_domain_root(self) -> ScheduleResult<ScheduleNode> {
         self.ctx().check_tick()?;
         let root = self.into_root();
         if root.kind() != Kind::Domain {
-            return Err(invalid("root node not a domain node"));
+            return Err(crate::ScheduleError::DomainRootRequired);
         }
         Ok(root)
     }
 }
 
 impl ScheduleNode {
-    transform!(cut, try_cut);
-    transform!(delete, try_delete);
-    transform!(sequence_splice_child, try_sequence_splice_child, position: usize);
-    transform!(sequence_splice_children, try_sequence_splice_children);
-    transform!(order_before, try_order_before, filter: impl std::borrow::Borrow<UnionSet>);
-    transform!(order_after, try_order_after, filter: impl std::borrow::Borrow<UnionSet>);
-    transform!(graft_before, try_graft_before, graft: impl std::borrow::Borrow<Self>);
-    transform!(graft_after, try_graft_after, graft: impl std::borrow::Borrow<Self>);
-    transform!(align_params, try_align_params, model: impl std::borrow::Borrow<Space>);
-    transform!(pullback_union_pw_multi_aff, try_pullback_union_pw_multi_aff, mapping: impl std::borrow::Borrow<UnionPwMultiAff>);
-    transform!(expand, try_expand, contraction: impl std::borrow::Borrow<UnionPwMultiAff>, expansion: impl std::borrow::Borrow<Schedule>);
+    #[track_caller]
+    /// # Panics
+    /// Panics if the parameters cannot be aligned.
+    pub fn align_params(self, model: impl std::borrow::Borrow<Space>) -> Self {
+        self.ctx().clone().structural(|| {
+            self.checked_align_params(model)
+                .expect("align schedule parameters")
+        })
+    }
 
     /// Insert a context immediately above the current node.
     ///
@@ -349,7 +353,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_context(self, context: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn insert_context(self, context: impl std::borrow::Borrow<Set>) -> ScheduleResult<Self> {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let space = context.space().clone();
@@ -365,7 +370,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn insert_guard(self, guard: impl std::borrow::Borrow<Set>) -> ScheduleResult<Self> {
         let guard = guard.borrow().clone();
         self.ctx().assert_same(guard.ctx());
         let space = guard.space().clone();
@@ -382,11 +388,12 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_filter(self, filter: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn insert_filter(self, filter: impl std::borrow::Borrow<UnionSet>) -> ScheduleResult<Self> {
         let filter = filter.borrow().clone();
         self.ctx().assert_same(filter.ctx());
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
+        self.check_insert();
         check_named_alignment(self.schedule().parameter_space(), filter.parameter_space());
         let tree = insert_filter_tree(filter, self.current_subtree())?;
         self.try_replace_tree(Some(tree))
@@ -403,10 +410,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_sequence(
+    #[track_caller]
+    pub fn insert_sequence(
         self,
         filters: impl IntoIterator<Item = UnionSet>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         self.try_insert_filter_children(filters, true)
     }
 
@@ -421,7 +429,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_insert_set(self, filters: impl IntoIterator<Item = UnionSet>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn insert_set(self, filters: impl IntoIterator<Item = UnionSet>) -> ScheduleResult<Self> {
         self.try_insert_filter_children(filters, false)
     }
 
@@ -429,18 +438,17 @@ impl ScheduleNode {
         self,
         filters: impl IntoIterator<Item = UnionSet>,
         sequence: bool,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let filters = filters.into_iter().collect::<Vec<_>>();
         for filter in &filters {
             self.ctx().assert_same(filter.ctx());
         }
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
-        if filters.is_empty() {
-            return Err(invalid(
-                "schedule sequence and set nodes must have at least one filter child",
-            ));
-        }
+        self.check_insert();
+        assert!(
+            !filters.is_empty(),
+            "schedule sequence and set nodes must have at least one filter child"
+        );
         for filter in &filters {
             check_named_alignment(self.schedule().parameter_space(), filter.parameter_space());
         }
@@ -458,15 +466,15 @@ impl ScheduleNode {
         self,
         space: &Space,
         make: impl FnOnce(Subtree) -> Tree,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
+        self.check_insert();
         check_named_alignment(self.schedule().parameter_space(), space);
         let tree = ScheduleTree::new(make(self.current_subtree()));
         self.try_replace_tree(Some(tree))
     }
 
-    pub(super) fn try_replace_tree(self, tree: Subtree) -> IslResult<Self> {
+    pub(super) fn try_replace_tree(self, tree: Subtree) -> ScheduleResult<Self> {
         self.try_replace_subtree(tree.map_or(CursorSubtree::ImplicitLeaf, CursorSubtree::Explicit))
     }
 
@@ -475,9 +483,10 @@ impl ScheduleNode {
     /// # Errors
     ///
     /// Returns an error for an invalid tree position or an interrupted computation.
-    pub fn try_cut(self) -> IslResult<Self> {
+    #[track_caller]
+    pub fn cut(self) -> ScheduleResult<Self> {
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
+        self.check_insert();
         if self.kind() == Kind::Leaf {
             return Ok(self);
         }
@@ -489,14 +498,18 @@ impl ScheduleNode {
     /// # Errors
     ///
     /// Returns an error for an invalid tree position or an interrupted computation.
-    pub fn try_delete(self) -> IslResult<Self> {
+    #[track_caller]
+    /// # Panics
+    /// Panics if the node is not unary or cannot be removed at this position.
+    pub fn delete(self) -> ScheduleResult<Self> {
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
-        if self.child_count() != 1 || matches!(self.kind(), Kind::Sequence | Kind::Set) {
-            return Err(invalid("can only delete a unary node"));
-        }
+        self.check_insert();
+        assert!(
+            self.child_count() == 1 && !matches!(self.kind(), Kind::Sequence | Kind::Set),
+            "can only delete a unary node"
+        );
         if self.kind() == Kind::Band && self.is_subtree_anchored() {
-            return Err(invalid("cannot delete band node with anchored subtree"));
+            return Err(crate::ScheduleError::AnchoredBandDelete);
         }
         let child = self.child_at(0).current_subtree();
         self.try_replace_tree(child)
@@ -507,16 +520,18 @@ impl ScheduleNode {
     /// # Errors
     ///
     /// Returns an error for an invalid tree position or an interrupted computation.
-    pub fn try_sequence_splice_child(self, position: usize) -> IslResult<Self> {
+    #[track_caller]
+    /// # Panics
+    /// Panics if the node or selected branch is not a sequence.
+    pub fn sequence_splice_child(self, position: usize) -> ScheduleResult<Self> {
         self.ctx().check_tick()?;
-        if self.kind() != Kind::Sequence || position >= self.child_count() {
-            return Err(invalid("expected a sequence and a valid child position"));
-        }
+        assert!(
+            self.kind() == Kind::Sequence && position < self.child_count(),
+            "expected a sequence and a valid child position"
+        );
         let filter = self.child_at(position);
         let nested = filter.child_at(0);
-        if nested.kind() != Kind::Sequence {
-            return Err(invalid("not a sequence node"));
-        }
+        assert!(nested.kind() == Kind::Sequence, "not a sequence node");
         let mut replacement = Vec::with_capacity(nested.child_count());
         for i in 0..nested.child_count() {
             self.ctx().check_tick()?;
@@ -535,24 +550,29 @@ impl ScheduleNode {
     /// # Errors
     ///
     /// Returns an error for an invalid tree position or an interrupted computation.
-    pub fn try_sequence_splice_children(mut self) -> IslResult<Self> {
+    #[track_caller]
+    /// # Panics
+    /// Panics if the node is not a sequence.
+    pub fn sequence_splice_children(mut self) -> ScheduleResult<Self> {
         self.ctx().check_tick()?;
-        if self.kind() != Kind::Sequence {
-            return Err(invalid("not a sequence node"));
-        }
+        assert!(self.kind() == Kind::Sequence, "not a sequence node");
         for i in (0..self.child_count()).rev() {
             self.ctx().check_tick()?;
             if self.child_at(i).first_child().kind() == Kind::Sequence {
-                self = self.try_sequence_splice_child(i)?;
+                self = self.sequence_splice_child(i)?;
             }
         }
         Ok(self)
     }
 
-    fn try_splice(self, position: usize, replacement: Vec<Rc<ScheduleTree>>) -> IslResult<Self> {
+    fn try_splice(
+        self,
+        position: usize,
+        replacement: Vec<Rc<ScheduleTree>>,
+    ) -> ScheduleResult<Self> {
         let tree = self.current_subtree().expect("explicit sequence");
         let Tree::Sequence(children) = &tree.kind else {
-            return Err(invalid("not a sequence node"));
+            panic!("not a sequence node");
         };
         let mut children = children.clone();
         children.splice(position..=position, replacement);
@@ -568,7 +588,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_order_before(self, filter: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn order_before(self, filter: impl std::borrow::Borrow<UnionSet>) -> ScheduleResult<Self> {
         self.try_order(filter.borrow().clone(), true)
     }
 
@@ -581,15 +602,16 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_order_after(self, filter: impl std::borrow::Borrow<UnionSet>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn order_after(self, filter: impl std::borrow::Borrow<UnionSet>) -> ScheduleResult<Self> {
         self.try_order(filter.borrow().clone(), false)
     }
 
-    fn try_order(self, filter: UnionSet, before: bool) -> IslResult<Self> {
+    fn try_order(self, filter: UnionSet, before: bool) -> ScheduleResult<Self> {
         self.ctx().assert_same(filter.ctx());
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
-        let domain = self.domain();
+        self.check_insert();
+        let domain = self.domain()?;
         let mut selected = filter.gist(domain.clone())?;
         let mut rest = domain.clone().subtract(selected.clone())?.gist(domain)?;
         if selected.is_empty()? || rest.is_empty()? {
@@ -632,7 +654,7 @@ impl ScheduleNode {
         self,
         children: Vec<Rc<ScheduleTree>>,
         retained: usize,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         if self.has_parent() && self.parent_kind() == Kind::Sequence {
             let i = self.child_position();
             return Ok(self
@@ -654,7 +676,8 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_graft_before(self, graft: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn graft_before(self, graft: impl std::borrow::Borrow<Self>) -> ScheduleResult<Self> {
         self.try_graft(graft.borrow().clone(), true)
     }
 
@@ -667,34 +690,33 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_graft_after(self, graft: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn graft_after(self, graft: impl std::borrow::Borrow<Self>) -> ScheduleResult<Self> {
         self.try_graft(graft.borrow().clone(), false)
     }
 
-    fn try_graft(self, graft: Self, before: bool) -> IslResult<Self> {
+    fn try_graft(self, graft: Self, before: bool) -> ScheduleResult<Self> {
         self.ctx().assert_same(graft.ctx());
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
+        self.check_insert();
         let extension = match graft.kind() {
             Kind::Domain => {
                 if graft.is_subtree_anchored() {
-                    return Err(IslError::__Bridge(
-                        "cannot graft anchored tree with domain root".into(),
-                    ));
+                    return Err(crate::ScheduleError::AnchoredDomainGraft);
                 }
                 let domain = graft.domain_set();
                 let space = SetSpace::set_from_params(domain.parameter_space().clone())
-                    .add_set_dims(self.try_schedule_depth()?);
+                    .add_set_dims(self.schedule_depth()?);
                 UnionMap::from_domain_and_range(
                     UnionSet::from_set(Set::universe(space)),
                     domain.clone(),
                 )?
             }
             Kind::Extension => graft.extension_map().clone(),
-            _ => return Err(invalid("expecting domain or extension as root of graft")),
+            _ => panic!("expecting domain or extension as root of graft"),
         };
         let new_domain = extension.clone().range()?;
-        let universe = self.try_universe_domain()?;
+        let universe = self.universe_domain()?;
         let new_filter = disjoint_filter(new_domain.clone(), &universe)?;
         let other = insert_filter_tree(new_filter, graft.first_child().current_subtree())?;
         let mut node = self;
@@ -703,7 +725,7 @@ impl ScheduleNode {
             if parent.kind() == Kind::Extension {
                 let ext = parent.extension_map();
                 let existing = parent
-                    .try_universe_domain()?
+                    .universe_domain()?
                     .union(ext.clone().universe()?.range()?)?;
                 if new_domain.is_disjoint(&existing)? {
                     let child = parent.child_at(0).current_subtree();
@@ -725,7 +747,7 @@ impl ScheduleNode {
                 }
             }
         }
-        let original_filter = disjoint_filter(node.domain(), &new_domain)?;
+        let original_filter = disjoint_filter(node.domain()?, &new_domain)?;
         let original = insert_filter_tree(original_filter, node.current_subtree())?;
         let (children, retained) = if before {
             (vec![other, original], 1)
@@ -751,7 +773,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_align_params(self, model: impl std::borrow::Borrow<Space>) -> IslResult<Self> {
+    #[track_caller]
+    pub(crate) fn checked_align_params(
+        self,
+        model: impl std::borrow::Borrow<Space>,
+    ) -> ScheduleResult<Self> {
         let model = model.borrow().clone();
         self.ctx().assert_same(model.ctx());
         let model = model.params();
@@ -801,10 +827,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_pullback_union_pw_multi_aff(
+    #[track_caller]
+    pub fn pullback_union_pw_multi_aff(
         self,
         mapping: impl std::borrow::Borrow<UnionPwMultiAff>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let mapping = mapping.borrow().clone();
         self.ctx().assert_same(mapping.ctx());
         self.try_edit_payload(|kind| {
@@ -819,7 +846,7 @@ impl ScheduleNode {
                     *domain = domain.clone().preimage_union_pw_multi_aff(mapping)?;
                 }
                 Tree::Expansion { .. } => {
-                    return Err(IslError::__Bridge("cannot pullback expansion node".into()));
+                    return Err(crate::ScheduleError::ExpansionPullback);
                 }
                 Tree::Extension { extension, .. } => {
                     *extension = extension
@@ -834,8 +861,8 @@ impl ScheduleNode {
 
     pub(super) fn try_edit_payload(
         self,
-        edit: impl FnOnce(&mut Tree) -> IslResult<bool>,
-    ) -> IslResult<Self> {
+        edit: impl FnOnce(&mut Tree) -> ScheduleResult<bool>,
+    ) -> ScheduleResult<Self> {
         self.ctx().check_tick()?;
         let Some(tree) = self.current_subtree() else {
             return Ok(self);
@@ -857,11 +884,12 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_expand(
+    #[track_caller]
+    pub fn expand(
         self,
         contraction: impl std::borrow::Borrow<UnionPwMultiAff>,
         expansion: impl std::borrow::Borrow<Schedule>,
-    ) -> IslResult<Self> {
+    ) -> ScheduleResult<Self> {
         let contraction = contraction.borrow().clone();
         let expansion = expansion.borrow().clone();
         self.ctx().assert_same(contraction.ctx());
@@ -876,11 +904,11 @@ impl ScheduleNode {
             expansion,
             child: root.first_child().current_subtree(),
         });
-        self.try_map_descendant_bottom_up(|node| {
+        self.map_descendant_bottom_up(|node| {
             if node.kind() != Kind::Leaf {
                 return Ok(node);
             }
-            let domain = node.domain();
+            let domain = node.domain()?;
             let remainder = domain.clone().subtract(expanded_domain.clone())?;
             let tree = if remainder.is_empty()? {
                 tree.clone()
@@ -898,11 +926,9 @@ impl ScheduleNode {
     }
 }
 
-fn disjoint_filter(domain: UnionSet, other: &UnionSet) -> IslResult<UnionSet> {
+fn disjoint_filter(domain: UnionSet, other: &UnionSet) -> ScheduleResult<UnionSet> {
     if !domain.is_disjoint(other)? {
-        return Err(invalid(
-            "extension domain should be disjoint from current domain",
-        ));
+        return Err(crate::ScheduleError::NonDisjointDomains);
     }
     let universe = domain.clone().universe()?;
     if universe.is_disjoint(other)? {
@@ -917,7 +943,7 @@ fn gist_tree(
     outer: &UnionSet,
     context: &UnionSet,
     expanded: bool,
-) -> IslResult<Subtree> {
+) -> ScheduleResult<Subtree> {
     context.ctx().check_tick()?;
     let Some(tree) = tree else { return Ok(None) };
     let mut kind = tree.kind.clone();

@@ -1,8 +1,8 @@
 use super::loops::iterator_map;
-use super::{AstBuild, DEFAULT_UNION_SIZE, Graft, dimensions, invalid, map_space, order_executed};
+use super::{AstBuild, DEFAULT_UNION_SIZE, Graft, dimensions, map_space, order_executed};
 use crate::int::Int;
 use crate::{
-    Aff, AstLoopType, IslResult, LocalSpace, LocalSpaceDim, Map, MapDim, MultiAff, Set, SetDim,
+    Aff, AstLoopType, CodegenResult, LocalSpace, LocalSpaceDim, Map, MapDim, MultiAff, Set, SetDim,
     Space, SpaceDim, SpaceTuple, UnionMap, Val,
 };
 use std::rc::Rc;
@@ -14,7 +14,7 @@ pub(super) struct Shift {
 }
 
 impl Shift {
-    pub(super) fn generate(self) -> IslResult<Vec<Graft>> {
+    pub(super) fn generate(self) -> CodegenResult<Vec<Graft>> {
         let mut grafts = self.build.generate_component_regions(&self.executed)?;
         for graft in &mut grafts {
             self.build.ctx().check_tick()?;
@@ -32,7 +32,7 @@ impl Shift {
 }
 
 impl AstBuild {
-    pub(super) fn component_shift(&self, executed: &UnionMap) -> IslResult<Option<Shift>> {
+    pub(super) fn component_shift(&self, executed: &UnionMap) -> CodegenResult<Option<Shift>> {
         if executed.len() <= 1 || !self.can_shift()? {
             return Ok(None);
         }
@@ -90,7 +90,7 @@ impl AstBuild {
         Ok(Some(self.build_shift(executed, maps)?))
     }
 
-    fn can_shift(&self) -> IslResult<bool> {
+    fn can_shift(&self) -> CodegenResult<bool> {
         if let Some(node) = &self.0.schedule_node {
             return Ok(!node.is_subtree_anchored());
         }
@@ -119,11 +119,13 @@ impl AstBuild {
     fn first_shift_domain<'a>(
         &self,
         domains: impl IntoIterator<Item = &'a Set>,
-    ) -> IslResult<usize> {
+    ) -> CodegenResult<usize> {
         let mut best: Option<(usize, Map)> = None;
         for (index, domain) in domains.into_iter().enumerate() {
             self.ctx().check_tick()?;
-            let minimum = iterator_map(domain.clone(), self.0.depth)?.lexmin()?;
+            let minimum = iterator_map(domain.clone(), self.0.depth)?
+                .lexmin()
+                .map_err(crate::LexOptError::bounded)?;
             if let Some((_, previous)) = &best {
                 let pairs = minimum.clone().apply_domain(previous.clone())?;
                 let below = pairs.order_gt(MapDim::In, 0, MapDim::Out, 0)?;
@@ -133,15 +135,14 @@ impl AstBuild {
             }
             best = Some((index, minimum));
         }
-        best.map(|(index, _)| index)
-            .ok_or_else(|| invalid("missing shifted schedule domain"))
+        Ok(best.expect("missing shifted schedule domain").0)
     }
 
     fn build_shift(
         &self,
         executed: &UnionMap,
         maps: impl IntoIterator<Item = (Map, Int)>,
-    ) -> IslResult<Shift> {
+    ) -> CodegenResult<Shift> {
         let depth = self.0.depth;
         let position = depth + 1;
         let original = self.context().space();
@@ -203,7 +204,7 @@ fn insertion_projection(
     range: &Space,
     position: usize,
     insert: bool,
-) -> IslResult<MultiAff> {
+) -> CodegenResult<MultiAff> {
     let local = LocalSpace::from(domain.clone());
     let mut coordinates = Vec::new();
     for i in 0..dimensions(range) {
@@ -226,7 +227,7 @@ fn insert_option_dimension(
     options: &UnionMap,
     projection: &MultiAff,
     position: usize,
-) -> IslResult<UnionMap> {
+) -> CodegenResult<UnionMap> {
     let ctx = options.ctx();
     let options = options
         .clone()

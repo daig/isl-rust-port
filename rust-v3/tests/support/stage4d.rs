@@ -125,17 +125,14 @@ fn compare_paths(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
         let actual = match lines.next() {
             Some("tree") => {
                 let schedule = Tree::read(&ctx, &mut lines).schedule();
-                AstBuild::try_new(&ctx).and_then(|build| build.try_node_from_schedule(schedule))
+                AstBuild::new(&ctx).node_from_schedule(schedule)
             }
             Some("map") => {
                 let schedule = union_map(&ctx, &mut lines);
                 let context = set(&ctx, &mut lines);
                 let options = union_map(&ctx, &mut lines);
-                AstBuild::try_from_context(context).and_then(|build| {
-                    build
-                        .set_options(options)
-                        .try_node_from_schedule_map(schedule)
-                })
+                Ok::<_, isl::CodegenError>(AstBuild::from_context(context))
+                    .and_then(|build| build.set_options(options).node_from_schedule_map(schedule))
             }
             item => panic!("unexpected benchmark type {item:?}"),
         };
@@ -292,10 +289,11 @@ fn stage4d_expression_builders_match_c() {
         let mut lines = serialized.lines();
         let build = AstBuild::from_context(set(&ctx, &mut lines));
         let actual = match operation {
-            "set" => build.try_expr_from_set(set(&ctx, &mut lines)),
+            "set" => build.expr_from_set(set(&ctx, &mut lines)),
             "restrict" => build
                 .restrict(set(&ctx, &mut lines))
-                .try_expr_from_set(set(&ctx, &mut lines)),
+                .unwrap()
+                .expr_from_set(set(&ctx, &mut lines)),
             "pw-aff" => {
                 let count: usize = lines.next().unwrap().parse().unwrap();
                 let mut value: Option<PwAff> = None;
@@ -308,20 +306,18 @@ fn stage4d_expression_builders_match_c() {
                         Some(value) => value.add_disjoint(piece.unwrap()).unwrap(),
                     });
                 }
-                build.try_expr_from_pw_aff(value.unwrap())
+                build.expr_from_pw_aff(value.unwrap())
             }
             _ => {
                 let graph = union_map(&ctx, &mut lines).as_map();
                 let mapping = PwMultiAff::from_map(graph.unwrap()).unwrap().unwrap();
                 match operation {
-                    "access-pma" => build.try_access_from_pw_multi_aff(mapping),
-                    "access-mpa" => build.try_access_from_multi_pw_aff(
-                        MultiPwAff::from_pw_multi_aff(mapping).unwrap(),
-                    ),
-                    "call-pma" => build.try_call_from_pw_multi_aff(mapping),
-                    "call-mpa" => build.try_call_from_multi_pw_aff(
-                        MultiPwAff::from_pw_multi_aff(mapping).unwrap(),
-                    ),
+                    "access-pma" => build.access_from_pw_multi_aff(mapping),
+                    "access-mpa" => build
+                        .access_from_multi_pw_aff(MultiPwAff::from_pw_multi_aff(mapping).unwrap()),
+                    "call-pma" => build.call_from_pw_multi_aff(mapping),
+                    "call-mpa" => build
+                        .call_from_multi_pw_aff(MultiPwAff::from_pw_multi_aff(mapping).unwrap()),
                     _ => unreachable!(),
                 }
             }
@@ -379,7 +375,7 @@ fn stage4d_build_option_matrix_matches_c() {
             let mut actual = String::new();
             let result = AstBuild::from_context(context)
                 .set_options(options)
-                .try_node_from_schedule_map(schedule_map);
+                .node_from_schedule_map(schedule_map);
             match result {
                 Ok(ast) => {
                     node(&mut actual, &ast);
@@ -407,7 +403,8 @@ fn stage4d_upstream_callback_contracts() {
     );
     let ast = AstBuild::from_context(context)
         .set_options(options)
-        .node_from_schedule_map(schedule);
+        .node_from_schedule_map(schedule)
+        .unwrap();
     assert_eq!(ast.kind(), isl::AstNodeKind::For);
 }
 
@@ -428,8 +425,8 @@ fn stage4d_for_callbacks_and_traversals() {
     let after = events.clone();
     let build = AstBuild::from_context(context)
         .set_before_each_for(move |build| {
-            let space = build.try_schedule_space()?;
-            let range = build.try_schedule()?.range()?.as_set()?;
+            let space = build.schedule_space()?;
+            let range = build.schedule()?.range()?.as_set()?;
             assert_eq!(&space, range.space());
             let depth = space.tuple_dim(isl::SpaceTuple::Set).unwrap();
             before.borrow_mut().push((true, depth));
@@ -437,7 +434,7 @@ fn stage4d_for_callbacks_and_traversals() {
         })
         .set_after_each_for(move |node, build| {
             let depth = build
-                .try_schedule_space()?
+                .schedule_space()?
                 .tuple_dim(isl::SpaceTuple::Set)
                 .unwrap();
             assert_eq!(
@@ -447,7 +444,7 @@ fn stage4d_for_callbacks_and_traversals() {
             after.borrow_mut().push((false, depth));
             Ok(node)
         });
-    let ast = build.node_from_schedule_map(schedule);
+    let ast = build.node_from_schedule_map(schedule).unwrap();
     assert_eq!(
         *events.borrow(),
         [
@@ -460,19 +457,27 @@ fn stage4d_for_callbacks_and_traversals() {
         ]
     );
     let mut kinds = Vec::new();
-    ast.foreach_descendant_top_down(|node| {
+    let _ = ast.walk_top_down::<()>(|node| {
         kinds.push(node.kind());
-        node.kind() != AstNodeKind::Block
+        std::ops::ControlFlow::Continue(if node.kind() == AstNodeKind::Block {
+            isl::Walk::SkipChildren
+        } else {
+            isl::Walk::Descend
+        })
     });
     assert_eq!(kinds, [AstNodeKind::For, AstNodeKind::Block]);
-    let selected = ast.map_descendant_bottom_up(|node| match node.view() {
-        AstNodeView::Block { children } => children[0].clone(),
-        _ => node,
-    });
+    let selected = ast
+        .map_descendant_bottom_up(|node| {
+            Ok(match node.view() {
+                AstNodeView::Block { children } => children[0].clone(),
+                _ => node,
+            })
+        })
+        .unwrap();
     let mut loops = 0;
-    selected.foreach_descendant_top_down(|node| {
+    let _ = selected.walk_top_down::<()>(|node| {
         loops += usize::from(node.kind() == AstNodeKind::For);
-        true
+        std::ops::ControlFlow::Continue(isl::Walk::Descend)
     });
     assert_eq!(loops, 2);
 }
@@ -496,7 +501,7 @@ fn stage4d_unroll_minimizes_callbacks_and_supports_nested_codegen() {
             count.set(count.get() + 1);
             Ok(node)
         })
-        .try_node_from_schedule_map(schedule)
+        .node_from_schedule_map(schedule)
         .unwrap();
     assert_eq!(calls.get(), 3);
 
@@ -511,14 +516,14 @@ fn stage4d_unroll_minimizes_callbacks_and_supports_nested_codegen() {
         .set_options(options)
         .set_create_leaf(|build| {
             assert!(build.options().is_empty().unwrap());
-            let schedule = build.try_schedule()?;
+            let schedule = build.schedule()?;
             let extra = isl::UnionMap::from_domain(schedule.clone().domain()?)?;
-            build.try_node_from_schedule_map(schedule.range_product(extra)?)
+            build.node_from_schedule_map(schedule.range_product(extra)?)
         });
-    let ast = build.node_from_schedule_map(schedule);
-    ast.foreach_descendant_top_down(|node| {
+    let ast = build.node_from_schedule_map(schedule).unwrap();
+    let _ = ast.walk_top_down::<()>(|node| {
         assert_ne!(node.kind(), isl::AstNodeKind::For, "{node:?}");
-        true
+        std::ops::ControlFlow::Continue(isl::Walk::Descend)
     });
 }
 
@@ -533,7 +538,9 @@ fn stage4d_mark_callbacks_and_algebra() {
         .root()
         .child(0)
         .insert_partial_schedule(partial.unwrap().unwrap())
+        .unwrap()
         .insert_mark(ctx.id("tag"))
+        .unwrap()
         .schedule()
         .clone();
     let marks = Rc::new(RefCell::new(Vec::new()));
@@ -556,7 +563,7 @@ fn stage4d_mark_callbacks_and_algebra() {
             Ok(node)
         });
     assert_eq!(
-        build.node_from_schedule(tree).kind(),
+        build.node_from_schedule(tree).unwrap().kind(),
         isl::AstNodeKind::Mark
     );
     assert_eq!(
@@ -582,11 +589,11 @@ fn stage4d_mark_callbacks_and_algebra() {
     assert!(substituted.arguments().unwrap()[0].is_equal(&replacement));
     assert!(!substituted.is_equal(&min));
     let mut ops = Vec::new();
-    substituted.foreach_ast_op(|op| ops.push(op));
+    ops.extend(substituted.ops());
     assert_eq!(ops, [AstOp::Min, AstOp::Max, AstOp::FloorDivQ]);
     let degenerate = AstNode::degenerate_for(x, min, AstNode::user(zero));
     ops.clear();
-    degenerate.foreach_ast_op(|op| ops.push(op));
+    ops.extend(degenerate.ops());
     assert_eq!(ops, [AstOp::Min, AstOp::Max, AstOp::FloorDivQ]);
     assert_eq!(degenerate.for_condition().op(), Some(AstOp::Le));
     assert_eq!(
@@ -597,21 +604,23 @@ fn stage4d_mark_callbacks_and_algebra() {
         variable.clone().access([]).address_of().op(),
         Some(AstOp::AddressOf)
     );
-    assert!(matches!(
-        variable.try_address_of(),
-        Err(isl::IslError::__Bridge(_))
-    ));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| variable.address_of())).is_err()
+    );
 }
 
-fn interrupted<T>(ctx: &Context, mut run: impl FnMut() -> isl::IslResult<T>) {
+fn interrupted<T, E: From<isl::LimitError> + PartialEq>(
+    ctx: &Context,
+    mut run: impl FnMut() -> Result<T, E>,
+) {
     assert!(matches!(
         ctx.with_max_operations(1, |_| run()),
-        Err(isl::IslError::Limit(isl::LimitError::QuotaExceeded { .. }))
+        Err(e) if e==E::from(isl::LimitError::QuotaExceeded{max_operations:1})
     ));
     ctx.cancel_token().cancel();
     assert!(matches!(
         run(),
-        Err(isl::IslError::Limit(isl::LimitError::Aborted))
+        Err(e) if e==E::from(isl::LimitError::Aborted)
     ));
     ctx.resume();
 }
@@ -626,6 +635,7 @@ fn stage4d_quota_cancellation_and_context_isolation() {
         .root()
         .child(0)
         .insert_partial_schedule(schedule.clone().as_multi_union_pw_aff().unwrap().unwrap())
+        .unwrap()
         .schedule()
         .clone();
     let (_, affine_graph, _, _) =
@@ -646,26 +656,24 @@ fn stage4d_quota_cancellation_and_context_isolation() {
     let id = ctx.id("x");
     let expression = AstExpr::identifier(id.clone()).add(AstExpr::integer(ctx.val(1)));
     let ast = ctx.ast_block(vec![AstNode::user(expression.clone())]);
-    interrupted(&ctx, || build.try_node_from_schedule_map(schedule.clone()));
-    interrupted(&ctx, || build.try_node_from_schedule(tree.clone()));
+    interrupted(&ctx, || build.node_from_schedule_map(schedule.clone()));
+    interrupted(&ctx, || build.node_from_schedule(tree.clone()));
     interrupted(&ctx, || {
-        expression_build.try_expr_from_set(context.clone().unwrap())
+        expression_build.expr_from_set(context.clone().unwrap())
+    });
+    interrupted(&ctx, || expression_build.expr_from_pw_aff(value.clone()));
+    interrupted(&ctx, || {
+        expression_build.access_from_pw_multi_aff(mapping.clone())
     });
     interrupted(&ctx, || {
-        expression_build.try_expr_from_pw_aff(value.clone())
+        expression_build.call_from_multi_pw_aff(multi.clone().unwrap())
     });
-    interrupted(&ctx, || {
-        expression_build.try_access_from_pw_multi_aff(mapping.clone())
-    });
-    interrupted(&ctx, || {
-        expression_build.try_call_from_multi_pw_aff(multi.clone().unwrap())
-    });
-    interrupted(&ctx, || {
-        expression
-            .clone()
-            .try_substitute_ids([(id.clone(), AstExpr::integer(ctx.val(1)))])
-    });
-    interrupted(&ctx, || ast.clone().try_map_descendant_bottom_up(Ok));
+    ctx.cancel_token().cancel();
+    let _ = expression
+        .clone()
+        .substitute_ids([(id.clone(), AstExpr::integer(ctx.val(1)))]);
+    ctx.resume();
+    interrupted(&ctx, || ast.clone().map_descendant_bottom_up(Ok));
 
     let other = Context::new();
     let (other_context, other_schedule, _, _) =
@@ -682,23 +690,18 @@ fn stage4d_quota_cancellation_and_context_isolation() {
         context.ctx().cancel_token().cancel();
         Ok(foreign_iterator.clone())
     });
-    assert!(
-        catch_unwind(AssertUnwindSafe(
-            || foreign_build.try_node_from_schedule(tree)
-        ))
-        .is_err()
-    );
+    assert!(catch_unwind(AssertUnwindSafe(|| foreign_build.node_from_schedule(tree))).is_err());
     ctx.resume();
     assert!(
         catch_unwind(AssertUnwindSafe(
-            || foreign_loop.try_node_from_schedule_map(schedule)
+            || foreign_loop.node_from_schedule_map(schedule)
         ))
         .is_err()
     );
     ctx.resume();
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
-            ast.try_map_descendant_bottom_up(|_| {
+            ast.map_descendant_bottom_up(|_| {
                 ctx.cancel_token().cancel();
                 Ok(other_node.clone())
             })
@@ -707,14 +710,14 @@ fn stage4d_quota_cancellation_and_context_isolation() {
     );
     assert!(
         catch_unwind(AssertUnwindSafe(
-            || build.try_node_from_schedule_map(other_schedule)
+            || build.node_from_schedule_map(other_schedule)
         ))
         .is_err()
     );
-    assert!(catch_unwind(AssertUnwindSafe(|| build.try_expr_from_set(other_context))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| build.expr_from_set(other_context))).is_err());
     assert!(
         catch_unwind(AssertUnwindSafe(
-            || expression.try_substitute_ids([(other_id, AstExpr::identifier(id))])
+            || expression.substitute_ids([(other_id, AstExpr::identifier(id))])
         ))
         .is_err()
     );
@@ -730,7 +733,7 @@ fn stage4d_context_resolves_defined_existential_divisions() {
         local.clone(),
         vec![isl::Constraint::equality(local, ctx.int_vec([0, -1, 2]))],
     );
-    let build = AstBuild::try_from_context(Set::from_basic_set(existential)).unwrap();
+    let build = AstBuild::from_context(Set::from_basic_set(existential));
     assert!(
         build
             .context()

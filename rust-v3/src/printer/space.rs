@@ -2,36 +2,16 @@ use super::{OutputFormat, Printer, objects::printable};
 use crate::int::Int;
 use crate::storage::DenseRows;
 use crate::{
-    Constraint, ConstraintKind, IslResult, LocalSpace, MapSpace, Point, SetSpace, Space, SpaceDim,
-    SpaceTuple,
+    Constraint, ConstraintKind, LocalSpace, MapSpace, Point, PrintResult, SetSpace, Space,
+    SpaceDim, SpaceTuple,
 };
 
-printable!(Space, try_print_space, print_space, write_space);
-printable!(
-    SetSpace,
-    try_print_set_space,
-    print_set_space,
-    write_set_space
-);
-printable!(
-    MapSpace,
-    try_print_map_space,
-    print_map_space,
-    write_map_space
-);
-printable!(
-    LocalSpace,
-    try_print_local_space,
-    print_local_space,
-    write_local_space
-);
-printable!(Point, try_print_point, print_point, write_point);
-printable!(
-    Constraint,
-    try_print_constraint,
-    print_constraint,
-    write_constraint
-);
+printable!(Space, print_space, write_space);
+printable!(SetSpace, print_set_space, write_set_space);
+printable!(MapSpace, print_map_space, write_map_space);
+printable!(LocalSpace, print_local_space, write_local_space);
+printable!(Point, print_point, write_point);
+printable!(Constraint, print_constraint, write_constraint);
 
 pub(super) fn dim(space: &Space, dimension: SpaceDim) -> usize {
     space.dim(dimension).unwrap_or(0)
@@ -63,7 +43,7 @@ fn tuple(dimension: SpaceDim) -> Option<SpaceTuple> {
 }
 
 pub(super) type Coordinate<'a, S> =
-    dyn FnMut(&mut Printer<S>, SpaceDim, usize) -> IslResult<()> + 'a;
+    dyn FnMut(&mut Printer<S>, SpaceDim, usize) -> PrintResult<()> + 'a;
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
     pub(super) fn name(
@@ -72,7 +52,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         dimension: SpaceDim,
         pos: usize,
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         if let Some(name) = space.dim_name(dimension, pos) {
             self.text(name)?;
             let start = offset(space, dimension);
@@ -104,7 +84,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         prefix: &str,
         pos: usize,
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let separator = if latex && prefix != "\\alpha_" {
             "_"
         } else {
@@ -122,7 +102,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn div_name(&mut self, space: &Space, pos: usize, latex: bool) -> IslResult<()> {
+    fn div_name(&mut self, space: &Space, pos: usize, latex: bool) -> PrintResult<()> {
         self.generated_name(space, if latex { "\\alpha_" } else { "e" }, pos, latex)
     }
 
@@ -133,7 +113,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         base: usize,
         latex: bool,
         coord: &mut Coordinate<'_, S>,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let name = tuple(dimension).and_then(|t| space.tuple_name(t));
         if let Some(name) = name {
             if latex {
@@ -179,7 +159,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         rational: bool,
         latex: bool,
         coord: &mut Coordinate<'_, S>,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         if rational && !latex {
             self.text("rat: ")?;
         }
@@ -199,13 +179,13 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         space: &Space,
         rational: bool,
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         self.space_body(space, rational, latex, &mut |p, t, i| {
             p.name(space, t, i, latex)
         })
     }
 
-    pub(super) fn parameters(&mut self, space: &Space, latex: bool) -> IslResult<()> {
+    pub(super) fn parameters(&mut self, space: &Space, latex: bool) -> PrintResult<()> {
         if dim(space, SpaceDim::Param) == 0 {
             return Ok(());
         }
@@ -215,7 +195,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(if latex { " \\to " } else { " -> " })
     }
 
-    pub(super) fn var_list(&mut self, space: &Space, dimension: SpaceDim) -> IslResult<()> {
+    pub(super) fn var_list(&mut self, space: &Space, dimension: SpaceDim) -> PrintResult<()> {
         for i in 0..dim(space, dimension) {
             if i != 0 {
                 self.text(", ")?;
@@ -225,7 +205,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn write_space(&mut self, space: &Space) -> IslResult<()> {
+    fn write_space(&mut self, space: &Space) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl => {
                 self.parameters(space, false)?;
@@ -249,15 +229,15 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn write_set_space(&mut self, space: &SetSpace) -> IslResult<()> {
+    fn write_set_space(&mut self, space: &SetSpace) -> PrintResult<()> {
         self.write_space(space.as_space())
     }
 
-    fn write_map_space(&mut self, space: &MapSpace) -> IslResult<()> {
+    fn write_map_space(&mut self, space: &MapSpace) -> PrintResult<()> {
         self.write_space(space.as_space())
     }
 
-    fn write_local_space(&mut self, value: &LocalSpace) -> IslResult<()> {
+    fn write_local_space(&mut self, value: &LocalSpace) -> PrintResult<()> {
         let space = value.space();
         self.parameters(space, false)?;
         self.text("{ ")?;
@@ -272,7 +252,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn write_constraint(&mut self, value: &Constraint) -> IslResult<()> {
+    fn write_constraint(&mut self, value: &Constraint) -> PrintResult<()> {
         let local = value.local_space();
         let space = local.space();
         self.parameters(space, false)?;
@@ -295,7 +275,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn write_point(&mut self, value: &Point) -> IslResult<()> {
+    fn write_point(&mut self, value: &Point) -> PrintResult<()> {
         let Some((den, nums)) = value.rational_coordinates() else {
             return self.text("void");
         };
@@ -322,7 +302,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn fraction(&mut self, numerator: &Int, denominator: &Int) -> IslResult<()> {
+    fn fraction(&mut self, numerator: &Int, denominator: &Int) -> PrintResult<()> {
         self.integer(numerator)?;
         if denominator != &1 {
             self.text("/")?;
@@ -335,7 +315,12 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.state.format != OutputFormat::Omega && !div.row(pos)[0].is_zero()
     }
 
-    pub(super) fn division(&mut self, space: &Space, div: &DenseRows, pos: usize) -> IslResult<()> {
+    pub(super) fn division(
+        &mut self,
+        space: &Space,
+        div: &DenseRows,
+        pos: usize,
+    ) -> PrintResult<()> {
         let c = self.state.format == OutputFormat::C;
         self.text(if c { "floord(" } else { "floor((" })?;
         self.affine(space, Some(div), &div.row(pos)[1..])?;
@@ -350,7 +335,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         div: &DenseRows,
         latex: bool,
         all: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let mut first = true;
         for i in 0..div.rows() {
             let known = self.division_known(div, i);
@@ -375,7 +360,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         space: &Space,
         div: &DenseRows,
         latex: bool,
-    ) -> IslResult<bool> {
+    ) -> PrintResult<bool> {
         let exists = (0..div.rows()).any(|i| !self.division_known(div, i));
         if exists {
             self.text(if latex { "\\exists \\, " } else { "exists (" })?;
@@ -392,7 +377,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         coeff: &Int,
         pos: usize,
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         if pos == 0 {
             return self.integer(coeff);
         }
@@ -428,7 +413,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         space: &Space,
         div: Option<&DenseRows>,
         coefficients: &[Int],
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let mut first = true;
         for (i, c) in coefficients.iter().enumerate() {
             if c.is_zero() {
@@ -458,7 +443,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         div: &DenseRows,
         pos: usize,
         latex: bool,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         self.text("(")?;
         self.affine(space, Some(div), &div.row(pos)[1..])?;
         self.text(if latex { ") \\bmod " } else { ") mod " })?;

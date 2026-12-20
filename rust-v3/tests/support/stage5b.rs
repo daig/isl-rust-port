@@ -1,8 +1,8 @@
 #[cfg(any(feature = "stream", feature = "polynomial"))]
 use super::run_oracle;
 use isl::{
-    Aff, AstExpr, AstNode, BasicMap, BasicSet, Context, FixedBox, Id, IntVec, IslError, Map,
-    MultiAff, MultiId, MultiPwAff, MultiUnionPwAff, MultiVal, Point, Printer, PwAff, PwMultiAff,
+    Aff, AstExpr, AstNode, BasicMap, BasicSet, Context, FixedBox, Id, IntVec, Map, MultiAff,
+    MultiId, MultiPwAff, MultiUnionPwAff, MultiVal, ParseError, Point, Printer, PwAff, PwMultiAff,
     Schedule, ScheduleConstraints, Set, Space, UnionAccessInfo, UnionMap, UnionPwAff,
     UnionPwMultiAff, UnionSet, Val, YamlStyle,
 };
@@ -26,7 +26,7 @@ fn fixtures(directory: &str, extension: &str) -> Vec<PathBuf> {
     paths
 }
 
-fn at<T>(path: &Path, result: isl::IslResult<T>) -> T {
+fn at<T>(path: &Path, result: Result<T, impl std::fmt::Display>) -> T {
     result.unwrap_or_else(|err| panic!("{}: {err}", path.display()))
 }
 
@@ -34,17 +34,20 @@ fn at<T>(path: &Path, result: isl::IslResult<T>) -> T {
 fn codegen(ctx: &Context, input: &str) -> isl::IslResult<AstNode> {
     use isl::{AstBuild, Stream, StreamObj};
     let mut stream = Stream::new_str(ctx, input);
-    let schedule = match stream.try_read_obj()? {
+    let schedule = match stream.read_obj()? {
         StreamObj::Schedule(schedule) => {
-            return AstBuild::try_new(ctx)?.try_node_from_schedule(schedule);
+            return AstBuild::new(ctx)
+                .node_from_schedule(schedule)
+                .map_err(Into::into);
         }
         StreamObj::Map(map) => UnionMap::empty(map.space().clone().params()).add_map(map),
         StreamObj::UnionMap(map) => map,
         other => panic!("unexpected codegen input {other:?}"),
     };
-    AstBuild::try_from_context(stream.try_read_set()?)?
-        .set_options(stream.try_read_union_map()?)
-        .try_node_from_schedule_map(schedule)
+    AstBuild::from_context(stream.read_set()?)
+        .set_options(stream.read_union_map()?)
+        .node_from_schedule_map(schedule)
+        .map_err(Into::into)
 }
 
 #[cfg(feature = "stream")]
@@ -102,6 +105,7 @@ fn upstream_codegen_and_ast_yaml() {
                 Printer::to_str(&ctx)
                     .set_output_format(OutputFormat::C)
                     .print_ast_node(node)
+                    .unwrap()
                     .get_str()
             };
             let actual = c(&node);
@@ -129,10 +133,11 @@ fn upstream_codegen_and_ast_yaml() {
                     Printer::to_str(&ctx)
                         .set_yaml_style(style)
                         .print_ast_node(node)
+                        .unwrap()
                         .get_str()
                 };
                 let printed = yaml(&node);
-                match AstNode::try_read_from_str(&ctx, &printed) {
+                match AstNode::read_from_str(&ctx, &printed) {
                     Ok(parsed) if c(&parsed) == actual && yaml(&parsed) == printed => {}
                     Ok(_) => failures.push(format!(
                         "{}: {style:?} AST round-trip differs",
@@ -154,8 +159,8 @@ fn upstream_flows() {
     for path in paths {
         let ctx = Context::new();
         let input = std::fs::read_to_string(&path).unwrap();
-        let access = at(&path, UnionAccessInfo::try_read_from_str(&ctx, &input));
-        let flow = at(&path, access.clone().try_compute_flow());
+        let access = at(&path, UnionAccessInfo::read_from_str(&ctx, &input));
+        let flow = at(&path, access.clone().compute_flow());
         let expected = std::fs::read_to_string(path.with_extension("flow")).unwrap();
         let expected = flow_fields(&ctx, &expected);
         for (key, actual) in [
@@ -175,10 +180,11 @@ fn upstream_flows() {
                 Printer::to_str(&ctx)
                     .set_yaml_style(style)
                     .print_union_access_info(access)
+                    .unwrap()
                     .get_str()
             };
             let printed = print(&access);
-            let parsed = at(&path, UnionAccessInfo::try_read_from_str(&ctx, &printed));
+            let parsed = at(&path, UnionAccessInfo::read_from_str(&ctx, &printed));
             assert_eq!(print(&parsed), printed, "{}", path.display());
         }
     }
@@ -194,9 +200,9 @@ fn flow_fields(ctx: &Context, input: &str) -> std::collections::HashMap<String, 
         assert!(stream.yaml_next().unwrap());
         let value = if stream.next_token_is(isl::TokenKind::String).unwrap() {
             let token = stream.next_token().unwrap().unwrap();
-            UnionMap::read_from_str(ctx, token.as_str().unwrap())
+            UnionMap::read_from_str(ctx, token.as_str().unwrap()).unwrap()
         } else {
-            stream.read_union_map()
+            stream.read_union_map().unwrap()
         };
         result.insert(key.as_str().unwrap().to_owned(), value);
     }
@@ -214,7 +220,7 @@ fn flow_fields(ctx: &Context, input: &str) -> std::collections::HashMap<String, 
             let (key, value) = line.split_once(':').unwrap();
             (
                 key.to_owned(),
-                UnionMap::read_from_str(ctx, value.trim().trim_matches('"')),
+                UnionMap::read_from_str(ctx, value.trim().trim_matches('"')).unwrap(),
             )
         })
         .collect()
@@ -235,14 +241,14 @@ fn upstream_schedules() {
         {
             super::stage4c::configure(&ctx, option);
         }
-        let constraints = at(&path, ScheduleConstraints::try_read_from_str(&ctx, &input));
+        let constraints = at(&path, ScheduleConstraints::read_from_str(&ctx, &input));
         let reference = path.with_extension("st");
         let expected = at(
             &reference,
-            Schedule::try_read_from_str(&ctx, &std::fs::read_to_string(&reference).unwrap()),
+            Schedule::read_from_str(&ctx, &std::fs::read_to_string(&reference).unwrap()),
         );
-        let schedule = at(&path, constraints.clone().try_compute_schedule());
-        if !schedule.plain_is_equal(&expected) {
+        let schedule = at(&path, constraints.clone().compute_schedule());
+        if !schedule.plain_is_equal(&expected).unwrap() {
             mismatches.push(format!(
                 "{}\nRust {schedule}\nExpected {expected}",
                 path.display()
@@ -253,22 +259,28 @@ fn upstream_schedules() {
                 Printer::to_str(&ctx)
                     .set_yaml_style(style)
                     .print_schedule(schedule)
+                    .unwrap()
                     .get_str()
             };
             let printed = print(&expected);
-            let parsed = at(&path, Schedule::try_read_from_str(&ctx, &printed));
-            assert!(parsed.plain_is_equal(&expected), "{}", path.display());
+            let parsed = at(&path, Schedule::read_from_str(&ctx, &printed));
+            assert!(
+                parsed.plain_is_equal(&expected).unwrap(),
+                "{}",
+                path.display()
+            );
             let print = |constraints| {
                 Printer::to_str(&ctx)
                     .set_yaml_style(style)
                     .print_schedule_constraints(constraints)
+                    .unwrap()
                     .get_str()
             };
             let printed = print(&constraints);
             assert_eq!(
                 print(&at(
                     &path,
-                    ScheduleConstraints::try_read_from_str(&ctx, &printed)
+                    ScheduleConstraints::read_from_str(&ctx, &printed)
                 )),
                 printed
             );
@@ -307,14 +319,12 @@ fn upstream_streaming_files() {
     for path in poly {
         let file = std::fs::File::open(&path).unwrap();
         let mut reader = BufReader::with_capacity(1, file);
-        check_hull(&path, || {
-            at(&path, BasicSet::try_read_from(&ctx, &mut reader))
-        });
+        check_hull(&path, || at(&path, BasicSet::read_from(&ctx, &mut reader)));
         #[cfg(feature = "stream")]
         {
             let file = std::fs::File::open(&path).unwrap();
             let mut stream = isl::Stream::new_buf_read(&ctx, BufReader::new(file));
-            check_hull(&path, || at(&path, stream.try_read_basic_set()));
+            check_hull(&path, || at(&path, stream.read_basic_set()));
             assert!(stream.is_empty().unwrap());
         }
     }
@@ -323,15 +333,15 @@ fn upstream_streaming_files() {
     for path in omega {
         let input = std::fs::read_to_string(&path).unwrap();
         let mut reader = BufReader::with_capacity(1, Cursor::new(&input));
-        let set = at(&path, BasicSet::try_read_from(&ctx, &mut reader));
+        let set = at(&path, BasicSet::read_from(&ctx, &mut reader));
         if path.file_stem().unwrap() == "set" {
             assert!(
-                set.is_equal(BasicSet::read_from_str(&ctx, "{ [y] : y mod 2 = 0 }"))
+                set.is_equal(BasicSet::read_from_str(&ctx, "{ [y] : y mod 2 = 0 }").unwrap())
                     .unwrap()
             );
         } else {
-            let map = at(&path, BasicMap::try_read_from(&ctx, &mut reader));
-            let expected = at(&path, BasicSet::try_read_from(&ctx, &mut reader));
+            let map = at(&path, BasicMap::read_from(&ctx, &mut reader));
+            let expected = at(&path, BasicSet::read_from(&ctx, &mut reader));
             assert!(
                 set.apply(map).unwrap().is_equal(&expected).unwrap(),
                 "{}",
@@ -341,10 +351,10 @@ fn upstream_streaming_files() {
         #[cfg(feature = "stream")]
         {
             let mut stream = isl::Stream::new_str(&ctx, &input);
-            let set = at(&path, stream.try_read_basic_set());
+            let set = at(&path, stream.read_basic_set());
             if path.file_stem().unwrap() != "set" {
-                let map = at(&path, stream.try_read_basic_map());
-                let expected = at(&path, stream.try_read_basic_set());
+                let map = at(&path, stream.read_basic_map());
+                let expected = at(&path, stream.read_basic_set());
                 assert!(
                     set.apply(map).unwrap().is_equal(&expected).unwrap(),
                     "{}",
@@ -366,17 +376,17 @@ fn upstream_polynomials() {
         "{ [x] -> ([(x)/2] * [(x)/3]) }",
         "{ [i] -> 1/2^2 * i^2 | 0 <= i <= 10 }",
     ] {
-        assert!(PwQPolynomial::try_read_from_str(&ctx, expression).is_ok());
+        assert!(PwQPolynomial::read_from_str(&ctx, expression).is_ok());
     }
     let paths = fixtures("", "pwqp");
     assert_eq!(paths.len(), 24);
     for path in paths {
         let input = std::fs::read_to_string(&path).unwrap();
-        let pw = at(&path, PwQPolynomial::try_read_from_str(&ctx, &input));
-        let union = at(&path, UnionPwQPolynomial::try_read_from_str(&ctx, &input));
+        let pw = at(&path, PwQPolynomial::read_from_str(&ctx, &input));
+        let union = at(&path, UnionPwQPolynomial::read_from_str(&ctx, &input));
         assert!(pw.to_union_pw_qpolynomial().plain_is_equal(&union));
         let printed = union.to_string();
-        let reparsed = at(&path, UnionPwQPolynomial::try_read_from_str(&ctx, &printed));
+        let reparsed = at(&path, UnionPwQPolynomial::read_from_str(&ctx, &printed));
         assert_eq!(union.len(), reparsed.len(), "{}", path.display());
         for (expected, actual) in union.entries().zip(reparsed.entries()) {
             assert_eq!(expected.len(), actual.len(), "{}", path.display());
@@ -591,8 +601,8 @@ const OUTPUT: &[&str] = &[
 fn upstream_parser_suites() {
     let ctx = Context::new();
     let case = |left, right| {
-        let a = Map::read_from_str(&ctx, left);
-        let b = Map::read_from_str(&ctx, right);
+        let a = Map::read_from_str(&ctx, left).unwrap();
+        let b = Map::read_from_str(&ctx, right).unwrap();
         assert!(a.is_equal(&b).unwrap(), "{left} produced {a}, expected {b}");
     };
     for &(left, right) in MAP_EQUAL {
@@ -615,41 +625,41 @@ fn upstream_parser_suites() {
         "{ [i] -> [1] : i < 0; [i] -> [2] : 0 <= i <= 1; [i] -> [3] : i > 1 }",
     );
     for input in OUTPUT {
-        let a = Set::read_from_str(&ctx, input);
-        let b = Set::read_from_str(&ctx, &a.to_string());
+        let a = Set::read_from_str(&ctx, input).unwrap();
+        let b = Set::read_from_str(&ctx, &a.to_string()).unwrap();
         assert!(a.is_equal(&b).unwrap(), "{input}");
     }
     for input in MULTI_PW_AFF {
-        let a = MultiPwAff::read_from_str(&ctx, input);
-        let b = MultiPwAff::read_from_str(&ctx, &a.to_string());
+        let a = MultiPwAff::read_from_str(&ctx, input).unwrap();
+        let b = MultiPwAff::read_from_str(&ctx, &a.to_string()).unwrap();
         assert!(a.is_equal(&b).unwrap(), "{input}");
     }
     for input in PW_MULTI_AFF {
-        let a = PwMultiAff::read_from_str(&ctx, input);
-        let b = PwMultiAff::read_from_str(&ctx, &a.to_string());
+        let a = PwMultiAff::read_from_str(&ctx, input).unwrap();
+        let b = PwMultiAff::read_from_str(&ctx, &a.to_string()).unwrap();
         assert!(a.is_equal(&b).unwrap(), "{input}");
     }
     for input in MULTI_UNION_PW_AFF {
-        let a = MultiUnionPwAff::read_from_str(&ctx, input);
-        let b = MultiUnionPwAff::read_from_str(&ctx, &a.to_string());
+        let a = MultiUnionPwAff::read_from_str(&ctx, input).unwrap();
+        let b = MultiUnionPwAff::read_from_str(&ctx, &a.to_string()).unwrap();
         assert!(a.plain_is_equal(&b), "{input}");
     }
     for input in MULTI_PW_AFF_INVALID {
         assert!(matches!(
-            MultiPwAff::try_read_from_str(&ctx, input),
-            Err(IslError::Parse(isl::ParseError::Syntax {
+            MultiPwAff::read_from_str(&ctx, input),
+            Err(isl::ParseError::Syntax {
                 offset: Some(_),
                 ..
-            }))
+            })
         ));
     }
     for input in UNION_PW_MULTI_AFF_INVALID {
         assert!(matches!(
-            UnionPwMultiAff::try_read_from_str(&ctx, input),
-            Err(IslError::Parse(isl::ParseError::Syntax {
+            UnionPwMultiAff::read_from_str(&ctx, input),
+            Err(isl::ParseError::Syntax {
                 offset: Some(_),
                 ..
-            }))
+            })
         ));
     }
     for input in [
@@ -657,8 +667,8 @@ fn upstream_parser_suites() {
         "[n] -> { [2] }",
         "{ A[4, infty, NaN, -1/2, 2/3] }",
     ] {
-        let a = MultiVal::read_from_str(&ctx, input).to_string();
-        assert_eq!(MultiVal::read_from_str(&ctx, &a).to_string(), a);
+        let a = MultiVal::read_from_str(&ctx, input).unwrap().to_string();
+        assert_eq!(MultiVal::read_from_str(&ctx, &a).unwrap().to_string(), a);
     }
     for input in [
         "{ [i] -> [-i] }",
@@ -667,13 +677,13 @@ fn upstream_parser_suites() {
         "{ [p1, y1, y2] -> [2, y1, y2] : p1 = 1 && (y1 <= y2 || y2 = 0) }",
         "{ S1[i] -> [([i/10]),i%10] : 0 <= i <= 45 }",
     ] {
-        Map::try_read_from_str(&ctx, input).unwrap();
+        Map::read_from_str(&ctx, input).unwrap();
     }
     for input in [
         "{ [i] -> [i + 1] : i > 0; [a] -> [a] : a < 0 }",
         "{ [] -> [(100)] }",
     ] {
-        PwAff::try_read_from_str(&ctx, input).unwrap();
+        PwAff::read_from_str(&ctx, input).unwrap();
     }
 }
 
@@ -682,10 +692,10 @@ fn reader_type_matrix() {
     let ctx = Context::new();
     macro_rules! roundtrip {
         ($ty:ty, $input:expr) => {{
-            let object = <$ty>::try_read_from_str(&ctx, $input)
+            let object = <$ty>::read_from_str(&ctx, $input)
                 .unwrap_or_else(|err| panic!("{} {}: {err}", stringify!($ty), $input));
             let printed = object.to_string();
-            let parsed = <$ty>::try_read_from_str(&ctx, &printed)
+            let parsed = <$ty>::read_from_str(&ctx, &printed)
                 .unwrap_or_else(|err| panic!("{} {printed}: {err}", stringify!($ty)));
             assert_eq!(parsed.to_string(), printed, "{}", stringify!($ty));
         }};
@@ -765,10 +775,10 @@ fn malformed_inputs_and_interruptions() {
     let is_parse = |error| {
         matches!(
             error,
-            IslError::Parse(isl::ParseError::Syntax {
+            isl::ParseError::Syntax {
                 offset: Some(_),
                 ..
-            })
+            }
         )
     };
     for input in [
@@ -782,7 +792,7 @@ fn malformed_inputs_and_interruptions() {
         "1 6 0 0 0 0\n",
     ] {
         assert!(
-            is_parse(Set::try_read_from_str(&ctx, input).unwrap_err()),
+            is_parse(Set::read_from_str(&ctx, input).unwrap_err()),
             "{input}"
         );
     }
@@ -798,47 +808,47 @@ fn malformed_inputs_and_interruptions() {
         "domain: { A[i] }\nchild: { schedule: \"[{ A[i] -> [i] }]\", coincident: [1, 0] }",
     ] {
         assert!(
-            is_parse(Schedule::try_read_from_str(&ctx, input).unwrap_err()),
+            is_parse(Schedule::read_from_str(&ctx, input).unwrap_err()),
             "{input}"
         );
     }
     assert!(matches!(
-        Schedule::try_read_from_str(&ctx, "{ child: { leaf } }"),
-        Err(IslError::Parse(isl::ParseError::Syntax { .. }))
+        Schedule::read_from_str(&ctx, "{ child: { leaf } }"),
+        Err(isl::ParseError::Syntax { .. })
     ));
     assert!(is_parse(
-        AstExpr::try_read_from_str(&ctx, "{ op: add, args: [{ val: 0 }] }").unwrap_err()
+        AstExpr::read_from_str(&ctx, "{ op: add, args: [{ val: 0 }] }").unwrap_err()
     ));
     assert!(is_parse(
-        AstExpr::try_read_from_str(&ctx, "{ val: 1/2 }").unwrap_err()
+        AstExpr::read_from_str(&ctx, "{ val: 1/2 }").unwrap_err()
     ));
     assert!(is_parse(
-        AstNode::try_read_from_str(&ctx, "{ iterator: {val: 0}, value: {val: 1} }").unwrap_err()
+        AstNode::read_from_str(&ctx, "{ iterator: {val: 0}, value: {val: 1} }").unwrap_err()
     ));
     assert!(is_parse(
-        FixedBox::try_read_from_str(&ctx, "{ offset: { [0] }, size: { [1, 2] } }").unwrap_err()
+        FixedBox::read_from_str(&ctx, "{ offset: { [0] }, size: { [1, 2] } }").unwrap_err()
     ));
     for input in ["]", "1/]", "0^}", "3/0"] {
         assert!(
-            is_parse(Val::try_read_from_str(&ctx, input).unwrap_err()),
+            is_parse(Val::read_from_str(&ctx, input).unwrap_err()),
             "{input}"
         );
     }
     assert!(is_parse(
-        AstExpr::try_read_from_str(&ctx, "{ val: }").unwrap_err()
+        AstExpr::read_from_str(&ctx, "{ val: }").unwrap_err()
     ));
     let input = "{ [i] : 1 <= i <= 50 and i % 2 = 0 }";
     assert!(matches!(
-        ctx.with_max_operations(10, |ctx| Set::try_read_from_str(ctx, input)),
-        Err(IslError::Limit(isl::LimitError::QuotaExceeded { .. }))
+        ctx.with_max_operations(10, |ctx| Set::read_from_str(ctx, input)),
+        Err(ParseError::Limit(isl::LimitError::QuotaExceeded { .. }))
     ));
     ctx.cancel_token().cancel();
     assert!(matches!(
-        Set::try_read_from_str(&ctx, input),
-        Err(IslError::Limit(isl::LimitError::Aborted))
+        Set::read_from_str(&ctx, input),
+        Err(ParseError::Limit(isl::LimitError::Aborted))
     ));
     ctx.resume();
-    assert!(Set::try_read_from_str(&ctx, input).is_ok());
+    assert!(Set::read_from_str(&ctx, input).is_ok());
 }
 
 #[cfg(feature = "stream")]
@@ -867,26 +877,22 @@ fn lexer_positions_and_keywords() {
         Some("again")
     );
     let number = stream.next_token().unwrap().unwrap();
-    assert_eq!(number.try_val(&ctx).unwrap().to_i64(), Some(42));
+    assert_eq!(number.val(&ctx).unwrap().to_i64(), Some(42));
     stream.push_token(number);
     stream.flush_tokens();
     assert!(stream.is_empty().unwrap());
-    assert!(Set::try_read_from_str(&ctx, "{ min[i] } # trailing comment").is_ok());
+    assert!(Set::read_from_str(&ctx, "{ min[i] } # trailing comment").is_ok());
 
     let mut stream = Stream::new_str(&ctx, "{ domain[i] : false } { }");
+    assert!(matches!(stream.read_obj(), Ok(isl::StreamObj::Set(set)) if set.is_empty().unwrap()));
     assert!(
-        matches!(stream.try_read_obj(), Ok(isl::StreamObj::Set(set)) if set.is_empty().unwrap())
-    );
-    assert!(
-        matches!(stream.try_read_obj(), Ok(isl::StreamObj::UnionSet(set)) if set.is_empty().unwrap())
+        matches!(stream.read_obj(), Ok(isl::StreamObj::UnionSet(set)) if set.is_empty().unwrap())
     );
     assert!(stream.is_empty().unwrap());
 
     #[cfg(not(feature = "polynomial"))]
     assert!(matches!(
-        Stream::new_str(&ctx, "{ [x] -> x^2 }").try_read_obj(),
-        Err(IslError::Parse(isl::ParseError::DisabledFeature(
-            "polynomial"
-        )))
+        Stream::new_str(&ctx, "{ [x] -> x^2 }").read_obj(),
+        Err(isl::ParseError::DisabledFeature("polynomial"))
     ));
 }

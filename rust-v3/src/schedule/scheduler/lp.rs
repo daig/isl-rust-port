@@ -5,8 +5,8 @@ use crate::math::{
     raw_mat::RawMat,
 };
 use crate::{
-    Aff, BasicSet, Constraint, Context, IntVec, IslResult, LocalSpace, Map, MapSpace, MultiAff,
-    Set, SetSpace, SpaceDim,
+    Aff, BasicSet, Constraint, Context, IntVec, LocalSpace, Map, MapSpace, MultiAff,
+    ScheduleResult, Set, SetSpace, SpaceDim,
 };
 
 struct Layout {
@@ -15,7 +15,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(ctx: &Context, graph: &Graph, order: &[usize], first: usize) -> IslResult<Self> {
+    fn new(ctx: &Context, graph: &Graph, order: &[usize], first: usize) -> ScheduleResult<Self> {
         let mut starts = vec![0; graph.nodes.len()];
         let mut width = first + 1;
         for &i in order {
@@ -38,7 +38,12 @@ impl Layout {
         self.starts[i] + 2 * (node.n_variable() - 1 - j)
     }
 
-    fn extract(&self, ctx: &Context, graph: &Graph, solution: &[Int]) -> IslResult<Vec<Vec<Int>>> {
+    fn extract(
+        &self,
+        ctx: &Context,
+        graph: &Graph,
+        solution: &[Int],
+    ) -> ScheduleResult<Vec<Vec<Int>>> {
         let mut rows = Vec::with_capacity(graph.nodes.len());
         for (i, node) in graph.nodes.iter().enumerate() {
             ctx.check_tick()?;
@@ -60,7 +65,7 @@ impl Layout {
         graph: &Graph,
         params: Option<usize>,
         vars: usize,
-    ) -> IslResult<()> {
+    ) -> ScheduleResult<()> {
         let ctx = lp.set.ctx().clone();
         let mut variables = self.zero();
         let mut parameters = self.zero();
@@ -97,7 +102,7 @@ impl Program {
         Self { set, local }
     }
 
-    fn add(&mut self, row: Vec<Int>, equality: bool) -> IslResult<()> {
+    fn add(&mut self, row: Vec<Int>, equality: bool) -> ScheduleResult<()> {
         let ctx = self.set.ctx();
         ctx.check_tick()?;
         let row = IntVec::from_ints(ctx, row);
@@ -113,8 +118,8 @@ impl Program {
     fn substitute(
         &mut self,
         coefficients: &BasicSet,
-        mut map: impl FnMut(&[Int], &mut [Int]) -> IslResult<()>,
-    ) -> IslResult<()> {
+        mut map: impl FnMut(&[Int], &mut [Int]) -> ScheduleResult<()>,
+    ) -> ScheduleResult<()> {
         let core = coefficients.clone().into_core();
         let data = core.data();
         for (rows, equality) in [(&data.eq, true), (&data.ineq, false)] {
@@ -131,7 +136,7 @@ impl Program {
     }
 }
 
-pub(super) fn normalize_independent(ctx: &Context, matrix: &mut RawMat) -> IslResult<()> {
+pub(super) fn normalize_independent(ctx: &Context, matrix: &mut RawMat) -> ScheduleResult<()> {
     let mut upper = matrix.rows();
     for column in (0..matrix.columns()).rev() {
         ctx.check_tick()?;
@@ -192,7 +197,7 @@ impl Distances<'_> {
         input: &[Int],
         row: &mut [Int],
         sign: i32,
-    ) -> IslResult<()> {
+    ) -> ScheduleResult<()> {
         let source = &self.graph.nodes[edge.source];
         let sink = &self.graph.nodes[edge.sink];
         let mut variable_start = input.len() - source.n_variable();
@@ -223,7 +228,7 @@ impl Distances<'_> {
         input: &[Int],
         row: &mut [Int],
         sign: i32,
-    ) -> IslResult<()> {
+    ) -> ScheduleResult<()> {
         let statement = &self.graph.nodes[node];
         for (j, value) in input.iter().enumerate() {
             statement.space.ctx().check_tick()?;
@@ -240,7 +245,7 @@ fn signed(value: &Int, sign: i32) -> Int {
     if sign > 0 { value.clone() } else { -value }
 }
 
-fn coalescing_gist(delta: &Set, statement: &Statement) -> IslResult<Set> {
+fn coalescing_gist(delta: &Set, statement: &Statement) -> ScheduleResult<Set> {
     let ctx = delta.ctx().clone();
     let space = delta.set_space();
     let local = LocalSpace::from(space.as_space().clone());
@@ -275,7 +280,7 @@ pub(super) fn integer(value: &crate::Val) -> Option<&Int> {
         .map(|(num, _)| num)
 }
 
-fn dual(graph: &Graph, edge: &Edge, parametric: bool) -> IslResult<BasicSet> {
+fn dual(graph: &Graph, edge: &Edge, parametric: bool) -> ScheduleResult<BasicSet> {
     let map = edge.compressed(&graph.nodes)?;
     let ctx = map.ctx().clone();
     if edge.source != edge.sink {
@@ -294,7 +299,7 @@ fn cached_dual<'a>(
     graph: &Graph,
     edge: &Edge,
     parameters: bool,
-) -> IslResult<&'a BasicSet> {
+) -> ScheduleResult<&'a BasicSet> {
     if slot.is_none() {
         *slot = Some(dual(graph, edge, parameters)?);
     }
@@ -313,7 +318,7 @@ pub(super) fn band_row(
     remaining: usize,
     coincidence: bool,
     duals: &mut DualCache,
-) -> IslResult<BandRow> {
+) -> ScheduleResult<BandRow> {
     let nparam = graph.nodes[0].space.as_space().n_param();
     let layout = Layout::new(ctx, graph, order, 4 + 2 * nparam)?;
     let mut lp = Program::new(ctx, &layout, false);
@@ -413,7 +418,7 @@ fn add_band_bounds(
     graph: &Graph,
     layout: &Layout,
     lp: &mut Program,
-) -> IslResult<()> {
+) -> ScheduleResult<()> {
     for (i, node) in graph.nodes.iter().enumerate() {
         ctx.check_tick()?;
         let cst = ctx.schedule_max_constant_term();
@@ -457,7 +462,7 @@ fn non_trivial_regions(
     graph: &Graph,
     layout: &Layout,
     remaining: usize,
-) -> IslResult<Vec<TrivialRegion>> {
+) -> ScheduleResult<Vec<TrivialRegion>> {
     let mut regions = Vec::with_capacity(graph.nodes.len());
     for (i, node) in graph.nodes.iter().enumerate() {
         ctx.check_tick()?;
@@ -493,7 +498,7 @@ pub(super) fn carry_row(
     order: &[usize],
     integral: bool,
     coincidence: bool,
-) -> IslResult<Option<Vec<Vec<Int>>>> {
+) -> ScheduleResult<Option<Vec<Vec<Int>>>> {
     let (intra, inter) = collect_carry_groups(ctx, graph, coincidence)?;
     if integral && ctx.schedule_carry_self_first() && !intra.is_empty() && !inter.is_empty() {
         let row = solve_carry(ctx, graph, order, &intra, &inter, false, integral)?;
@@ -508,7 +513,7 @@ fn collect_carry_groups<'a>(
     ctx: &Context,
     graph: &'a Graph,
     coincidence: bool,
-) -> IslResult<(Vec<CarryGroup<'a>>, Vec<CarryGroup<'a>>)> {
+) -> ScheduleResult<(Vec<CarryGroup<'a>>, Vec<CarryGroup<'a>>)> {
     let n = graph.nodes.len();
     let mut intra = vec![None::<(Set, &Edge)>; n];
     let mut inter = Vec::<(Map, &Edge)>::new();
@@ -590,7 +595,7 @@ fn collect_carry_groups<'a>(
     Ok((intra_groups, inter_groups))
 }
 
-fn lineality_equivalence(lineality: BasicSet) -> IslResult<Map> {
+fn lineality_equivalence(lineality: BasicSet) -> ScheduleResult<Map> {
     let domain = lineality.set_space();
     let ctx = domain.ctx();
     let local = LocalSpace::from(domain.as_space().clone());
@@ -624,7 +629,7 @@ fn solve_carry(
     inter: &[CarryGroup<'_>],
     carry_inter: bool,
     integral: bool,
-) -> IslResult<Option<Vec<Vec<Int>>>> {
+) -> ScheduleResult<Option<Vec<Vec<Int>>>> {
     let count = intra.len() + if carry_inter { inter.len() } else { 0 };
     if count == 0 {
         return Ok(None);
@@ -691,7 +696,7 @@ fn coalesced_dimension(
     ctx: &Context,
     graph: &Graph,
     rows: &[Vec<Int>],
-) -> IslResult<Option<(usize, usize)>> {
+) -> ScheduleResult<Option<(usize, usize)>> {
     for (i, (node, schedule)) in graph.nodes.iter().zip(rows).enumerate() {
         ctx.check_tick()?;
         let variables = &schedule[1 + node.n_parameter..];

@@ -1,8 +1,8 @@
 use super::{run_oracle, stage3_relation_rows, stage3c_space, stage3d_read_map, stage3d_space};
 use isl::{
-    AccessInfo, AccessRestriction, Context, ExecutionOrder, IslError, MapSpace, MultiUnionPwAff,
-    Schedule, ScheduleNode, ScheduleNodeKind, Set, SetSpace, UnionAccessInfo, UnionAccessInfoData,
-    UnionFlow, UnionMap, UnionPwAff, UnionSet,
+    AccessInfo, AccessRestriction, Context, ExecutionOrder, MapSpace, MultiUnionPwAff, Schedule,
+    ScheduleError, ScheduleNode, ScheduleNodeKind, Set, SetSpace, UnionAccessInfo,
+    UnionAccessInfoData, UnionFlow, UnionMap, UnionPwAff, UnionSet,
 };
 use std::path::Path;
 use std::str::Lines;
@@ -159,6 +159,7 @@ impl Tree {
                 let options = options.align_params(schedule.space());
                 let mut band = node
                     .insert_partial_schedule(schedule)
+                    .unwrap()
                     .band_set_permutable(permutable)
                     .band_set_ast_build_options(options);
                 for (i, flag) in coincident.into_iter().enumerate() {
@@ -166,18 +167,18 @@ impl Tree {
                 }
                 band
             }
-            Payload::Context(context) => node.insert_context(context),
+            Payload::Context(context) => node.insert_context(context).unwrap(),
             Payload::Expansion(contraction, expansion) => node.insert_expansion(
                 contraction.as_union_pw_multi_aff().unwrap().unwrap(),
                 expansion,
             ),
             Payload::Extension(extension) => node.insert_extension(extension),
-            Payload::Filter(filter) => node.insert_filter(filter),
+            Payload::Filter(filter) => node.insert_filter(filter).unwrap(),
             Payload::Leaf => return node,
-            Payload::Guard(guard) => node.insert_guard(guard),
+            Payload::Guard(guard) => node.insert_guard(guard).unwrap(),
             Payload::Mark(mark) => {
                 let id = node.ctx().id(&mark);
-                node.insert_mark(id)
+                node.insert_mark(id).unwrap()
             }
             Payload::Sequence | Payload::Set => {
                 let filters = self.children.iter().map(|child| match &child.payload {
@@ -185,9 +186,9 @@ impl Tree {
                     _ => panic!("expected filter branch"),
                 });
                 let mut branch = if matches!(self.payload, Payload::Sequence) {
-                    node.insert_sequence(filters)
+                    node.insert_sequence(filters).unwrap()
                 } else {
-                    node.insert_set(filters)
+                    node.insert_set(filters).unwrap()
                 };
                 for (i, child) in self.children.into_iter().enumerate() {
                     let subtree = child.children.into_iter().next().unwrap();
@@ -274,7 +275,7 @@ fn stage4b_upstream_flow_files() {
         let ctx = Context::new();
         let mut lines = text.lines();
         let flow = input(&ctx, &mut lines)
-            .try_compute_flow()
+            .compute_flow()
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         check_flow(&ctx, &flow, &mut lines, name);
     }
@@ -299,7 +300,7 @@ fn kind(kind: ScheduleNodeKind) -> usize {
 fn check_query<T>(
     label: &str,
     lines: &mut Lines<'_>,
-    result: Result<T, IslError>,
+    result: Result<T, ScheduleError>,
     compare: impl FnOnce(T, &mut Lines<'_>),
 ) {
     match next(lines) {
@@ -307,14 +308,14 @@ fn check_query<T>(
         "error cannot handle extension nodes" => {
             assert_eq!(
                 result.err(),
-                Some(IslError::__Bridge("cannot handle extension nodes".into())),
+                Some(ScheduleError::ExtensionSubtreeSchedule),
                 "{label}"
             );
         }
         "error root node not a domain node" => {
             assert_eq!(
                 result.err(),
-                Some(IslError::__Bridge("root node not a domain node".into())),
+                Some(ScheduleError::DomainRootRequired),
                 "{label}"
             );
         }
@@ -356,14 +357,14 @@ fn stage4b_schedule_queries() {
         let mut lines = c.lines();
         let schedule = Tree::read(&ctx, &mut lines).schedule();
         assert_eq!(next(&mut lines), "queries");
-        schedule.foreach_schedule_node_top_down(|node| {
+        let _ = schedule.walk_top_down::<()>(|node| {
             let position = (kind(node.kind()), node.depth());
             assert_eq!(pair(next(&mut lines)), position, "{name}");
             let label = format!("{name} {position:?}");
             check_query(
                 &label,
                 &mut lines,
-                node.try_prefix_schedule_multi_union_pw_aff(),
+                node.prefix_schedule_multi_union_pw_aff(),
                 |actual, lines| {
                     let expected = multi(&ctx, lines);
                     assert_eq!(actual.space(), expected.space(), "{label}");
@@ -382,7 +383,7 @@ fn stage4b_schedule_queries() {
             check_query(
                 &label,
                 &mut lines,
-                node.try_prefix_schedule_union_pw_multi_aff(),
+                node.prefix_schedule_union_pw_multi_aff(),
                 |actual, lines| {
                     same_union(
                         &UnionMap::from_union_pw_multi_aff(actual).unwrap(),
@@ -392,14 +393,14 @@ fn stage4b_schedule_queries() {
                 },
             );
             for map in [
-                node.try_prefix_schedule_union_map(),
-                node.try_prefix_schedule_relation(),
+                node.prefix_schedule_union_map(),
+                node.prefix_schedule_relation(),
             ] {
                 check_query(&label, &mut lines, map, |actual, lines| {
                     same_union(&actual, &union_map(&ctx, lines), &label);
                 });
             }
-            for set in [node.try_domain(), node.try_universe_domain()] {
+            for set in [node.domain(), node.universe_domain()] {
                 check_query(&label, &mut lines, set, |actual, lines| {
                     let expected = union_set(&ctx, lines);
                     assert!(
@@ -408,16 +409,20 @@ fn stage4b_schedule_queries() {
                     );
                 });
             }
-            true
+            std::ops::ControlFlow::Continue(isl::Walk::Descend)
         });
         assert_eq!(next(&mut lines), "skip");
-        schedule.root().foreach_descendant_top_down(|node| {
+        let _ = schedule.root().walk_top_down::<()>(|node| {
             assert_eq!(
                 pair(next(&mut lines)),
                 (kind(node.kind()), node.depth()),
                 "{name}"
             );
-            node.kind() != ScheduleNodeKind::Set
+            std::ops::ControlFlow::Continue(if node.kind() == ScheduleNodeKind::Set {
+                isl::Walk::SkipChildren
+            } else {
+                isl::Walk::Descend
+            })
         });
         assert!(lines.next().is_none());
     }
@@ -544,7 +549,7 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
         });
     }
     let flow = input
-        .try_compute_flow()
+        .compute_flow()
         .unwrap_or_else(|e| panic!("case {i}: {e}"));
     let mut actual = std::collections::BTreeMap::new();
     flow.foreach(|relation, must, (label, _)| {
@@ -553,7 +558,9 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
                 .insert((*label, usize::from(must)), relation)
                 .is_none()
         );
-    });
+        Ok(())
+    })
+    .unwrap();
     loop {
         let line = next(&mut lines);
         if line == "missing" {
@@ -573,6 +580,7 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
     for must in [true, false] {
         assert!(
             flow.no_source(must)
+                .unwrap()
                 .is_equal(stage3d_read_map(&ctx, &mut lines))
                 .unwrap(),
             "case {i}, no source"
@@ -606,7 +614,7 @@ fn stage4b_legacy_union_flow() {
         let must = union_map(&ctx, &mut lines);
         let may = union_map(&ctx, &mut lines);
         let schedule = union_map(&ctx, &mut lines);
-        let flow = sink.compute_flow(must, may, schedule);
+        let flow = sink.compute_flow(must, may, schedule).unwrap();
         for map in [
             flow.must_dependence(),
             flow.full_non_must_dependence(),
@@ -638,7 +646,7 @@ fn stage4b_tagged_accesses() {
         plain_schedule,
     ]);
     let mut plain_lines = c_plain.lines();
-    let plain_flow = input(&ctx, &mut plain_lines).compute_flow();
+    let plain_flow = input(&ctx, &mut plain_lines).compute_flow().unwrap();
     assert!(plain_flow.full_must_dependence().is_empty().unwrap());
     check_flow(
         &ctx,
@@ -657,7 +665,7 @@ fn stage4b_tagged_accesses() {
         tagged_schedule,
     ]);
     let mut lines = c.lines();
-    let flow = input(&ctx, &mut lines).compute_flow();
+    let flow = input(&ctx, &mut lines).compute_flow().unwrap();
     same_union(
         flow.full_must_dependence(),
         &expected,
@@ -682,7 +690,7 @@ fn stage4b_tagged_accesses() {
         tagged_tree,
     ]);
     let mut tree_lines = c_tree.lines();
-    let tree_flow = input(&ctx, &mut tree_lines).compute_flow();
+    let tree_flow = input(&ctx, &mut tree_lines).compute_flow().unwrap();
     same_union(
         tree_flow.full_must_dependence(),
         &expected,
@@ -711,7 +719,7 @@ fn stage4b_schedule_order_and_coscheduling() {
     ] {
         let c = oracle(&["flow", READ, WRITE, EMPTY, "tree", tree]);
         let mut lines = c.lines();
-        let flow = input(&ctx, &mut lines).compute_flow();
+        let flow = input(&ctx, &mut lines).compute_flow().unwrap();
         assert_eq!(!flow.must_dependence().is_empty().unwrap(), must);
         check_flow(&ctx, &flow, &mut lines, "sequence or set");
     }
@@ -730,7 +738,7 @@ fn stage4b_schedule_order_and_coscheduling() {
         schedule,
     ]);
     let mut lines = c.lines();
-    let expected_flow = input(&ctx, &mut lines).compute_flow();
+    let expected_flow = input(&ctx, &mut lines).compute_flow().unwrap();
     check_flow(&ctx, &expected_flow, &mut lines, "same leaf coscheduling");
     let mut actual = UnionMap::empty(ctx.params_space(0));
     AccessInfo::new(oracle_map(&ctx, r).as_map().unwrap(), 1, |first, second| {
@@ -740,10 +748,13 @@ fn stage4b_schedule_order_and_coscheduling() {
     .add_source(oracle_map(&ctx, t).as_map().unwrap(), true, 0)
     .set_coscheduled(|a, b| a == b)
     .compute_flow()
+    .unwrap()
     .foreach(|map, must, _| {
         assert!(!must);
         actual = actual.clone().add_map(map);
-    });
+        Ok(())
+    })
+    .unwrap();
     same_union(
         &actual,
         expected_flow.may_dependence(),

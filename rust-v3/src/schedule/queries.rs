@@ -1,100 +1,16 @@
 use super::{CursorFrame, Schedule, ScheduleNode, ScheduleTreeKind};
 use crate::{
-    IslError, IslResult, MultiUnionPwAff, SetSpace, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
+    MultiUnionPwAff, ScheduleResult, SetSpace, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 
-impl Schedule {
-    /// Visit the schedule in depth-first preorder, including its root and leaves.
-    /// A false callback result skips the children of the current node.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first callback error or an interruption.
-    pub fn try_foreach_schedule_node_top_down(
-        &self,
-        f: impl FnMut(&ScheduleNode) -> IslResult<bool>,
-    ) -> IslResult<()> {
-        self.root().try_foreach_descendant_top_down(f)
-    }
-
-    /// Visit the schedule in depth-first preorder. A false result skips children.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the traversal is interrupted.
-    pub fn foreach_schedule_node_top_down(&self, f: impl FnMut(&ScheduleNode) -> bool) {
-        self.root().foreach_descendant_top_down(f);
-    }
-}
-
-macro_rules! query {
-    ($name:ident, $try_name:ident, $result:ty, $doc:literal) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the query fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self) -> $result {
-            self.$try_name().expect("schedule node query failed")
-        }
-    };
-}
-
 impl ScheduleNode {
-    /// Visit this node and its descendants in depth-first preorder.
-    /// A false callback result skips the children of the current node.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first callback error or an interruption.
-    pub fn try_foreach_descendant_top_down(
-        &self,
-        mut f: impl FnMut(&ScheduleNode) -> IslResult<bool>,
-    ) -> IslResult<()> {
-        let mut node = self.clone();
-        loop {
-            self.ctx().check_tick()?;
-            if f(&node)? && node.child_count() != 0 {
-                node = node.child(0);
-                continue;
-            }
-            while node.depth() > self.depth() && !node.has_next_sibling() {
-                self.ctx().check_tick()?;
-                node = node.parent();
-            }
-            if node.depth() == self.depth() {
-                return Ok(());
-            }
-            node = node.next_sibling();
-        }
-    }
-
-    /// Visit this node and its descendants in depth-first preorder.
-    /// A false callback result skips the children of the current node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the traversal is interrupted.
-    pub fn foreach_descendant_top_down(&self, mut f: impl FnMut(&ScheduleNode) -> bool) {
-        self.try_foreach_descendant_top_down(|node| Ok(f(node)))
-            .expect("schedule traversal interrupted");
-    }
-
-    query!(
-        prefix_schedule_multi_union_pw_aff,
-        try_prefix_schedule_multi_union_pw_aff,
-        MultiUnionPwAff,
-        "Return the outer bands restricted by the reaching filters."
-    );
-
     /// Return the outer bands restricted by the reaching filters.
     ///
     /// # Errors
     ///
     /// Returns an error for a reaching extension or interruption.
-    pub fn try_prefix_schedule_multi_union_pw_aff(&self) -> IslResult<MultiUnionPwAff> {
+    #[track_caller]
+    pub fn prefix_schedule_multi_union_pw_aff(&self) -> ScheduleResult<MultiUnionPwAff> {
         let (prefix, filter) = self.try_collect_prefix(true)?;
         if let Some(filter) = filter {
             prefix.intersect_domain(filter).map_err(Into::into)
@@ -103,19 +19,13 @@ impl ScheduleNode {
         }
     }
 
-    query!(
-        prefix_schedule_union_pw_multi_aff,
-        try_prefix_schedule_union_pw_multi_aff,
-        UnionPwMultiAff,
-        "Return the outer bands restricted by the reaching filters as a union function."
-    );
-
     /// Return the outer bands restricted by the reaching filters as a union function.
     ///
     /// # Errors
     ///
     /// Returns an error for a reaching extension or interruption.
-    pub fn try_prefix_schedule_union_pw_multi_aff(&self) -> IslResult<UnionPwMultiAff> {
+    #[track_caller]
+    pub fn prefix_schedule_union_pw_multi_aff(&self) -> ScheduleResult<UnionPwMultiAff> {
         let (prefix, filter) = self.try_collect_prefix(true)?;
         let Some(filter) = filter else {
             return Ok(UnionPwMultiAff::empty(
@@ -131,36 +41,24 @@ impl ScheduleNode {
         }
     }
 
-    query!(
-        prefix_schedule_union_map,
-        try_prefix_schedule_union_map,
-        UnionMap,
-        "Return the graph of the outer bands restricted by the reaching filters."
-    );
-
     /// Return the graph of the outer bands restricted by the reaching filters.
     ///
     /// # Errors
     ///
     /// Returns an error for a reaching extension or interruption.
-    pub fn try_prefix_schedule_union_map(&self) -> IslResult<UnionMap> {
-        UnionMap::from_union_pw_multi_aff(self.try_prefix_schedule_union_pw_multi_aff()?)
+    #[track_caller]
+    pub fn prefix_schedule_union_map(&self) -> ScheduleResult<UnionMap> {
+        UnionMap::from_union_pw_multi_aff(self.prefix_schedule_union_pw_multi_aff()?)
             .map_err(Into::into)
     }
-
-    query!(
-        prefix_schedule_relation,
-        try_prefix_schedule_relation,
-        UnionMap,
-        "Return the graph of the outer bands on the domain reaching this node."
-    );
 
     /// Return the graph of the outer bands on the domain reaching this node.
     ///
     /// # Errors
     ///
     /// Returns an error for a reaching extension or interruption.
-    pub fn try_prefix_schedule_relation(&self) -> IslResult<UnionMap> {
+    #[track_caller]
+    pub fn prefix_schedule_relation(&self) -> ScheduleResult<UnionMap> {
         let (prefix, filter) = self.try_collect_prefix(false)?;
         let Some(filter) = filter else {
             return Ok(UnionMap::empty(self.schedule().parameter_space().clone()));
@@ -174,39 +72,27 @@ impl ScheduleNode {
         }
     }
 
-    query!(
-        domain,
-        try_domain,
-        UnionSet,
-        "Return the domain elements that reach this node."
-    );
-
     /// Return the domain elements that reach this node.
     ///
     /// # Errors
     ///
     /// Returns an error for a reaching extension or interruption.
-    pub fn try_domain(&self) -> IslResult<UnionSet> {
+    #[track_caller]
+    pub fn domain(&self) -> ScheduleResult<UnionSet> {
         self.try_reaching_domain(false)
     }
-
-    query!(
-        universe_domain,
-        try_universe_domain,
-        UnionSet,
-        "Return the universe of the domain spaces that reach this node."
-    );
 
     /// Return the universe of the domain spaces that reach this node.
     ///
     /// # Errors
     ///
     /// Returns an error if the query fails or is interrupted.
-    pub fn try_universe_domain(&self) -> IslResult<UnionSet> {
+    #[track_caller]
+    pub fn universe_domain(&self) -> ScheduleResult<UnionSet> {
         self.try_reaching_domain(true)
     }
 
-    fn try_reaching_domain(&self, universe: bool) -> IslResult<UnionSet> {
+    fn try_reaching_domain(&self, universe: bool) -> ScheduleResult<UnionSet> {
         self.ctx().check_tick()?;
         if !self.has_parent() {
             return Ok(UnionSet::empty(self.try_root_domain_parameters()?.clone()));
@@ -221,7 +107,7 @@ impl ScheduleNode {
     fn try_collect_prefix(
         &self,
         universe_domain: bool,
-    ) -> IslResult<(MultiUnionPwAff, Option<UnionSet>)> {
+    ) -> ScheduleResult<(MultiUnionPwAff, Option<UnionSet>)> {
         self.ctx().check_tick()?;
         let mut data = FilterPrefix {
             prefix: Some(zero_prefix(self.schedule().parameter_space())),
@@ -234,12 +120,12 @@ impl ScheduleNode {
 
     // The C prefix queries obtain parameters from the root domain. An
     // extension-rooted tree has no domain payload for that lookup.
-    fn try_root_domain_parameters(&self) -> IslResult<&crate::Space> {
+    fn try_root_domain_parameters(&self) -> ScheduleResult<&crate::Space> {
         let schedule = self.schedule();
         if matches!(schedule.0.root.kind, ScheduleTreeKind::Domain { .. }) {
             Ok(schedule.parameter_space())
         } else {
-            Err(IslError::__Bridge("root node not a domain node".into()))
+            Err(crate::ScheduleError::DomainRootRequired)
         }
     }
 }
@@ -255,7 +141,7 @@ struct FilterPrefix {
 }
 
 impl FilterPrefix {
-    fn intersect(&mut self, filter: UnionSet) -> IslResult<()> {
+    fn intersect(&mut self, filter: UnionSet) -> ScheduleResult<()> {
         self.filter = Some(if let Some(inner) = self.filter.take() {
             inner.intersect(filter)?
         } else {
@@ -270,7 +156,7 @@ impl FilterPrefix {
         mut path: Option<&CursorFrame>,
         universe_domain: bool,
         universe_filter: bool,
-    ) -> IslResult<()> {
+    ) -> ScheduleResult<()> {
         while let Some(frame) = path {
             path = frame.parent.as_deref();
             ctx.check_tick()?;
@@ -338,14 +224,14 @@ impl FilterPrefix {
                 }
                 ScheduleTreeKind::Extension { extension, .. } => {
                     let Some(filter) = &self.filter else {
-                        return Err(IslError::__Bridge("cannot handle extension nodes".into()));
+                        return Err(crate::ScheduleError::ExtensionSubtreeSchedule);
                     };
                     if !extension
                         .clone()
                         .intersect_range(filter.clone())?
                         .is_empty()?
                     {
-                        return Err(IslError::__Bridge("cannot handle extension nodes".into()));
+                        return Err(crate::ScheduleError::ExtensionSubtreeSchedule);
                     }
                 }
                 _ => {}
@@ -365,29 +251,16 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if a callback returns a cursor from another context.
-    pub fn try_map_schedule_node_bottom_up(
-        self,
-        f: impl FnMut(ScheduleNode) -> IslResult<ScheduleNode>,
-    ) -> IslResult<Self> {
-        Ok(self
-            .into_root()
-            .try_map_descendant_bottom_up(f)?
-            .schedule()
-            .clone())
-    }
-
-    /// Apply an edit to each node in postorder and return the edited schedule.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a returned cursor belongs to another context or the traversal fails.
-    #[must_use]
+    #[track_caller]
     pub fn map_schedule_node_bottom_up(
         self,
-        mut f: impl FnMut(ScheduleNode) -> ScheduleNode,
-    ) -> Self {
-        self.try_map_schedule_node_bottom_up(|node| Ok(f(node)))
-            .expect("schedule traversal failed")
+        f: impl FnMut(ScheduleNode) -> ScheduleResult<ScheduleNode>,
+    ) -> ScheduleResult<Self> {
+        Ok(self
+            .into_root()
+            .map_descendant_bottom_up(f)?
+            .schedule()
+            .clone())
     }
 }
 
@@ -397,10 +270,11 @@ impl ScheduleNode {
     /// # Errors
     ///
     /// Returns a callback error or an interruption.
-    pub fn try_every_descendant(
+    #[track_caller]
+    pub fn every_descendant(
         &self,
-        mut f: impl FnMut(&Self) -> IslResult<bool>,
-    ) -> IslResult<bool> {
+        mut f: impl FnMut(&Self) -> ScheduleResult<bool>,
+    ) -> ScheduleResult<bool> {
         let mut node = self.clone();
         loop {
             self.ctx().check_tick()?;
@@ -422,53 +296,6 @@ impl ScheduleNode {
         }
     }
 
-    /// Test this subtree in preorder, stopping at the first false result.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the traversal is interrupted.
-    pub fn every_descendant(&self, mut f: impl FnMut(&Self) -> bool) -> bool {
-        self.try_every_descendant(|node| Ok(f(node)))
-            .expect("schedule traversal failed")
-    }
-
-    /// Visit the ancestors of this cursor in order from the root to its parent.
-    ///
-    /// # Errors
-    ///
-    /// Returns a callback error or an interruption.
-    pub fn try_foreach_ancestor_top_down(
-        &self,
-        mut f: impl FnMut(&Self) -> IslResult<()>,
-    ) -> IslResult<()> {
-        self.ctx().check_tick()?;
-        let mut ancestors = Vec::with_capacity(self.depth());
-        let mut node = self.clone();
-        while node.has_parent() {
-            self.ctx().check_tick()?;
-            node = node.parent();
-            ancestors.push(node.clone());
-        }
-        for ancestor in ancestors.iter().rev() {
-            self.ctx().check_tick()?;
-            f(ancestor)?;
-        }
-        Ok(())
-    }
-
-    /// Visit the ancestors of this cursor in order from the root to its parent.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the traversal is interrupted.
-    pub fn foreach_ancestor_top_down(&self, mut f: impl FnMut(&Self)) {
-        self.try_foreach_ancestor_top_down(|node| {
-            f(node);
-            Ok(())
-        })
-        .expect("schedule traversal failed");
-    }
-
     /// Apply a fallible postorder edit, continuing from each returned cursor.
     ///
     /// # Errors
@@ -478,10 +305,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if a callback returns a cursor from another context.
-    pub fn try_map_descendant_bottom_up(
+    #[track_caller]
+    pub fn map_descendant_bottom_up(
         self,
-        mut f: impl FnMut(Self) -> IslResult<Self>,
-    ) -> IslResult<Self> {
+        mut f: impl FnMut(Self) -> ScheduleResult<Self>,
+    ) -> ScheduleResult<Self> {
         let ctx = self.ctx().clone();
         let depth = self.depth();
         let mut node = self;
@@ -505,21 +333,4 @@ impl ScheduleNode {
             }
         }
     }
-
-    /// Apply a postorder edit, continuing from each returned cursor.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a returned cursor belongs to another context or the traversal fails.
-    pub fn map_descendant_bottom_up(self, mut f: impl FnMut(Self) -> Self) -> Self {
-        self.try_map_descendant_bottom_up(|node| Ok(f(node)))
-            .expect("schedule traversal failed")
-    }
-
-    query!(
-        schedule_depth,
-        try_schedule_depth,
-        usize,
-        "Return the number of outer schedule dimensions."
-    );
 }

@@ -1,7 +1,7 @@
 use super::{Char, Ident, Token, TokenKind, Value, parse_error};
 use crate::int::Int;
 use crate::{
-    Aff, ConstraintKind, Context, IslResult, LocalSpace, MapSpace, PwAff, Set, SetDim, SetSpace,
+    Aff, ConstraintKind, Context, LocalSpace, MapSpace, ParseResult, PwAff, Set, SetDim, SetSpace,
     Space, SpaceDim, SpaceTuple, Val,
 };
 use TokenKind::{
@@ -26,7 +26,7 @@ pub(super) struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub(super) fn error(self, message: impl Into<String>) -> crate::IslError {
+    pub(super) fn error(self, message: impl Into<String>) -> crate::ParseError {
         parse_error(message, self.tokens.first().map_or(self.end, Token::offset))
     }
 
@@ -103,7 +103,7 @@ impl<'a> Input<'a> {
             .filter_map(move |(i, token)| (token.kind() == kind).then_some(i))
     }
 
-    pub(super) fn group(self, open: char) -> IslResult<(Self, Self)> {
+    pub(super) fn group(self, open: char) -> ParseResult<(Self, Self)> {
         if self.first() != Some(Char(open)) {
             return Err(self.error(format!("expected '{open}'")));
         }
@@ -173,7 +173,7 @@ impl TupleShape {
 pub(super) fn tuple(
     input: Input<'_>,
     comma: bool,
-) -> IslResult<(TupleShape, Vec<Input<'_>>, Input<'_>)> {
+) -> ParseResult<(TupleShape, Vec<Input<'_>>, Input<'_>)> {
     let (name, input) = if input
         .tokens
         .first()
@@ -217,7 +217,7 @@ pub(super) fn checked_set(space: Space) -> SetSpace {
     SetSpace::try_from_space(space).expect("space constructed as a set")
 }
 
-pub(super) fn signed_integer(input: Input<'_>) -> IslResult<Int> {
+pub(super) fn signed_integer(input: Input<'_>) -> ParseResult<Int> {
     match input.tokens {
         [number] => number.int(),
         [sign, number] if sign.kind() == Char('-') => Ok(-number.int()?),
@@ -226,7 +226,7 @@ pub(super) fn signed_integer(input: Input<'_>) -> IslResult<Int> {
     }
 }
 
-pub(super) fn value(ctx: &Context, input: Input<'_>) -> IslResult<Val> {
+pub(super) fn value(ctx: &Context, input: Input<'_>) -> ParseResult<Val> {
     match input.tokens {
         [tok] if tok.kind() == Infty => Ok(ctx.val_infty()),
         [tok] if tok.kind() == Nan => Ok(ctx.val_nan()),
@@ -273,8 +273,8 @@ impl<'a> Env<'a> {
     pub(super) fn descend<T>(
         &self,
         input: Input<'_>,
-        parse: impl FnOnce(&Self, Input<'_>) -> IslResult<T>,
-    ) -> IslResult<T> {
+        parse: impl FnOnce(&Self, Input<'_>) -> ParseResult<T>,
+    ) -> ParseResult<T> {
         self.ctx().check_tick()?;
         if self.depth >= 128 {
             return Err(input.error("expression nesting limit exceeded"));
@@ -308,7 +308,7 @@ impl<'a> Env<'a> {
         ))
     }
 
-    pub(super) fn variable_index(&self, token: &Token) -> IslResult<usize> {
+    pub(super) fn variable_index(&self, token: &Token) -> ParseResult<usize> {
         self.names
             .iter()
             .position(|entry| {
@@ -326,11 +326,11 @@ impl<'a> Env<'a> {
         ))
     }
 
-    pub(super) fn piecewise(&self, input: Input<'_>) -> IslResult<PwAff> {
+    pub(super) fn piecewise(&self, input: Input<'_>) -> ParseResult<PwAff> {
         self.descend(input, Self::piecewise_inner)
     }
 
-    fn piecewise_inner(&self, input: Input<'_>) -> IslResult<PwAff> {
+    fn piecewise_inner(&self, input: Input<'_>) -> ParseResult<PwAff> {
         let wrapped = input.outer('(');
         let body = wrapped.unwrap_or(input);
         let mut pieces = body.split(Char(';'));
@@ -344,7 +344,7 @@ impl<'a> Env<'a> {
         Ok(result)
     }
 
-    fn piece(&self, input: Input<'_>) -> IslResult<PwAff> {
+    fn piece(&self, input: Input<'_>) -> ParseResult<PwAff> {
         if let Some(question) = input.position(Char('?')) {
             let rest = input.tail(question + 1);
             let mut nested = 0;
@@ -379,7 +379,7 @@ impl<'a> Env<'a> {
         self.affine(input)
     }
 
-    fn affine(&self, input: Input<'_>) -> IslResult<PwAff> {
+    fn affine(&self, input: Input<'_>) -> ParseResult<PwAff> {
         self.descend(input, |env, mut remaining| {
             let mut result = None;
             let mut subtract = false;
@@ -411,7 +411,7 @@ impl<'a> Env<'a> {
         })
     }
 
-    fn factor<'b>(&self, input: Input<'b>, negative: bool) -> IslResult<(PwAff, Input<'b>)> {
+    fn factor<'b>(&self, input: Input<'b>, negative: bool) -> ParseResult<(PwAff, Input<'b>)> {
         self.ctx().check_tick()?;
         let token = input
             .tokens
@@ -471,7 +471,7 @@ impl<'a> Env<'a> {
         Ok((value, rest))
     }
 
-    fn function<'b>(&self, input: Input<'b>, kind: TokenKind) -> IslResult<(PwAff, Input<'b>)> {
+    fn function<'b>(&self, input: Input<'b>, kind: TokenKind) -> ParseResult<(PwAff, Input<'b>)> {
         let (body, rest) = if kind == Char('[') {
             input.group('[')?
         } else {
@@ -516,15 +516,15 @@ impl<'a> Env<'a> {
         ))
     }
 
-    pub(super) fn formula(&self, input: Input<'_>) -> IslResult<Set> {
+    pub(super) fn formula(&self, input: Input<'_>) -> ParseResult<Set> {
         self.formula_on(input, self.universe())
     }
 
-    pub(super) fn formula_on(&self, input: Input<'_>, base: Set) -> IslResult<Set> {
+    pub(super) fn formula_on(&self, input: Input<'_>, base: Set) -> ParseResult<Set> {
         self.descend(input, |env, input| env.formula_inner(input, base))
     }
 
-    fn formula_inner(&self, input: Input<'_>, base: Set) -> IslResult<Set> {
+    fn formula_inner(&self, input: Input<'_>, base: Set) -> ParseResult<Set> {
         if let Some(body) = input.outer('(') {
             return self.formula_on(body, base);
         }
@@ -571,7 +571,7 @@ impl<'a> Env<'a> {
         }
     }
 
-    fn comparisons(&self, input: Input<'_>, mut result: Set) -> IslResult<Set> {
+    fn comparisons(&self, input: Input<'_>, mut result: Set) -> ParseResult<Set> {
         let mut comparisons = input
             .top()
             .filter(|(_, t)| is_comparator(t.kind()))
@@ -591,14 +591,14 @@ impl<'a> Env<'a> {
         Ok(result)
     }
 
-    fn affine_list(&self, input: Input<'_>) -> IslResult<Vec<PwAff>> {
+    fn affine_list(&self, input: Input<'_>) -> ParseResult<Vec<PwAff>> {
         input
             .split(Char(','))
             .map(|part| self.piecewise(part))
             .collect()
     }
 
-    fn compare_lists(&self, op: &Token, left: &[PwAff], right: &[PwAff]) -> IslResult<Set> {
+    fn compare_lists(&self, op: &Token, left: &[PwAff], right: &[PwAff]) -> ParseResult<Set> {
         let kind = op.kind();
         if matches!(kind, LexLt | LexLe | LexGt | LexGe) {
             if left.len() != right.len() {
@@ -634,7 +634,7 @@ impl<'a> Env<'a> {
         Ok(result)
     }
 
-    pub(super) fn compare(&self, kind: TokenKind, left: PwAff, right: PwAff) -> IslResult<Set> {
+    pub(super) fn compare(&self, kind: TokenKind, left: PwAff, right: PwAff) -> ParseResult<Set> {
         let mut result = self.empty();
         for (domain, diff) in left.sub(right)?.into_pieces() {
             let make = |aff: Aff, kind, strict| {
@@ -658,7 +658,7 @@ impl<'a> Env<'a> {
         Ok(result)
     }
 
-    fn exists(&self, input: Input<'_>) -> IslResult<Set> {
+    fn exists(&self, input: Input<'_>) -> ParseResult<Set> {
         let body = input.outer('(').unwrap_or(input);
         let colon = body
             .position(Char(':'))
@@ -706,7 +706,7 @@ impl<'a> Env<'a> {
     }
 }
 
-pub(super) fn definition(input: Input<'_>) -> IslResult<(Option<&str>, Option<Input<'_>>)> {
+pub(super) fn definition(input: Input<'_>) -> ParseResult<(Option<&str>, Option<Input<'_>>)> {
     if let [name, rest @ ..] = input.tokens
         && name.kind() == Ident
     {
@@ -730,7 +730,7 @@ pub(super) fn is_comparator(kind: TokenKind) -> bool {
     )
 }
 
-fn whole_power(input: Input<'_>) -> IslResult<Int> {
+fn whole_power(input: Input<'_>) -> ParseResult<Int> {
     let (value, rest) = signed_power(input)?;
     if !rest.is_empty() {
         return Err(rest.error("unexpected token after integer"));
@@ -738,7 +738,7 @@ fn whole_power(input: Input<'_>) -> IslResult<Int> {
     Ok(value)
 }
 
-pub(super) fn signed_power(input: Input<'_>) -> IslResult<(Int, Input<'_>)> {
+pub(super) fn signed_power(input: Input<'_>) -> ParseResult<(Int, Input<'_>)> {
     if input.first() == Some(Char('-')) {
         let (val, rest) = power(input.tail(1))?;
         Ok((-val, rest))
@@ -749,7 +749,7 @@ pub(super) fn signed_power(input: Input<'_>) -> IslResult<(Int, Input<'_>)> {
     }
 }
 
-fn power(input: Input<'_>) -> IslResult<(Int, Input<'_>)> {
+fn power(input: Input<'_>) -> ParseResult<(Int, Input<'_>)> {
     let first = input
         .tokens
         .first()

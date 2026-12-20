@@ -51,9 +51,9 @@ fn benchmark(path: &Path, options: &[&str]) -> Result<(), String> {
     assert!(lines.next().is_none());
     let schedule = constraints
         .clone()
-        .try_compute_schedule()
+        .compute_schedule()
         .map_err(|e| e.to_string())?;
-    let map = schedule.try_map().map_err(|e| e.to_string())?;
+    let map = schedule.map().map_err(|e| e.to_string())?;
     let domain = constraints
         .domain()
         .clone()
@@ -96,7 +96,7 @@ fn benchmark(path: &Path, options: &[&str]) -> Result<(), String> {
     if !band_properties_hold(&schedule, &constraints, &validity) {
         return Err("band distances violate permutability or coincidence".into());
     }
-    if !schedule.plain_is_equal(&expected) || !map.is_equal(&expected_map).unwrap() {
+    if !schedule.plain_is_equal(&expected).unwrap() || !map.is_equal(&expected_map).unwrap() {
         return Err(format!(
             "different schedule tree (maps equal: {})\nRust\n{}\nC\n{}",
             map.is_equal(&expected_map).unwrap(),
@@ -112,50 +112,53 @@ fn band_properties_hold(
     constraints: &ScheduleConstraints,
     validity: &isl::UnionMap,
 ) -> bool {
-    schedule.root().every_descendant(|node| {
-        if node.kind() != isl::ScheduleNodeKind::Band || node.band_n_member() == 0 {
-            return true;
-        }
-        let prefix = node.prefix_schedule_relation();
-        let same_prefix = prefix.clone().apply_range(prefix.reverse().unwrap());
-        let band = node.band_partial_schedule_union_map();
-        let distances = |relation: isl::UnionMap| {
-            relation
-                .intersect(same_prefix.clone().unwrap())
-                .unwrap()
-                .apply_domain(band.clone())
-                .unwrap()
-                .apply_range(band.clone())
-                .unwrap()
-                .deltas()
-                .unwrap()
-        };
-        let permutable = !node.band_is_permutable()
-            || distances(validity.clone()).entries().all(|set| {
-                let mut nonnegative = isl::Set::universe(set.set_space());
-                for i in 0..node.band_n_member() {
-                    nonnegative = nonnegative.lower_bound_val(isl::SetDim::Set, i, 0).unwrap();
-                }
-                set.is_subset(&nonnegative).unwrap()
-            });
-        permutable
-            && distances(constraints.coincidence().clone())
-                .entries()
-                .all(|set| {
-                    let mut equal = isl::Set::universe(set.set_space());
+    schedule
+        .root()
+        .every_descendant(|node| {
+            if node.kind() != isl::ScheduleNodeKind::Band || node.band_n_member() == 0 {
+                return Ok(true);
+            }
+            let prefix = node.prefix_schedule_relation().unwrap();
+            let same_prefix = prefix.clone().apply_range(prefix.reverse().unwrap());
+            let band = node.band_partial_schedule_union_map().unwrap();
+            let distances = |relation: isl::UnionMap| {
+                relation
+                    .intersect(same_prefix.clone().unwrap())
+                    .unwrap()
+                    .apply_domain(band.clone())
+                    .unwrap()
+                    .apply_range(band.clone())
+                    .unwrap()
+                    .deltas()
+                    .unwrap()
+            };
+            let permutable = !node.band_is_permutable()
+                || distances(validity.clone()).entries().all(|set| {
+                    let mut nonnegative = isl::Set::universe(set.set_space());
                     for i in 0..node.band_n_member() {
-                        if node.band_member_is_coincident(i) {
-                            equal = equal.fix_val(isl::SetDim::Set, i, 0).unwrap();
-                        }
+                        nonnegative = nonnegative.lower_bound_val(isl::SetDim::Set, i, 0).unwrap();
                     }
-                    set.is_subset(&equal).unwrap()
-                })
-    })
+                    set.is_subset(&nonnegative).unwrap()
+                });
+            Ok(permutable
+                && distances(constraints.coincidence().clone())
+                    .entries()
+                    .all(|set| {
+                        let mut equal = isl::Set::universe(set.set_space());
+                        for i in 0..node.band_n_member() {
+                            if node.band_member_is_coincident(i) {
+                                equal = equal.fix_val(isl::SetDim::Set, i, 0).unwrap();
+                            }
+                        }
+                        set.is_subset(&equal).unwrap()
+                    }))
+        })
+        .unwrap()
 }
 
 fn shape(schedule: &isl::Schedule) -> String {
     let mut result = Vec::new();
-    schedule.foreach_schedule_node_top_down(|node| {
+    let _ = schedule.walk_top_down::<()>(|node| {
         let label = match node.kind() {
             isl::ScheduleNodeKind::Band => format!(
                 "{:?} {:?}",
@@ -182,7 +185,7 @@ fn shape(schedule: &isl::Schedule) -> String {
             " ".repeat(node.depth()),
             node.kind()
         ));
-        true
+        std::ops::ControlFlow::Continue(isl::Walk::Descend)
     });
     result.join("\n")
 }
@@ -257,15 +260,15 @@ fn upstream_scheduler_unit_fixtures() {
             let constraints = read_constraints(&ctx, &mut lines);
             let expected = Tree::read(&ctx, &mut lines).schedule();
             let expected_map = union_map(&ctx, &mut lines);
-            let matched = constraints.try_compute_schedule().and_then(|schedule| {
+            let matched = constraints.compute_schedule().and_then(|schedule| {
                 let matched = (
-                    schedule.plain_is_equal(&expected),
-                    schedule.try_map()?.is_equal(&expected_map)?,
+                    schedule.plain_is_equal(&expected).unwrap(),
+                    schedule.map()?.is_equal(&expected_map)?,
                 );
                 if matched != (true, true) {
                     eprintln!("C\n{}\nRust\n{}", shape(&expected), shape(&schedule));
                     for (label, schedule) in [("C", &expected), ("Rust", &schedule)] {
-                        schedule.foreach_schedule_node_top_down(|node| {
+                        let _ = schedule.walk_top_down::<()>(|node| {
                             if node.kind() == isl::ScheduleNodeKind::Band {
                                 for coordinate in node.band_partial_schedule().iter() {
                                     for piece in coordinate.entries() {
@@ -284,7 +287,7 @@ fn upstream_scheduler_unit_fixtures() {
                                     }
                                 }
                             }
-                            true
+                            std::ops::ControlFlow::Continue(isl::Walk::Descend)
                         });
                     }
                 }
@@ -321,27 +324,33 @@ fn upstream_grouping_fixtures() {
         let node = path
             .into_iter()
             .fold(schedule.root(), isl::ScheduleNode::child)
-            .group(id);
+            .group(id)
+            .unwrap();
         let result = node.schedule();
         assert!(
-            result.map().is_equal(&expected_map).unwrap(),
+            result.map().unwrap().is_equal(&expected_map).unwrap(),
             "group {count} map"
         );
         let subtree = result.root().first_child();
         assert!(
             subtree
                 .subtree_expansion()
+                .unwrap()
                 .is_equal(&expected_expansion)
                 .unwrap()
         );
-        let contraction = isl::UnionMap::from_union_pw_multi_aff(subtree.subtree_contraction());
+        let contraction =
+            isl::UnionMap::from_union_pw_multi_aff(subtree.subtree_contraction().unwrap());
         assert!(
             contraction
                 .unwrap()
                 .is_equal(&expected_contraction)
                 .unwrap()
         );
-        assert!(result.plain_is_equal(&expected), "group {count} tree");
+        assert!(
+            result.plain_is_equal(&expected).unwrap(),
+            "group {count} tree"
+        );
     }
     assert_eq!(count, 3);
 }
@@ -364,13 +373,18 @@ fn upstream_tiling_fixtures() {
             isl::SetSpace::anonymous(&ctx, 0, 2),
             [ctx.val(32), ctx.val(32)],
         );
-        let result = input.root().first_child().band_tile(sizes);
+        let result = input.root().first_child().band_tile(sizes).unwrap();
         assert!(
-            result.schedule().map().is_equal(&expected_map).unwrap(),
+            result
+                .schedule()
+                .map()
+                .unwrap()
+                .is_equal(&expected_map)
+                .unwrap(),
             "{flags} tile map"
         );
         assert!(
-            result.schedule().plain_is_equal(&expected),
+            result.schedule().plain_is_equal(&expected).unwrap(),
             "{flags} tile tree"
         );
     }
@@ -476,6 +490,10 @@ fn tree_and_band_transforms_match_c() {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "One dispatch table for all C oracle tree transforms"
+)]
 fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str) {
     let output =
         run_oracle(&["STAGE4C", "transform", op, tree, path, argument, extra].map(str::to_owned));
@@ -493,46 +511,64 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
         )
     };
     let result = match op {
-        "scale" => node.band_scale(factors()),
-        "scale-down" => node.band_scale_down(factors()),
-        "mod" => node.band_mod(factors()),
-        "shift" => node.band_shift(super::stage4b::multi(&ctx, &mut lines)),
-        "split" => node.band_split(argument.parse().unwrap()),
+        "scale" => node.band_scale(factors()).unwrap(),
+        "scale-down" => node.band_scale_down(factors()).unwrap(),
+        "mod" => node.band_mod(factors()).unwrap(),
+        "shift" => node
+            .band_shift(super::stage4b::multi(&ctx, &mut lines))
+            .unwrap(),
+        "split" => node.band_split(argument.parse().unwrap()).unwrap(),
         "tile-isolate" => {
             assert_eq!(lines.next(), Some("rejected"));
             assert!(matches!(
-                node.try_band_tile(factors()),
-                Err(isl::IslError::__Bridge(_))
+                node.band_tile(factors()),
+                Err(isl::ScheduleError::AnchoredBandTransform)
             ));
             return;
         }
-        "sink" => node.band_sink(),
-        "gist" => node.band_gist(union_set(&ctx, &mut lines)),
-        "cut" => node.cut(),
-        "delete" => node.delete(),
-        "insert-filter" => node.insert_filter(union_set(&ctx, &mut lines)),
+        "sink" => node.band_sink().unwrap(),
+        "gist" => node.band_gist(union_set(&ctx, &mut lines)).unwrap(),
+        "cut" => node.cut().unwrap(),
+        "delete" => node.delete().unwrap(),
+        "insert-filter" => node.insert_filter(union_set(&ctx, &mut lines)).unwrap(),
         "insert-sequence" => {
             let first = union_set(&ctx, &mut lines);
             let second = union_set(&ctx, &mut lines);
-            node.insert_sequence([first, second])
+            node.insert_sequence([first, second]).unwrap()
         }
         "insert-set" => {
             let first = union_set(&ctx, &mut lines);
             let second = union_set(&ctx, &mut lines);
-            node.insert_set([first, second])
+            node.insert_set([first, second]).unwrap()
         }
-        "splice" => node.sequence_splice_child(argument.parse().unwrap()),
-        "splice-all" => node.sequence_splice_children(),
-        "order-before" => node.order_before(union_set(&ctx, &mut lines)),
-        "order-after" => node.order_after(union_set(&ctx, &mut lines)),
-        "graft-before" => node.graft_before(Tree::read(&ctx, &mut lines).schedule().root()),
-        "graft-after" => node.graft_after(Tree::read(&ctx, &mut lines).schedule().root()),
+        "splice" => node
+            .sequence_splice_child(argument.parse().unwrap())
+            .unwrap(),
+        "splice-all" => node.sequence_splice_children().unwrap(),
+        "order-before" => node.order_before(union_set(&ctx, &mut lines)).unwrap(),
+        "order-after" => node.order_after(union_set(&ctx, &mut lines)).unwrap(),
+        "graft-before" => node
+            .graft_before(Tree::read(&ctx, &mut lines).schedule().root())
+            .unwrap(),
+        "graft-after" => node
+            .graft_after(Tree::read(&ctx, &mut lines).schedule().root())
+            .unwrap(),
         "sequence" => input
             .sequence(Tree::read(&ctx, &mut lines).schedule())
+            .unwrap()
             .root(),
-        "set" => input.set(Tree::read(&ctx, &mut lines).schedule()).root(),
-        "intersect" => input.intersect_domain(union_set(&ctx, &mut lines)).root(),
-        "gist-params" => input.gist_domain_params(set(&ctx, &mut lines)).root(),
+        "set" => input
+            .set(Tree::read(&ctx, &mut lines).schedule())
+            .unwrap()
+            .root(),
+        "intersect" => input
+            .intersect_domain(union_set(&ctx, &mut lines))
+            .unwrap()
+            .root(),
+        "gist-params" => input
+            .gist_domain_params(set(&ctx, &mut lines))
+            .unwrap()
+            .root(),
         "pullback" => input
             .pullback_union_pw_multi_aff(
                 union_map(&ctx, &mut lines)
@@ -540,6 +576,7 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
                     .unwrap()
                     .unwrap(),
             )
+            .unwrap()
             .root(),
         "expand" => input
             .expand(
@@ -549,20 +586,25 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
                     .unwrap(),
                 Tree::read(&ctx, &mut lines).schedule(),
             )
+            .unwrap()
             .root(),
         _ => unreachable!("supported C transform"),
     };
     let expected = Tree::read(&ctx, &mut lines).schedule();
     let result = result.schedule();
     assert!(
-        result.plain_is_equal(&expected),
+        result.plain_is_equal(&expected).unwrap(),
         "{op} {path} {argument}\nRust\n{}\nC\n{}",
         shape(result),
         shape(&expected)
     );
     if !op.starts_with("graft-") {
         assert!(
-            result.map().is_equal(union_map(&ctx, &mut lines)).unwrap(),
+            result
+                .map()
+                .unwrap()
+                .is_equal(union_map(&ctx, &mut lines))
+                .unwrap(),
             "{op} map"
         );
     }
@@ -586,7 +628,7 @@ fn schedule_constraints_apply_preserves_tags() {
     let input = read_constraints(&ctx, &mut lines);
     let mapping = union_map(&ctx, &mut lines);
     let expected = read_constraints(&ctx, &mut lines);
-    let applied = input.apply(mapping);
+    let applied = input.apply(mapping).unwrap();
     assert!(applied.domain().is_equal(expected.domain()).unwrap());
     assert_eq!(applied.context().space(), expected.context().space());
     assert!(applied.context().is_equal(expected.context()).unwrap());

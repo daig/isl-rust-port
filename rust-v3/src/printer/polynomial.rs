@@ -1,49 +1,35 @@
 use super::{OutputFormat, Printer, objects::printable};
 use crate::int::Int;
 use crate::{
-    FoldKind, IslResult, LocalSpace, PwQPolynomial, PwQPolynomialFold, QPolynomial,
+    FoldKind, LocalSpace, PrintResult, PwQPolynomial, PwQPolynomialFold, QPolynomial,
     QPolynomialFold, Set, Space, Term, UnionPwQPolynomial, UnionPwQPolynomialFold, Val,
 };
 
-printable!(Term, try_print_term, print_term, write_term);
-printable!(
-    QPolynomial,
-    try_print_qpolynomial,
-    print_qpolynomial,
-    write_qpolynomial
-);
+printable!(Term, print_term, write_term);
+printable!(QPolynomial, print_qpolynomial, write_qpolynomial);
 printable!(
     QPolynomialFold,
-    try_print_qpolynomial_fold,
     print_qpolynomial_fold,
     write_qpolynomial_fold
 );
-printable!(
-    PwQPolynomial,
-    try_print_pw_qpolynomial,
-    print_pw_qpolynomial,
-    write_pw_qpolynomial
-);
+printable!(PwQPolynomial, print_pw_qpolynomial, write_pw_qpolynomial);
 printable!(
     PwQPolynomialFold,
-    try_print_pw_qpolynomial_fold,
     print_pw_qpolynomial_fold,
     write_pw_qpolynomial_fold
 );
 printable!(
     UnionPwQPolynomial,
-    try_print_union_pw_qpolynomial,
     print_union_pw_qpolynomial,
     write_union_pw_qpolynomial
 );
 printable!(
     UnionPwQPolynomialFold,
-    try_print_union_pw_qpolynomial_fold,
     print_union_pw_qpolynomial_fold,
     write_union_pw_qpolynomial_fold
 );
 
-fn denominator(poly: &QPolynomial) -> IslResult<Int> {
+fn denominator(poly: &QPolynomial) -> PrintResult<Int> {
     poly.ctx().check_tick()?;
     if let Some(value) = poly.constant_value() {
         return Ok(value
@@ -57,7 +43,7 @@ fn denominator(poly: &QPolynomial) -> IslResult<Int> {
 
 impl<S: crate::printer::sealed::Sink> Printer<S> {
     // isl has no standalone term printer. Use its polynomial syntax for a monomial.
-    fn write_term(&mut self, term: &Term) -> IslResult<()> {
+    fn write_term(&mut self, term: &Term) -> PrintResult<()> {
         let coefficient = term.coefficient();
         let space = term.local_space().space();
         match self.state.format {
@@ -83,7 +69,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn term_product(&mut self, term: &Term, coefficient: &Val) -> IslResult<()> {
+    fn term_product(&mut self, term: &Term, coefficient: &Val) -> PrintResult<()> {
         let mut powers = term
             .exponents()
             .iter()
@@ -110,7 +96,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn write_qpolynomial(&mut self, poly: &QPolynomial) -> IslResult<()> {
+    fn write_qpolynomial(&mut self, poly: &QPolynomial) -> PrintResult<()> {
         let space = poly.domain_space();
         match self.state.format {
             OutputFormat::Isl => {
@@ -125,7 +111,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn polynomial_domain(&mut self, space: &Space) -> IslResult<()> {
+    fn polynomial_domain(&mut self, space: &Space) -> PrintResult<()> {
         if !space.is_params() {
             self.named_space_body(space, false, false)?;
             self.text(" -> ")?;
@@ -133,20 +119,20 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(())
     }
 
-    fn poly_c(&mut self, poly: &QPolynomial, space: &Space) -> IslResult<()> {
+    fn poly_c(&mut self, poly: &QPolynomial, space: &Space) -> PrintResult<()> {
         let den = denominator(poly)?;
         if den == 1 {
             return self.poly(poly, space);
         }
         let den = Val::from_integer(self.ctx(), den);
-        let scaled = poly.clone().scale_val(den.clone());
+        let scaled = poly.clone().scale_val(den.clone())?;
         self.text("(")?;
         self.poly(&scaled, space)?;
         self.text(")/")?;
         self.write_val(&den)
     }
 
-    fn poly_constant(&mut self, value: &Val, first: bool) -> IslResult<()> {
+    fn poly_constant(&mut self, value: &Val, first: bool) -> PrintResult<()> {
         let negative = value.is_negative();
         if !first {
             self.text(if negative { " - " } else { " + " })?;
@@ -167,7 +153,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn poly(&mut self, poly: &QPolynomial, space: &Space) -> IslResult<()> {
+    fn poly(&mut self, poly: &QPolynomial, space: &Space) -> PrintResult<()> {
         self.ctx().check_tick()?;
         let Some(var) = poly.variable_position() else {
             return self.poly_constant(&poly.constant_value().expect("constant"), true);
@@ -219,7 +205,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         local: &LocalSpace,
         var: usize,
         exp: usize,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let base = |p: &mut Self| {
             if var < space.total_dim() {
                 p.term(space, None, &Int::one(), var + 1, false)
@@ -244,7 +230,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn fold_body(&mut self, fold: &QPolynomialFold, space: &Space) -> IslResult<()> {
+    fn fold_body(&mut self, fold: &QPolynomialFold, space: &Space) -> PrintResult<()> {
         let name = match fold.kind() {
             FoldKind::Min => "min",
             FoldKind::Max => "max",
@@ -280,14 +266,14 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(")")
     }
 
-    fn write_qpolynomial_fold(&mut self, fold: &QPolynomialFold) -> IslResult<()> {
+    fn write_qpolynomial_fold(&mut self, fold: &QPolynomialFold) -> PrintResult<()> {
         match self.state.format {
             OutputFormat::Isl | OutputFormat::C => self.fold_body(fold, fold.domain_space()),
             _ => Err(self.unsupported("qpolynomial_fold")),
         }
     }
 
-    fn write_pw_qpolynomial(&mut self, pw: &PwQPolynomial) -> IslResult<()> {
+    fn write_pw_qpolynomial(&mut self, pw: &PwQPolynomial) -> PrintResult<()> {
         let space = pw.domain_space();
         match self.state.format {
             OutputFormat::Isl => self.piecewise_polynomial(space, pw.pieces(), Self::poly),
@@ -296,7 +282,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn write_pw_qpolynomial_fold(&mut self, pw: &PwQPolynomialFold) -> IslResult<()> {
+    fn write_pw_qpolynomial_fold(&mut self, pw: &PwQPolynomialFold) -> PrintResult<()> {
         let space = pw.domain_space();
         match self.state.format {
             OutputFormat::Isl => self.piecewise_polynomial(space, pw.pieces(), Self::fold_body),
@@ -309,8 +295,8 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         &mut self,
         space: &Space,
         pieces: impl ExactSizeIterator<Item = (Set, T)>,
-        body: fn(&mut Self, &T, &Space) -> IslResult<()>,
-    ) -> IslResult<()> {
+        body: fn(&mut Self, &T, &Space) -> PrintResult<()>,
+    ) -> PrintResult<()> {
         self.parameters(space, false)?;
         self.text("{ ")?;
         if pieces.len() == 0 {
@@ -324,8 +310,8 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
     fn polynomial_pieces<T>(
         &mut self,
         pieces: impl Iterator<Item = (Set, T)>,
-        body: fn(&mut Self, &T, &Space) -> IslResult<()>,
-    ) -> IslResult<()> {
+        body: fn(&mut Self, &T, &Space) -> PrintResult<()>,
+    ) -> PrintResult<()> {
         for (i, (set, value)) in pieces.enumerate() {
             if i != 0 {
                 self.text("; ")?;
@@ -342,8 +328,8 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         &mut self,
         space: &Space,
         pieces: impl ExactSizeIterator<Item = (Set, T)>,
-        body: fn(&mut Self, &T, &Space) -> IslResult<()>,
-    ) -> IslResult<()> {
+        body: fn(&mut Self, &T, &Space) -> PrintResult<()>,
+    ) -> PrintResult<()> {
         let single = pieces.len() == 1;
         for (set, value) in pieces {
             if single && set.plain_is_universe() {
@@ -358,7 +344,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text("0")
     }
 
-    fn write_union_pw_qpolynomial(&mut self, union: &UnionPwQPolynomial) -> IslResult<()> {
+    fn write_union_pw_qpolynomial(&mut self, union: &UnionPwQPolynomial) -> PrintResult<()> {
         self.require_isl("union_pw_qpolynomial")?;
         self.parameters(union.parameter_space(), false)?;
         self.text("{ ")?;
@@ -371,7 +357,10 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.text(" }")
     }
 
-    fn write_union_pw_qpolynomial_fold(&mut self, union: &UnionPwQPolynomialFold) -> IslResult<()> {
+    fn write_union_pw_qpolynomial_fold(
+        &mut self,
+        union: &UnionPwQPolynomialFold,
+    ) -> PrintResult<()> {
         self.require_isl("union_pw_qpolynomial_fold")?;
         self.parameters(union.parameter_space(), false)?;
         self.text("{ ")?;

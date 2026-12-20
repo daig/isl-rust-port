@@ -2,21 +2,11 @@
 use super::{Schedule, ScheduleNode, ScheduleTree, ScheduleTreeKind as Tree, replace_child};
 use crate::relation::check_named_alignment;
 use crate::{
-    Id, IslError, IslResult, MapDim, MultiAff, MultiPwAff, MultiUnionPwAff, Set, SetDim, SetSpace,
+    Id, MapDim, MultiAff, MultiPwAff, MultiUnionPwAff, ScheduleResult, Set, SetDim, SetSpace,
     Space, SpaceDim, SpaceTuple, UnionMap, UnionPwMultiAff, UnionSet,
 };
 
 impl ScheduleNode {
-    /// Group instances reaching this node by their outer schedule coordinates.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the identifier belongs to another context or grouping fails.
-    #[track_caller]
-    pub fn group(self, id: Id) -> Self {
-        self.try_group(id).expect("cannot group schedule instances")
-    }
-
     /// Group instances reaching this node by their outer schedule coordinates.
     ///
     /// # Errors
@@ -27,10 +17,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if the identifier belongs to another context.
-    pub fn try_group(self, id: Id) -> IslResult<Self> {
+    #[track_caller]
+    pub fn group(self, id: Id) -> ScheduleResult<Self> {
         self.ctx().assert_same(id.ctx());
         self.ctx().check_tick()?;
-        self.try_check_insert()?;
+        self.check_insert();
         let ctx = self.ctx().clone();
         let mut grouping = Grouping::new(&self, id)?;
         let mut child = Some(ScheduleTree::new(Tree::Expansion {
@@ -77,9 +68,9 @@ struct Grouping {
 }
 
 impl Grouping {
-    fn new(node: &ScheduleNode, id: Id) -> IslResult<Self> {
-        let depth = node.try_schedule_depth()?;
-        let domain = node.domain();
+    fn new(node: &ScheduleNode, id: Id) -> ScheduleResult<Self> {
+        let depth = node.schedule_depth()?;
+        let domain = node.domain()?;
         let universe = domain.clone().universe()?;
         let (space, contraction, expansion) = if depth == 0 {
             let space =
@@ -91,7 +82,7 @@ impl Grouping {
             (space, contraction, graph.reverse()?)
         } else {
             let prefix = node
-                .try_prefix_schedule_multi_union_pw_aff()?
+                .prefix_schedule_multi_union_pw_aff()?
                 .set_tuple_id(SpaceTuple::Set, id);
             let space = prefix.set_space();
             let contraction = UnionPwMultiAff::from_multi_union_pw_aff(prefix)?
@@ -104,9 +95,7 @@ impl Grouping {
         let group = expansion.clone().domain()?.coalesce()?;
         let group_universe = group.clone().universe()?;
         if !group_universe.is_disjoint(&universe)? {
-            return Err(IslError::__Bridge(
-                "group instances already reach node".into(),
-            ));
+            return Err(crate::ScheduleError::GroupAlreadyPresent);
         }
         Ok(Self {
             domain,
@@ -121,7 +110,7 @@ impl Grouping {
         })
     }
 
-    fn update(&mut self, node: &ScheduleNode, kind: &mut Tree) -> IslResult<()> {
+    fn update(&mut self, node: &ScheduleNode, kind: &mut Tree) -> ScheduleResult<()> {
         match kind {
             Tree::Band { state, .. } => {
                 state.partial_schedule = self.update_band(node, state.partial_schedule.clone())?;
@@ -134,9 +123,7 @@ impl Grouping {
             }
             Tree::Domain { domain: outer, .. } => {
                 if !self.domain.is_subset(&*outer)? {
-                    return Err(IslError::__Bridge(
-                        "grouped domain should be part of outer domain".into(),
-                    ));
+                    return Err(crate::ScheduleError::GroupOutsideDomain);
                 }
                 *outer = outer
                     .clone()
@@ -145,7 +132,7 @@ impl Grouping {
                 self.finished = true;
             }
             Tree::Context { .. } if node.depth() > 1 => {
-                let outer = node.try_universe_domain()?;
+                let outer = node.universe_domain()?;
                 self.drop_local_parameters(outer.parameter_space())?;
             }
             Tree::Expansion {
@@ -157,17 +144,15 @@ impl Grouping {
                 self.finished = true;
             }
             Tree::Extension { .. } => {
-                return Err(IslError::__Bridge(
-                    "grouping not allowed in extended tree".into(),
-                ));
+                return Err(crate::ScheduleError::ExtendedTreeGrouping);
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn covers(&self, node: &ScheduleNode) -> IslResult<bool> {
-        node.domain()
+    fn covers(&self, node: &ScheduleNode) -> ScheduleResult<bool> {
+        node.domain()?
             .intersect(self.universe.clone())?
             .is_subset(&self.domain)
             .map_err(Into::into)
@@ -177,12 +162,12 @@ impl Grouping {
         &self,
         node: &ScheduleNode,
         mut partial: MultiUnionPwAff,
-    ) -> IslResult<MultiUnionPwAff> {
+    ) -> ScheduleResult<MultiUnionPwAff> {
         if self.covers(node)? {
-            let keep = node.domain().universe()?.subtract(self.universe.clone())?;
+            let keep = node.domain()?.universe()?.subtract(self.universe.clone())?;
             partial = partial.intersect_domain(keep)?;
         }
-        let start = node.try_schedule_depth()?;
+        let start = node.schedule_depth()?;
         let schedule = self
             .identity
             .clone()
@@ -202,11 +187,9 @@ impl Grouping {
         &self,
         contraction: &mut UnionPwMultiAff,
         expansion: &mut UnionMap,
-    ) -> IslResult<()> {
+    ) -> ScheduleResult<()> {
         if !self.domain.is_subset(&expansion.clone().range()?)? {
-            return Err(IslError::__Bridge(
-                "grouped domain should be part of outer expansion domain".into(),
-            ));
+            return Err(crate::ScheduleError::GroupOutsideExpansion);
         }
         let graph = UnionMap::from_union_pw_multi_aff(self.contraction.clone())?;
         let transformed = expansion.clone().apply_range(graph)?;
@@ -228,7 +211,7 @@ impl Grouping {
         Ok(())
     }
 
-    fn drop_local_parameters(&mut self, model: &Space) -> IslResult<()> {
+    fn drop_local_parameters(&mut self, model: &Space) -> ScheduleResult<()> {
         check_named_alignment(self.expansion.parameter_space(), model);
         let aligned = self.expansion.clone().align_params(model);
         let first = model.n_param();
@@ -273,7 +256,7 @@ impl Grouping {
     }
 }
 
-fn drop_mapping_parameters(mapping: &UnionMap, model: &Space) -> IslResult<UnionMap> {
+fn drop_mapping_parameters(mapping: &UnionMap, model: &Space) -> ScheduleResult<UnionMap> {
     let mut result = UnionMap::empty(model.clone());
     let first = model.n_param();
     let end = mapping.parameter_space().n_param();
@@ -290,9 +273,7 @@ fn drop_mapping_parameters(mapping: &UnionMap, model: &Space) -> IslResult<Union
                         .iter()
                         .any(|v| !v.is_zero())
                     {
-                        return Err(IslError::__Bridge(
-                            "grouping above context uses a local parameter".into(),
-                        ));
+                        return Err(crate::ScheduleError::GroupLocalParameter);
                     }
                 }
             }

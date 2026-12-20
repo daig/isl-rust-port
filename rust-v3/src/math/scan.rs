@@ -334,7 +334,9 @@ mod tests {
     #[test]
     fn huge_box_prefix_is_lazy() {
         let ctx = Context::new();
-        let set = ctx.read_set("{ [i,j] : 0 <= i < 100000 and 0 <= j < 100000 }");
+        let set = ctx
+            .read_set("{ [i,j] : 0 <= i < 100000 and 0 <= j < 100000 }")
+            .unwrap();
         let prefix = ctx
             .with_max_operations(10000, |_| {
                 set.points()?

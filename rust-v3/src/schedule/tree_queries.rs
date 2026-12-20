@@ -1,36 +1,10 @@
 use super::{ResolvedNode, Schedule, ScheduleNode, ScheduleNodeKind, ScheduleTreeKind};
 use crate::{
-    IslError, IslResult, MultiUnionPwAff, MultiVal, SetSpace, UnionMap, UnionPwMultiAff, UnionSet,
+    MultiUnionPwAff, MultiVal, ScheduleError, ScheduleResult, SetSpace, UnionMap, UnionPwMultiAff,
+    UnionSet,
 };
 
-macro_rules! query {
-    ($name:ident, $fallible:ident, $result:ty) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the query fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self) -> $result {
-            self.$fallible().expect("schedule query failed")
-        }
-    };
-}
-
 impl Schedule {
-    /// Compare schedule trees, including band properties and AST options.
-    ///
-    /// # Panics
-    ///
-    /// Panics if contexts differ or the comparison is interrupted.
-    #[must_use]
-    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
-        let other = other.borrow();
-        self.try_plain_is_equal(other)
-            .expect("schedule comparison failed")
-    }
-
     /// Compare schedule trees, propagating quota, cancellation and relation errors.
     ///
     /// # Errors
@@ -40,7 +14,8 @@ impl Schedule {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> ScheduleResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let mut pending = vec![(self.root(), other.root())];
@@ -57,23 +32,22 @@ impl Schedule {
         Ok(true)
     }
 
-    query!(map, try_map, UnionMap);
-
     /// Extract the subtree schedule below the domain node.
     ///
     /// # Errors
     ///
     /// Returns an error for an unsupported tree or an interrupted computation.
-    pub fn try_map(&self) -> IslResult<UnionMap> {
+    #[track_caller]
+    pub fn map(&self) -> ScheduleResult<UnionMap> {
         self.ctx().check_tick()?;
         if self.root().kind() != ScheduleNodeKind::Domain {
-            return Err(IslError::__Bridge("root node not a domain node".into()));
+            return Err(crate::ScheduleError::DomainRootRequired);
         }
-        self.root().first_child().try_subtree_schedule_union_map()
+        self.root().first_child().subtree_schedule_union_map()
     }
 }
 
-fn equal_payload(a: &ScheduleNode, b: &ScheduleNode) -> IslResult<bool> {
+fn equal_payload(a: &ScheduleNode, b: &ScheduleNode) -> ScheduleResult<bool> {
     use ScheduleTreeKind as Tree;
     let (ResolvedNode::Explicit(a), ResolvedNode::Explicit(b)) = (a.resolved(), b.resolved())
     else {
@@ -116,18 +90,6 @@ fn equal_payload(a: &ScheduleNode, b: &ScheduleNode) -> IslResult<bool> {
 }
 
 impl ScheduleNode {
-    /// Compare cursor positions in the same schedule.
-    ///
-    /// # Panics
-    ///
-    /// Panics if contexts differ or the comparison is interrupted.
-    #[must_use]
-    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
-        let other = other.borrow();
-        self.try_is_equal(other)
-            .expect("schedule position comparison failed")
-    }
-
     /// Compare cursor positions, propagating interruption.
     ///
     /// # Errors
@@ -137,22 +99,12 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> ScheduleResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        self.try_same_position(other)
-    }
-
-    /// Compare cursor positions in the same schedule.
-    ///
-    /// # Panics
-    ///
-    /// Panics if contexts differ or the comparison is interrupted.
-    #[must_use]
-    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
-        let other = other.borrow();
-        self.is_equal(other)
+        self.try_same_position(other).map_err(Into::into)
     }
 
     /// Compare cursor positions, propagating interruption.
@@ -164,23 +116,19 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if any operand belongs to another context.
-    pub fn try_plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> ScheduleResult<bool> {
         let other = other.borrow();
-        self.try_is_equal(other)
+        self.is_equal(other)
     }
-
-    query!(
-        subtree_schedule_union_map,
-        try_subtree_schedule_union_map,
-        UnionMap
-    );
 
     /// Extract the remaining schedule, using expanded domains below expansions.
     ///
     /// # Errors
     ///
     /// Returns an error for an unsupported tree or an interrupted computation.
-    pub fn try_subtree_schedule_union_map(&self) -> IslResult<UnionMap> {
+    #[track_caller]
+    pub fn subtree_schedule_union_map(&self) -> ScheduleResult<UnionMap> {
         use ScheduleNodeKind as Kind;
         let mut node = self.clone();
         loop {
@@ -189,7 +137,7 @@ impl ScheduleNode {
                 Kind::Context | Kind::Guard | Kind::Mark => {}
                 Kind::Band if node.band_n_member() == 0 => {}
                 Kind::Leaf => {
-                    return UnionMap::from_domain(self.try_universe_domain()?).map_err(Into::into);
+                    return UnionMap::from_domain(self.universe_domain()?).map_err(Into::into);
                 }
                 _ => break,
             }
@@ -199,15 +147,14 @@ impl ScheduleNode {
         extend_schedule(node, initial)
     }
 
-    query!(subtree_expansion, try_subtree_expansion, UnionMap);
-
     /// Compose expansions from the reaching domain to the leaves.
     ///
     /// # Errors
     ///
     /// Returns an error if an expansion, contraction or traversal fails.
-    pub fn try_subtree_expansion(&self) -> IslResult<UnionMap> {
-        let domain = self.try_universe_domain()?;
+    #[track_caller]
+    pub fn subtree_expansion(&self) -> ScheduleResult<UnionMap> {
+        let domain = self.universe_domain()?;
         let initial = UnionMap::from_union_pw_multi_aff(domain.identity_union_pw_multi_aff()?)?;
         let result = UnionMap::empty(initial.parameter_space().clone());
         collect_leaf_maps(
@@ -229,19 +176,14 @@ impl ScheduleNode {
         )
     }
 
-    query!(
-        subtree_contraction,
-        try_subtree_contraction,
-        UnionPwMultiAff
-    );
-
     /// Compose contractions from the leaves to the reaching domain.
     ///
     /// # Errors
     ///
     /// Returns an error if an expansion, contraction or traversal fails.
-    pub fn try_subtree_contraction(&self) -> IslResult<UnionPwMultiAff> {
-        let initial = self.try_universe_domain()?.identity_union_pw_multi_aff()?;
+    #[track_caller]
+    pub fn subtree_contraction(&self) -> ScheduleResult<UnionPwMultiAff> {
+        let initial = self.universe_domain()?.identity_union_pw_multi_aff()?;
         let result = UnionPwMultiAff::empty(initial.parameter_space().clone());
         collect_leaf_maps(
             self,
@@ -276,9 +218,9 @@ fn collect_leaf_maps<T: Clone>(
     root: &ScheduleNode,
     initial: T,
     mut result: T,
-    enter: impl Fn(&ScheduleNode, T) -> IslResult<T>,
-    combine: impl Fn(T, T) -> IslResult<T>,
-) -> IslResult<T> {
+    enter: impl Fn(&ScheduleNode, T) -> ScheduleResult<T>,
+    combine: impl Fn(T, T) -> ScheduleResult<T>,
+) -> ScheduleResult<T> {
     let mut pending = vec![(root.clone(), initial)];
     while let Some((node, outer)) = pending.pop() {
         root.ctx().check_tick()?;
@@ -295,7 +237,7 @@ fn collect_leaf_maps<T: Clone>(
     Ok(result)
 }
 
-fn initial_domain(node: &ScheduleNode) -> IslResult<UnionSet> {
+fn initial_domain(node: &ScheduleNode) -> ScheduleResult<UnionSet> {
     use ScheduleNodeKind as Kind;
     node.ctx().check_tick()?;
     match node.kind() {
@@ -322,17 +264,15 @@ fn initial_domain(node: &ScheduleNode) -> IslResult<UnionSet> {
             Ok(domain)
         }
         Kind::Extension => Err(extension_error()),
-        _ => Err(IslError::__Bridge(
-            "expected a node with schedule information".into(),
-        )),
+        _ => panic!("expected a node with schedule information"),
     }
 }
 
-fn extension_error() -> IslError {
-    IslError::__Bridge("cannot construct subtree schedule of tree with extension nodes".into())
+fn extension_error() -> ScheduleError {
+    crate::ScheduleError::ExtensionSubtreeSchedule
 }
 
-fn extend_schedule(mut node: ScheduleNode, mut outer: UnionMap) -> IslResult<UnionMap> {
+fn extend_schedule(mut node: ScheduleNode, mut outer: UnionMap) -> ScheduleResult<UnionMap> {
     use ScheduleNodeKind as Kind;
     loop {
         node.ctx().check_tick()?;
@@ -352,7 +292,7 @@ fn extend_schedule(mut node: ScheduleNode, mut outer: UnionMap) -> IslResult<Uni
     }
 }
 
-fn extend_branches(node: &ScheduleNode, outer: &UnionMap) -> IslResult<UnionMap> {
+fn extend_branches(node: &ScheduleNode, outer: &UnionMap) -> ScheduleResult<UnionMap> {
     let separate = node.child_count() > 1
         && (node.kind() == ScheduleNodeKind::Sequence || node.ctx().schedule_separate_components());
     let mut result = UnionMap::empty(outer.parameter_space().clone());
@@ -390,7 +330,7 @@ fn extend_branches(node: &ScheduleNode, outer: &UnionMap) -> IslResult<UnionMap>
     Ok(result)
 }
 
-fn pad_schedule(map: UnionMap, extra: usize) -> IslResult<UnionMap> {
+fn pad_schedule(map: UnionMap, extra: usize) -> ScheduleResult<UnionMap> {
     if map.plain_is_empty() {
         return Ok(map);
     }
@@ -399,7 +339,7 @@ fn pad_schedule(map: UnionMap, extra: usize) -> IslResult<UnionMap> {
         .map_err(Into::into)
 }
 
-fn constant_schedule(domain: UnionSet, width: usize, value: usize) -> IslResult<UnionMap> {
+fn constant_schedule(domain: UnionSet, width: usize, value: usize) -> ScheduleResult<UnionMap> {
     let space = SetSpace::anonymous(domain.ctx(), 0, width);
     let mut constants = MultiVal::zero(space);
     if width == 1 {

@@ -1,11 +1,11 @@
 use super::bound::Bounds;
 use super::poly::val_sign;
-use super::{dim_offset, dim_size, invalid, normalize_range, set_space, space_dim};
+use super::{dim_offset, dim_size, normalize_range, set_space, space_dim};
 use crate::int::Int;
 use crate::math::{seq, tab::Tab};
 use crate::storage::IntVec;
 use crate::{
-    Aff, BasicSet, Constraint, FoldKind, IslResult, LocalSpace, QPolynomial, Set, SetDim, Space,
+    Aff, BasicSet, Constraint, FoldKind, LimitResult, LocalSpace, QPolynomial, Set, SetDim, Space,
     SpaceDim, Val,
 };
 use core::{cmp::Ordering, ops::RangeBounds};
@@ -13,38 +13,33 @@ use core::{cmp::Ordering, ops::RangeBounds};
 type BoundRows<'a> = Vec<(usize, &'a [Int])>;
 
 impl Constraint {
-    #[must_use]
-    /// Extract the affine bound defined by the constraint.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn bound(&self, dim: SetDim, pos: usize) -> Aff {
-        self.try_bound(dim, pos).expect("constraint bound failed")
-    }
-
     /// Extract the affine bound defined by the constraint.
     ///
     /// # Errors
     ///
     /// Returns an error if the context interrupts the computation.
-    pub fn try_bound(&self, dim: SetDim, pos: usize) -> IslResult<Aff> {
+    #[track_caller]
+    ///
+    /// # Panics
+    /// Panics if the dimension is invalid or the constraint has no explicit bound for it.
+    pub fn bound(&self, dim: SetDim, pos: usize) -> LimitResult<Aff> {
         self.ctx().check_tick()?;
         let space = self.local_space().space();
-        if !space.is_set() || pos >= dim_size(space, dim) {
-            return Err(invalid("invalid constraint bound dimension"));
-        }
+        assert!(
+            space.is_set() && pos < dim_size(space, dim),
+            "invalid constraint bound dimension"
+        );
         let mut coefficients = self.coefficients().into_values();
         let column = 1 + dim_offset(space, dim) + pos;
         let coefficient = std::mem::replace(&mut coefficients[column], Int::zero());
-        if coefficient.is_zero() {
-            return Err(invalid(
-                "constraint does not define a bound on given dimension",
-            ));
-        }
-        if !self.local_space().divs_known() {
-            return Err(invalid("constraint bound contains unknown divisions"));
-        }
+        assert!(
+            !coefficient.is_zero(),
+            "constraint does not define a bound on given dimension"
+        );
+        assert!(
+            self.local_space().divs_known(),
+            "constraint bound contains unknown divisions"
+        );
         if coefficient > 0 {
             seq::neg(&mut coefficients);
         }
@@ -57,7 +52,7 @@ impl Constraint {
 }
 
 impl LocalSpace {
-    fn lifted_division_constraints(&self) -> IslResult<BasicSet> {
+    fn lifted_division_constraints(&self) -> LimitResult<BasicSet> {
         let ctx = self.ctx();
         let space = self.space().clone().add_dims(SpaceDim::Set, self.n_div());
         let local = Self::from(space);
@@ -85,33 +80,33 @@ impl LocalSpace {
         Ok(result)
     }
 
-    pub(super) fn lift_basic_set(&self, basic: BasicSet) -> IslResult<BasicSet> {
+    pub(super) fn lift_basic_set(&self, basic: BasicSet) -> LimitResult<BasicSet> {
         self.ctx().assert_same(basic.ctx());
         self.ctx().check_tick()?;
-        if !self.is_set() || self.space() != basic.space() {
-            return Err(invalid("local space and basic set spaces differ"));
-        }
+        assert!(
+            self.is_set() && self.space() == basic.space(),
+            "local space and basic set spaces differ"
+        );
         if self.n_div() == 0 {
             return Ok(basic);
         }
         basic
             .add_set_dims(self.n_div())
             .intersect(self.lifted_division_constraints()?)
-            .map_err(Into::into)
     }
 
-    pub(super) fn lift_set(&self, set: Set) -> IslResult<Set> {
+    pub(super) fn lift_set(&self, set: Set) -> LimitResult<Set> {
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
-        if !self.is_set() || self.space() != set.space() {
-            return Err(invalid("local space and set spaces differ"));
-        }
+        assert!(
+            self.is_set() && self.space() == set.space(),
+            "local space and set spaces differ"
+        );
         if self.n_div() == 0 {
             return Ok(set);
         }
         set.add_set_dims(self.n_div())
             .intersect(Set::from_basic_set(self.lifted_division_constraints()?))
-            .map_err(Into::into)
     }
 }
 
@@ -129,30 +124,16 @@ fn variable_half(space: &Space, variable: usize, positive: bool) -> Set {
 }
 
 impl Set {
-    #[must_use]
-    /// Split the domain into nonnegative and negative parts for the selected dimensions.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or the context interrupts it.
-    pub fn split_dims(self, dim: SetDim, range: impl RangeBounds<usize>) -> Self {
-        self.try_split_dims(dim, range)
-            .expect("set dimension split failed")
-    }
-
     /// Split the domain into nonnegative and negative parts for the selected dimensions.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dimension selection is invalid or the context interrupts the computation.
-    pub fn try_split_dims(
-        mut self,
-        dim: SetDim,
-        range: impl RangeBounds<usize>,
-    ) -> IslResult<Self> {
+    /// Reports cancellation or quota exhaustion.
+    #[track_caller]
+    pub fn split_dims(mut self, dim: SetDim, range: impl RangeBounds<usize>) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        let (first, count) = normalize_range(dim_size(self.space(), dim), range)?;
+        let (first, count) = normalize_range(dim_size(self.space(), dim), range);
         let first = first + dim_offset(self.space(), dim);
         for variable in first..first + count {
             ctx.check_tick()?;
@@ -168,8 +149,8 @@ impl Set {
 
     pub(crate) fn foreach_orthant(
         self,
-        mut f: impl FnMut(Self, &[i32]) -> IslResult<()>,
-    ) -> IslResult<()> {
+        mut f: impl FnMut(Self, &[i32]) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         let mut signs = vec![0; self.space().total_dim()];
         self.orthants(0, &mut signs, &mut f)
     }
@@ -178,8 +159,8 @@ impl Set {
         self,
         first: usize,
         signs: &mut [i32],
-        f: &mut impl FnMut(Self, &[i32]) -> IslResult<()>,
-    ) -> IslResult<()> {
+        f: &mut impl FnMut(Self, &[i32]) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         self.ctx().check_tick()?;
         if self.plain_is_empty() {
             return Ok(());
@@ -200,13 +181,19 @@ impl Set {
 }
 
 impl BasicSet {
-    pub(crate) fn dims_get_sign(&self, dim: SetDim, first: usize, n: usize) -> IslResult<Vec<i32>> {
+    pub(crate) fn dims_get_sign(
+        &self,
+        dim: SetDim,
+        first: usize,
+        n: usize,
+    ) -> LimitResult<Vec<i32>> {
         let ctx = self.ctx();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        if first > dim_size(self.space(), dim) || n > dim_size(self.space(), dim) - first {
-            return Err(invalid("invalid sign query dimension range"));
-        }
+        assert!(
+            !(first > dim_size(self.space(), dim) || n > dim_size(self.space(), dim) - first),
+            "invalid sign query dimension range"
+        );
         let data = self.relation_data();
         let mut tab = Tab::from_basic_map(data, false, tick)?;
         let snapshot = tab.snap();
@@ -237,13 +224,14 @@ impl BasicSet {
         &self,
         dim: SetDim,
         pos: usize,
-        mut f: impl FnMut(Option<Constraint>, Option<Constraint>, Self) -> IslResult<()>,
-    ) -> IslResult<()> {
+        mut f: impl FnMut(Option<Constraint>, Option<Constraint>, Self) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         let ctx = self.ctx();
         ctx.check_tick()?;
-        if pos >= dim_size(self.space(), dim) {
-            return Err(invalid("invalid bound pair dimension"));
-        }
+        assert!(
+            pos < dim_size(self.space(), dim),
+            "invalid bound pair dimension"
+        );
         let column = 1 + dim_offset(self.space(), dim) + pos;
         let data = self.relation_data();
         for i in 0..data.eq.rows() {
@@ -266,7 +254,7 @@ impl BasicSet {
             return f(None, None, context);
         }
 
-        let compare = |context: Self, a: &[Int], b: &[Int], strict: bool| -> IslResult<Self> {
+        let compare = |context: Self, a: &[Int], b: &[Int], strict: bool| -> LimitResult<Self> {
             ctx.check_tick()?;
             let mut comparison = Vec::with_capacity(a.len() - 1);
             for (i, (a_i, b_i)) in a.iter().zip(b).enumerate() {
@@ -338,7 +326,7 @@ impl BasicSet {
         dim: SetDim,
         pos: usize,
         column: usize,
-    ) -> IslResult<(Self, BoundRows<'_>, BoundRows<'_>)> {
+    ) -> LimitResult<(Self, BoundRows<'_>, BoundRows<'_>)> {
         let ctx = self.ctx();
         ctx.check_tick()?;
         let data = self.relation_data();
@@ -381,7 +369,7 @@ pub(super) fn bound_on_domain(
     domain: BasicSet,
     qp: QPolynomial,
     bounds: &mut Bounds,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
     let n_param = qp.dim(SetDim::Param);
@@ -390,8 +378,8 @@ pub(super) fn bound_on_domain(
         return bounds.add_guarded(domain, qp, true);
     }
     let split = Set::from_basic_set(domain)
-        .try_split_dims(SetDim::Param, ..)?
-        .try_split_dims(SetDim::Set, ..)?;
+        .split_dims(SetDim::Param, ..)?
+        .split_dims(SetDim::Set, ..)?;
     let sign = if bounds.kind() == FoldKind::Min {
         -1
     } else {
@@ -418,7 +406,7 @@ struct RangePropagation<'a> {
 }
 
 impl RangePropagation<'_> {
-    fn has_sign(&self, domain: &BasicSet, qp: &QPolynomial, target_sign: i32) -> IslResult<bool> {
+    fn has_sign(&self, domain: &BasicSet, qp: &QPolynomial, target_sign: i32) -> LimitResult<bool> {
         domain.ctx().assert_same(qp.ctx());
         domain.ctx().check_tick()?;
         let n_param = qp.dim(SetDim::Param);
@@ -427,7 +415,7 @@ impl RangePropagation<'_> {
             .move_dims((SetDim::Set, 0), (SetDim::Param, 0), n_param);
         let qp = qp
             .clone()
-            .try_move_dims(SetDim::Set, 0, SetDim::Param, ..)?;
+            .checked_move_dims(SetDim::Set, 0, SetDim::Param, ..)?;
         let kind = if target_sign > 0 {
             FoldKind::Min
         } else {
@@ -442,23 +430,28 @@ impl RangePropagation<'_> {
         .propagate(domain, &qp, false, &mut bounds)?;
         let (optimum, _) = bounds.finish()?;
         let value = if target_sign > 0 {
-            optimum.min()
+            optimum.min()?
         } else {
-            optimum.max()
+            optimum.max()?
         };
         Ok(value.is_finite() && target_sign * val_sign(&value) >= 0)
     }
 
-    fn monotonicity(&self, domain: &BasicSet, qp: &QPolynomial, position: usize) -> IslResult<i32> {
+    fn monotonicity(
+        &self,
+        domain: &BasicSet,
+        qp: &QPolynomial,
+        position: usize,
+    ) -> LimitResult<i32> {
         domain.ctx().assert_same(qp.ctx());
         domain.ctx().check_tick()?;
         let space = set_space(qp.domain_space().clone());
-        let variable = QPolynomial::try_var_on_domain(space.clone(), SetDim::Set, position)?;
-        let next = variable.try_add(QPolynomial::one_on_domain(space))?;
+        let variable = QPolynomial::checked_var_on_domain(space.clone(), SetDim::Set, position)?;
+        let next = variable.add(QPolynomial::one_on_domain(space))?;
         let difference = qp
             .clone()
-            .try_substitute(SetDim::Set, position, &[next])?
-            .try_sub(qp.clone())?;
+            .substitute(SetDim::Set, position, &[next])?
+            .sub(qp.clone())?;
         if self.has_sign(domain, &difference, 1)? {
             Ok(1)
         } else if self.has_sign(domain, &difference, -1)? {
@@ -474,7 +467,7 @@ impl RangePropagation<'_> {
         qp: &QPolynomial,
         tight: bool,
         bounds: &mut Bounds,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         domain.ctx().assert_same(qp.ctx());
         domain.ctx().check_tick()?;
         let n_var = qp.dim(SetDim::Set);
@@ -509,10 +502,10 @@ impl RangePropagation<'_> {
                 let positive = qp.terms_of_sign(self.signs, sign)?;
                 let negative = qp.terms_of_sign(self.signs, -sign)?;
                 self.plug_in(positive, position, upper, &mut tight)?
-                    .try_add(self.plug_in(negative, position, lower, &mut tight)?)?
+                    .add(self.plug_in(negative, position, lower, &mut tight)?)?
             };
             let qp = qp
-                .try_drop_dims(SetDim::Set, position..=position)?
+                .checked_drop_dims(SetDim::Set, position..=position)?
                 .reset_domain_space(region.space().clone());
             self.propagate(region, &qp, tight, bounds)
         })
@@ -524,7 +517,7 @@ impl RangePropagation<'_> {
         position: usize,
         sub: QPolynomial,
         tight: &mut bool,
-    ) -> IslResult<QPolynomial> {
+    ) -> LimitResult<QPolynomial> {
         qp.ctx().assert_same(sub.ctx());
         qp.ctx().check_tick()?;
         if !qp.involves_dims(SetDim::Set, position..=position) {
@@ -534,7 +527,7 @@ impl RangePropagation<'_> {
             *tight = false;
             return Ok(signed_infty(qp.domain_space(), self.sign));
         }
-        qp.try_substitute(SetDim::Set, position, &[sub])
+        qp.substitute(SetDim::Set, position, &[sub])
     }
 }
 
@@ -552,11 +545,11 @@ fn constraint_polynomial(
     space: &Space,
     position: usize,
     sign: i32,
-) -> IslResult<QPolynomial> {
+) -> LimitResult<QPolynomial> {
     if let Some(constraint) = constraint {
         space.ctx().assert_same(constraint.ctx());
         Ok(
-            QPolynomial::try_from_constraint(constraint, SetDim::Set, position)?
+            QPolynomial::checked_from_constraint(constraint, SetDim::Set, position)?
                 .reset_domain_space(space.clone()),
         )
     } else {

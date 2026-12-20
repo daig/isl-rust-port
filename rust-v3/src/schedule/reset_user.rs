@@ -1,43 +1,24 @@
 use super::{Schedule, ScheduleNode, ScheduleTreeKind as Tree};
 use crate::{
-    Id, IslResult, MultiAff, MultiUnionPwAff, PwAff, PwMultiAff, SetSpace, Space, UnionMap,
+    Id, MultiAff, MultiUnionPwAff, PwAff, PwMultiAff, ScheduleResult, SetSpace, Space, UnionMap,
     UnionPwAff, UnionPwMultiAff, UnionSet,
 };
 
 impl Schedule {
     /// Strip [`crate::IdToken`]s from tuple and parameter identifiers throughout the schedule.
     ///
-    /// # Panics
-    ///
-    /// Panics if resetting identifiers fails or the computation is interrupted.
-    #[must_use]
-    pub fn strip_id_tokens(self) -> Self {
-        self.try_strip_id_tokens()
-            .expect("cannot reset schedule identifiers")
-    }
-
-    /// Strip [`crate::IdToken`]s from tuple and parameter identifiers throughout the schedule.
-    ///
     /// # Errors
     ///
     /// Returns an error if the computation fails or is interrupted.
-    pub fn try_strip_id_tokens(self) -> IslResult<Self> {
+    #[track_caller]
+    pub fn strip_id_tokens(self) -> crate::LimitResult<Self> {
         let mut reset = ResetUser::default();
-        self.try_map_schedule_node_bottom_up(|node| reset.node(node))
+        self.map_schedule_node_bottom_up(|node| reset.node(node))
+            .map_err(crate::ScheduleError::limit)
     }
 }
 
 impl ScheduleNode {
-    /// Strip [`crate::IdToken`]s from tuple and parameter identifiers in this node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if resetting identifiers fails or the computation is interrupted.
-    pub fn strip_id_tokens(self) -> Self {
-        self.try_strip_id_tokens()
-            .expect("cannot reset schedule node identifiers")
-    }
-
     /// Strip [`crate::IdToken`]s from tuple and parameter identifiers in this node.
     ///
     /// # Errors
@@ -47,8 +28,11 @@ impl ScheduleNode {
     /// # Panics
     ///
     /// Panics if the tree contains an internally inconsistent expression space.
-    pub fn try_strip_id_tokens(self) -> IslResult<Self> {
-        ResetUser::default().node(self)
+    #[track_caller]
+    pub fn strip_id_tokens(self) -> crate::LimitResult<Self> {
+        ResetUser::default()
+            .node(self)
+            .map_err(crate::ScheduleError::limit)
     }
 }
 
@@ -58,7 +42,7 @@ struct ResetUser {
 }
 
 impl ResetUser {
-    fn node(&mut self, node: ScheduleNode) -> IslResult<ScheduleNode> {
+    fn node(&mut self, node: ScheduleNode) -> ScheduleResult<ScheduleNode> {
         node.try_edit_payload(|kind| {
             match kind {
                 Tree::Band { state, .. } => {
@@ -102,17 +86,20 @@ impl ResetUser {
         })
     }
 
-    fn space(&mut self, space: &Space) -> IslResult<Space> {
-        space.clone().reset_user_ids(&mut self.anonymous)
+    fn space(&mut self, space: &Space) -> ScheduleResult<Space> {
+        space
+            .clone()
+            .reset_user_ids(&mut self.anonymous)
+            .map_err(Into::into)
     }
 
-    fn consistent_space(&mut self, space: &Space, model: &Space) -> IslResult<Space> {
+    fn consistent_space(&mut self, space: &Space, model: &Space) -> ScheduleResult<Space> {
         let mut space = self.space(space)?;
         space.replace_param_ids(model);
         Ok(space)
     }
 
-    fn union_set(&mut self, set: &UnionSet) -> IslResult<UnionSet> {
+    fn union_set(&mut self, set: &UnionSet) -> ScheduleResult<UnionSet> {
         let params = self.space(set.parameter_space())?;
         let mut result = UnionSet::empty(params.clone());
         for mut member in set.entries() {
@@ -124,7 +111,7 @@ impl ResetUser {
         Ok(result)
     }
 
-    fn union_map(&mut self, map: &UnionMap) -> IslResult<UnionMap> {
+    fn union_map(&mut self, map: &UnionMap) -> ScheduleResult<UnionMap> {
         let params = self.space(map.parameter_space())?;
         let mut result = UnionMap::empty(params.clone());
         for member in map.entries() {
@@ -135,7 +122,7 @@ impl ResetUser {
         Ok(result)
     }
 
-    fn scalar(&mut self, value: &UnionPwAff) -> IslResult<UnionPwAff> {
+    fn scalar(&mut self, value: &UnionPwAff) -> ScheduleResult<UnionPwAff> {
         let params = self.space(value.parameter_space())?;
         let mut result = UnionPwAff::empty(params.clone());
         for member in value.entries() {
@@ -154,7 +141,7 @@ impl ResetUser {
         Ok(result)
     }
 
-    fn contraction(&mut self, value: &UnionPwMultiAff) -> IslResult<UnionPwMultiAff> {
+    fn contraction(&mut self, value: &UnionPwMultiAff) -> ScheduleResult<UnionPwMultiAff> {
         let params = self.space(value.parameter_space())?;
         let mut result = UnionPwMultiAff::empty(params.clone());
         for member in value.entries() {
@@ -198,10 +185,13 @@ mod tests {
                     .unwrap()
                     .unwrap(),
             )
-            .strip_id_tokens();
+            .unwrap()
+            .strip_id_tokens()
+            .unwrap();
         assert!(
             schedule
                 .map()
+                .unwrap()
                 .domain()
                 .unwrap()
                 .is_equal(schedule.domain())

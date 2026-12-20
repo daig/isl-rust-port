@@ -1,5 +1,5 @@
 use super::{AstLoopType, Schedule, ScheduleNode, parameters_match, transforms::invalid};
-use crate::{Id, IslResult, MultiUnionPwAff, Set, UnionMap, UnionPwMultiAff, UnionSet};
+use crate::{Id, MultiUnionPwAff, ScheduleResult, Set, UnionMap, UnionPwMultiAff, UnionSet};
 use std::borrow::Borrow;
 
 /// Band attributes. Empty vectors retain the defaults. Otherwise provide one
@@ -14,7 +14,7 @@ pub struct BandSpec {
 }
 
 impl BandSpec {
-    fn apply(self, mut node: ScheduleNode) -> IslResult<ScheduleNode> {
+    fn apply(self, mut node: ScheduleNode) -> ScheduleResult<ScheduleNode> {
         let n = node.band_n_member();
         for count in [
             self.coincident.len(),
@@ -129,17 +129,17 @@ impl ScheduleSpec {
     }
 
     // Return the updated cursor at the same depth so siblings see prior edits.
-    fn lower(self, node: ScheduleNode) -> IslResult<ScheduleNode> {
+    fn lower(self, node: ScheduleNode) -> ScheduleResult<ScheduleNode> {
         node.ctx().check_tick()?;
         let (parent, child) = match self.0 {
             Kind::Leaf => return Ok(node),
             Kind::Band(partial, opts, c) => {
-                (opts.apply(node.try_insert_partial_schedule(partial)?)?, c)
+                (opts.apply(node.insert_partial_schedule(partial)?)?, c)
             }
-            Kind::Context(v, c) => (node.try_insert_context(v)?, c),
-            Kind::Guard(v, c) => (node.try_insert_guard(v)?, c),
-            Kind::Filter(v, c) => (node.try_insert_filter(v)?, c),
-            Kind::Mark(v, c) => (node.insert_mark(v), c),
+            Kind::Context(v, c) => (node.insert_context(v)?, c),
+            Kind::Guard(v, c) => (node.insert_guard(v)?, c),
+            Kind::Filter(v, c) => (node.insert_filter(v)?, c),
+            Kind::Mark(v, c) => (node.insert_mark(v)?, c),
             Kind::Expansion(contraction, expansion, c) => {
                 node.ctx().assert_same(contraction.ctx());
                 node.ctx().assert_same(expansion.ctx());
@@ -162,11 +162,14 @@ impl ScheduleSpec {
                 (node.insert_extension(v), c)
             }
             Kind::Branches { sequence, branches } => {
+                if branches.is_empty() {
+                    return Err(invalid("expected at least one branch"));
+                }
                 let (filters, subtrees): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
                 let mut current = if sequence {
-                    node.try_insert_sequence(filters)?
+                    node.insert_sequence(filters)?
                 } else {
-                    node.try_insert_set(filters)?
+                    node.insert_set(filters)?
                 };
                 for (i, subtree) in subtrees.into_iter().enumerate() {
                     current = subtree.lower(current.child(i).first_child())?.ancestor(2);
@@ -182,16 +185,10 @@ impl Schedule {
     /// Returns an error for invalid attributes, incompatible spaces or interruption.
     /// # Panics
     /// Panics if handles belong to different contexts.
-    pub fn try_from_spec(domain: impl Borrow<UnionSet>, spec: ScheduleSpec) -> IslResult<Self> {
+    #[track_caller]
+    pub fn from_spec(domain: impl Borrow<UnionSet>, spec: ScheduleSpec) -> ScheduleResult<Self> {
         let node = spec.lower(Self::from_domain(domain).root().first_child())?;
         Ok(node.schedule().clone())
-    }
-    /// # Panics
-    /// Panics if the specification is invalid or construction is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn from_spec(domain: impl Borrow<UnionSet>, spec: ScheduleSpec) -> Self {
-        Self::try_from_spec(domain, spec).expect("invalid schedule tree")
     }
     /// Descend from the root.
     /// # Panics

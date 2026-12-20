@@ -1,5 +1,5 @@
 use crate::id::IdTable;
-use crate::{IslResult, LimitError, LimitResult};
+use crate::{LimitError, LimitResult, ParseResult};
 use core::fmt;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -325,6 +325,7 @@ pub(crate) struct CtxInner {
     identity: u64,
     options: RefCell<ContextOptions>,
     operations: Cell<u64>,
+    structural: Cell<bool>,
     max_operations: Cell<u64>,
     current_gen: Cell<u64>,
     abort_state: Arc<AtomicU64>,
@@ -363,6 +364,7 @@ impl Context {
             inner: CtxInner {
                 identity: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
                 operations: Cell::new(0),
+                structural: Cell::new(false),
                 max_operations: Cell::new(options.max_operations),
                 current_gen: Cell::new(1),
                 abort_state: Arc::new(AtomicU64::new(1)),
@@ -521,8 +523,26 @@ impl Context {
         operations.set(operations.get().saturating_add(1));
     }
 
+    // Structural operations reuse checked algorithms, but account for work
+    // without consuming a pending interruption. Restore the mode on unwind.
+    #[track_caller]
+    pub(crate) fn structural<T>(&self, f: impl FnOnce() -> T) -> T {
+        struct Restore<'a>(&'a Cell<bool>, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let mode = &self.0.inner.structural;
+        let _restore = Restore(mode, mode.replace(true));
+        f()
+    }
     #[inline]
     pub(crate) fn check_tick(&self) -> LimitResult<()> {
+        if self.0.inner.structural.get() {
+            self.record_op();
+            return Ok(());
+        }
         if self.is_aborted() {
             return Err(LimitError::Aborted);
         }
@@ -701,7 +721,7 @@ mod tests {
 }
 
 macro_rules! context_readers {
-    ($( $(#[$attribute:meta])* $ty:ident, $try:ident, $read:ident; )*) => {
+    ($( $(#[$attribute:meta])* $ty:ident, $read:ident; )*) => {
         impl Context {
             $(
                 $(#[$attribute])*
@@ -711,55 +731,46 @@ macro_rules! context_readers {
                 ///
                 /// Returns an error for invalid input, trailing tokens, unsupported syntax,
                 /// cancellation, or exhaustion of the operation quota.
-                pub fn $try(&self, input: &str) -> IslResult<crate::$ty> {
-                    crate::$ty::try_read_from_str(self, input)
-                }
-
-                $(#[$attribute])*
-                #[doc = concat!("Parse a [`", stringify!($ty), "`](crate::", stringify!($ty), ") in this context.")]
-                ///
-                /// # Panics
-                ///
-                /// Panics if the input cannot be parsed or the context interrupts parsing.
-                #[must_use]
-                pub fn $read(&self, input: &str) -> crate::$ty {
+                #[track_caller]
+                pub fn $read(&self, input: &str) -> ParseResult<crate::$ty> {
                     crate::$ty::read_from_str(self, input)
                 }
+
             )*
         }
     };
 }
 
 context_readers! {
-    Val, try_read_val, read_val;
-    Space, try_read_space, read_space;
-    BasicSet, try_read_basic_set, read_basic_set;
-    BasicMap, try_read_basic_map, read_basic_map;
-    Set, try_read_set, read_set;
-    Map, try_read_map, read_map;
-    UnionSet, try_read_union_set, read_union_set;
-    UnionMap, try_read_union_map, read_union_map;
-    Aff, try_read_aff, read_aff;
-    PwAff, try_read_pw_aff, read_pw_aff;
-    MultiAff, try_read_multi_aff, read_multi_aff;
-    PwMultiAff, try_read_pw_multi_aff, read_pw_multi_aff;
-    MultiPwAff, try_read_multi_pw_aff, read_multi_pw_aff;
-    UnionPwAff, try_read_union_pw_aff, read_union_pw_aff;
-    UnionPwMultiAff, try_read_union_pw_multi_aff, read_union_pw_multi_aff;
-    MultiUnionPwAff, try_read_multi_union_pw_aff, read_multi_union_pw_aff;
-    Schedule, try_read_schedule, read_schedule;
-    ScheduleConstraints, try_read_schedule_constraints, read_schedule_constraints;
-    UnionAccessInfo, try_read_union_access_info, read_union_access_info;
+    Val, read_val;
+    Space, read_space;
+    BasicSet, read_basic_set;
+    BasicMap, read_basic_map;
+    Set, read_set;
+    Map, read_map;
+    UnionSet, read_union_set;
+    UnionMap, read_union_map;
+    Aff, read_aff;
+    PwAff, read_pw_aff;
+    MultiAff, read_multi_aff;
+    PwMultiAff, read_pw_multi_aff;
+    MultiPwAff, read_multi_pw_aff;
+    UnionPwAff, read_union_pw_aff;
+    UnionPwMultiAff, read_union_pw_multi_aff;
+    MultiUnionPwAff, read_multi_union_pw_aff;
+    Schedule, read_schedule;
+    ScheduleConstraints, read_schedule_constraints;
+    UnionAccessInfo, read_union_access_info;
     #[cfg(feature = "polynomial")]
-    QPolynomial, try_read_qpolynomial, read_qpolynomial;
+    QPolynomial, read_qpolynomial;
     #[cfg(feature = "polynomial")]
-    PwQPolynomial, try_read_pw_qpolynomial, read_pw_qpolynomial;
+    PwQPolynomial, read_pw_qpolynomial;
     #[cfg(feature = "polynomial")]
-    PwQPolynomialFold, try_read_pw_qpolynomial_fold, read_pw_qpolynomial_fold;
+    PwQPolynomialFold, read_pw_qpolynomial_fold;
     #[cfg(feature = "polynomial")]
-    UnionPwQPolynomial, try_read_union_pw_qpolynomial, read_union_pw_qpolynomial;
+    UnionPwQPolynomial, read_union_pw_qpolynomial;
     #[cfg(feature = "polynomial")]
-    UnionPwQPolynomialFold, try_read_union_pw_qpolynomial_fold, read_union_pw_qpolynomial_fold;
+    UnionPwQPolynomialFold, read_union_pw_qpolynomial_fold;
 }
 
 #[cfg(feature = "stream")]

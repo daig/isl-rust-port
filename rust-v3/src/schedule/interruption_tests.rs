@@ -1,6 +1,7 @@
 use super::{Schedule, ScheduleConstraints, ScheduleNode};
 use crate::{
-    Context, IslError, IslResult, MultiUnionPwAff, MultiVal, Set, SetSpace, UnionMap, UnionSet,
+    Context, MultiUnionPwAff, MultiVal, ScheduleError, ScheduleResult, Set, SetSpace, UnionMap,
+    UnionSet,
 };
 
 fn fixture(ctx: &Context) -> (UnionSet, ScheduleNode, MultiVal) {
@@ -15,7 +16,8 @@ fn fixture(ctx: &Context) -> (UnionSet, ScheduleNode, MultiVal) {
             MultiUnionPwAff::from_union_map(identity.unwrap())
                 .unwrap()
                 .unwrap(),
-        );
+        )
+        .unwrap();
     let sizes = MultiVal::new(SetSpace::anonymous(ctx, 0, 1), vec![ctx.val(4)]);
     (domain, band, sizes)
 }
@@ -24,20 +26,20 @@ fn fixture(ctx: &Context) -> (UnionSet, ScheduleNode, MultiVal) {
 fn scheduling_operations_propagate_quota_and_cancellation() {
     let ctx = Context::new();
     let (domain, band, sizes) = fixture(&ctx);
-    let computations: [Box<dyn Fn() -> IslResult<()>>; 4] = [
+    let computations: [Box<dyn Fn() -> ScheduleResult<()>>; 4] = [
         Box::new(|| {
             ScheduleConstraints::on_domain(domain.clone())
-                .try_compute_schedule()
+                .compute_schedule()
                 .map(drop)
         }),
-        Box::new(|| band.schedule().try_map().map(drop)),
-        Box::new(|| band.clone().try_band_tile(sizes.clone()).map(drop)),
-        Box::new(|| band.child_at(0).try_group(ctx.id("group")).map(drop)),
+        Box::new(|| band.schedule().map().map(drop)),
+        Box::new(|| band.clone().band_tile(sizes.clone()).map(drop)),
+        Box::new(|| band.child_at(0).group(ctx.id("group")).map(drop)),
     ];
     for computation in &computations {
         assert_eq!(
             ctx.with_max_operations(1, |_| computation()),
-            Err(IslError::Limit(crate::LimitError::QuotaExceeded {
+            Err(ScheduleError::Limit(crate::LimitError::QuotaExceeded {
                 max_operations: 1
             }))
         );
@@ -48,7 +50,7 @@ fn scheduling_operations_propagate_quota_and_cancellation() {
     for computation in computations {
         assert_eq!(
             computation(),
-            Err(IslError::Limit(crate::LimitError::Aborted))
+            Err(ScheduleError::Limit(crate::LimitError::Aborted))
         );
     }
 }
@@ -65,13 +67,13 @@ fn scheduling_checks_context_before_interruption() {
     ctx.cancel_token().cancel();
     let computations: [Box<dyn FnOnce()>; 5] = [
         Box::new(|| {
-            let _ = domain.try_compute_schedule(empty, foreign_empty.clone());
+            let _ = domain.compute_schedule(empty, foreign_empty.clone());
         }),
         Box::new(|| {
-            let _ = band.clone().try_group(foreign.id("other"));
+            let _ = band.clone().group(foreign.id("other"));
         }),
         Box::new(|| {
-            let _ = band.clone().try_band_tile(foreign_size);
+            let _ = band.clone().band_tile(foreign_size);
         }),
         Box::new(|| {
             let _ = band.schedule().clone().intersect_domain(foreign_domain);

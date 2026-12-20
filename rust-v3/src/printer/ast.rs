@@ -1,12 +1,14 @@
 use super::{OutputFormat, Printer, objects::printable};
 use crate::{
-    AstExpr, AstExprView, AstNode, AstNodeKind, AstNodeView, AstOp, Context, IslError, IslResult,
+    AstExpr, AstExprView, AstNode, AstNodeKind, AstNodeView, AstOp, Context, PrintError,
+    PrintResult,
 };
 use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
-type Callback = Rc<dyn Fn(&mut super::DynPrinter<'_>, &AstPrintOptions, &AstNode) -> IslResult<()>>;
+type Callback =
+    Rc<dyn Fn(&mut super::DynPrinter<'_>, &AstPrintOptions, &AstNode) -> PrintResult<()>>;
 
 /// Context-owned callbacks for printing AST user statements and loops.
 #[derive(Clone)]
@@ -44,7 +46,7 @@ impl AstPrintOptions {
     #[must_use]
     pub fn set_print_user(
         mut self,
-        callback: impl Fn(&mut super::DynPrinter<'_>, &AstPrintOptions, &AstNode) -> IslResult<()>
+        callback: impl Fn(&mut super::DynPrinter<'_>, &AstPrintOptions, &AstNode) -> PrintResult<()>
         + 'static,
     ) -> Self {
         self.user = Some(Rc::new(callback));
@@ -54,7 +56,7 @@ impl AstPrintOptions {
     #[must_use]
     pub fn set_print_for(
         mut self,
-        callback: impl Fn(&mut super::DynPrinter<'_>, &AstPrintOptions, &AstNode) -> IslResult<()>
+        callback: impl Fn(&mut super::DynPrinter<'_>, &AstPrintOptions, &AstNode) -> PrintResult<()>
         + 'static,
     ) -> Self {
         self.for_loop = Some(Rc::new(callback));
@@ -66,7 +68,7 @@ impl AstPrintOptions {
         callback: &Callback,
         printer: &mut Printer<impl super::sealed::Sink>,
         node: &AstNode,
-    ) -> IslResult<()> {
+    ) -> PrintResult<()> {
         let mut view = Printer {
             ctx: printer.ctx.clone(),
             output: &mut printer.output as &mut dyn super::sealed::Sink,
@@ -79,8 +81,8 @@ impl AstPrintOptions {
     }
 }
 
-printable!(AstExpr, try_print_ast_expr, print_ast_expr, write_ast_expr);
-printable!(AstNode, try_print_ast_node, print_ast_node, write_ast_node);
+printable!(AstExpr, print_ast_expr, write_ast_expr);
+printable!(AstNode, print_ast_node, write_ast_node);
 
 macro_rules! ast_text {
     ($type:ty, $print:ident, $macros:ident) => {
@@ -90,21 +92,12 @@ macro_rules! ast_text {
             /// # Errors
             ///
             /// Returns an error if printing fails or the operation is interrupted.
-            pub fn try_to_c_str(&self) -> IslResult<String> {
-                Printer::to_str(self.ctx())
+            #[track_caller]
+            pub fn to_c_str(&self) -> PrintResult<String> {
+                Ok(Printer::to_str(self.ctx())
                     .set_output_format(OutputFormat::C)
                     .$print(self)?
-                    .try_get_str()
-            }
-
-            /// Returns the C representation of this AST object.
-            ///
-            /// # Panics
-            ///
-            /// Panics if printing fails.
-            #[must_use]
-            pub fn to_c_str(&self) -> String {
-                self.try_to_c_str().expect("printing C AST")
+                    .get_str())
             }
 
             /// Emits the macro definitions needed by this AST object.
@@ -116,42 +109,31 @@ macro_rules! ast_text {
             /// # Panics
             ///
             /// Panics if the printer belongs to a different context.
-            pub fn try_print_macros<'a, S: super::sealed::Sink>(
+            #[track_caller]
+            pub fn print_macros<'a, S: super::sealed::Sink>(
                 &self,
                 printer: &'a mut Printer<S>,
-            ) -> IslResult<&'a mut Printer<S>> {
+            ) -> PrintResult<&'a mut Printer<S>> {
                 self.ctx().assert_same(printer.ctx());
                 printer.ctx().check_tick()?;
                 let mut macros = HashSet::new();
                 $macros(self, &mut macros)?;
                 for op in [AstOp::Min, AstOp::Max, AstOp::FloorDivQ] {
                     if macros.contains(&op) {
-                        printer.try_print_ast_op_macro(op)?;
+                        printer.print_ast_op_macro(op)?;
                     }
                 }
                 Ok(printer)
-            }
-
-            /// Emits the macro definitions needed by this AST object.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the printer belongs to a different context or printing fails.
-            pub fn print_macros<'a, S: super::sealed::Sink>(
-                &self,
-                printer: &'a mut Printer<S>,
-            ) -> &'a mut Printer<S> {
-                self.try_print_macros(printer).expect("printing AST macros")
             }
         }
     };
 }
 
-ast_text!(AstExpr, try_print_ast_expr, expr_macros);
-ast_text!(AstNode, try_print_ast_node, node_macros);
+ast_text!(AstExpr, print_ast_expr, expr_macros);
+ast_text!(AstNode, print_ast_node, node_macros);
 
 macro_rules! node_print {
-    ($try:ident, $print:ident, $body:expr) => {
+    ($print:ident, $body:expr) => {
         /// Prints the node using the given callbacks and printer.
         ///
         /// # Errors
@@ -161,39 +143,27 @@ macro_rules! node_print {
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $try<'a, S: super::sealed::Sink>(
+        #[track_caller]
+        pub fn $print<'a, S: super::sealed::Sink>(
             &self,
             printer: &'a mut Printer<S>,
             options: &AstPrintOptions,
-        ) -> IslResult<&'a mut Printer<S>> {
+        ) -> PrintResult<&'a mut Printer<S>> {
             self.ctx().assert_same(printer.ctx());
             self.ctx().assert_same(options.ctx());
             self.ctx().check_tick()?;
             $body(&mut *printer, self, options)?;
             Ok(printer)
         }
-
-        /// Prints the node using the given callbacks and printer.
-        ///
-        /// # Panics
-        ///
-        /// Panics if the contexts differ or printing fails.
-        pub fn $print<'a, S: super::sealed::Sink>(
-            &self,
-            printer: &'a mut Printer<S>,
-            options: &AstPrintOptions,
-        ) -> &'a mut Printer<S> {
-            self.$try(printer, options).expect("printing C AST node")
-        }
     };
 }
 
 impl AstNode {
-    node_print!(try_print, print, outer_c);
-    node_print!(try_for_print, for_print, |printer, node, options| for_c(
+    node_print!(print, outer_c);
+    node_print!(for_print, |printer, node, options| for_c(
         printer, node, options, true
     ));
-    node_print!(try_if_print, if_print, |printer, node, options| if_c(
+    node_print!(if_print, |printer, node, options| if_c(
         printer, node, options, true, false
     ));
 }
@@ -209,7 +179,8 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
     /// # Errors
     ///
     /// Returns an error if printing fails or the operation is interrupted.
-    pub fn try_print_ast_op_macro(&mut self, op: AstOp) -> IslResult<&mut Self> {
+    #[track_caller]
+    pub fn print_ast_op_macro(&mut self, op: AstOp) -> PrintResult<&mut Self> {
         self.ctx().check_tick()?;
         if self.ctx().ast_print_macro_once() && !self.state.printed_macros.insert(op) {
             return Ok(self);
@@ -228,16 +199,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Ok(self)
     }
 
-    /// Emits the C macro definition for an operator that requires one.
-    ///
-    /// # Panics
-    ///
-    /// Panics if printing fails.
-    pub fn print_ast_op_macro(&mut self, op: AstOp) -> &mut Self {
-        self.try_print_ast_op_macro(op).expect("printing AST macro")
-    }
-
-    fn op_text(&mut self, op: AstOp) -> IslResult<()> {
+    fn op_text(&mut self, op: AstOp) -> PrintResult<()> {
         self.enter_yaml(false)?;
         let name = self
             .state
@@ -247,7 +209,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         Self::write(&mut self.output, name)
     }
 
-    pub(super) fn write_ast_expr(&mut self, expr: &AstExpr) -> IslResult<()> {
+    pub(super) fn write_ast_expr(&mut self, expr: &AstExpr) -> PrintResult<()> {
         match self.output_format() {
             OutputFormat::Isl => expr_yaml(self, expr),
             OutputFormat::C => expr_c(self, expr),
@@ -255,7 +217,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         }
     }
 
-    fn write_ast_node(&mut self, node: &AstNode) -> IslResult<()> {
+    fn write_ast_node(&mut self, node: &AstNode) -> PrintResult<()> {
         match self.output_format() {
             OutputFormat::Isl => node_yaml(self, node),
             OutputFormat::C => outer_c(self, node, &AstPrintOptions::new(node.ctx())),
@@ -349,9 +311,8 @@ impl AstOp {
     }
 }
 
-fn name(id: &crate::Id) -> IslResult<&str> {
-    id.name()
-        .ok_or_else(|| IslError::__Bridge("C AST identifier has no name".into()))
+fn name(id: &crate::Id) -> PrintResult<&str> {
+    id.name().ok_or(PrintError::UnnamedIdentifier)
 }
 
 fn sub_expr(
@@ -359,7 +320,7 @@ fn sub_expr(
     op: AstOp,
     expr: &AstExpr,
     left: bool,
-) -> IslResult<()> {
+) -> PrintResult<()> {
     let parens = expr.op().is_some_and(|child| op.needs_parens(child, left));
     if parens {
         p.text("(")?;
@@ -371,7 +332,7 @@ fn sub_expr(
     Ok(())
 }
 
-fn expr_c(p: &mut Printer<impl super::sealed::Sink>, expr: &AstExpr) -> IslResult<()> {
+fn expr_c(p: &mut Printer<impl super::sealed::Sink>, expr: &AstExpr) -> PrintResult<()> {
     p.ctx().check_tick()?;
     let (op, args) = match expr.view() {
         AstExprView::Identifier(id) => return p.text(name(id)?),
@@ -437,7 +398,7 @@ fn expr_c(p: &mut Printer<impl super::sealed::Sink>, expr: &AstExpr) -> IslResul
     }
 }
 
-fn expr_yaml(p: &mut Printer<impl super::sealed::Sink>, expr: &AstExpr) -> IslResult<()> {
+fn expr_yaml(p: &mut Printer<impl super::sealed::Sink>, expr: &AstExpr) -> PrintResult<()> {
     p.ctx().check_tick()?;
     p.begin_mapping()?;
     match expr.view() {
@@ -465,7 +426,7 @@ fn expr_yaml(p: &mut Printer<impl super::sealed::Sink>, expr: &AstExpr) -> IslRe
     p.finish_mapping()
 }
 
-fn node_yaml(p: &mut Printer<impl super::sealed::Sink>, node: &AstNode) -> IslResult<()> {
+fn node_yaml(p: &mut Printer<impl super::sealed::Sink>, node: &AstNode) -> PrintResult<()> {
     p.ctx().check_tick()?;
     if let AstNodeView::Block { children } = node.view() {
         p.begin_sequence()?;
@@ -536,7 +497,7 @@ fn node_yaml(p: &mut Printer<impl super::sealed::Sink>, node: &AstNode) -> IslRe
     p.finish_mapping()
 }
 
-fn start_block(p: &mut Printer<impl super::sealed::Sink>) -> IslResult<()> {
+fn start_block(p: &mut Printer<impl super::sealed::Sink>) -> PrintResult<()> {
     p.begin_line()?;
     p.text("{")?;
     p.finish_line()?;
@@ -544,7 +505,7 @@ fn start_block(p: &mut Printer<impl super::sealed::Sink>) -> IslResult<()> {
     Ok(())
 }
 
-fn end_block(p: &mut Printer<impl super::sealed::Sink>) -> IslResult<()> {
+fn end_block(p: &mut Printer<impl super::sealed::Sink>) -> PrintResult<()> {
     p.adjust_indent(-2);
     p.begin_line()?;
     p.text("}")?;
@@ -555,7 +516,7 @@ fn outer_c(
     p: &mut Printer<impl super::sealed::Sink>,
     node: &AstNode,
     opts: &AstPrintOptions,
-) -> IslResult<()> {
+) -> PrintResult<()> {
     let in_block = node.kind() == AstNodeKind::Block && !node.ctx().ast_print_outermost_block();
     node_c(p, node, opts, in_block, false)
 }
@@ -566,7 +527,7 @@ fn node_c(
     opts: &AstPrintOptions,
     in_block: bool,
     in_list: bool,
-) -> IslResult<()> {
+) -> PrintResult<()> {
     p.ctx().check_tick()?;
     match node.view() {
         AstNodeView::For { .. } => {
@@ -614,7 +575,7 @@ fn body_c(
     else_node: Option<&AstNode>,
     opts: &AstPrintOptions,
     force_block: bool,
-) -> IslResult<()> {
+) -> PrintResult<()> {
     let needs_block = matches!(
         node.view(),
         AstNodeView::Block { .. }
@@ -659,7 +620,7 @@ fn for_c(
     node: &AstNode,
     opts: &AstPrintOptions,
     wrap_degenerate: bool,
-) -> IslResult<()> {
+) -> PrintResult<()> {
     let AstNodeView::For {
         iterator,
         init,
@@ -669,7 +630,7 @@ fn for_c(
         ..
     } = node.view()
     else {
-        return Err(IslError::__Bridge("expected a for node".into()));
+        panic!("expected a for node");
     };
     let iterator = name(iterator)?;
     let ty = p.ctx().ast_iterator_type();
@@ -714,14 +675,14 @@ fn if_c(
     opts: &AstPrintOptions,
     new_line: bool,
     force_block: bool,
-) -> IslResult<()> {
+) -> PrintResult<()> {
     let AstNodeView::If {
         guard,
         then_node,
         else_node,
     } = node.view()
     else {
-        return Err(IslError::__Bridge("expected an if node".into()));
+        panic!("expected an if node");
     };
     if new_line {
         p.begin_line()?;
@@ -732,7 +693,7 @@ fn if_c(
     body_c(p, then_node, else_node, opts, force_block)
 }
 
-fn expr_macros(expr: &AstExpr, macros: &mut HashSet<AstOp>) -> IslResult<()> {
+fn expr_macros(expr: &AstExpr, macros: &mut HashSet<AstOp>) -> PrintResult<()> {
     expr.ctx().check_tick()?;
     if let AstExprView::Operation { op, arguments } = expr.view() {
         if matches!(op, AstOp::Min | AstOp::Max | AstOp::FloorDivQ) {
@@ -745,7 +706,7 @@ fn expr_macros(expr: &AstExpr, macros: &mut HashSet<AstOp>) -> IslResult<()> {
     Ok(())
 }
 
-fn node_macros(node: &AstNode, macros: &mut HashSet<AstOp>) -> IslResult<()> {
+fn node_macros(node: &AstNode, macros: &mut HashSet<AstOp>) -> PrintResult<()> {
     node.ctx().check_tick()?;
     match node.view() {
         AstNodeView::Block { children } => {

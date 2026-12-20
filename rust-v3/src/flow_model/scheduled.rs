@@ -2,7 +2,7 @@ use super::access::{domain_space, range_space};
 use super::{AccessInfo, ExecutionOrder, UnionAccessInfo, UnionAccessInfoData, UnionFlow};
 use crate::relation::check_named_alignment;
 use crate::{
-    Context, IslResult, Map, MapDim, ScheduleNode, ScheduleNodeKind, Space, SpaceTuple, UnionMap,
+    Context, LimitResult, Map, MapDim, ScheduleNode, ScheduleNodeKind, Space, SpaceTuple, UnionMap,
     Val,
 };
 use std::cmp::Ordering;
@@ -14,20 +14,9 @@ impl UnionAccessInfo {
     ///
     /// Returns an error for invalid schedule or access relations, unbounded
     /// optimization, or interruption.
-    pub fn try_compute_flow(self) -> IslResult<UnionFlow> {
-        compute(&self.0)
-    }
-
-    /// Compute dependences and the subsets of sinks without a source.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the computation fails or is interrupted.
-    #[must_use]
     #[track_caller]
-    pub fn compute_flow(self) -> UnionFlow {
-        self.try_compute_flow()
-            .expect("could not compute union flow")
+    pub fn compute_flow(&self) -> LimitResult<UnionFlow> {
+        compute(&self.0)
     }
 }
 
@@ -42,12 +31,13 @@ impl UnionMap {
     /// # Panics
     ///
     /// Panics if any operand belongs to a different context.
-    pub fn try_compute_flow(
+    #[track_caller]
+    pub fn compute_flow(
         self,
         must_source: Self,
         may_source: Self,
         schedule: Self,
-    ) -> IslResult<UnionFlow> {
+    ) -> LimitResult<UnionFlow> {
         self.ctx().assert_same(must_source.ctx());
         self.ctx().assert_same(may_source.ctx());
         self.ctx().assert_same(schedule.ctx());
@@ -60,22 +50,9 @@ impl UnionMap {
             order: ExecutionOrder::ScheduleMap(schedule),
         })
     }
-
-    /// Compute flow from this sink using a union-map schedule.
-    ///
-    /// # Panics
-    ///
-    /// Panics if operands belong to different contexts, or if the computation
-    /// fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn compute_flow(self, must_source: Self, may_source: Self, schedule: Self) -> UnionFlow {
-        self.try_compute_flow(must_source, may_source, schedule)
-            .expect("could not compute union flow")
-    }
 }
 
-fn compute(input: &UnionAccessInfoData) -> IslResult<UnionFlow> {
+fn compute(input: &UnionAccessInfoData) -> LimitResult<UnionFlow> {
     let ctx = input.sink.ctx();
     ctx.check_tick()?;
     let order_parameters = match &input.order {
@@ -107,15 +84,16 @@ fn compute(input: &UnionAccessInfoData) -> IslResult<UnionFlow> {
     match &input.order {
         ExecutionOrder::Schedule(tree) => {
             let mut leaves = Vec::new();
-            tree.try_foreach_schedule_node_top_down(|node| {
+            let _ = tree.try_walk_top_down::<(), crate::LimitError>(|node| {
                 if node.kind() != ScheduleNodeKind::Leaf {
-                    return Ok(true);
+                    return Ok(std::ops::ControlFlow::Continue(crate::Walk::Descend));
                 }
                 let prefix = node
-                    .try_prefix_schedule_relation()?
+                    .prefix_schedule_relation()
+                    .map_err(crate::ScheduleError::limit)?
                     .align_params(&parameters);
                 leaves.push((node.clone(), prefix));
-                Ok(false)
+                Ok(std::ops::ControlFlow::Continue(crate::Walk::Descend))
             })?;
             let mut accesses = Accesses::default();
             for (node, prefix) in leaves {
@@ -168,14 +146,14 @@ fn compute(input: &UnionAccessInfoData) -> IslResult<UnionFlow> {
 }
 
 // Retain the iteration domain next to the schedule coordinates: [S -> D] -> A.
-fn introduce_schedule(accesses: &UnionMap, schedule: &UnionMap) -> IslResult<UnionMap> {
+fn introduce_schedule(accesses: &UnionMap, schedule: &UnionMap) -> LimitResult<UnionMap> {
     let prefix = schedule.clone().reverse()?.range_map()?;
-    prefix.apply_range(accesses.clone()).map_err(Into::into)
+    prefix.apply_range(accesses.clone())
 }
 
-fn before_node(first: &ScheduleNode, second: &ScheduleNode) -> IslResult<usize> {
-    let shared = first.try_shared_ancestor(second)?;
-    let depth = shared.try_schedule_depth()?;
+fn before_node(first: &ScheduleNode, second: &ScheduleNode) -> LimitResult<usize> {
+    let shared = first.shared_ancestor(second)?;
+    let depth = shared.schedule_depth()?;
     let before = shared.kind() == ScheduleNodeKind::Sequence
         && first.try_ancestor_child_position(&shared)?
             < second.try_ancestor_child_position(&shared)?;
@@ -191,7 +169,7 @@ impl ScheduleCoordinates {
     }
 }
 
-fn fixed_schedule_coordinates(access: &Map) -> IslResult<ScheduleCoordinates> {
+fn fixed_schedule_coordinates(access: &Map) -> LimitResult<ScheduleCoordinates> {
     let domain = domain_space(access).unwrap();
     let count = domain
         .as_space()
@@ -210,7 +188,7 @@ fn schedule_difference(
     ctx: &Context,
     first: &ScheduleCoordinates,
     second: &ScheduleCoordinates,
-) -> IslResult<Option<(usize, Ordering)>> {
+) -> LimitResult<Option<(usize, Ordering)>> {
     for (i, (a, b)) in first.0.iter().zip(&second.0).enumerate() {
         ctx.check_tick()?;
         if let (Some(a), Some(b)) = (a, b) {
@@ -268,10 +246,10 @@ impl Results {
         accesses: Accesses<T>,
         before: B,
         coscheduled: C,
-    ) -> IslResult<()>
+    ) -> LimitResult<()>
     where
-        B: Fn(&T, &T) -> IslResult<usize> + Clone + 'static,
-        C: Fn(&T, &T) -> IslResult<bool> + Clone + 'static,
+        B: Fn(&T, &T) -> LimitResult<usize> + Clone + 'static,
+        C: Fn(&T, &T) -> LimitResult<bool> + Clone + 'static,
     {
         for (sink, position) in accesses.sinks {
             let ctx = sink.ctx().clone();
@@ -291,12 +269,12 @@ impl Results {
             self.must_no_source = self
                 .must_no_source
                 .clone()
-                .add_map(flow.try_no_source(true)?.domain_factor_range()?);
+                .add_map(flow.no_source(true)?.domain_factor_range()?);
             self.may_no_source = self
                 .may_no_source
                 .clone()
-                .add_map(flow.try_no_source(false)?.domain_factor_range()?);
-            flow.try_foreach(|dep, must, _| {
+                .add_map(flow.no_source(false)?.domain_factor_range()?);
+            flow.foreach(|dep, must, _| {
                 let curried = dep.map_space().range_curry();
                 let dep = dep.try_reset_space(curried.into_space())?.factor_range()?;
                 let destination = if must { &mut self.must } else { &mut self.may };
@@ -307,7 +285,7 @@ impl Results {
         Ok(())
     }
 
-    fn finish(self) -> IslResult<UnionFlow> {
+    fn finish(self) -> LimitResult<UnionFlow> {
         UnionFlow::try_from_parts(
             self.must.clone().range_factor_domain()?,
             &self.may.clone().range_factor_domain()?,
@@ -319,7 +297,7 @@ impl Results {
     }
 }
 
-fn intersect_source_data(deps: &UnionMap, accesses: &UnionMap) -> IslResult<UnionMap> {
+fn intersect_source_data(deps: &UnionMap, accesses: &UnionMap) -> LimitResult<UnionMap> {
     let mut result = UnionMap::empty(deps.parameter_space().clone());
     for dep in deps.entries() {
         for access in accesses.entries() {

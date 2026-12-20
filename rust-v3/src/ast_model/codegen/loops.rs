@@ -1,10 +1,8 @@
-use super::{
-    AstBuild, Graft, coordinate_mapping, graft, invalid, map_space, order_executed, set_space,
-};
+use super::{AstBuild, Graft, coordinate_mapping, graft, map_space, order_executed, set_space};
 use crate::int::Int;
 use crate::{
-    Aff, AstExpr, AstNode, AstOp, BasicSet, IntVec, IslResult, LocalSpace, Map, MapDim, MultiAff,
-    MultiPwAff, PwAff, PwMultiAff, Set, SetDim, StrideInfo, UnionMap, UnionSet, Val,
+    Aff, AstExpr, AstNode, AstOp, BasicSet, CodegenResult, IntVec, LocalSpace, Map, MapDim,
+    MultiAff, MultiPwAff, PwAff, PwMultiAff, Set, SetDim, StrideInfo, UnionMap, UnionSet, Val,
 };
 use std::rc::Rc;
 
@@ -13,7 +11,7 @@ impl AstBuild {
         &self,
         executed: UnionMap,
         bounds: BasicSet,
-    ) -> IslResult<Vec<Graft>> {
+    ) -> CodegenResult<Vec<Graft>> {
         let count = executed.len();
         let executed = executed.intersect_domain(UnionSet::from_basic_set(bounds.clone()))?;
         let executed = order_executed(executed, count)?;
@@ -35,16 +33,13 @@ impl AstBuild {
         mut domain: Set,
         mut bounds: BasicSet,
         mut stride: StrideInfo,
-    ) -> IslResult<Vec<Graft>> {
+    ) -> CodegenResult<Vec<Graft>> {
         let mut build = self.clone();
         let stride_value = stride.stride();
         if self.ctx().ast_build_scale_strides() && !stride_value.is_one() {
             let step = stride_value.clone().into_integer();
             let offset = stride.offset().clone().scale_down_val(stride_value.clone());
-            let divisor = offset
-                .finite_parts()
-                .ok_or_else(|| invalid("invalid stride offset"))?
-                .0;
+            let divisor = offset.finite_parts().expect("invalid stride offset").0;
             if step.mod_floor(divisor).is_zero() {
                 let factor = self.legal_scale(&executed, &step / divisor)?;
                 if factor > Int::one() {
@@ -78,7 +73,7 @@ impl AstBuild {
         build.create_loop(executed, domain, bounds)
     }
 
-    fn legal_scale(&self, executed: &UnionMap, mut factor: Int) -> IslResult<Int> {
+    fn legal_scale(&self, executed: &UnionMap, mut factor: Int) -> CodegenResult<Int> {
         for map in executed.entries() {
             self.ctx().check_tick()?;
             let column = 1 + map.space().n_param() + self.0.depth;
@@ -117,7 +112,7 @@ impl AstBuild {
         mut executed: UnionMap,
         mut bounds: BasicSet,
         geometry: &StrideInfo,
-    ) -> IslResult<(Self, UnionMap, BasicSet)> {
+    ) -> CodegenResult<(Self, UnionMap, BasicSet)> {
         self.ctx().check_tick()?;
         let stride = geometry.stride();
         let offset = geometry.offset();
@@ -205,15 +200,11 @@ impl AstBuild {
         executed: UnionMap,
         domain: Set,
         bounds: BasicSet,
-    ) -> IslResult<Vec<Graft>> {
+    ) -> CodegenResult<Vec<Graft>> {
         let domain = self.eliminate_divs(domain)?.detect_equalities()?;
         let hull = domain.clone().unshifted_simple_hull()?;
         let bounds = bounds.intersect(hull)?.remove_redundancies()?;
-        let geometry = self
-            .0
-            .stride
-            .as_ref()
-            .ok_or_else(|| invalid("missing loop stride"))?;
+        let geometry = self.0.stride.as_ref().expect("missing loop stride");
         let (sub, executed, bounds) = self.prepare_loop(executed, bounds, geometry)?;
         let stride = geometry.stride();
         let offset = geometry.offset();
@@ -269,7 +260,7 @@ impl AstBuild {
         Ok(vec![graft])
     }
 
-    pub(super) fn stride_constraint(&self, stride: &Val, offset: &Aff) -> IslResult<Set> {
+    pub(super) fn stride_constraint(&self, stride: &Val, offset: &Aff) -> CodegenResult<Set> {
         let space = self.context().space();
         if stride.is_one() {
             return Ok(Set::universe(set_space(space)?));
@@ -286,18 +277,14 @@ impl AstBuild {
         bounds: &BasicSet,
         sub: &Self,
         body: AstNode,
-    ) -> IslResult<(AstNode, BasicSet)> {
+    ) -> CodegenResult<(AstNode, BasicSet)> {
         let iterator = self.iterators()[self.0.depth].clone();
         if let Some(value) = &sub.0.value {
             let init = self.lower_pw_aff(value.clone())?;
             let universe = BasicSet::universe(bounds.set_space());
             return Ok((AstNode::degenerate_for(iterator, init, body), universe));
         }
-        let geometry = sub
-            .0
-            .stride
-            .as_ref()
-            .ok_or_else(|| invalid("missing loop stride"))?;
+        let geometry = sub.0.stride.as_ref().expect("missing loop stride");
         let stride = geometry.stride();
         let mut bounds = self.extract_bounds(domain, bounds, &stride, geometry.offset())?;
         let init = self.reduce_bounds(AstOp::Max, &bounds.lower)?;
@@ -338,7 +325,7 @@ impl AstBuild {
         bounds: &BasicSet,
         stride: &Val,
         offset: &Aff,
-    ) -> IslResult<LoopBounds> {
+    ) -> CodegenResult<LoopBounds> {
         let depth = self.0.depth;
         let space = bounds.set_space();
         let local = bounds.local_space();
@@ -425,7 +412,7 @@ impl AstBuild {
         })
     }
 
-    fn bounds_enforced(&self, lower: &[PwAff], upper: &[PwAff]) -> IslResult<BasicSet> {
+    fn bounds_enforced(&self, lower: &[PwAff], upper: &[PwAff]) -> CodegenResult<BasicSet> {
         let mut enforced = Set::universe(set_space(self.context().space())?);
         for low in lower {
             for high in upper {
@@ -437,7 +424,7 @@ impl AstBuild {
         enforced.simple_hull().map_err(Into::into)
     }
 
-    fn bounds_enforced_from_set(&self, lower: &[PwAff], upper: &Set) -> IslResult<BasicSet> {
+    fn bounds_enforced_from_set(&self, lower: &[PwAff], upper: &Set) -> CodegenResult<BasicSet> {
         let space = upper.space();
         let identity = coordinate_mapping(space, space, 0)?;
         let mut enforced = BasicSet::universe(set_space(space)?);
@@ -453,26 +440,28 @@ impl AstBuild {
         Ok(enforced)
     }
 
-    fn gist_pw_aff(&self, mut value: PwAff) -> IslResult<PwAff> {
+    fn gist_pw_aff(&self, mut value: PwAff) -> CodegenResult<PwAff> {
         if let Some(values) = &self.0.values {
             value = value.pullback_multi_aff(values.clone())?;
         }
         value.gist(self.context().clone()).map_err(Into::into)
     }
 
-    pub(super) fn exact_bound(&self, domain: &Set, upper: bool) -> IslResult<PwAff> {
+    pub(super) fn exact_bound(&self, domain: &Set, upper: bool) -> CodegenResult<PwAff> {
         let map = iterator_map(domain.clone(), self.0.depth)?;
         let value = if upper {
-            map.lexmax_pw_multi_aff()?
+            map.lexmax_pw_multi_aff()
+                .map_err(crate::LexOptError::bounded)?
         } else {
-            map.lexmin_pw_multi_aff()?
+            map.lexmin_pw_multi_aff()
+                .map_err(crate::LexOptError::bounded)?
         };
         self.gist_pw_aff(iterator_value(value)?)?
             .coalesce()
             .map_err(Into::into)
     }
 
-    fn remove_redundant_bounds(&self, bounds: &mut Vec<PwAff>) -> IslResult<()> {
+    fn remove_redundant_bounds(&self, bounds: &mut Vec<PwAff>) -> CodegenResult<()> {
         bounds.sort_by(compare_bounds);
         for i in (0..bounds.len()).rev() {
             self.ctx().check_tick()?;
@@ -493,22 +482,22 @@ impl AstBuild {
         Ok(())
     }
 
-    fn reduce_bounds(&self, op: AstOp, bounds: &[PwAff]) -> IslResult<AstExpr> {
+    fn reduce_bounds(&self, op: AstOp, bounds: &[PwAff]) -> CodegenResult<AstExpr> {
         let mut bounds = bounds.to_vec();
         bounds.sort_by(compare_bounds);
         let expressions = bounds
             .into_iter()
             .map(|bound| self.lower_pw_aff(bound))
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<crate::LimitResult<Vec<_>>>()?;
         match expressions.as_slice() {
-            [] => Err(invalid("loop has no lower bound")),
+            [] => panic!("loop has no lower bound"),
             [one] => Ok(one.clone()),
             _ => Ok(AstExpr::operation(op, expressions)),
         }
     }
 }
 
-fn constraints_involving(basic: &BasicSet, depth: usize) -> IslResult<Set> {
+fn constraints_involving(basic: &BasicSet, depth: usize) -> CodegenResult<Set> {
     Ok(Set::from_basic_set(
         basic
             .clone()
@@ -516,7 +505,7 @@ fn constraints_involving(basic: &BasicSet, depth: usize) -> IslResult<Set> {
     ))
 }
 
-pub(super) fn iterator_map(set: Set, depth: usize) -> IslResult<Map> {
+pub(super) fn iterator_map(set: Set, depth: usize) -> CodegenResult<Map> {
     Map::from_domain(set)
         .add_range_dims(1)
         .equate(MapDim::In, depth, MapDim::Out, 0)?
@@ -524,7 +513,7 @@ pub(super) fn iterator_map(set: Set, depth: usize) -> IslResult<Map> {
         .map_err(Into::into)
 }
 
-fn iterator_value(value: PwMultiAff) -> IslResult<PwAff> {
+fn iterator_value(value: PwMultiAff) -> CodegenResult<PwAff> {
     Ok(MultiPwAff::from_pw_multi_aff(value)?.at(0))
 }
 
@@ -564,7 +553,7 @@ fn compare_affines(left: &Aff, right: &Aff) -> std::cmp::Ordering {
         .then_with(|| left_coeff.cmp(right_coeff))
 }
 
-fn has_upper_bound(domain: &Set, depth: usize) -> IslResult<bool> {
+fn has_upper_bound(domain: &Set, depth: usize) -> CodegenResult<bool> {
     for basic in domain.basic_sets() {
         domain.ctx().check_tick()?;
         if !basic.dim_has_upper_bound(SetDim::Set, depth)? {

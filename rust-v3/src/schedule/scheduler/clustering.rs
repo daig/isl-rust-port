@@ -5,8 +5,8 @@ use super::{
 };
 use crate::int::Int;
 use crate::{
-    Context, IslError, IslResult, Map, MapDim, ScheduleConstraints, ScheduleConstraintsData, Set,
-    SetDim, SpaceDim, SpaceTuple, UnionMap, UnionSet,
+    Context, Map, MapDim, ScheduleConstraints, ScheduleConstraintsData, ScheduleError,
+    ScheduleResult, Set, SetDim, SpaceDim, SpaceTuple, UnionMap, UnionSet,
 };
 
 struct ClusterBand {
@@ -23,7 +23,7 @@ impl ClusterBand {
         self.progress.flags.iter().take_while(|&&flag| flag).count()
     }
 
-    fn slack(&self, ctx: &Context) -> IslResult<usize> {
+    fn slack(&self, ctx: &Context) -> ScheduleResult<usize> {
         let mut slack = 0;
         for node in &self.graph.nodes {
             ctx.check_tick()?;
@@ -57,7 +57,7 @@ pub(super) fn schedule(
     graph: Graph,
     groups: &[Vec<usize>],
     component: &[usize],
-) -> IslResult<scc::Subtree> {
+) -> ScheduleResult<scc::Subtree> {
     let start = graph.nodes[0].rows.len();
     let mut bands = Vec::with_capacity(groups.len());
     for group in groups {
@@ -104,7 +104,7 @@ impl Clustering<'_> {
         (self.component[edge.source], self.component[edge.sink])
     }
 
-    fn compute_weights(&mut self) -> IslResult<()> {
+    fn compute_weights(&mut self) -> ScheduleResult<()> {
         for (i, edge) in self.graph.edges.iter().enumerate() {
             self.ctx.check_tick()?;
             let (a, b) = self.edge_components(i);
@@ -155,7 +155,7 @@ impl Clustering<'_> {
         Ok(())
     }
 
-    fn best_proximity(&self) -> IslResult<Option<usize>> {
+    fn best_proximity(&self) -> ScheduleResult<Option<usize>> {
         let mut best = None;
         let mut best_score = None;
         for (i, edge) in self.graph.edges.iter().enumerate() {
@@ -180,14 +180,14 @@ impl Clustering<'_> {
         Ok(best)
     }
 
-    fn try_merge_along(&mut self, index: usize) -> IslResult<()> {
+    fn try_merge_along(&mut self, index: usize) -> ScheduleResult<()> {
         let edge = &self.graph.edges[index];
         let n = self.graph.nodes.len();
         let groups = crate::graph::try_component_sccs_by(0..n, edge.sink, |&i, &j| {
             self.ctx.check_tick()?;
             let paired =
                 (i == edge.source && j == edge.sink) || (i == edge.sink && j == edge.source);
-            Ok::<_, IslError>(paired || self.same_cluster(i, j) || self.arcs[i][j])
+            Ok::<_, ScheduleError>(paired || self.same_cluster(i, j) || self.arcs[i][j])
         })?;
         let mut selected = vec![false; self.bands.len()];
         for &node in groups.last().expect("component of merge edge") {
@@ -220,7 +220,7 @@ impl Clustering<'_> {
         self.representative[self.component[a]] == self.representative[self.component[b]]
     }
 
-    fn try_merge(&mut self, selected: &[bool]) -> IslResult<bool> {
+    fn try_merge(&mut self, selected: &[bool]) -> ScheduleResult<bool> {
         let ctx = self.ctx;
         let mut merge = self.merge_graph(selected)?;
         let n = merge.nodes.len();
@@ -273,7 +273,7 @@ impl Clustering<'_> {
         Ok(true)
     }
 
-    fn slack_limit(&self, selected: &[bool], maximum: usize) -> IslResult<usize> {
+    fn slack_limit(&self, selected: &[bool], maximum: usize) -> ScheduleResult<usize> {
         let mut slack = 0;
         for (i, &selected) in selected.iter().enumerate() {
             self.ctx.check_tick()?;
@@ -295,7 +295,7 @@ impl Clustering<'_> {
         Ok(limit)
     }
 
-    fn merge_graph(&self, selected: &[bool]) -> IslResult<Graph> {
+    fn merge_graph(&self, selected: &[bool]) -> ScheduleResult<Graph> {
         let ctx = self.ctx;
         let params = self.graph.nodes[0].space.as_space().clone().params();
         let mut domain = UnionSet::empty(params.clone());
@@ -372,7 +372,7 @@ impl Clustering<'_> {
         selected: &[bool],
         merge: &Graph,
         width: usize,
-    ) -> IslResult<Vec<Option<Map>>> {
+    ) -> ScheduleResult<Vec<Option<Map>>> {
         let ctx = self.ctx;
         let mut maps = vec![None; self.graph.nodes.len()];
         for (i, &selected) in selected.iter().enumerate() {
@@ -401,7 +401,7 @@ impl Clustering<'_> {
         selected: &[bool],
         transformations: &[Option<Map>],
         width: usize,
-    ) -> IslResult<bool> {
+    ) -> ScheduleResult<bool> {
         for (i, edge) in self.graph.edges.iter().enumerate() {
             self.ctx.check_tick()?;
             let (a, b) = self.edge_components(i);
@@ -458,11 +458,11 @@ impl Clustering<'_> {
         Ok(false)
     }
 
-    fn finish(self) -> IslResult<scc::Subtree> {
+    fn finish(self) -> ScheduleResult<scc::Subtree> {
         let ctx = self.ctx;
         let groups = crate::graph::try_sccs_by(0..self.graph.nodes.len(), |&i, &j| {
             ctx.check_tick()?;
-            Ok::<_, IslError>(self.same_cluster(i, j) || self.arcs[i][j])
+            Ok::<_, ScheduleError>(self.same_cluster(i, j) || self.arcs[i][j])
         })?;
         let mut groups = groups;
         let mut clusters = Vec::with_capacity(groups.len());
@@ -507,7 +507,7 @@ fn apply_transformation(
     node: &mut Statement,
     transform: &Statement,
     start: usize,
-) -> IslResult<()> {
+) -> ScheduleResult<()> {
     let n = node.n_parameter;
     let width = node.rows.len() - start;
     let mut rows = Vec::with_capacity(transform.rows.len());
@@ -533,7 +533,7 @@ fn cluster_name(i: usize) -> String {
     format!("cluster_{i}")
 }
 
-fn cluster_node(graph: &Graph, i: usize) -> IslResult<&Statement> {
+fn cluster_node(graph: &Graph, i: usize) -> ScheduleResult<&Statement> {
     let name = cluster_name(i);
     for node in &graph.nodes {
         node.space.ctx().check_tick()?;
@@ -541,10 +541,10 @@ fn cluster_node(graph: &Graph, i: usize) -> IslResult<&Statement> {
             return Ok(node);
         }
     }
-    Err(IslError::__Bridge("missing cluster in merge graph".into()))
+    panic!("missing cluster in merge graph")
 }
 
-fn singular(map: &Map, width: usize, pos: usize) -> IslResult<bool> {
+fn singular(map: &Map, width: usize, pos: usize) -> ScheduleResult<bool> {
     for set in [map.clone().domain()?, map.clone().range()?] {
         map.ctx().check_tick()?;
         let coordinate = set
@@ -561,7 +561,7 @@ fn singular(map: &Map, width: usize, pos: usize) -> IslResult<bool> {
 // Introducing its first named parameters rebuilds the initially empty hash
 // table at minimum capacity. Bucket traversal determines the order of the
 // nontriviality regions and hence the sign of a tied schedule row.
-fn order_cluster_domain(domain: &UnionSet) -> IslResult<UnionSet> {
+fn order_cluster_domain(domain: &UnionSet) -> ScheduleResult<UnionSet> {
     let ctx = domain.ctx().clone();
     let mut table = vec![
         None;
@@ -604,7 +604,7 @@ fn place_cluster(
     ctx: &Context,
     table: &mut [Option<(u32, Set)>],
     item: (u32, Set),
-) -> IslResult<()> {
+) -> ScheduleResult<()> {
     let mask = table.len() - 1;
     let bits = table.len().trailing_zeros();
     let mut i = ((item.0 ^ (item.0 >> bits)) as usize) & mask;
@@ -616,6 +616,6 @@ fn place_cluster(
     Ok(())
 }
 
-fn signed_index(index: usize) -> IslResult<isize> {
-    isize::try_from(index).map_err(|_| IslError::__Bridge("schedule graph is too large".into()))
+fn signed_index(index: usize) -> ScheduleResult<isize> {
+    isize::try_from(index).map_err(|_| panic!("schedule graph is too large"))
 }
