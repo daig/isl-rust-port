@@ -75,6 +75,63 @@ pub fn try_component_sccs_by<T, E>(
     try_sccs_by_impl(items, Some(root), follows)
 }
 
+struct Tarjan {
+    index: Vec<i32>,
+    min_index: Vec<i32>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    groups: Vec<Vec<usize>>,
+    next_index: i32,
+}
+
+impl Tarjan {
+    fn visit<T, E>(
+        &mut self,
+        i: usize,
+        items: &[T],
+        follows: &mut impl FnMut(&T, &T) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        self.index[i] = self.next_index;
+        self.min_index[i] = self.next_index;
+        self.on_stack[i] = true;
+        self.next_index += 1;
+        self.stack.push(i);
+
+        // C iterates neighbors from len-1 down to 0.
+        for j in (0..items.len()).rev() {
+            if j == i {
+                continue;
+            }
+            if self.index[j] >= 0 && (!self.on_stack[j] || self.index[j] > self.min_index[i]) {
+                continue;
+            }
+            if !follows(&items[i], &items[j])? {
+                continue;
+            }
+            if self.index[j] < 0 {
+                self.visit(j, items, follows)?;
+                self.min_index[i] = self.min_index[i].min(self.min_index[j]);
+            } else {
+                self.min_index[i] = self.min_index[i].min(self.index[j]);
+            }
+        }
+
+        if self.index[i] == self.min_index[i] {
+            let mut group = Vec::new();
+            loop {
+                let j = self.stack.pop().expect("tarjan stack");
+                self.on_stack[j] = false;
+                group.push(j);
+                if j == i {
+                    break;
+                }
+            }
+            self.groups.push(group);
+        }
+        Ok(())
+    }
+}
+
 fn try_sccs_by_impl<T, E>(
     items: impl IntoIterator<Item = T>,
     root: Option<usize>,
@@ -92,103 +149,33 @@ fn try_sccs_by_impl<T, E>(
     } else {
         0..len
     };
-    let mut index = vec![-1_i32; len];
-    let mut min_index = vec![0_i32; len];
-    let mut on_stack = vec![false; len];
-    let mut stack: Vec<usize> = Vec::with_capacity(len);
-    // order entries are node indices, with -1 separators after each component (C layout).
-    let mut order: Vec<i32> = Vec::with_capacity(2 * len);
-    let mut next_index: i32 = 0;
-
-    fn components<T, E>(
-        i: usize,
-        items: &[T],
-        follows: &mut impl FnMut(&T, &T) -> Result<bool, E>,
-        index: &mut [i32],
-        min_index: &mut [i32],
-        on_stack: &mut [bool],
-        stack: &mut Vec<usize>,
-        order: &mut Vec<i32>,
-        next_index: &mut i32,
-    ) -> Result<(), E> {
-        let len = items.len();
-        index[i] = *next_index;
-        min_index[i] = *next_index;
-        on_stack[i] = true;
-        *next_index += 1;
-        stack.push(i);
-
-        // C iterates neighbors from len-1 down to 0.
-        for j in (0..len).rev() {
-            if j == i {
-                continue;
-            }
-            if index[j] >= 0 && (!on_stack[j] || index[j] > min_index[i]) {
-                continue;
-            }
-            if !follows(&items[i], &items[j])? {
-                continue;
-            }
-            if index[j] < 0 {
-                components(
-                    j, items, follows, index, min_index, on_stack, stack, order, next_index,
-                )?;
-                if min_index[j] < min_index[i] {
-                    min_index[i] = min_index[j];
-                }
-            } else if index[j] < min_index[i] {
-                min_index[i] = index[j];
-            }
-        }
-
-        if index[i] != min_index[i] {
-            return Ok(());
-        }
-
-        loop {
-            let j = stack.pop().expect("tarjan stack");
-            on_stack[j] = false;
-            order.push(j as i32);
-            if j == i {
-                break;
-            }
-        }
-        order.push(-1);
-        Ok(())
-    }
+    let mut state = Tarjan {
+        index: vec![-1; len],
+        min_index: vec![0; len],
+        on_stack: vec![false; len],
+        stack: Vec::with_capacity(len),
+        groups: Vec::new(),
+        next_index: 0,
+    };
 
     // C seeds from len-1 down to 0 or from a single root.
     for i in roots.rev() {
-        if index[i] >= 0 {
-            continue;
+        if state.index[i] < 0 {
+            state.visit(i, &items, &mut follows)?;
         }
-        components(
-            i,
-            &items,
-            &mut follows,
-            &mut index,
-            &mut min_index,
-            &mut on_stack,
-            &mut stack,
-            &mut order,
-            &mut next_index,
-        )?;
     }
 
-    // Move items out into components in recorded order.
     let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
-    let mut groups = Vec::new();
-    let mut current = Vec::new();
-    for entry in order {
-        if entry < 0 {
-            groups.push(core::mem::take(&mut current));
-        } else {
-            let idx = entry as usize;
-            current.push(slots[idx].take().expect("each node once"));
-        }
-    }
-    debug_assert!(current.is_empty());
-    Ok(groups)
+    Ok(state
+        .groups
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .map(|i| slots[i].take().expect("each node once"))
+                .collect()
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -198,7 +185,7 @@ mod tests {
 
     #[test]
     fn empty_singleton_and_self_edge() {
-        assert!(sccs_by(Vec::<i32>::new(), |_, _| true).is_empty());
+        assert_eq!(sccs_by(Vec::<i32>::new(), |_, _| true).len(), 0);
         assert_eq!(sccs_by(vec![7], |_, _| false), vec![vec![7]]);
         // Self-edges are ignored by the C loop (`j == i continue`).
         assert_eq!(sccs_by(vec!['a'], |_, _| true), vec![vec!['a']]);
@@ -236,10 +223,10 @@ mod tests {
         // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3 in follows-edge terms:
         // 1 follows 0, 2 follows 0, 3 follows 1, 3 follows 2.
         let groups = sccs_by(vec![0, 1, 2, 3], |a, b| {
-            matches!((*a, *b), (1, 0) | (2, 0) | (3, 1) | (3, 2))
+            matches!((*a, *b), (1 | 2, 0) | (3, 1 | 2))
         });
-        assert_eq!(groups.first().map(|g| g.as_slice()), Some([0].as_slice()));
-        assert_eq!(groups.last().map(|g| g.as_slice()), Some([3].as_slice()));
+        assert_eq!(groups.first().map(Vec::as_slice), Some([0].as_slice()));
+        assert_eq!(groups.last().map(Vec::as_slice), Some([3].as_slice()));
         assert_eq!(groups.len(), 4);
 
         // Disconnected pair: seeds from high index.
@@ -349,7 +336,6 @@ mod tests {
         });
         // Seed i=2, neighbors j=1 then j=0; then i=1 neighbors j=0 (j=2 may skip by index rules).
         let v = log.take();
-        assert!(!v.is_empty());
-        assert_eq!(v[0], (2, 1));
+        assert_eq!(v.first(), Some(&(2, 1)));
     }
 }

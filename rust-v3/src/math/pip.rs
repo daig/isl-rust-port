@@ -2401,7 +2401,7 @@ fn solve_symmetric(
     let extended = if space.is_map() {
         space.clone()
     } else {
-        space.clone().from_range_raw()
+        space.clone().into_range_map_raw()
     }
     .insert_dims(SpaceDim::In, layout.inputs, 1);
     data.insert_columns(first, 1);

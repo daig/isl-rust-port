@@ -701,3 +701,74 @@ mod tests {
         assert_eq!(after.1 - before.1, expected);
     }
 }
+
+macro_rules! context_readers {
+    ($( $(#[$attribute:meta])* $ty:ident, $try:ident, $read:ident; )*) => {
+        impl Context {
+            $(
+                $(#[$attribute])*
+                #[doc = concat!("Parse a [`", stringify!($ty), "`](crate::", stringify!($ty), ") in this context.")]
+                ///
+                /// # Errors
+                ///
+                /// Returns an error for invalid input, trailing tokens, unsupported syntax,
+                /// cancellation, or exhaustion of the operation quota.
+                pub fn $try(&self, input: &str) -> IslResult<crate::$ty> {
+                    crate::$ty::try_read_from_str(self, input)
+                }
+
+                $(#[$attribute])*
+                #[doc = concat!("Parse a [`", stringify!($ty), "`](crate::", stringify!($ty), ") in this context.")]
+                ///
+                /// # Panics
+                ///
+                /// Panics if the input cannot be parsed or the context interrupts parsing.
+                #[must_use]
+                pub fn $read(&self, input: &str) -> crate::$ty {
+                    crate::$ty::read_from_str(self, input)
+                }
+            )*
+        }
+    };
+}
+
+context_readers! {
+    Val, try_read_val, read_val;
+    Space, try_read_space, read_space;
+    BasicSet, try_read_basic_set, read_basic_set;
+    BasicMap, try_read_basic_map, read_basic_map;
+    Set, try_read_set, read_set;
+    Map, try_read_map, read_map;
+    UnionSet, try_read_union_set, read_union_set;
+    UnionMap, try_read_union_map, read_union_map;
+    Aff, try_read_aff, read_aff;
+    PwAff, try_read_pw_aff, read_pw_aff;
+    MultiAff, try_read_multi_aff, read_multi_aff;
+    PwMultiAff, try_read_pw_multi_aff, read_pw_multi_aff;
+    MultiPwAff, try_read_multi_pw_aff, read_multi_pw_aff;
+    UnionPwAff, try_read_union_pw_aff, read_union_pw_aff;
+    UnionPwMultiAff, try_read_union_pw_multi_aff, read_union_pw_multi_aff;
+    MultiUnionPwAff, try_read_multi_union_pw_aff, read_multi_union_pw_aff;
+    Schedule, try_read_schedule, read_schedule;
+    ScheduleConstraints, try_read_schedule_constraints, read_schedule_constraints;
+    UnionAccessInfo, try_read_union_access_info, read_union_access_info;
+    #[cfg(feature = "polynomial")]
+    QPolynomial, try_read_qpolynomial, read_qpolynomial;
+    #[cfg(feature = "polynomial")]
+    PwQPolynomial, try_read_pw_qpolynomial, read_pw_qpolynomial;
+    #[cfg(feature = "polynomial")]
+    PwQPolynomialFold, try_read_pw_qpolynomial_fold, read_pw_qpolynomial_fold;
+    #[cfg(feature = "polynomial")]
+    UnionPwQPolynomial, try_read_union_pw_qpolynomial, read_union_pw_qpolynomial;
+    #[cfg(feature = "polynomial")]
+    UnionPwQPolynomialFold, try_read_union_pw_qpolynomial_fold, read_union_pw_qpolynomial_fold;
+}
+
+#[cfg(feature = "stream")]
+impl Context {
+    /// Opens an incremental [`Stream`](crate::Stream) over a string in this context.
+    #[must_use]
+    pub fn stream_str<'a>(&self, input: &'a str) -> crate::Stream<'a> {
+        crate::Stream::new_str(self, input)
+    }
+}

@@ -1,53 +1,86 @@
 #![forbid(unsafe_code)]
-//! A native Rust representation of isl's persistent data model.
+//! A safe, pure-Rust port of the Integer Set Library (isl 0.27) for polyhedral
+//! compilation. It models integer sets and relations and provides dependence
+//! analysis, scheduling, and code generation.
 //!
 //! # Owned contexts and handles
 //!
-//! Every isl object belongs to one [`Context`]. Use [`Context::new`] for default
-//! settings or [`Context::with_options`] to supply a configuration. Contexts and
-//! object handles are owned, `'static`, and cheap to clone. Each object keeps its
-//! context alive, so it can be stored in a compiler pass, cache, or other
-//! long-lived data structure. [`Context::with`] and [`Context::with_configured`]
-//! pass a new context to a closure, which can return handles.
+//! Every isl object belongs to a [`Context`]. Create one with [`Context::new`]
+//! or customize its behavior with [`Context::with_options`]. Contexts and object
+//! handles are owned, `'static`, and cheap to clone. Each object keeps its context
+//! alive. [`Context::with`] and [`Context::with_configured`] can return handles
+//! that outlive the closure that created them.
+//!
+//! Contexts and object handles are `!Send + !Sync` and stay on their creating
+//! thread. A [`CancelToken`] is `Send + Sync` and can signal cancellation from
+//! another thread. [`Context::with_max_operations`] gives checked operations a
+//! deterministic operation budget. Fallible operations report cancellation or
+//! quota exhaustion through [`IslError`].
+//!
+//! Operations that combine objects from different contexts panic before checking
+//! cancellation or consuming quota. Use [`Context::same_context`] to check
+//! context identity. Numeric comparisons of [`Val`], identity comparisons of
+//! [`Id`], and structural equality of [`Space`] work across contexts.
+//!
+//! # Polyhedral model
+//!
+//! - A [`Space`] describes parameters and tuple dimensions. [`SetSpace`] and
+//!   [`MapSpace`] provide checked shapes. A [`LocalSpace`] adds integer divisions.
+//! - A [`BasicSet`] or [`BasicMap`] is a conjunction of linear [`Constraint`]s.
+//!   [`Set`] and [`Map`] are finite unions in one space. [`UnionSet`] and
+//!   [`UnionMap`] can hold members from multiple spaces.
+//! - [`Aff`] represents an affine expression. [`PwAff`] partitions its domain,
+//!   [`MultiAff`] groups outputs, and [`UnionPwAff`] spans several spaces.
+//!   [`PwMultiAff`], [`MultiPwAff`], [`UnionPwMultiAff`], and [`MultiUnionPwAff`]
+//!   combine these forms.
+//! - [`FixedBox`], [`StrideInfo`], and [`Vertices`] describe derived geometry.
+//!
+//! # Compiler pipeline
+//!
+//! [`UnionAccessInfo`] computes exact dependences as [`UnionFlow`] from accesses
+//! and their execution order. [`ScheduleConstraints`] computes a [`Schedule`]
+//! with the default Pluto-style scheduler or the Feautrier algorithm. Schedule
+//! trees support [band tiling](ScheduleNode::band_tile) and
+//! [loop generation options](ScheduleNode::band_member_set_ast_loop_type).
+//! [`AstBuild`] lowers a schedule to an [`AstNode`]. [`Printer`] can emit C code
+//! and any macros the generated code needs.
 //!
 //! ```
-//! use isl::{Context, Schedule, Set, SetSpace, UnionSet};
+//! use isl::{AstBuild, Context, IslResult, ScheduleConstraints, UnionAccessInfo};
 //!
-//! struct CompilerPass {
-//!     ctx: Context,
-//!     domain: Set,
-//!     schedule: Schedule,
-//! }
-//!
-//! let pass = Context::with(|ctx| {
-//!     let space = SetSpace::try_from_space(ctx.set_space(0, 1)).unwrap();
-//!     let domain = Set::universe(space);
-//!     let schedule = Schedule::from_domain(
-//!         UnionSet::empty(ctx.params_space(0)).add_set(domain.clone()),
-//!     );
-//!     CompilerPass { ctx, domain, schedule }
-//! });
-//! assert!(pass.ctx.same_context(pass.domain.ctx()));
-//! assert!(pass.ctx.same_context(pass.schedule.ctx()));
+//! # fn main() -> IslResult<()> {
+//! let ctx = Context::new();
+//! let domain = ctx.try_read_union_set("{ S[i] : 1 <= i < 16 }")?;
+//! let reads = ctx.try_read_union_map("{ S[i] -> A[i - 1] : 1 <= i < 16 }")?;
+//! let writes = ctx.try_read_union_map("{ S[i] -> A[i] : 1 <= i < 16 }")?;
+//! let order = ctx.try_read_union_map("{ S[i] -> [i] }")?;
+//! let flow = UnionAccessInfo::from_sink(reads)
+//!     .set_must_source(writes)
+//!     .set_schedule_map(order)
+//!     .try_compute_flow()?;
+//! let schedule = ScheduleConstraints::on_domain(domain)
+//!     .set_validity(flow.must_dependence().clone())
+//!     .try_compute_schedule()?;
+//! let ast = AstBuild::try_new(&ctx)?.try_node_from_schedule(schedule)?;
+//! let c = ast.try_to_c_str()?;
+//! assert!(c.contains("for ("));
+//! assert!(c.contains("S(c0);"));
+//! println!("{c}");
+//! # Ok(())
+//! # }
 //! ```
 //!
-//! Contexts and objects are `!Send + !Sync`. A [`CancelToken`] is `Send + Sync`
-//! and can signal a context from another thread.
+//! # Text and YAML I/O
 //!
-//! # Context isolation
+//! Object types provide `read_from_str` and `try_read_from_str` for isl text,
+//! or YAML for objects such as schedules and ASTs. A context also provides
+//! readers such as [`Context::read_set`] and [`Context::try_read_schedule`].
+//! Use `Display` for the default text representation and [`Printer`] to select
+//! an output format or YAML style.
 //!
-//! Operations that combine objects panic if the operands belong to different
-//! contexts, before changing either operand. Use [`Context::same_context`] to
-//! check whether two handles refer to the same context. Numeric comparisons of
-//! [`Val`], identity comparisons of [`Id`], and structural equality of
-//! [`Space`] also work across independent contexts.
-//!
-//! # Construction
-//!
-//! Context-only roots include [`Context::val`], [`Context::id`],
-//! [`Context::set_space`], [`Context::map_space`], [`Context::int_vec`], and
-//! [`Context::int_mat`]. Other constructors infer the context from their inputs.
-//! For example, [`Set::universe`] takes a [`SetSpace`].
+//! The `polynomial` Cargo feature enables quasi-polynomials and folds. The
+//! `stream` feature exposes incremental text and YAML reading with `Stream`
+//! and `Context::stream_str`.
 
 mod aff;
 mod ast_model;

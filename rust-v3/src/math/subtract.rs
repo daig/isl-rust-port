@@ -1089,8 +1089,8 @@ fn delta_space(space: &Space) -> IslResult<Space> {
     Ok(space
         .clone()
         .wrap()
-        .from_domain_raw()
-        .join_raw(space.clone().domain_raw().from_range_raw()))
+        .into_domain_map_raw()
+        .join_raw(&space.clone().domain_raw().into_range_map_raw()))
 }
 
 impl Map {

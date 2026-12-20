@@ -52,8 +52,8 @@ fn space_coefficients(space: &Space, tick: &mut Tick<'_>) -> IslResult<Space> {
     let range = space.clone().drop_dims(SpaceDim::Param, 0, n_param);
     let range = rename_dims(range, SpaceDim::Set, |name| Some(format!("c_{name}")), tick)?;
     Ok(domain
-        .from_domain_raw()
-        .join_raw(range.from_range_raw())
+        .into_domain_map_raw()
+        .join_raw(&range.into_range_map_raw())
         .wrap()
         .set_tuple_name(SpaceTuple::Set, "coefficients"))
 }

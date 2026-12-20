@@ -1191,7 +1191,7 @@ impl MultiAff {
             return Err(invalid("pullback tuples differ"));
         }
         let result_space = if inner.space().is_map() {
-            inner.space().clone().join_raw(outer.space().clone())
+            inner.space().join_raw(outer.space())
         } else {
             outer.space().clone().range_raw()
         };

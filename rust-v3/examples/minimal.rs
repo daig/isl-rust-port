@@ -1,17 +1,20 @@
-//! Minimal complete usage of the current `isl` data-model API.
-//!
-//! Builds a named domain, a piecewise affine expression, and a schedule using an
-//! owned context. The resulting handles can be stored in application state.
+//! Build a model programmatically, then run dependence analysis, scheduling,
+//! and C code generation on a parsed loop.
 //!
 //! Run: `cargo run --manifest-path rust-v3/Cargo.toml --example minimal`
 
 use isl::{
-    Aff, BasicSet, Constraint, Context, LocalSpace, PwAff, Schedule, Set, SetSpace, SpaceDim,
-    SpaceTuple, UnionSet,
+    Aff, AstBuild, BasicSet, Constraint, Context, LocalSpace, PwAff, Schedule, ScheduleConstraints,
+    Set, SetSpace, SpaceDim, SpaceTuple, UnionAccessInfo, UnionSet,
 };
 
 fn main() {
     let ctx = Context::new();
+    build_model(&ctx);
+    print_loop(&ctx);
+}
+
+fn build_model(ctx: &Context) {
     // --- space: 1 parameter n, set tuple S[i, j] -------------------------
     // Parameters that participate in unions must be identified by Id, not
     // only by a display name: UnionSet aligns members by parameter identity.
@@ -57,12 +60,8 @@ fn main() {
             .unwrap_or("?")
             .to_owned(),
         n_basic: set.n_basic_set(),
-        n_eq: set.basic_sets().next().map(|b| b.n_equality()).unwrap_or(0),
-        n_ineq: set
-            .basic_sets()
-            .next()
-            .map(|b| b.n_inequality())
-            .unwrap_or(0),
+        n_eq: set.basic_sets().next().map_or(0, |b| b.n_equality()),
+        n_ineq: set.basic_sets().next().map_or(0, |b| b.n_inequality()),
         pw_pieces: pw.len(),
         schedule_root: format!("{root_kind:?}"),
         sample_val: (ctx.val(40) + ctx.val_fraction(4, 2)).to_i64(),
@@ -82,6 +81,23 @@ fn main() {
         root = summary.schedule_root,
         val = summary.sample_val,
     );
+}
+
+fn print_loop(ctx: &Context) {
+    let domain = ctx.read_union_set("[N] -> { Update[i] : 1 <= i < N }");
+    let reads = ctx.read_union_map("[N] -> { Update[i] -> A[i - 1] : 1 <= i < N }");
+    let writes = ctx.read_union_map("[N] -> { Update[i] -> A[i] : 1 <= i < N }");
+    let order = ctx.read_union_map("[N] -> { Update[i] -> [i] }");
+
+    let flow = UnionAccessInfo::from_sink(reads)
+        .set_must_source(writes)
+        .set_schedule_map(order)
+        .compute_flow();
+    let schedule = ScheduleConstraints::on_domain(domain)
+        .set_validity(flow.must_dependence().clone())
+        .compute_schedule();
+    let ast = AstBuild::new(ctx).node_from_schedule(schedule);
+    println!("{}", ast.to_c_str());
 }
 
 struct Summary {

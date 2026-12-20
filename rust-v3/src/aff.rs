@@ -399,7 +399,9 @@ impl Aff {
     }
 
     pub(crate) fn reset_domain_space(&mut self, space: &crate::Space) {
-        crate::cow::make_mut(&mut self.core).local_space.reset_equal_dim_space(space.clone());
+        crate::cow::make_mut(&mut self.core)
+            .local_space
+            .reset_equal_dim_space(space.clone());
     }
 
     #[must_use]
@@ -718,7 +720,9 @@ impl MultiAff {
                 "multi-affine element has a different domain"
             );
         }
-        Self { core: MultiCore::from_parts(runtime, elements, ()) }
+        Self {
+            core: MultiCore::from_parts(runtime, elements, ()),
+        }
     }
 
     #[must_use]
@@ -727,7 +731,9 @@ impl MultiAff {
     ///
     /// Panics if `position` is outside the range tuple.
     pub fn at(&self, position: usize) -> &Aff {
-        self.core.get_ref(position).expect("multi-affine position out of bounds")
+        self.core
+            .get_ref(position)
+            .expect("multi-affine position out of bounds")
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Aff> {
@@ -820,7 +826,7 @@ pub(crate) fn tuples_match(
 /// The full space of a scalar expression has one result coordinate.
 /// With an absent input tuple (parameter-only domain), it is set-shaped.
 pub(crate) fn scalar_expression_space(domain: crate::Space) -> crate::Space {
-    let space = domain.from_domain_raw();
+    let space = domain.into_domain_map_raw();
     let dimension = multi_result_dim(&space);
     space.insert_dims(dimension, 0, 1)
 }
@@ -841,7 +847,7 @@ pub(crate) fn ensure_expression_domain_tuple(space: &mut crate::Space) {
         if space.is_params() {
             *space = crate::SetSpace::set_from_params(space.clone()).into_space();
         }
-        *space = space.clone().from_range_raw();
+        *space = space.clone().into_range_map_raw();
     }
 }
 
@@ -898,8 +904,14 @@ impl MultiVal {
             space.is_set() || space.is_map(),
             "multi-value space must be set-shaped or map-shaped"
         );
-        assert_eq!(multi_result_len(&space), elements.len(), "multi-value arity mismatch");
-        Self { core: MultiCore::from_parts(space, elements, ()) }
+        assert_eq!(
+            multi_result_len(&space),
+            elements.len(),
+            "multi-value arity mismatch"
+        );
+        Self {
+            core: MultiCore::from_parts(space, elements, ()),
+        }
     }
 
     #[must_use]
@@ -917,10 +929,15 @@ impl MultiVal {
         Self::new(space, elements.into_iter().collect())
     }
 
+    /// # Panics
+    ///
+    /// Panics if `position` is out of bounds.
     #[must_use]
     #[track_caller]
     pub fn at(&self, position: usize) -> Val {
-        self.core.get_cloned(position).expect("multi-value position out of bounds")
+        self.core
+            .get_cloned(position)
+            .expect("multi-value position out of bounds")
     }
 
     #[must_use]
@@ -933,6 +950,9 @@ impl MultiVal {
         self.core.iter_cloned()
     }
 
+    /// # Panics
+    ///
+    /// Panics if `position` is out of bounds or `value` belongs to another context.
     #[must_use]
     #[track_caller]
     pub fn set_at(mut self, position: usize, value: impl IntoVal) -> Self {
@@ -967,19 +987,44 @@ impl MultiVal {
         self.plain_is_equal(other)
     }
 
+    /// Negates every element.
     #[must_use]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Preserve the inherent API alongside Neg"
+    )]
     pub fn neg(self) -> Self {
         self.map_elements(Neg::neg)
     }
 
+    /// Adds the tuples element by element.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contexts differ, parameter alignment fails, or the
+    /// tuple spaces differ after alignment.
     #[must_use]
     #[track_caller]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Preserve the inherent API alongside Add"
+    )]
     pub fn add(self, other: Self) -> Self {
         self.binary(other, Add::add)
     }
 
+    /// Subtracts the tuples element by element.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contexts differ, parameter alignment fails, or the
+    /// tuple spaces differ after alignment.
     #[must_use]
     #[track_caller]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Preserve the inherent API alongside Sub"
+    )]
     pub fn sub(self, other: Self) -> Self {
         self.binary(other, Sub::sub)
     }
@@ -1047,7 +1092,11 @@ impl MultiVal {
         assert_eq!(self.len(), other.len(), "multi-value arity mismatch");
         self = self.align_params(other.space());
         let other = other.align_params(self.space());
-        assert_eq!(self.space(), other.space(), "multi-value spaces differ after alignment");
+        assert_eq!(
+            self.space(),
+            other.space(),
+            "multi-value spaces differ after alignment"
+        );
         let (_, right, ()) = other.core.into_parts();
         let inner = self.core.inner_mut();
         let left = core::mem::take(&mut inner.elements);
@@ -1095,6 +1144,30 @@ impl Sub for MultiVal {
     }
 }
 
+impl Neg for &MultiVal {
+    type Output = MultiVal;
+
+    fn neg(self) -> Self::Output {
+        MultiVal::neg(self.clone())
+    }
+}
+
+impl Add for &MultiVal {
+    type Output = MultiVal;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        MultiVal::add(self.clone(), rhs.clone())
+    }
+}
+
+impl Sub for &MultiVal {
+    type Output = MultiVal;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        MultiVal::sub(self.clone(), rhs.clone())
+    }
+}
+
 /// A tuple of identifiers with no domain semantics.
 #[derive(Clone)]
 pub struct MultiId {
@@ -1115,8 +1188,14 @@ impl MultiId {
             space.is_set() || space.is_map(),
             "multi-id space must be set-shaped or map-shaped"
         );
-        assert_eq!(multi_result_len(&space), elements.len(), "multi-id arity mismatch");
-        Self { core: MultiCore::from_parts(space, elements, ()) }
+        assert_eq!(
+            multi_result_len(&space),
+            elements.len(),
+            "multi-id arity mismatch"
+        );
+        Self {
+            core: MultiCore::from_parts(space, elements, ()),
+        }
     }
 
     #[must_use]
@@ -1134,17 +1213,24 @@ impl MultiId {
         Self::new(space, elements.into_iter().collect())
     }
 
+    /// # Panics
+    ///
+    /// Panics if `position` is out of bounds.
     #[must_use]
     #[track_caller]
     pub fn at(&self, position: usize) -> Id {
-        self.core.get_cloned(position).expect("multi-id position out of bounds")
+        self.core
+            .get_cloned(position)
+            .expect("multi-id position out of bounds")
     }
 
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Id> + '_ {
         self.core.iter_cloned()
     }
 
+    /// # Panics
+    ///
+    /// Panics if `position` is out of bounds or `value` belongs to another context.
     #[must_use]
     #[track_caller]
     pub fn set_at(mut self, position: usize, value: Id) -> Self {
@@ -1345,16 +1431,28 @@ mod tests {
             let equal = build();
             assert!(multi.plain_is_equal(&equal));
             assert!(
-                multi.core.elements().iter().all(|element| Rc::strong_count(&element.core) == 1)
+                multi
+                    .core
+                    .elements()
+                    .iter()
+                    .all(|element| Rc::strong_count(&element.core) == 1)
             );
-            let element_pointers: Vec<_> =
-                multi.core.elements().iter().map(|element| Rc::as_ptr(&element.core)).collect();
+            let element_pointers: Vec<_> = multi
+                .core
+                .elements()
+                .iter()
+                .map(|element| Rc::as_ptr(&element.core))
+                .collect();
 
             crate::cow::reset_outer_allocations();
             let first = multi.at(0);
             assert!(std::ptr::eq(first, multi.at(0)));
             assert!(std::ptr::eq(first, multi.iter().next().unwrap()));
-            assert!(multi.iter().all(|element| Rc::strong_count(&element.core) == 1));
+            assert!(
+                multi
+                    .iter()
+                    .all(|element| Rc::strong_count(&element.core) == 1)
+            );
             assert_eq!(crate::cow::outer_allocations(), 0);
 
             let changed = multi.insert_params(0, 1);
@@ -1618,16 +1716,18 @@ mod tests {
                 [10, 11, 12]
             );
 
-            let map_product =
-                MultiVal::new(SetSpace::anonymous(&ctx, 0, 2), vec![ctx.val(1), ctx.val(2)])
-                    .from_range()
-                    .range_product(
-                        MultiVal::new(
-                            SetSpace::anonymous(&ctx, 0, 3),
-                            vec![ctx.val(10), ctx.val(11), ctx.val(12)],
-                        )
-                        .from_range(),
-                    );
+            let map_product = MultiVal::new(
+                SetSpace::anonymous(&ctx, 0, 2),
+                vec![ctx.val(1), ctx.val(2)],
+            )
+            .from_range()
+            .range_product(
+                MultiVal::new(
+                    SetSpace::anonymous(&ctx, 0, 3),
+                    vec![ctx.val(10), ctx.val(11), ctx.val(12)],
+                )
+                .from_range(),
+            );
             let elements = map_product.core.elements().as_ptr();
             reset_multi_element_array_clones();
             let factor = map_product.range_factor_domain();
@@ -1646,12 +1746,14 @@ mod tests {
             assert_eq!(retained.len(), 5);
             assert_eq!(factor.len(), 3);
 
-            let id_product =
-                MultiId::new(SetSpace::anonymous(&ctx, 0, 2), vec![ctx.id("a"), ctx.id("b")])
-                    .range_product(MultiId::new(
-                        SetSpace::anonymous(&ctx, 0, 2),
-                        vec![ctx.id("c"), ctx.id("d")],
-                    ));
+            let id_product = MultiId::new(
+                SetSpace::anonymous(&ctx, 0, 2),
+                vec![ctx.id("a"), ctx.id("b")],
+            )
+            .range_product(MultiId::new(
+                SetSpace::anonymous(&ctx, 0, 2),
+                vec![ctx.id("c"), ctx.id("d")],
+            ));
             let elements = id_product.core.elements().as_ptr();
             reset_multi_element_array_clones();
             let factor = id_product.factor_range();

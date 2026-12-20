@@ -364,7 +364,6 @@ impl Val {
     #[must_use]
     pub fn abs_eq(&self, other: &Val) -> bool {
         match (&self.0.kind, &other.0.kind) {
-            (ValKind::NaN, _) | (_, ValKind::NaN) => false,
             (
                 ValKind::PosInfinity | ValKind::NegInfinity,
                 ValKind::PosInfinity | ValKind::NegInfinity,
@@ -377,6 +376,9 @@ impl Val {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless both values are integers.
     #[must_use]
     #[track_caller]
     pub fn is_divisible_by(&self, other: &Val) -> bool {
@@ -393,6 +395,10 @@ impl Val {
     /// Absolute value of the numerator exported as least-significant-first chunks.
     ///
     /// Returns `None` for non-rationals. Zero yields a single zero chunk, matching C.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `chunk_bytes` is zero or the chunk layout overflows.
     #[must_use]
     #[track_caller]
     pub fn abs_num_chunks(&self, chunk_bytes: usize) -> Option<Vec<u8>> {
@@ -479,6 +485,7 @@ impl Val {
     ///
     /// Panics if the operands belong to different contexts or either operand is non-integer.
     #[must_use]
+    #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
     pub fn mod_floor(self, other: Self) -> Self {
         self.ctx().assert_same(other.ctx());
         self.ctx().record_op();
@@ -542,6 +549,7 @@ impl Val {
     /// Panics if the operands belong to different contexts or either operand is non-integer.
     #[must_use]
     #[track_caller]
+    #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
     pub fn gcdext(self, other: Self) -> (Self, Self, Self) {
         self.ctx().assert_same(other.ctx());
         self.ctx().record_op();
@@ -563,10 +571,7 @@ impl Val {
 
     /// Extract the integer payload, moving when uniquely owned and cloning when shared.
     pub(crate) fn into_integer(self) -> Int {
-        match Rc::try_unwrap(self.0)
-            .map(|inner| inner.kind)
-            .unwrap_or_else(|shared| shared.kind.clone())
-        {
+        match Rc::try_unwrap(self.0).map_or_else(|shared| shared.kind.clone(), |inner| inner.kind) {
             ValKind::Finite(value) if value.denominator == 1 => value.numerator,
             ValKind::Finite(value) => panic!(
                 "into_integer requires an integer value, got {}/{}",
@@ -1194,7 +1199,7 @@ mod tests {
             assert_eq!(ctx.val_fraction(7, 3).trunc(), ctx.val(2));
             assert_eq!(ctx.val_fraction(-3, 4).abs(), ctx.val_fraction(3, 4));
             assert_eq!(ctx.val_fraction(3, 4).inv(), ctx.val_fraction(4, 3));
-            assert_eq!(ctx.val(0).inv().is_nan(), true);
+            assert!(ctx.val(0).inv().is_nan());
             assert_eq!(ctx.val_infty().inv(), ctx.val(0));
             assert_eq!(ctx.val(-3).pow2(), ctx.val_fraction(1, 8));
             assert_eq!(ctx.val(3).pow2(), ctx.val(8));
@@ -1226,12 +1231,12 @@ mod tests {
             assert!(ctx.val(6).is_divisible_by(&ctx.val(3)));
             assert!(!ctx.val(6).is_divisible_by(&ctx.val(4)));
 
-            let chunks = ctx.val(0x01020304u32).abs_num_chunks(1).unwrap();
+            let chunks = ctx.val(0x0102_0304_u32).abs_num_chunks(1).unwrap();
             assert_eq!(chunks, vec![0x04, 0x03, 0x02, 0x01]);
             assert_eq!(ctx.val(0).abs_num_chunks(4).unwrap(), vec![0, 0, 0, 0]);
             let rebuilt = ctx.val_from_chunks(1, &chunks);
-            assert_eq!(rebuilt, ctx.val(0x01020304u32));
-            let chunk_value = ctx.val(0x0102030405060708_u64);
+            assert_eq!(rebuilt, ctx.val(0x0102_0304_u32));
+            let chunk_value = ctx.val(0x0102_0304_0506_0708_u64);
             for chunk_bytes in [1, 2, 3, 4, 8] {
                 let chunks = chunk_value.abs_num_chunks(chunk_bytes).unwrap();
                 assert_eq!(

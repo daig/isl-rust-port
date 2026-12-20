@@ -253,6 +253,10 @@ impl LocalSpace {
     }
 
     /// Align named parameters to `model`, preserving division expressions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the spaces belong to different contexts or have unnamed parameters.
     #[must_use]
     #[track_caller]
     pub fn align_params(mut self, model: &Space) -> Self {
@@ -265,6 +269,9 @@ impl LocalSpace {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the dimension category is invalid for this local space.
     #[must_use]
     #[track_caller]
     pub fn dim(&self, dimension: LocalSpaceDim) -> usize {
@@ -333,6 +340,9 @@ impl LocalSpace {
             .is_some_and(|dimension| self.space().is_named_or_nested(dimension))
     }
 
+    /// # Panics
+    ///
+    /// Panics if a local division position is out of bounds.
     #[must_use]
     #[track_caller]
     pub fn dim_id(&self, dimension: LocalSpaceDim, position: usize) -> Option<&Id> {
@@ -370,6 +380,10 @@ impl LocalSpace {
         (0..n).find(|&pos| self.dim_name(dimension, pos) == Some(name))
     }
 
+    /// # Panics
+    ///
+    /// Panics for local divisions, an invalid dimension category or position, or an
+    /// identifier from another context.
     #[must_use]
     #[track_caller]
     pub fn set_dim_id<'name>(
@@ -431,6 +445,10 @@ impl LocalSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics for an invalid dimension category, an insertion point outside the
+    /// dimension being edited, or an overflowing dimension layout.
     #[must_use]
     #[track_caller]
     pub fn insert_dims(self, dimension: LocalSpaceDim, position: usize, count: usize) -> Self {
@@ -454,6 +472,10 @@ impl LocalSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics for an invalid dimension category, an overflowing or reversed range,
+    /// or an out-of-bounds range when the operation edits the space.
     #[must_use]
     #[track_caller]
     pub fn drop_dims(self, dimension: LocalSpaceDim, range: impl RangeBounds<usize>) -> Self {
@@ -625,6 +647,9 @@ impl LocalSpace {
         BasicMap::from_constraints(final_ls, constraints)
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this is a map local space.
     #[must_use]
     #[track_caller]
     pub fn domain(self) -> Self {
@@ -639,6 +664,9 @@ impl LocalSpace {
         this
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this is a map local space.
     #[must_use]
     #[track_caller]
     pub fn range(self) -> Self {
@@ -653,16 +681,22 @@ impl LocalSpace {
         this
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this is a set local space.
     #[must_use]
     #[track_caller]
     pub fn from_domain(self) -> Self {
         assert!(self.is_set(), "from_domain requires set local space");
         let mut this = self;
-        let space = this.space().clone().from_domain_raw();
+        let space = this.space().clone().into_domain_map_raw();
         crate::cow::make_mut(&mut this.0).space = space;
         this
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this is a parameter-only local space.
     #[must_use]
     #[track_caller]
     pub fn set_from_params(self) -> Self {
@@ -676,6 +710,9 @@ impl LocalSpace {
         this
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this is a map local space.
     #[must_use]
     #[track_caller]
     pub fn wrap(self) -> Self {
@@ -690,12 +727,8 @@ impl LocalSpace {
     #[track_caller]
     pub fn flatten_domain(self) -> Self {
         let mut this = self;
-        if this.space().is_map() {
-            let space = MapSpace::try_from_space(this.space().clone())
-                .expect("map")
-                .flatten_domain()
-                .into_space();
-            crate::cow::make_mut(&mut this.0).space = space;
+        if let Ok(space) = MapSpace::try_from_space(this.space().clone()) {
+            crate::cow::make_mut(&mut this.0).space = space.flatten_domain().into_space();
         }
         this
     }
@@ -704,23 +737,19 @@ impl LocalSpace {
     #[track_caller]
     pub fn flatten_range(self) -> Self {
         let mut this = self;
-        let space = if this.space().is_map() {
-            MapSpace::try_from_space(this.space().clone())
-                .expect("map")
-                .flatten_range()
-                .into_space()
-        } else if this.space().is_set() {
-            SetSpace::try_from_space(this.space().clone())
-                .expect("set")
-                .flatten()
-                .into_space()
-        } else {
+        let space = MapSpace::try_from_space(this.space().clone())
+            .map(|map| map.flatten_range().into_space())
+            .or_else(|space| SetSpace::try_from_space(space).map(|set| set.flatten().into_space()));
+        let Ok(space) = space else {
             return this;
         };
         crate::cow::make_mut(&mut this.0).space = space;
         this
     }
 
+    /// # Panics
+    ///
+    /// Panics if the local spaces belong to different contexts or have different spaces.
     #[must_use]
     #[track_caller]
     pub fn intersect(self, other: Self) -> Self {
@@ -876,6 +905,11 @@ impl LocalSpace {
         inner.divisions.drop_columns(column + 1, count);
         inner.divisions.drop_rows(position, count);
     }
+    /// # Panics
+    ///
+    /// Panics for invalid dimension categories or positions, or if the source range
+    /// overflows or extends past the source dimensions. Local divisions cannot be
+    /// moved, and positions must match when the source and destination categories match.
     #[must_use]
     #[track_caller]
     pub fn move_dims(
@@ -1324,9 +1358,9 @@ fn floor_div_coeffs_on_set(ls: &LocalSpace, div: usize) -> (Vec<Int>, Vec<Int>) 
 
     // upper: copy f (row[1..]) and set local coeff to -m
     let mut upper = vec![Int::zero(); width];
-    for i in 0..width.min(row.len().saturating_sub(1)) {
-        upper[i] = row[1 + i].clone();
-    }
+    let coefficients = &row[1..];
+    let copied = width.min(coefficients.len());
+    upper[..copied].clone_from_slice(&coefficients[..copied]);
     if local_pos < upper.len() {
         upper[local_pos] = -&m;
     }
@@ -1360,9 +1394,7 @@ fn remap_set_div_to_lifting(
     let out_l0 = in0 + n_set + n_set;
     // cst + params
     let head = (1 + n_param).min(coeffs.len());
-    for i in 0..head {
-        out[i] = coeffs[i].clone();
-    }
+    out[..head].clone_from_slice(&coeffs[..head]);
     // set → in
     for i in 0..n_set {
         let s = 1 + n_param + i;
@@ -1679,6 +1711,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn domain_and_range_drop_removed_tuple_coefficients_before_reshaping() {
         Context::with(|ctx| {
             let source = LocalSpace::from(ctx.map_space(1, 2, 3))
@@ -1979,7 +2012,7 @@ mod tests {
             let b = LocalSpace::from(ctx.set_space(0, 1)).add_unknown();
             let i = a.clone().intersect(b.clone());
             assert!(i.n_div() >= 2);
-            assert!(a.space() == i.space());
+            assert_eq!(a.space(), i.space());
         });
     }
 

@@ -101,7 +101,11 @@ pub(crate) struct MultiCore<E, D = ()>(Rc<MultiInner<E, D>>);
 
 impl<E: MultiElement, D: MultiExplicitDomain> MultiCore<E, D> {
     pub(crate) fn from_parts(space: Space, elements: Vec<E>, explicit_domain: D) -> Self {
-        Self(crate::cow::new(MultiInner { space, elements, explicit_domain }))
+        Self(crate::cow::new(MultiInner {
+            space,
+            elements,
+            explicit_domain,
+        }))
     }
 
     pub(crate) fn into_parts(self) -> (Space, Vec<E>, D) {
@@ -186,7 +190,10 @@ impl<E: MultiElement, D: MultiExplicitDomain> MultiCore<E, D> {
     }
 
     pub(crate) fn drop_range_dims(mut self, range: impl RangeBounds<usize>) -> Self {
-        let size = self.space().dim(multi_result_dim(self.space())).expect(E::RANGE_ERROR);
+        let size = self
+            .space()
+            .dim(multi_result_dim(self.space()))
+            .expect(E::RANGE_ERROR);
         let (position, count) = normalize_range(size, range);
         self.drop_range_dims_mut(position, count);
         self
@@ -216,8 +223,14 @@ impl<E: MultiElement, D: MultiExplicitDomain> MultiCore<E, D> {
         Rc::ptr_eq(&self.0, &other.0)
             || (self.space() == other.space()
                 && self.len() == other.len()
-                && self.explicit_domain().explicit_domain_plain_is_equal(other.explicit_domain())
-                && self.elements().iter().zip(other.elements()).all(|(a, b)| a.plain_is_equal(b)))
+                && self
+                    .explicit_domain()
+                    .explicit_domain_plain_is_equal(other.explicit_domain())
+                && self
+                    .elements()
+                    .iter()
+                    .zip(other.elements())
+                    .all(|(a, b)| a.plain_is_equal(b)))
     }
 
     fn replace_space(&mut self, space: Space) {
@@ -242,11 +255,15 @@ impl<E: MultiElement, D: MultiExplicitDomain> MultiCore<E, D> {
     }
 
     pub(crate) fn tuple_id(&self, tuple: SpaceTuple) -> Option<&Id> {
-        self.0.space.tuple_id(multi_normalize_tuple(&self.0.space, tuple))
+        self.0
+            .space
+            .tuple_id(multi_normalize_tuple(&self.0.space, tuple))
     }
 
     pub(crate) fn tuple_name(&self, tuple: SpaceTuple) -> Option<&str> {
-        self.0.space.tuple_name(multi_normalize_tuple(&self.0.space, tuple))
+        self.0
+            .space
+            .tuple_name(multi_normalize_tuple(&self.0.space, tuple))
     }
 
     pub(crate) fn has_tuple_id(&self, tuple: SpaceTuple) -> bool {
@@ -334,15 +351,21 @@ impl<E: MultiElement, D: MultiExplicitDomain> MultiCore<E, D> {
     }
 
     pub(crate) fn dim_id(&self, dim: SpaceDim, position: usize) -> Option<&Id> {
-        self.0.space.dim_id(multi_normalize_dim(&self.0.space, dim), position)
+        self.0
+            .space
+            .dim_id(multi_normalize_dim(&self.0.space, dim), position)
     }
 
     pub(crate) fn find_dim_by_id(&self, dim: SpaceDim, id: &Id) -> Option<usize> {
-        self.0.space.find_dim_by_id(multi_normalize_dim(&self.0.space, dim), id)
+        self.0
+            .space
+            .find_dim_by_id(multi_normalize_dim(&self.0.space, dim), id)
     }
 
     pub(crate) fn find_dim_by_name(&self, dim: SpaceDim, name: &str) -> Option<usize> {
-        self.0.space.find_dim_by_name(multi_normalize_dim(&self.0.space, dim), name)
+        self.0
+            .space
+            .find_dim_by_name(multi_normalize_dim(&self.0.space, dim), name)
     }
 
     pub(crate) fn dim(&self, dim: SpaceDim) -> usize {
@@ -400,11 +423,16 @@ impl<E: MultiElement> MultiCore<E> {
     #[track_caller]
     pub(crate) fn range_splice(self, position: usize, other: Self) -> Self {
         self.ctx().assert_same(other.ctx());
-        assert!(position <= self.len(), "range splice position out of bounds");
+        assert!(
+            position <= self.len(),
+            "range splice position out of bounds"
+        );
         let (space, mut prefix_elements, ()) = self.into_parts();
         let result_dim = multi_result_dim(&space);
         let len = prefix_elements.len();
-        let prefix_space = space.clone().drop_dims(result_dim, position, len - position);
+        let prefix_space = space
+            .clone()
+            .drop_dims(result_dim, position, len - position);
         let suffix_space = space.drop_dims(result_dim, 0, position);
         let suffix_elements = prefix_elements.split_off(position);
         Self::from_parts(prefix_space, prefix_elements, ())
@@ -416,7 +444,7 @@ impl<E: MultiElement> MultiCore<E> {
 impl<E: MultiNoDomainElement> MultiCore<E> {
     pub(crate) fn into_map_from_range(mut self) -> Self {
         assert!(self.0.space.is_set(), "{}", E::FROM_RANGE_ERROR);
-        let space = self.0.space.clone().from_range_raw();
+        let space = self.0.space.clone().into_range_map_raw();
         self.inner_mut().space = space;
         self
     }
@@ -441,8 +469,14 @@ impl<E: MultiNoDomainElement> MultiCore<E> {
         self.ctx().assert_same(other.ctx());
         let left_domain = multi_dim(self.space(), SpaceDim::In);
         let right_domain = multi_dim(other.space(), SpaceDim::In);
-        assert!(domain_position <= left_domain, "domain splice position out of bounds");
-        assert!(range_position <= self.len(), "range splice position out of bounds");
+        assert!(
+            domain_position <= left_domain,
+            "domain splice position out of bounds"
+        );
+        assert!(
+            range_position <= self.len(),
+            "range splice position out of bounds"
+        );
         let left_space =
             multi_insert_domain_space(self.space().clone(), domain_position, right_domain);
         let right_space = multi_insert_domain_space(
@@ -453,8 +487,10 @@ impl<E: MultiNoDomainElement> MultiCore<E> {
         let right_space = multi_insert_domain_space(right_space, 0, domain_position);
         let (_, left_elements, ()) = self.into_parts();
         let (_, right_elements, ()) = other.into_parts();
-        Self::from_parts(left_space, left_elements, ())
-            .range_splice(range_position, Self::from_parts(right_space, right_elements, ()))
+        Self::from_parts(left_space, left_elements, ()).range_splice(
+            range_position,
+            Self::from_parts(right_space, right_elements, ()),
+        )
     }
 
     pub(crate) fn add_params_domainless(self, count: usize) -> Self {
@@ -463,7 +499,11 @@ impl<E: MultiNoDomainElement> MultiCore<E> {
     }
 
     pub(crate) fn insert_params_domainless(mut self, position: usize, count: usize) -> Self {
-        let space = self.0.space.clone().insert_dims(SpaceDim::Param, position, count);
+        let space = self
+            .0
+            .space
+            .clone()
+            .insert_dims(SpaceDim::Param, position, count);
         self.inner_mut().space = space;
         self
     }
@@ -481,7 +521,11 @@ impl<E: MultiNoDomainElement> MultiCore<E> {
 
     pub(crate) fn project_out_params(mut self, range: impl RangeBounds<usize>) -> Self {
         let (position, count) = normalize_range(self.0.space.n_param(), range);
-        let space = self.0.space.clone().drop_dims(SpaceDim::Param, position, count);
+        let space = self
+            .0
+            .space
+            .clone()
+            .drop_dims(SpaceDim::Param, position, count);
         self.inner_mut().space = space;
         self
     }
@@ -492,7 +536,11 @@ impl<E: MultiNoDomainElement> MultiCore<E> {
         if self.0.space.is_set() {
             return self;
         }
-        let space = self.0.space.clone().drop_dims(SpaceDim::In, position, count);
+        let space = self
+            .0
+            .space
+            .clone()
+            .drop_dims(SpaceDim::In, position, count);
         self.inner_mut().space = space;
         self
     }
@@ -505,7 +553,12 @@ impl<E: MultiNoDomainElement> MultiCore<E> {
         if self.0.space.is_set() {
             return self;
         }
-        let space = self.0.space.clone().range_raw().reset_dim_ids(SpaceDim::Set);
+        let space = self
+            .0
+            .space
+            .clone()
+            .range_raw()
+            .reset_dim_ids(SpaceDim::Set);
         self.inner_mut().space = space;
         self
     }
@@ -537,7 +590,9 @@ fn multi_dim(space: &crate::Space, dim: SpaceDim) -> usize {
     if space.is_set() && dim == SpaceDim::In {
         0
     } else {
-        space.dim(dim).expect("dimension category is invalid for this multi space")
+        space
+            .dim(dim)
+            .expect("dimension category is invalid for this multi space")
     }
 }
 
@@ -549,7 +604,10 @@ fn multi_domain_space(space: &crate::Space) -> crate::Space {
     if space.is_map() {
         space.clone().domain_raw()
     } else {
-        assert!(space.is_set(), "multi space must be set-shaped or map-shaped");
+        assert!(
+            space.is_set(),
+            "multi space must be set-shaped or map-shaped"
+        );
         space.clone().params()
     }
 }
@@ -574,7 +632,11 @@ fn multi_range_product_space(left: crate::Space, right: crate::Space) -> crate::
 }
 
 fn multi_product_space(left: crate::Space, right: crate::Space) -> crate::Space {
-    assert_eq!(left.is_set(), right.is_set(), "product requires two set spaces or two map spaces");
+    assert_eq!(
+        left.is_set(),
+        right.is_set(),
+        "product requires two set spaces or two map spaces"
+    );
     if left.is_set() {
         SetSpace::try_from_space(left)
             .expect("set space")
@@ -590,25 +652,49 @@ fn multi_product_space(left: crate::Space, right: crate::Space) -> crate::Space 
 
 fn multi_flatten_range_space(space: crate::Space) -> crate::Space {
     if space.is_set() {
-        SetSpace::try_from_space(space).expect("set space").flatten().into_space()
+        SetSpace::try_from_space(space)
+            .expect("set space")
+            .flatten()
+            .into_space()
     } else {
-        MapSpace::try_from_space(space).expect("map space").flatten_range().into_space()
+        MapSpace::try_from_space(space)
+            .expect("map space")
+            .flatten_range()
+            .into_space()
     }
 }
 
 fn multi_factor_range_space(space: crate::Space) -> crate::Space {
-    assert!(space.is_set(), "factor_range requires a wrapped set result space");
-    SetSpace::try_from_space(space).expect("set space").factor_range().into_space()
+    assert!(
+        space.is_set(),
+        "factor_range requires a wrapped set result space"
+    );
+    SetSpace::try_from_space(space)
+        .expect("set space")
+        .factor_range()
+        .into_space()
 }
 
 fn multi_range_factor_domain_space(space: crate::Space) -> crate::Space {
-    assert!(space.is_map(), "range_factor_domain requires a map result space");
-    MapSpace::try_from_space(space).expect("map space").range_factor_domain().into_space()
+    assert!(
+        space.is_map(),
+        "range_factor_domain requires a map result space"
+    );
+    MapSpace::try_from_space(space)
+        .expect("map space")
+        .range_factor_domain()
+        .into_space()
 }
 
 fn multi_range_factor_range_space(space: crate::Space) -> crate::Space {
-    assert!(space.is_map(), "range_factor_range requires a map result space");
-    MapSpace::try_from_space(space).expect("map space").range_factor_range().into_space()
+    assert!(
+        space.is_map(),
+        "range_factor_range requires a map result space"
+    );
+    MapSpace::try_from_space(space)
+        .expect("map space")
+        .range_factor_range()
+        .into_space()
 }
 
 fn multi_range_is_wrapping(space: &crate::Space) -> bool {
@@ -632,7 +718,7 @@ fn multi_insert_domain_space(
         assert!(position <= current, "dimension position out of bounds");
     }
     if space.is_set() {
-        space = space.from_range_raw();
+        space = space.into_range_map_raw();
     }
     space.insert_dims(SpaceDim::In, position, count)
 }
@@ -724,11 +810,15 @@ impl<E: MultiDomainElement, D: MultiLocalExplicitDomain> MultiCore<E, D> {
         let inner = self.inner_mut();
         let full_dst = expression_dim(&mut inner.space, dst);
         let full_src = expression_dim(&mut inner.space, src);
-        inner.space.move_dims_mut(full_dst, dst_pos, full_src, src_pos, count);
+        inner
+            .space
+            .move_dims_mut(full_dst, dst_pos, full_src, src_pos, count);
         for element in &mut inner.elements {
             element.move_dims_mut(dst, dst_pos, src, src_pos, count);
         }
-        inner.explicit_domain.move_dims_mut(dst, dst_pos, src, src_pos, count);
+        inner
+            .explicit_domain
+            .move_dims_mut(dst, dst_pos, src, src_pos, count);
     }
 }
 

@@ -216,7 +216,7 @@ fn apply_range(
     {
         return Err(IslError::Invalid("composition spaces differ".into()));
     }
-    let space = left.space.clone().join_raw(right.space.clone());
+    let space = left.space.join_raw(&right.space);
     let visible = space.total_dim();
     let middle = visible + l.locals + r.locals;
     let mut result = fresh(space, l.locals + r.locals + l.outputs);
@@ -891,7 +891,7 @@ impl BasicMap {
         } else {
             space.clone().domain()
         };
-        let space = space.wrap().into_space().from_domain_raw();
+        let space = space.wrap().into_space().into_domain_map_raw();
         RelationCore::replace_space(&mut self.core, space);
         let universe = Self::universe(MapSpace::from_range(result));
         self = self.try_apply_range(universe)?;
@@ -1579,8 +1579,8 @@ fn substitute_modulo(
     };
     let affine_space = wrapped
         .clone()
-        .from_domain_raw()
-        .join_raw(wrapped.clone().from_range_raw());
+        .into_domain_map_raw()
+        .join_raw(&wrapped.clone().into_range_map_raw());
     let local = LocalSpace::from_parts(wrapped.clone(), divisions.clone());
     let ctx = space.ctx().clone();
     let params = space.n_param();
@@ -2674,7 +2674,7 @@ fn apply_union(
     {
         return Err(IslError::Invalid("composition spaces differ".into()));
     }
-    let space = left.space.clone().join_raw(right.space.clone());
+    let space = left.space.join_raw(&right.space);
     let mut result = pair_parts(
         left,
         right,
@@ -2772,7 +2772,7 @@ impl Map {
     }
 
     pub(super) fn try_from_range(set: Set) -> IslResult<Self> {
-        let space = set.space().clone().from_range_raw();
+        let space = set.space().clone().into_range_map_raw();
         set.into_map().try_reset_space(space)
     }
 
@@ -3800,14 +3800,14 @@ fn replace_preimage_tuple(space: &Space, side: SpaceTuple, domain: Space) -> Spa
     };
     if side == SpaceTuple::In {
         domain
-            .from_domain_raw()
-            .join_raw(space.clone().range_raw().from_range_raw())
+            .into_domain_map_raw()
+            .join_raw(&space.clone().range_raw().into_range_map_raw())
     } else {
         space
             .clone()
             .domain_raw()
-            .from_domain_raw()
-            .join_raw(domain.from_range_raw())
+            .into_domain_map_raw()
+            .join_raw(&domain.into_range_map_raw())
     }
 }
 

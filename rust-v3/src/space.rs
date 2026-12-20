@@ -1137,6 +1137,9 @@ impl Space {
         self.is_product() && self.is_map()
     }
 
+    /// # Panics
+    ///
+    /// Panics if the dimension category is invalid or the new dimension count overflows.
     #[must_use]
     #[track_caller]
     pub fn add_dims(self, dimension: SpaceDim, count: usize) -> Self {
@@ -1166,6 +1169,10 @@ impl Space {
     }
 
     /// Public parameter alignment. Both spaces must have only named parameters.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the spaces belong to different contexts or have unnamed parameters.
     #[must_use]
     #[track_caller]
     pub fn align_params(self, model: &Self) -> Self {
@@ -1207,7 +1214,7 @@ impl Space {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn from_domain_raw(self) -> Self {
+    pub(crate) fn into_domain_map_raw(self) -> Self {
         assert!(self.is_set(), "from_domain requires a set space");
         if self.is_params() {
             return SetSpace::set_from_params(self).into_space();
@@ -1230,7 +1237,7 @@ impl Space {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn from_range_raw(self) -> Self {
+    pub(crate) fn into_range_map_raw(self) -> Self {
         assert!(
             self.is_proper_set(),
             "from_range requires a proper set space"
@@ -1287,15 +1294,15 @@ impl Space {
 
     #[must_use]
     #[track_caller]
-    pub(crate) fn join_raw(self, right: Self) -> Self {
+    pub(crate) fn join_raw(&self, right: &Self) -> Self {
         self.ctx().assert_same(right.ctx());
         assert!(
-            self.has_equal_params(&right),
+            self.has_equal_params(right),
             "join requires equal parameter spaces"
         );
         assert!(self.is_map() && right.is_map(), "join requires map spaces");
         assert!(
-            self.tuple_is_equal(SpaceTuple::Out, &right, SpaceTuple::In),
+            self.tuple_is_equal(SpaceTuple::Out, right, SpaceTuple::In),
             "join requires matching left range and right domain tuples"
         );
         let ctx = self.ctx().clone();
@@ -1945,8 +1952,12 @@ impl SetSpace {
         self.space.params()
     }
 
+    /// # Panics
+    ///
+    /// Panics unless `space` is parameter-only.
     #[must_use]
     #[track_caller]
+    #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
     pub fn set_from_params(space: Space) -> Self {
         assert!(
             space.is_params(),
@@ -1969,6 +1980,9 @@ impl SetSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this space wraps a map.
     #[must_use]
     #[track_caller]
     pub fn wrapped_reverse(self) -> Self {
@@ -2003,6 +2017,9 @@ impl SetSpace {
         Self { space: result }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this space wraps a map.
     #[must_use]
     #[track_caller]
     pub fn factor_domain(self) -> Self {
@@ -2017,6 +2034,9 @@ impl SetSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless this space wraps a map.
     #[must_use]
     #[track_caller]
     pub fn factor_range(self) -> Self {
@@ -2045,9 +2065,9 @@ impl SetSpace {
         // C set product = wrap(join(reverse(A_as_range_map), B_as_range_map)).
         let nest = self
             .space
-            .from_range_raw()
+            .into_range_map_raw()
             .reverse()
-            .join_raw(other.space.from_range_raw())
+            .join_raw(&other.space.into_range_map_raw())
             .wrap();
         Self { space: nest }
     }
@@ -2093,7 +2113,11 @@ impl MapSpace {
         }
     }
 
-    /// Returns `space` when it is not map-shaped.
+    /// Refines a general space to a map space.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original space if it is not map-shaped.
     pub fn try_from_space(space: Space) -> Result<Self, Space> {
         if space.is_map() {
             Ok(Self { space })
@@ -2124,10 +2148,10 @@ impl MapSpace {
             "from_domain_and_range requires equal parameters"
         );
         // C set spaces are maps with n_in = 0. reverse(set-as-range-map) yields domain=set.
-        let left = domain.space.from_range_raw().reverse();
-        let right = range.space.from_range_raw();
+        let left = domain.space.into_range_map_raw().reverse();
+        let right = range.space.into_range_map_raw();
         Self {
-            space: left.join_raw(right),
+            space: left.join_raw(&right),
         }
     }
 
@@ -2172,7 +2196,7 @@ impl MapSpace {
             "map construction requires a proper set space"
         );
         Self {
-            space: space.space.from_domain_raw(),
+            space: space.space.into_domain_map_raw(),
         }
     }
 
@@ -2183,7 +2207,7 @@ impl MapSpace {
     /// The input must be a proper set with a range tuple.
     pub fn from_range(space: SetSpace) -> Self {
         Self {
-            space: space.space.from_range_raw(),
+            space: space.space.into_range_map_raw(),
         }
     }
 
@@ -2321,10 +2345,13 @@ impl MapSpace {
     #[track_caller]
     pub fn join(self, right: Self) -> Self {
         Self {
-            space: self.space.join_raw(right.space),
+            space: self.into_space().join_raw(&right.into_space()),
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics if the spaces belong to different contexts or have unequal parameters.
     #[must_use]
     #[track_caller]
     pub fn product(self, other: Self) -> Self {
@@ -2340,24 +2367,27 @@ impl MapSpace {
         let nest1 = left
             .clone()
             .domain_raw()
-            .from_range_raw()
+            .into_range_map_raw()
             .reverse()
-            .join_raw(right.clone().domain_raw().from_range_raw())
+            .join_raw(&right.clone().domain_raw().into_range_map_raw())
             .wrap();
         let nest2 = left
             .range_raw()
-            .from_range_raw()
+            .into_range_map_raw()
             .reverse()
-            .join_raw(right.range_raw().from_range_raw())
+            .join_raw(&right.range_raw().into_range_map_raw())
             .wrap();
         Self {
             space: nest1
-                .from_range_raw()
+                .into_range_map_raw()
                 .reverse()
-                .join_raw(nest2.from_range_raw()),
+                .join_raw(&nest2.into_range_map_raw()),
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics if the spaces belong to different contexts or have unequal parameters or range tuples.
     #[must_use]
     #[track_caller]
     pub fn domain_product(self, other: Self) -> Self {
@@ -2375,18 +2405,21 @@ impl MapSpace {
         let ran = left.clone().range_raw();
         let nest = left
             .domain_raw()
-            .from_range_raw()
+            .into_range_map_raw()
             .reverse()
-            .join_raw(right.domain_raw().from_range_raw())
+            .join_raw(&right.domain_raw().into_range_map_raw())
             .wrap();
         Self {
             space: nest
-                .from_range_raw()
+                .into_range_map_raw()
                 .reverse()
-                .join_raw(ran.from_range_raw()),
+                .join_raw(&ran.into_range_map_raw()),
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics if the spaces belong to different contexts or have unequal parameters or domain tuples.
     #[must_use]
     #[track_caller]
     pub fn range_product(self, other: Self) -> Self {
@@ -2404,15 +2437,15 @@ impl MapSpace {
         let dom = left.clone().domain_raw();
         let nest = left
             .range_raw()
-            .from_range_raw()
+            .into_range_map_raw()
             .reverse()
-            .join_raw(right.range_raw().from_range_raw())
+            .join_raw(&right.range_raw().into_range_map_raw())
             .wrap();
         Self {
             space: dom
-                .from_range_raw()
+                .into_range_map_raw()
                 .reverse()
-                .join_raw(nest.from_range_raw()),
+                .join_raw(&nest.into_range_map_raw()),
         }
     }
 
@@ -2455,6 +2488,9 @@ impl MapSpace {
         Self { space }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the domain wraps a map.
     #[must_use]
     #[track_caller]
     pub fn domain_factor_domain(self) -> Self {
@@ -2480,6 +2516,9 @@ impl MapSpace {
         Self { space: domain }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the domain wraps a map.
     #[must_use]
     #[track_caller]
     pub fn domain_factor_range(self) -> Self {
@@ -2503,6 +2542,9 @@ impl MapSpace {
         Self { space: domain }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map.
     #[must_use]
     #[track_caller]
     pub fn range_factor_domain(self) -> Self {
@@ -2527,6 +2569,9 @@ impl MapSpace {
         Self { space: range }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map.
     #[must_use]
     #[track_caller]
     pub fn range_factor_range(self) -> Self {
@@ -2550,6 +2595,9 @@ impl MapSpace {
         Self { space: range }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless both the domain and the range wrap maps.
     #[must_use]
     #[track_caller]
     pub fn factor_domain(self) -> Self {
@@ -2558,6 +2606,9 @@ impl MapSpace {
         self.domain_factor_domain().range_factor_domain()
     }
 
+    /// # Panics
+    ///
+    /// Panics unless both the domain and the range wrap maps.
     #[must_use]
     #[track_caller]
     pub fn factor_range(self) -> Self {
@@ -2565,6 +2616,9 @@ impl MapSpace {
         self.domain_factor_range().range_factor_range()
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the domain wraps a map.
     #[must_use]
     #[track_caller]
     pub fn domain_wrapped_domain(self) -> SetSpace {
@@ -2579,6 +2633,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the domain wraps a map.
     #[must_use]
     #[track_caller]
     pub fn domain_wrapped_range(self) -> SetSpace {
@@ -2593,6 +2650,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map.
     #[must_use]
     #[track_caller]
     pub fn range_wrapped_domain(self) -> SetSpace {
@@ -2607,6 +2667,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map.
     #[must_use]
     #[track_caller]
     pub fn range_wrapped_range(self) -> SetSpace {
@@ -2621,6 +2684,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the domain wraps a map.
     #[must_use]
     #[track_caller]
     pub fn domain_reverse(self) -> Self {
@@ -2637,6 +2703,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map.
     #[must_use]
     #[track_caller]
     pub fn range_reverse(self) -> Self {
@@ -2653,6 +2722,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the domain wraps a map.
     #[must_use]
     #[track_caller]
     pub fn curry(self) -> Self {
@@ -2663,14 +2735,19 @@ impl MapSpace {
         let dom_dom = dom.clone().domain_raw();
         let dom_ran = dom.range_raw();
         let ran = dom_ran
-            .from_domain_raw()
-            .join_raw(ran.from_range_raw())
+            .into_domain_map_raw()
+            .join_raw(&ran.into_range_map_raw())
             .wrap();
         Self {
-            space: dom_dom.from_domain_raw().join_raw(ran.from_range_raw()),
+            space: dom_dom
+                .into_domain_map_raw()
+                .join_raw(&ran.into_range_map_raw()),
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map.
     #[must_use]
     #[track_caller]
     pub fn uncurry(self) -> Self {
@@ -2681,14 +2758,19 @@ impl MapSpace {
         let ran_dom = ran.clone().domain_raw();
         let ran_ran = ran.range_raw();
         let dom = dom
-            .from_domain_raw()
-            .join_raw(ran_dom.from_range_raw())
+            .into_domain_map_raw()
+            .join_raw(&ran_dom.into_range_map_raw())
             .wrap();
         Self {
-            space: dom.from_domain_raw().join_raw(ran_ran.from_range_raw()),
+            space: dom
+                .into_domain_map_raw()
+                .join_raw(&ran_ran.into_range_map_raw()),
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the range wraps a map whose domain also wraps a map.
     #[must_use]
     #[track_caller]
     pub fn range_curry(self) -> Self {
@@ -2700,6 +2782,9 @@ impl MapSpace {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics unless both the domain and the range wrap maps.
     #[must_use]
     #[track_caller]
     pub fn zip(self) -> Self {
@@ -2712,15 +2797,17 @@ impl MapSpace {
         let ran_dom = ran.clone().domain_raw();
         let ran_ran = ran.range_raw();
         let new_dom = dom_dom
-            .from_domain_raw()
-            .join_raw(ran_dom.from_range_raw())
+            .into_domain_map_raw()
+            .join_raw(&ran_dom.into_range_map_raw())
             .wrap();
         let new_ran = dom_ran
-            .from_domain_raw()
-            .join_raw(ran_ran.from_range_raw())
+            .into_domain_map_raw()
+            .join_raw(&ran_ran.into_range_map_raw())
             .wrap();
         Self {
-            space: new_dom.from_domain_raw().join_raw(new_ran.from_range_raw()),
+            space: new_dom
+                .into_domain_map_raw()
+                .join_raw(&new_ran.into_range_map_raw()),
         }
     }
 }
@@ -2900,6 +2987,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn flatten_resets_only_nested_tuple_identity_and_preserves_flat_metadata() {
         Context::with(|ctx| {
             let parameter = ctx.id("p");
@@ -3241,6 +3329,8 @@ mod tests {
             };
             assert_eq!(hash(&left), hash(&right));
 
+            // Space equality and hashing depend solely on immutable tuple and dimension identity.
+            #[allow(clippy::mutable_key_type)]
             let mut spaces = std::collections::HashSet::new();
             spaces.insert(left);
             assert!(spaces.contains(&right));
@@ -3271,7 +3361,7 @@ mod tests {
                 state.finish()
             };
             assert_eq!(hash(&left), hash(&right));
-            // Context state does not affect Space equality or hashing.
+            // Space equality and hashing depend solely on immutable tuple and dimension identity.
             #[allow(clippy::mutable_key_type)]
             let mut spaces = std::collections::HashSet::new();
             spaces.insert(left);

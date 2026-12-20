@@ -509,7 +509,7 @@ fn is_single_valued(map: &Map, tick: &mut Tick<'_>) -> IslResult<bool> {
             map.try_is_single_valued()
         };
     }
-    let space = map.space().clone().from_range_raw();
+    let space = map.space().clone().into_range_map_raw();
     let mut relation = UnionCore::empty(space.clone());
     for part in &map.core.disjuncts {
         tick()?;

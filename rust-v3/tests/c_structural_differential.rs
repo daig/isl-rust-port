@@ -49,32 +49,32 @@ fn context_option_defaults_match_c() {
     let c = run_oracle(&arguments);
     Context::with(|ctx| {
         let values = [
-            ctx.ast_always_print_block() as i32,
-            ctx.ast_build_allow_else() as i32,
-            ctx.ast_build_allow_or() as i32,
-            ctx.ast_build_atomic_upper_bound() as i32,
-            ctx.ast_build_detect_min_max() as i32,
-            ctx.ast_build_exploit_nested_bounds() as i32,
-            ctx.ast_build_group_coscheduled() as i32,
-            ctx.ast_build_prefer_pdiv() as i32,
-            ctx.ast_build_scale_strides() as i32,
-            ctx.ast_print_macro_once() as i32,
-            ctx.ast_print_outermost_block() as i32,
-            ctx.coalesce_bounded_wrapping() as i32,
-            ctx.coalesce_preserve_locals() as i32,
-            ctx.gbr_only_first() as i32,
-            ctx.pip_symmetry() as i32,
-            ctx.schedule_carry_self_first() as i32,
-            ctx.schedule_maximize_band_depth() as i32,
-            ctx.schedule_maximize_coincidence() as i32,
-            ctx.schedule_outer_coincidence() as i32,
-            ctx.schedule_separate_components() as i32,
-            ctx.schedule_serialize_sccs() as i32,
-            ctx.schedule_split_scaled() as i32,
-            ctx.schedule_treat_coalescing() as i32,
-            ctx.schedule_whole_component() as i32,
-            ctx.tile_scale_tile_loops() as i32,
-            ctx.tile_shift_point_loops() as i32,
+            i32::from(ctx.ast_always_print_block()),
+            i32::from(ctx.ast_build_allow_else()),
+            i32::from(ctx.ast_build_allow_or()),
+            i32::from(ctx.ast_build_atomic_upper_bound()),
+            i32::from(ctx.ast_build_detect_min_max()),
+            i32::from(ctx.ast_build_exploit_nested_bounds()),
+            i32::from(ctx.ast_build_group_coscheduled()),
+            i32::from(ctx.ast_build_prefer_pdiv()),
+            i32::from(ctx.ast_build_scale_strides()),
+            i32::from(ctx.ast_print_macro_once()),
+            i32::from(ctx.ast_print_outermost_block()),
+            i32::from(ctx.coalesce_bounded_wrapping()),
+            i32::from(ctx.coalesce_preserve_locals()),
+            i32::from(ctx.gbr_only_first()),
+            i32::from(ctx.pip_symmetry()),
+            i32::from(ctx.schedule_carry_self_first()),
+            i32::from(ctx.schedule_maximize_band_depth()),
+            i32::from(ctx.schedule_maximize_coincidence()),
+            i32::from(ctx.schedule_outer_coincidence()),
+            i32::from(ctx.schedule_separate_components()),
+            i32::from(ctx.schedule_serialize_sccs()),
+            i32::from(ctx.schedule_split_scaled()),
+            i32::from(ctx.schedule_treat_coalescing()),
+            i32::from(ctx.schedule_whole_component()),
+            i32::from(ctx.tile_scale_tile_loops()),
+            i32::from(ctx.tile_shift_point_loops()),
             ctx.ast_build_separation_bounds() as i32,
             ctx.schedule_algorithm() as i32,
             ctx.schedule_max_coefficient(),
@@ -795,6 +795,9 @@ fn same_source_multi_from_range_matches_c() {
 
 #[test]
 fn same_source_vector_matrix_products_match_c() {
+    const TWO_TO_200: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWO_TO_400: &str = "2582249878086908589655919172003011874329705792829223512830659356540647622016841194629645353280137831435903171972747493376";
+
     for rows in 0_usize..=3 {
         for columns in 0_usize..=4 {
             let vector = (0..rows)
@@ -871,9 +874,6 @@ fn same_source_vector_matrix_products_match_c() {
             .is_err()
         );
     });
-
-    const TWO_TO_200: &str = "1606938044258990275541962092341162602522202993782792835301376";
-    const TWO_TO_400: &str = "2582249878086908589655919172003011874329705792829223512830659356540647622016841194629645353280137831435903171972747493376";
     assert_eq!(
         run_oracle(&[
             "VECPROD".into(),
@@ -973,6 +973,10 @@ fn same_source_vector_and_matrix_moves_match_c() {
 
 #[test]
 fn same_source_rational_vector_ceiling_matches_c() {
+    const TWO_TO_200: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWO_TO_200_PLUS_ONE: &str =
+        "1606938044258990275541962092341162602522202993782792835301377";
+
     let mut cases = vec![vec![0_i64], vec![-7_i64]];
     for denominator in [-5_i64, -2, -1, 1, 2, 5] {
         let mut values = vec![denominator];
@@ -1002,10 +1006,6 @@ fn same_source_rational_vector_ceiling_matches_c() {
             );
         });
     }
-
-    const TWO_TO_200: &str = "1606938044258990275541962092341162602522202993782792835301376";
-    const TWO_TO_200_PLUS_ONE: &str =
-        "1606938044258990275541962092341162602522202993782792835301377";
     let c = run_oracle(&[
         "VECCEIL".into(),
         "4".into(),
@@ -1160,7 +1160,12 @@ fn same_source_matrix_row_negation_and_scaled_identity_match_c() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_matrix_normalization_matches_c() {
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWICE_SCALE: &str = "3213876088517980551083924184682325205044405987565585670602752";
+    const THRICE_SCALE: &str = "4820814132776970826625886277023487807566608981348378505904128";
+
     fn compare(kind: &str, selected_row: usize, rows: usize, columns: usize, data: &[i64]) {
         let mut arguments = vec![
             "MATNORM".to_owned(),
@@ -1226,10 +1231,6 @@ fn same_source_matrix_normalization_matches_c() {
             }
         }
     }
-
-    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
-    const TWICE_SCALE: &str = "3213876088517980551083924184682325205044405987565585670602752";
-    const THRICE_SCALE: &str = "4820814132776970826625886277023487807566608981348378505904128";
     assert_eq!(
         run_oracle(&[
             "MATNORM".into(),
@@ -1286,7 +1287,12 @@ fn same_source_matrix_normalization_matches_c() {
     });
 }
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_affine_matrix_transforms_match_c() {
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    const TWICE_SCALE: &str = "3213876088517980551083924184682325205044405987565585670602752";
+    const THRICE_SCALE: &str = "4820814132776970826625886277023487807566608981348378505904128";
+
     fn render(matrix: &isl::IntMat) -> String {
         let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
         for row in 0..matrix.rows() {
@@ -1433,10 +1439,6 @@ fn same_source_affine_matrix_transforms_match_c() {
             }
         }
     }
-
-    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
-    const TWICE_SCALE: &str = "3213876088517980551083924184682325205044405987565585670602752";
-    const THRICE_SCALE: &str = "4820814132776970826625886277023487807566608981348378505904128";
     assert_eq!(
         run_oracle(&[
             "MATTRANS".into(),
@@ -1595,7 +1597,10 @@ fn same_source_matrix_row_concatenation_matches_c() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_row_basis_operations_match_c() {
+    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+
     fn render(matrix: &isl::IntMat) -> String {
         let mut values = Vec::with_capacity(matrix.rows() * matrix.cols());
         for row in 0..matrix.rows() {
@@ -1618,7 +1623,7 @@ fn same_source_row_basis_operations_match_c() {
     }
 
     fn matrix(ctx: &Context, rows: usize, columns: usize, data: &[i64]) -> isl::IntMat {
-        let mut matrix = IntMat::zero(&ctx, rows, columns);
+        let mut matrix = IntMat::zero(ctx, rows, columns);
         for row in 0..rows {
             for column in 0..columns {
                 matrix = matrix.set_element(row, column, data[row * columns + column]);
@@ -1719,8 +1724,6 @@ fn same_source_row_basis_operations_match_c() {
             }
         }
     }
-
-    const SCALE: &str = "1606938044258990275541962092341162602522202993782792835301376";
     assert_eq!(
         run_oracle(&[
             "MATBASIS".into(),
@@ -2036,6 +2039,7 @@ fn surgery_cases() -> Vec<SurgeryCase> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_flatten_tuple_metadata_matches_c() {
     fn named_map(ctx: &Context, parameters: usize, input: usize, output: usize) -> MapSpace {
         MapSpace::try_from_space(named_map_space(ctx, parameters, input, output))
@@ -2293,6 +2297,7 @@ fn transform_range_curry_fixture(ctx: &Context) -> MapSpace {
     MapSpace::from_domain_and_range(domain, range)
 }
 
+#[allow(clippy::too_many_lines)]
 fn rust_space_transform(ctx: &Context, operation: &str, kind: usize) -> Space {
     match operation {
         "product_map" | "domain_product" | "range_product" | "factor_domain" | "factor_range" => {
@@ -3816,6 +3821,7 @@ fn same_source_large_integer_arithmetic_matches_c() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
     fn named(ctx: &Context, name: &str) -> isl::Val {
         match name {
@@ -3868,6 +3874,8 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
         "neg_third",
     ];
     Context::with(|ctx| {
+        const INTEGERS: &[&str] = &["zero", "one", "neg_one", "two", "neg_two"];
+
         for name in NAMES {
             let c = run_oracle(&["VAL".into(), "query".into(), (*name).into()]);
             let value = named(&ctx, name);
@@ -3965,8 +3973,6 @@ fn same_source_val_queries_arithmetic_and_exceptional_cases_match_c() {
                 assert_eq!(rust, c, "{left_name} versus {right_name}");
             }
         }
-
-        const INTEGERS: &[&str] = &["zero", "one", "neg_one", "two", "neg_two"];
         for left_name in INTEGERS {
             for right_name in INTEGERS {
                 let left = named(&ctx, left_name);
@@ -4047,24 +4053,30 @@ fn same_source_val_to_f64_matches_c_at_precision_and_exponent_boundaries() {
 
 #[test]
 fn same_source_value_chunk_import_and_export_match_c() {
+    use std::fmt::Write as _;
+
+    fn encode_hex(bytes: &[u8]) -> String {
+        bytes.iter().fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        })
+    }
+
     Context::with(|ctx| {
         for chunk_bytes in [1_usize, 2, 3, 4, 5, 8, 16] {
             let inputs = [
                 Vec::new(),
                 vec![0; chunk_bytes],
                 (0..chunk_bytes)
-                    .map(|position| (position * 17 + 3) as u8)
+                    .map(|position| u8::try_from((position * 17 + 3) % 256).unwrap())
                     .collect(),
                 (0..3 * chunk_bytes)
-                    .map(|position| (position * 29 + 7) as u8)
+                    .map(|position| u8::try_from((position * 29 + 7) % 256).unwrap())
                     .collect(),
             ];
             for input in inputs {
                 for negative in [false, true] {
-                    let encoded = input
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>();
+                    let encoded = encode_hex(&input);
                     let c = run_oracle(&[
                         "VALCHUNKS".into(),
                         chunk_bytes.to_string(),
@@ -4079,10 +4091,7 @@ fn same_source_value_chunk_import_and_export_match_c() {
                         .abs_num_chunks(chunk_bytes)
                         .expect("integer chunk export");
                     let output_chunks = output.len() / chunk_bytes;
-                    let output = output
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>();
+                    let output = encode_hex(&output);
                     let rust = format!("VALCHUNKS|{output_chunks}|{output}");
                     assert_eq!(
                         rust, c,
@@ -4160,7 +4169,7 @@ fn same_source_space_product_and_mat_product_match_c() {
 #[test]
 fn same_source_hermite_kernel_and_lift_match_c() {
     // Hermite identities
-    let c = run_oracle(&[
+    let reference = run_oracle(&[
         "HERMITE".into(),
         "2".into(),
         "2".into(),
@@ -4169,15 +4178,15 @@ fn same_source_hermite_kernel_and_lift_match_c() {
         "3".into(),
         "4".into(),
     ]);
-    assert_eq!(c, "HERMITE|1|1");
+    assert_eq!(reference, "HERMITE|1|1");
     Context::with(|ctx| {
-        let m = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
-        let (h, u, q) = m.clone().left_hermite(false);
-        assert!(m.clone().product(u).is_equal(&h));
-        assert!(h.product(q).is_equal(&m));
+        let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
+        let (hermite, transform, inverse) = matrix.clone().left_hermite(false);
+        assert!(matrix.clone().product(transform).is_equal(&hermite));
+        assert!(hermite.product(inverse).is_equal(&matrix));
     });
 
-    let c = run_oracle(&[
+    let reference = run_oracle(&[
         "KERNEL".into(),
         "2".into(),
         "3".into(),
@@ -4189,25 +4198,33 @@ fn same_source_hermite_kernel_and_lift_match_c() {
         "6".into(),
     ]);
     Context::with(|ctx| {
-        let m = ctx.int_mat(vec![vec![1, 2, 3], vec![2, 4, 6]]);
-        let k = m.clone().right_kernel();
-        let prod = m.product(k.clone());
-        for r in 0..prod.rows() {
+        let matrix = ctx.int_mat(vec![vec![1, 2, 3], vec![2, 4, 6]]);
+        let kernel = matrix.clone().right_kernel();
+        let prod = matrix.product(kernel.clone());
+        for row in 0..prod.rows() {
             for col in 0..prod.cols() {
-                assert!(prod.element(r, col).is_zero());
+                assert!(prod.element(row, col).is_zero());
             }
         }
-        let parts: Vec<_> = c.strip_prefix("KERNEL|").unwrap().split('|').collect();
-        assert_eq!(parts[0], k.rows().to_string());
-        assert_eq!(parts[1], k.cols().to_string());
+        let parts: Vec<_> = reference
+            .strip_prefix("KERNEL|")
+            .unwrap()
+            .split('|')
+            .collect();
+        assert_eq!(parts[0], kernel.rows().to_string());
+        assert_eq!(parts[1], kernel.cols().to_string());
         assert_eq!(parts[2], "1");
     });
 
     // zero-div lifting shape
-    let c = run_oracle(&["LIFT".into(), "2".into(), "0".into()]);
+    let reference = run_oracle(&["LIFT".into(), "2".into(), "0".into()]);
     Context::with(|ctx| {
         let lift = LocalSpace::from(ctx.set_space(0, 2)).lifting();
-        let parts: Vec<_> = c.strip_prefix("LIFT|").unwrap().split('|').collect();
+        let parts: Vec<_> = reference
+            .strip_prefix("LIFT|")
+            .unwrap()
+            .split('|')
+            .collect();
         // in/out dims of resulting basic map
         assert_eq!(parts[2].parse::<i32>().unwrap_or(-1), 0);
         assert!(lift.n_inequality() == 0 || lift.is_universe());
@@ -4287,6 +4304,7 @@ fn same_source_div_insert_rows_match_c() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_local_space_tuple_extraction_matches_c() {
     #[derive(Debug, Eq, PartialEq)]
     struct ConstraintRow {
@@ -4682,11 +4700,12 @@ fn multi_val_sequence(space: SetSpace, first: i64) -> MultiVal {
     MultiVal::new(
         space,
         (0..count)
-            .map(|position| ctx.val(first + position as i64))
+            .map(|position| ctx.val(first + i64::try_from(position).unwrap()))
             .collect(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_multi_val(
     ctx: &Context,
     parameters: usize,
@@ -4788,6 +4807,7 @@ fn render_multi_val(multi: &MultiVal) -> String {
     )
 }
 
+#[allow(clippy::too_many_lines)]
 fn rust_multi_val_operation(ctx: &Context, operation: &str) -> MultiVal {
     match operation {
         "base" => multi_val_sequence(named_multi_val_set(ctx, 2, 3, "R", "r", false), 1),
@@ -5313,6 +5333,7 @@ fn same_source_multi_queries_match_c() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn generated_multi_operation_cases_match_c() {
     const PRODUCTS: &[(&str, usize, usize)] = &[
         ("range_product", 0, 0),
@@ -5325,6 +5346,57 @@ fn generated_multi_operation_cases_match_c() {
         ("factor_range", 3, 0),
         ("factor_range", 2, 4),
     ];
+    const RANGE_SPLICES: &[(usize, usize, usize)] = &[
+        (0, 0, 0),
+        (0, 3, 0),
+        (3, 0, 0),
+        (3, 0, 3),
+        (4, 2, 0),
+        (4, 2, 2),
+        (4, 2, 4),
+    ];
+    const SPLICES: &[(usize, usize, usize, usize, usize, usize)] = &[
+        (0, 0, 0, 0, 0, 0),
+        (2, 3, 1, 2, 0, 0),
+        (2, 3, 1, 2, 2, 3),
+        (3, 1, 2, 4, 1, 1),
+    ];
+    const SURGERY: &[(&str, usize, usize, usize, usize, usize)] = &[
+        ("insert_param", 0, 0, 0, 0, 0),
+        ("insert_param", 2, 2, 3, 0, 2),
+        ("insert_param", 2, 2, 3, 2, 1),
+        ("insert_domain", 2, 0, 3, 0, 2),
+        ("insert_domain", 2, 3, 3, 0, 1),
+        ("insert_domain", 2, 3, 3, 3, 2),
+        ("drop_param", 3, 2, 3, 0, 0),
+        ("drop_param", 3, 2, 3, 1, 2),
+        ("drop_domain", 2, 4, 3, 0, 1),
+        ("drop_domain", 2, 4, 3, 2, 2),
+        ("drop_range", 2, 3, 4, 0, 1),
+        ("drop_range", 2, 3, 4, 1, 2),
+        ("drop_range", 2, 3, 4, 4, 0),
+    ];
+    const ARITHMETIC: &[(&str, usize, i64, i64)] = &[
+        ("add", 0, -3, 4),
+        ("add", 4, -3, 4),
+        ("sub", 1, 5, -2),
+        ("min", 4, -3, 1),
+        ("max", 5, -2, -4),
+        ("neg", 3, -4, 9),
+        ("scale", 4, -2, -3),
+        ("mod", 5, -4, 3),
+    ];
+    const ID_PRODUCTS: &[(&str, usize, usize)] = &[
+        ("range_product", 0, 0),
+        ("range_product", 0, 3),
+        ("range_product", 2, 0),
+        ("range_product", 2, 4),
+        ("flatten_range", 3, 2),
+        ("factor_range", 0, 3),
+        ("factor_range", 3, 0),
+        ("factor_range", 2, 4),
+    ];
+
     for &(operation, left_len, right_len) in PRODUCTS {
         let args = [
             "MVALGEN".to_owned(),
@@ -5352,16 +5424,6 @@ fn generated_multi_operation_cases_match_c() {
             );
         });
     }
-
-    const RANGE_SPLICES: &[(usize, usize, usize)] = &[
-        (0, 0, 0),
-        (0, 3, 0),
-        (3, 0, 0),
-        (3, 0, 3),
-        (4, 2, 0),
-        (4, 2, 2),
-        (4, 2, 4),
-    ];
     for &(left_len, right_len, position) in RANGE_SPLICES {
         let args = [
             "MVALGEN".to_owned(),
@@ -5383,13 +5445,6 @@ fn generated_multi_operation_cases_match_c() {
             );
         });
     }
-
-    const SPLICES: &[(usize, usize, usize, usize, usize, usize)] = &[
-        (0, 0, 0, 0, 0, 0),
-        (2, 3, 1, 2, 0, 0),
-        (2, 3, 1, 2, 2, 3),
-        (3, 1, 2, 4, 1, 1),
-    ];
     for &(left_in, left_out, right_in, right_out, in_pos, out_pos) in SPLICES {
         let args = [
             "MVALGEN".to_owned(),
@@ -5412,22 +5467,6 @@ fn generated_multi_operation_cases_match_c() {
             );
         });
     }
-
-    const SURGERY: &[(&str, usize, usize, usize, usize, usize)] = &[
-        ("insert_param", 0, 0, 0, 0, 0),
-        ("insert_param", 2, 2, 3, 0, 2),
-        ("insert_param", 2, 2, 3, 2, 1),
-        ("insert_domain", 2, 0, 3, 0, 2),
-        ("insert_domain", 2, 3, 3, 0, 1),
-        ("insert_domain", 2, 3, 3, 3, 2),
-        ("drop_param", 3, 2, 3, 0, 0),
-        ("drop_param", 3, 2, 3, 1, 2),
-        ("drop_domain", 2, 4, 3, 0, 1),
-        ("drop_domain", 2, 4, 3, 2, 2),
-        ("drop_range", 2, 3, 4, 0, 1),
-        ("drop_range", 2, 3, 4, 1, 2),
-        ("drop_range", 2, 3, 4, 4, 0),
-    ];
     for &(operation, parameters, inputs, outputs, position, count) in SURGERY {
         let args = [
             "MVALGEN".to_owned(),
@@ -5457,17 +5496,6 @@ fn generated_multi_operation_cases_match_c() {
             );
         });
     }
-
-    const ARITHMETIC: &[(&str, usize, i64, i64)] = &[
-        ("add", 0, -3, 4),
-        ("add", 4, -3, 4),
-        ("sub", 1, 5, -2),
-        ("min", 4, -3, 1),
-        ("max", 5, -2, -4),
-        ("neg", 3, -4, 9),
-        ("scale", 4, -2, -3),
-        ("mod", 5, -4, 3),
-    ];
     for &(operation, len, left_first, right_first) in ARITHMETIC {
         let args = [
             "MVALGEN".to_owned(),
@@ -5504,17 +5532,6 @@ fn generated_multi_operation_cases_match_c() {
             );
         });
     }
-
-    const ID_PRODUCTS: &[(&str, usize, usize)] = &[
-        ("range_product", 0, 0),
-        ("range_product", 0, 3),
-        ("range_product", 2, 0),
-        ("range_product", 2, 4),
-        ("flatten_range", 3, 2),
-        ("factor_range", 0, 3),
-        ("factor_range", 3, 0),
-        ("factor_range", 2, 4),
-    ];
     for &(operation, left_len, right_len) in ID_PRODUCTS {
         let args = [
             "MIDGEN".to_owned(),
@@ -5570,6 +5587,7 @@ fn generated_multi_operation_cases_match_c() {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn rust_multi_id_operation(ctx: &Context, operation: &str) -> MultiId {
     match operation {
         "base" => multi_id_sequence(named_multi_val_set(ctx, 2, 3, "R", "r", false), "x"),
@@ -6287,6 +6305,7 @@ fn same_source_local_space_equality_matches_c() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn same_source_local_space_intersection_matches_c_division_merge() {
     fn compare(
         parameters: usize,
@@ -6409,7 +6428,7 @@ fn same_source_local_space_intersection_matches_c_division_merge() {
                     } else {
                         let mut row = Vec::with_capacity(width);
                         row.push(1);
-                        row.extend((1..width).map(|_| (next() % 7) as i64 - 3));
+                        row.extend((1..width).map(|_| i64::try_from(next() % 7).unwrap() - 3));
                         row
                     }
                 })
@@ -6507,7 +6526,8 @@ fn same_source_local_space_flatten_operations_match_c() {
                     + space.dim(SpaceDim::Out).expect("output dimensions")
             };
             let coefficient_count = 1 + space.n_param() + coordinate_count;
-            let coefficients = (0..coefficient_count).map(|position| 2_i64 * position as i64 + 3);
+            let coefficients =
+                (0..coefficient_count).map(|position| 2_i64 * i64::try_from(position).unwrap() + 3);
             let local = LocalSpace::from(space).add_division(2_i64, ctx.int_vec(coefficients));
             let transformed = if operation == "project_params" {
                 local.project_out_all_params()

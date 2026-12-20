@@ -27,7 +27,7 @@ pub(super) fn with_expression_domain(full: Space, domain: &Space) -> Space {
         range.replace_param_ids(domain);
         range
     } else if full.is_set() && domain.is_proper_set() {
-        full.from_range_raw().replace_expression_domain(domain)
+        full.into_range_map_raw().replace_expression_domain(domain)
     } else {
         full.replace_expression_domain(domain)
     }

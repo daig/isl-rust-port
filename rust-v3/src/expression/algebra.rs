@@ -1149,7 +1149,7 @@ impl PwMultiAff {
                 return Err(invalid("pullback tuples differ"));
             }
             let space = if inner.space().is_map() {
-                inner.space().clone().join_raw(outer.space().clone())
+                inner.space().join_raw(outer.space())
             } else {
                 outer.space().clone().range_raw()
             };
@@ -1514,7 +1514,7 @@ fn composition_space(outer: &Space, inner: &Space) -> IslResult<Space> {
         return Err(invalid("pullback tuples differ"));
     }
     Ok(if inner.is_map() {
-        inner.clone().join_raw(outer.clone())
+        inner.join_raw(outer)
     } else {
         outer.clone().range_raw()
     })

@@ -1061,7 +1061,7 @@ impl UnionMap {
             } else {
                 member.space().clone()
             }
-            .from_range_raw();
+            .into_range_map_raw();
             let space = if side == SpaceTuple::In {
                 space.reverse()
             } else {

@@ -1330,8 +1330,7 @@ impl Set {
     #[must_use]
     pub fn from_basic_set(basic: BasicSet) -> Self {
         if basic.is_explicit_empty() {
-            let space = SetSpace::try_from_space(basic.space().clone()).expect("checked set space");
-            return Self::empty(space);
+            return Self::from_core(crate::cow::new(UnionCore::empty(basic.space().clone())));
         }
         let space = basic.space().clone();
         let core = basic.core;
@@ -1371,7 +1370,6 @@ impl Set {
         self.core.is_disjoint()
     }
 
-    #[must_use]
     pub fn basic_sets(&self) -> impl ExactSizeIterator<Item = BasicSet> + '_ {
         self.core.disjuncts.iter().cloned().map(|core| {
             crate::cow::record_iterator_item();
@@ -1751,7 +1749,6 @@ impl Map {
         self.core.is_disjoint()
     }
 
-    #[must_use]
     pub fn basic_maps(&self) -> impl ExactSizeIterator<Item = BasicMap> + '_ {
         self.core.disjuncts.iter().cloned().map(|core| {
             crate::cow::record_iterator_item();

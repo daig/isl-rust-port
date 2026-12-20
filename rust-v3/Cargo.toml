@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "Native Rust data model for Integer Set Library objects"
+description = "Safe pure-Rust port of the Integer Set Library (isl 0.27) for polyhedral compilation"
 publish = false
 
 [features]

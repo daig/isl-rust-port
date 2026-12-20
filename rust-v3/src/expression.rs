@@ -71,6 +71,9 @@ impl PwAff {
         }
     }
 
+    /// # Panics
+    ///
+    /// Panics if the affine domain is not set-shaped.
     #[must_use]
     pub fn from_aff(value: Aff) -> Self {
         let checked = SetSpace::try_from_space(value.local_space().space().clone())
@@ -81,7 +84,6 @@ impl PwAff {
         Self::empty(space).add_piece(domain, value)
     }
 
-    #[must_use]
     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, Aff)> + '_ {
         self.core.pieces()
     }
@@ -670,7 +672,6 @@ impl MultiUnionPwAff {
             .expect("multi-union-affine position out of bounds")
     }
 
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = UnionPwAff> + '_ {
         self.core.iter_cloned()
     }
@@ -1207,7 +1208,7 @@ impl PwMultiAff {
             return Err(IslError::Invalid("pullback tuples differ".into()));
         }
         let result_space = if affine.space().is_map() {
-            affine.space().clone().join_raw(value.space().clone())
+            affine.space().join_raw(value.space())
         } else {
             value.space().clone().range_raw()
         };

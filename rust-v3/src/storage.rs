@@ -110,6 +110,9 @@ impl IntVec {
         !seq::any_non_zero(&self.0.values)
     }
 
+    /// # Panics
+    ///
+    /// Panics if `pos` is out of bounds for either vector.
     #[must_use]
     #[track_caller]
     pub fn cmp_element(&self, other: &Self, pos: usize) -> Ordering {
@@ -127,6 +130,9 @@ impl IntVec {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `value` is not an integer or belongs to another context.
     #[must_use]
     #[track_caller]
     pub fn fill(mut self, value: impl IntoVal) -> Self {
@@ -150,6 +156,10 @@ impl IntVec {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `value` belongs to another context, is not a nonzero integer,
+    /// or fails to divide every element exactly.
     #[must_use]
     #[track_caller]
     pub fn scale_down(mut self, value: impl IntoVal) -> Self {
@@ -183,6 +193,9 @@ impl IntVec {
         self.remove(start, end - start)
     }
 
+    /// # Panics
+    ///
+    /// Panics if the source range or the resulting destination range is invalid.
     #[must_use]
     #[track_caller]
     pub fn move_elements(mut self, dst: usize, src: impl std::ops::RangeBounds<usize>) -> Self {
@@ -238,6 +251,9 @@ impl IntVec {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the affine vector length overflows.
     #[must_use]
     pub fn linear_to_affine(mut self) -> Self {
         self.len()
@@ -264,6 +280,9 @@ impl IntVec {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the vector is empty or if the denominator is zero and there are numerators.
     #[must_use]
     pub fn ceil(mut self) -> Self {
         assert!(
@@ -281,6 +300,9 @@ impl IntVec {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts differ or the vector length differs from the matrix row count.
     #[must_use]
     #[track_caller]
     #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
@@ -572,6 +594,9 @@ impl IntMat {
         }))
     }
 
+    /// # Panics
+    ///
+    /// Panics if the resulting row count or matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn append_zero_rows(mut self, n: usize) -> Self {
@@ -593,6 +618,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the resulting column count or matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn append_zero_cols(mut self, n: usize) -> Self {
@@ -619,6 +647,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `pos` is past the end of the rows or the resulting matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn insert_zero_rows(mut self, pos: usize, n: usize) -> Self {
@@ -642,6 +673,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `pos` is past the end of the columns or the resulting matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn insert_zero_cols(mut self, pos: usize, n: usize) -> Self {
@@ -710,6 +744,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts or column counts differ, or the resulting matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn concat_rows(mut self, bottom: Self) -> Self {
@@ -737,6 +774,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts differ, the row has the wrong width, or the resulting matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn append_row(self, bottom: IntVec) -> Self {
@@ -745,6 +785,9 @@ impl IntMat {
         self.concat_rows(Self::from_row(bottom))
     }
 
+    /// # Panics
+    ///
+    /// Panics if `a` and `b` differ and either row index is out of bounds.
     #[must_use]
     #[track_caller]
     pub fn swap_rows(mut self, a: usize, b: usize) -> Self {
@@ -761,6 +804,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `row` is out of bounds.
     #[must_use]
     #[track_caller]
     pub fn negate_row(mut self, row: usize) -> Self {
@@ -781,6 +827,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `a` and `b` differ and either column index is out of bounds.
     #[must_use]
     #[track_caller]
     pub fn swap_cols(mut self, a: usize, b: usize) -> Self {
@@ -801,6 +850,10 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the source range is invalid, or the destination range for a move
+    /// is invalid.
     #[must_use]
     #[track_caller]
     pub fn move_cols(mut self, dst: usize, src: impl std::ops::RangeBounds<usize>) -> Self {
@@ -853,6 +906,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if `row` is out of bounds.
     #[must_use]
     pub fn normalize_row(mut self, row: usize) -> Self {
         assert!(row < self.rows(), "row out of bounds");
@@ -864,6 +920,9 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the matrix has entries and they are all zero.
     #[must_use]
     pub fn normalize(mut self) -> Self {
         self.ctx().record_op();
@@ -881,6 +940,10 @@ impl IntMat {
         self
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts differ, the left column count differs from the right
+    /// row count, or the resulting matrix size overflows.
     #[must_use]
     #[track_caller]
     #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
@@ -915,6 +978,9 @@ impl IntMat {
         }))
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts differ or the matrix column count differs from the vector length.
     #[must_use]
     #[track_caller]
     #[allow(clippy::needless_pass_by_value)] // Preserve the consuming public API.
@@ -946,6 +1012,11 @@ impl IntMat {
         Self::from_raw(&ctx, result)
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts or row counts differ, either matrix has no denominator
+    /// row or column, either denominator row has a zero denominator or nonzero
+    /// coefficients, or the resulting matrix size overflows.
     #[must_use]
     #[track_caller]
     pub fn affine_direct_sum(self, other: Self) -> Self {
@@ -1024,6 +1095,9 @@ impl IntMat {
         }))
     }
 
+    /// # Panics
+    ///
+    /// Panics if the dimensions or size of the affine matrix overflow.
     #[must_use]
     pub fn linear_to_affine(self) -> Self {
         let rows = self.rows();
@@ -1058,6 +1132,10 @@ impl IntMat {
         }))
     }
 
+    /// # Panics
+    ///
+    /// Panics unless the matrix has a row and column and its first row starts with
+    /// one followed by zeros.
     #[must_use]
     #[track_caller]
     pub fn affine_to_linear(self) -> Self {
@@ -1122,6 +1200,9 @@ impl IntMat {
         h.hermite_first_zero_col(0, self.rows())
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts or column counts differ.
     #[must_use]
     pub fn has_linearly_independent_rows(&self, other: &Self) -> bool {
         self.ctx().assert_same(other.ctx());
@@ -1146,7 +1227,11 @@ impl IntMat {
         )
     }
 
-    #[must_use]
+    /// Computes an integral matrix whose product on the right is a scaled identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::RankDeficient`] if the matrix lacks full row rank.
     #[track_caller]
     pub fn right_inverse(self) -> Result<Self, MatrixError> {
         let ctx = self.ctx().clone();
@@ -1333,7 +1418,6 @@ impl IntMat {
     /// # Errors
     ///
     /// Returns `MatrixError::Singular` if the square matrix has no inverse.
-    #[must_use]
     #[track_caller]
     pub fn solve_vector(self, vector: IntVec) -> Result<IntVec, MatrixError> {
         self.ctx().assert_same(vector.ctx());
@@ -1358,7 +1442,6 @@ impl IntMat {
     /// # Errors
     ///
     /// Returns `MatrixError::Singular` if the square matrix has no inverse.
-    #[must_use]
     #[track_caller]
     pub fn solve_matrix(self, right: Self) -> Result<Self, MatrixError> {
         self.ctx().assert_same(right.ctx());
@@ -1370,7 +1453,14 @@ impl IntMat {
         Ok(Self::from_raw(&ctx, solved))
     }
 
-    #[must_use]
+    /// # Errors
+    ///
+    /// Returns [`MatrixError::RankDeficient`] if the first `rows` rows are dependent,
+    /// or [`MatrixError::NonPrimitive`] if they cannot be extended to a unimodular matrix.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the matrix is not square or `rows` exceeds its row count.
     #[track_caller]
     pub fn unimodular_complete(self, rows: usize) -> Result<Self, MatrixError> {
         let ctx = self.ctx().clone();
@@ -1385,6 +1475,9 @@ impl IntMat {
         reverse_gauss(self)
     }
 
+    /// # Panics
+    ///
+    /// Panics if the contexts or column counts differ, or the combined matrix size overflows.
     #[must_use]
     pub fn row_basis_extension(self, basis: Self) -> Self {
         self.ctx().assert_same(basis.ctx());
@@ -2008,6 +2101,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn frozen_vector_matrix_surface_uses_canonical_operations() {
         crate::Context::with(|ctx| {
             let vector = IntVec::zero(&ctx, 3)
@@ -2378,7 +2472,7 @@ mod tests {
         crate::Context::with(|ctx| {
             let reviewed = IntMat::zero(&ctx, 2, 0).concat_rows(IntMat::zero(&ctx, 3, 0));
             assert_eq!((reviewed.rows(), reviewed.columns()), (5, 0));
-            assert!(reviewed.0.values.is_empty());
+            assert_eq!(reviewed.0.values.len(), 0);
 
             for columns in [0_usize, 2] {
                 for top_rows in 0_usize..=3 {
@@ -2703,10 +2797,10 @@ mod tests {
     fn int_vec_mat_basic_surface_and_identities() {
         use crate::Context;
         Context::with(|ctx| {
-            let v = ctx.int_vec([3, -6, 9]).normalize();
-            assert_eq!(v.get(0).to_i64(), Some(1));
-            assert_eq!(v.get(1).to_i64(), Some(-2));
-            assert_eq!(v.get(2).to_i64(), Some(3));
+            let vector = ctx.int_vec([3, -6, 9]).normalize();
+            assert_eq!(vector.get(0).to_i64(), Some(1));
+            assert_eq!(vector.get(1).to_i64(), Some(-2));
+            assert_eq!(vector.get(2).to_i64(), Some(3));
             let v2 = ctx.int_vec([1, 2]).concat(ctx.int_vec([3]));
             assert_eq!(v2.len(), 3);
             assert_eq!(
@@ -2715,18 +2809,18 @@ mod tests {
             );
             assert_eq!((-ctx.int_vec([1, -2])).get(1).to_i64(), Some(2));
 
-            let m = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
+            let matrix = ctx.int_mat(vec![vec![1, 2], vec![3, 4]]);
             let id = IntMat::identity(&ctx, 2);
-            let p = m.clone().product(id);
-            assert!(p.is_equal(&m));
-            let t = m.clone().transpose();
-            assert_eq!(t.get(0, 1).to_i64(), Some(3));
-            let mv = m.clone().mul_vector(ctx.int_vec([1, 1]));
+            let product = matrix.clone().product(id);
+            assert!(product.is_equal(&matrix));
+            let transpose = matrix.clone().transpose();
+            assert_eq!(transpose.get(0, 1).to_i64(), Some(3));
+            let mv = matrix.clone().mul_vector(ctx.int_vec([1, 1]));
             assert_eq!(mv.get(0).to_i64(), Some(3));
             assert_eq!(mv.get(1).to_i64(), Some(7));
-            let (h, u, _q) = m.clone().left_hermite(false);
-            let hu = m.product(u);
-            assert!(hu.is_equal(&h), "M*U should equal H");
+            let (hermite, transform, _q) = matrix.clone().left_hermite(false);
+            let reconstructed = matrix.product(transform);
+            assert!(reconstructed.is_equal(&hermite), "M*U should equal H");
         });
     }
 
