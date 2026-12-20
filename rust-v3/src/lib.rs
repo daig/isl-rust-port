@@ -249,3 +249,65 @@ borrowed_handle!(
 );
 mod iteration;
 pub use iteration::Walk;
+
+#[cfg(doctest)]
+mod manual_doctests {
+    #[doc = include_str!("../docs/manual/01-context-options-values-ids-storage.md")]
+    mod ch01 {}
+    #[doc = include_str!("../docs/manual/02-spaces-local-spaces-constraints.md")]
+    mod ch02 {}
+    #[doc = include_str!("../docs/manual/03-sets-maps-unions.md")]
+    mod ch03 {}
+    #[doc = include_str!("../docs/manual/04-simplification-hulls-closures-geometry.md")]
+    mod ch04 {}
+    #[doc = include_str!("../docs/manual/05-affine-and-piecewise-expressions.md")]
+    mod ch05 {}
+    #[doc = include_str!("../docs/manual/06-optimization-lp-ilp-pip.md")]
+    mod ch06 {}
+    #[cfg(feature = "polynomial")]
+    #[doc = include_str!("../docs/manual/07-polynomials-folds-bounds.md")]
+    mod ch07 {}
+    #[doc = include_str!("../docs/manual/08-dependence-and-dataflow.md")]
+    mod ch08 {}
+    #[doc = include_str!("../docs/manual/09-schedules-trees-and-scheduler.md")]
+    mod ch09 {}
+    #[cfg(feature = "stream")]
+    #[doc = include_str!("../docs/manual/10-ast-codegen-printing-parsing.md")]
+    mod ch10 {}
+    #[cfg(all(feature = "polynomial", feature = "stream"))]
+    #[doc = include_str!("../docs/manual/11-c-to-rust-migration-map.md")]
+    mod ch11 {}
+}
+
+#[cfg(doctest)]
+mod guide_doctests {
+    #[doc = include_str!("../docs/guide/01-quickstart.md")]
+    mod ch01 {}
+    #[doc = include_str!("../docs/guide/02-contexts-ownership-errors.md")]
+    mod ch02 {}
+    #[cfg(feature = "stream")]
+    #[doc = include_str!("../docs/guide/03-notation-and-io.md")]
+    mod ch03 {}
+    #[doc = include_str!("../docs/guide/04-spaces-and-constraints.md")]
+    mod ch04 {}
+    #[doc = include_str!("../docs/guide/05-sets-maps-and-unions.md")]
+    mod ch05 {}
+    #[doc = include_str!("../docs/guide/06-affine-and-piecewise-expressions.md")]
+    mod ch06 {}
+    #[doc = include_str!("../docs/guide/07-simplification-geometry-closure.md")]
+    mod ch07 {}
+    #[doc = include_str!("../docs/guide/08-optimization-lp-ilp-pip.md")]
+    mod ch08 {}
+    #[cfg(feature = "polynomial")]
+    #[doc = include_str!("../docs/guide/09-quasi-polynomials-and-bounds.md")]
+    mod ch09 {}
+    #[doc = include_str!("../docs/guide/10-dependence-and-dataflow.md")]
+    mod ch10 {}
+    #[doc = include_str!("../docs/guide/11-schedules-and-scheduler.md")]
+    mod ch11 {}
+    #[doc = include_str!("../docs/guide/12-ast-codegen-and-printing.md")]
+    mod ch12 {}
+    #[cfg(all(feature = "polynomial", feature = "stream"))]
+    #[doc = include_str!("../docs/guide/appendix-c-c-migration.md")]
+    mod app_c {}
+}

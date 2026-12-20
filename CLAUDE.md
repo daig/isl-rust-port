@@ -2,7 +2,27 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## What this is
+## Pure-Rust Port (`rust-v3/`) — Read Docs First
+
+The safe, pure-Rust port of **isl 0.27** lives in `rust-v3/` (`#![forbid(unsafe_code)]`, default features `["polynomial", "stream"]`).
+
+**Before reading `rust-v3/src/`, start with the 3-layer AI reference manual:**
+1. **`rust-v3/docs/AI_INDEX.md`** — always-read overview: type lattice matrix, 3-tier complexity/error model, top 15 semantic gotchas, and task → chapter router.
+2. **`rust-v3/docs/manual/01-*.md` … `11-*.md`** — deep task-oriented chapters (all Rust code examples are compiled & executed via `cargo test --doc`).
+3. **`rust-v3/docs/api-ledger.md`** — complete machine-extracted public API signature catalog (120 items, 2,922 macro-expanded methods), locked against `rustdoc` by `rust-v3/tests/api_ledger.rs` (regenerate with `python3 rust-v3/scripts/gen_api_ledger.py` after any public API change).
+
+Common `rust-v3` verification commands (run `--all-features` and `--no-default-features` sequentially, not in parallel, because oracle tests share a compiled C binary path):
+```sh
+cargo test --manifest-path rust-v3/Cargo.toml --all-features
+cargo test --manifest-path rust-v3/Cargo.toml --doc --all-features
+cargo test --manifest-path rust-v3/Cargo.toml --doc --no-default-features
+cargo test --manifest-path rust-v3/Cargo.toml --test api_ledger
+cargo clippy --manifest-path rust-v3/Cargo.toml --all-targets --all-features -- -D warnings
+```
+
+---
+
+## Original C `isl 0.27` (Repository Root)
 
 **isl** (Integer Set Library), version 0.27 — a thread-safe C library (one `isl_ctx` per thread) for manipulating sets
 and relations of integer points bounded by affine (Presburger) constraints, with parameters
