@@ -102,12 +102,55 @@ fn build_oracle() -> PathBuf {
         "build same-source libisl",
     );
 
+    // Replay the checked-in scheduler and grouping fixtures against the oracle
+    // so updates to the upstream fixture data cannot silently diverge from Rust.
+    let upstream_tests = fs::read_to_string(source_root.join("isl_test.c"))
+        .expect("read upstream scheduler fixtures");
+    let schedule_start = upstream_tests
+        .find("static isl_stat check_injective(")
+        .expect("upstream scheduler fixture start");
+    let schedule_end = upstream_tests
+        .find("int test_plain_injective(")
+        .expect("upstream scheduler fixture end");
+    let group_start = upstream_tests
+        .find("static int test_schedule_tree(isl_ctx")
+        .expect("upstream schedule tree fixture start");
+    let group_end = upstream_tests[group_start..]
+        .find("} coef_tests[]")
+        .map(|offset| group_start + offset)
+        .expect("upstream schedule tree fixture end");
+    let group_end = upstream_tests[..group_end]
+        .rfind("struct {")
+        .expect("start of coefficient fixtures");
+    let tile_start = upstream_tests[group_end..]
+        .find("int scale_tile;")
+        .map(|offset| group_end + offset)
+        .expect("start of upstream tile fixtures");
+    let tile_start = upstream_tests[..tile_start]
+        .rfind("struct {")
+        .expect("start of tile fixture definition");
+    let tile_end = upstream_tests[tile_start..]
+        .find("/* Check that the domain hash")
+        .map(|offset| tile_start + offset)
+        .expect("end of upstream tile fixtures");
+    fs::write(
+        target.join("stage4c_upstream.inc"),
+        format!(
+            "{}\n{}\n{}",
+            &upstream_tests[schedule_start..schedule_end],
+            &upstream_tests[group_start..group_end],
+            &upstream_tests[tile_start..tile_end]
+        ),
+    )
+    .expect("write upstream fixture excerpt");
+
     let mut compiler = Command::new(env::var_os("CC").unwrap_or_else(|| OsString::from("cc")));
     compiler
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
         .arg(manifest.join("tests/c_structural_oracle.c"))
         .arg("-o")
         .arg(target.join("c_structural_oracle"))
+        .arg(format!("-I{}", target.display()))
         .arg(format!("-I{}", build.join("include").display()))
         .arg(format!("-I{}", source_root.join("include").display()))
         .arg(format!("-I{}", build.display()))

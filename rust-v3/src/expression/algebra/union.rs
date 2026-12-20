@@ -739,6 +739,11 @@ impl UnionPwMultiAff {
 }
 
 impl MultiUnionPwAff {
+    pub(crate) fn try_floor(self) -> IslResult<Self> {
+        self.ctx().check_tick()?;
+        self.transform(UnionPwAff::try_floor, Ok)
+    }
+
     unary!(coalesce, try_coalesce, Self, |value| {
         value.transform(UnionPwAff::try_coalesce, Ok)
     });

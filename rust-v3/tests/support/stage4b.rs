@@ -25,7 +25,7 @@ fn pair(line: &str) -> (usize, usize) {
     (a.parse().unwrap(), b.parse().unwrap())
 }
 
-fn union_map(ctx: &Context, lines: &mut Lines<'_>) -> UnionMap {
+pub(super) fn union_map(ctx: &Context, lines: &mut Lines<'_>) -> UnionMap {
     let parameters = stage3c_space(ctx, next(lines));
     (0..number(lines)).fold(UnionMap::empty(parameters), |map, _| {
         map.add_map(stage3d_read_map(ctx, lines))
@@ -38,15 +38,26 @@ fn oracle_map(ctx: &Context, text: &str) -> UnionMap {
 
 fn set_space(ctx: &Context, lines: &mut Lines<'_>) -> SetSpace {
     if number(lines) == 1 {
-        MapSpace::try_from_space(stage3d_space(ctx, lines))
+        let name = next(lines);
+        let space = MapSpace::try_from_space(stage3d_space(ctx, lines))
             .unwrap()
-            .wrap()
+            .wrap();
+        if name == "-" {
+            space
+        } else {
+            SetSpace::try_from_space(
+                space
+                    .into_space()
+                    .set_tuple_name(isl::SpaceTuple::Set, name),
+            )
+            .unwrap()
+        }
     } else {
         SetSpace::try_from_space(stage3c_space(ctx, next(lines))).unwrap()
     }
 }
 
-fn set(ctx: &Context, lines: &mut Lines<'_>) -> Set {
+pub(super) fn set(ctx: &Context, lines: &mut Lines<'_>) -> Set {
     let space = set_space(ctx, lines);
     let rows = lines
         .take_while(|line| *line != "end")
@@ -58,14 +69,14 @@ fn set(ctx: &Context, lines: &mut Lines<'_>) -> Set {
         .fold(Set::empty(space), Set::add_basic_set)
 }
 
-fn union_set(ctx: &Context, lines: &mut Lines<'_>) -> UnionSet {
+pub(super) fn union_set(ctx: &Context, lines: &mut Lines<'_>) -> UnionSet {
     let parameters = stage3c_space(ctx, next(lines));
     (0..number(lines)).fold(UnionSet::empty(parameters), |union, _| {
         union.add_set(set(ctx, lines))
     })
 }
 
-fn multi(ctx: &Context, lines: &mut Lines<'_>) -> MultiUnionPwAff {
+pub(super) fn multi(ctx: &Context, lines: &mut Lines<'_>) -> MultiUnionPwAff {
     let space = set_space(ctx, lines);
     let len = number(lines);
     let components = (0..len)
@@ -96,13 +107,13 @@ enum Payload {
     Set,
 }
 
-struct Tree {
+pub(super) struct Tree {
     payload: Payload,
     children: Vec<Tree>,
 }
 
 impl Tree {
-    fn read(ctx: &Context, lines: &mut Lines<'_>) -> Self {
+    pub(super) fn read(ctx: &Context, lines: &mut Lines<'_>) -> Self {
         let (kind, count) = pair(next(lines));
         let payload = match kind {
             0 => {
@@ -127,7 +138,7 @@ impl Tree {
         Self { payload, children }
     }
 
-    fn schedule(self) -> Schedule {
+    pub(super) fn schedule(self) -> Schedule {
         let root = match self.payload {
             Payload::Domain(domain) => Schedule::from_domain(domain).root(),
             Payload::Extension(extension) => Schedule::from_extension(extension).root(),
@@ -145,6 +156,7 @@ impl Tree {
     fn insert(self, node: ScheduleNode) -> ScheduleNode {
         let mut node = match self.payload {
             Payload::Band(schedule, permutable, coincident, options) => {
+                let options = options.align_params(schedule.space());
                 let mut band = node
                     .insert_partial_schedule(schedule)
                     .band_set_permutable(permutable)

@@ -505,6 +505,43 @@ pub(super) fn remove_divisions(mut core: Rc<UnionCore>) -> IslResult<Rc<UnionCor
     Ok(core)
 }
 
+impl BasicSet {
+    pub(crate) fn try_remove_divs(mut self) -> IslResult<Self> {
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        RelationCore::run_pass(&mut self.core, &ctx, simplify::remove_divs)?;
+        Ok(self)
+    }
+}
+
+impl Set {
+    pub(crate) fn try_remove_divs(self) -> IslResult<Self> {
+        self.ctx().check_tick()?;
+        remove_divisions(self.core).map(Self::from_core)
+    }
+}
+
+impl Map {
+    pub(crate) fn try_remove_divs(self) -> IslResult<Self> {
+        self.ctx().check_tick()?;
+        remove_divisions(self.core).map(Self::from_core)
+    }
+
+    pub(crate) fn try_zip(self) -> IslResult<Self> {
+        self.ctx().check_tick()?;
+        if !self.space().can_zip() {
+            return Err(invalid("map cannot be zipped"));
+        }
+        let space = map_space(self.space());
+        let domain = space.clone().domain().unwrap();
+        let range = space.clone().range().unwrap();
+        let a = domain.as_space().dim(SpaceDim::In).unwrap_or(0);
+        let b = domain.as_space().dim(SpaceDim::Out).unwrap_or(0);
+        let c = range.as_space().dim(SpaceDim::In).unwrap_or(0);
+        permute_blocks(self, space.zip().into_space(), a, b, c)
+    }
+}
+
 impl Set {
     /// Extract the only member of a union set.
     ///
@@ -1274,22 +1311,7 @@ impl UnionMap {
     map_shape!(uncurry, try_uncurry, can_uncurry, uncurry);
     map_shape!(range_curry, try_range_curry, can_range_curry, range_curry);
 
-    lift_member!(
-        zip,
-        try_zip,
-        Self,
-        add_map,
-        |map: Map| {
-            let space = map_space(map.space());
-            let domain = space.clone().domain().unwrap();
-            let range = space.clone().range().unwrap();
-            let a = domain.as_space().dim(SpaceDim::In).unwrap_or(0);
-            let b = domain.as_space().dim(SpaceDim::Out).unwrap_or(0);
-            let c = range.as_space().dim(SpaceDim::In).unwrap_or(0);
-            permute_blocks(map, space.zip().into_space(), a, b, c)
-        },
-        Space::can_zip
-    );
+    lift_member!(zip, try_zip, Self, add_map, Map::try_zip, Space::can_zip);
 
     fn side_op(self, context: UnionSet, side: SpaceTuple, op: SideOp) -> IslResult<Self> {
         check_named_alignment(self.parameter_space(), context.parameter_space())?;

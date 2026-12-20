@@ -279,6 +279,43 @@ impl Morph {
         Ok(MultiAff::new_in_space(space.into_space(), elements))
     }
 
+    /// Expose variable compression and its inverse with parameters left as parameters.
+    pub(crate) fn variable_affines(
+        &self,
+        compressed_id: crate::Id,
+        tick: &mut Tick<'_>,
+    ) -> IslResult<(MultiAff, MultiAff)> {
+        let original = as_set(self.dom.space().clone());
+        let compressed = as_set(
+            self.ran
+                .space()
+                .clone()
+                .set_tuple_id(crate::SpaceTuple::Set, compressed_id),
+        );
+        let params = original.as_space().n_param();
+        let ctx = self.dom.space().ctx();
+        let mut affine =
+            |source: SetSpace, target: SetSpace, matrix: &RawMat| -> IslResult<MultiAff> {
+                let local = LocalSpace::from(source.as_space().clone());
+                let denominator = Val::from_integer(ctx, matrix.row(0)[0].clone());
+                let mut elements = Vec::with_capacity(target.as_space().total_dim() - params);
+                for i in 1 + params..matrix.rows() {
+                    tick()?;
+                    elements.push(Aff::from_coefficients(
+                        local.clone(),
+                        &denominator,
+                        IntVec::from_ints(ctx, matrix.row(i).to_vec()),
+                    ));
+                }
+                let space = MapSpace::from_domain_and_range(source, target);
+                Ok(MultiAff::new_in_space(space.into_space(), elements))
+            };
+        Ok((
+            affine(original.clone(), compressed.clone(), &self.map)?,
+            affine(compressed, original, &self.inv)?,
+        ))
+    }
+
     pub(crate) fn apply_basic_set(
         &self,
         bset: Rc<RelationCore>,

@@ -1377,8 +1377,7 @@ impl Space {
         self.reset_user_ids(&mut None)
     }
 
-    #[cfg(feature = "polynomial")]
-    fn reset_user_ids(mut self, anonymous: &mut Option<Id>) -> crate::IslResult<Self> {
+    pub(crate) fn reset_user_ids(mut self, anonymous: &mut Option<Id>) -> crate::IslResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         let inner = crate::cow::make_mut(&mut self.0);

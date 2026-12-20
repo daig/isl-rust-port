@@ -25,6 +25,7 @@ typedef isl_basic_set public_isl_basic_set;
 #include <isl/point.h>
 #include <isl/schedule.h>
 #include <isl/schedule_node.h>
+#include <isl_schedule_node_private.h>
 #include <isl/polynomial.h>
 #include <isl/stream.h>
 #include <isl/obj.h>
@@ -8582,10 +8583,31 @@ static void stage4b_union(isl_union_map *map)
 	isl_union_map_free(map);
 }
 
+static void stage4b_domain_space(isl_space *space)
+{
+	int wrapped = isl_space_is_wrapping(space) > 0;
+	printf("%d\n", wrapped);
+	if (wrapped) {
+		print_name(isl_space_get_tuple_name(space, isl_dim_set));
+		putchar('\n');
+		stage3d_space(isl_space_unwrap(space));
+	} else {
+		stage3c_space(space);
+	}
+}
+
+static void stage4b_set(isl_set *set)
+{
+	stage4b_domain_space(isl_set_get_space(set));
+	print_stage3a_input(set);
+	puts("end");
+	isl_set_free(set);
+}
+
 static isl_stat stage4b_set_member(isl_set *set, void *user)
 {
 	(void)user;
-	stage4a_set(set);
+	stage4b_set(set);
 	return isl_stat_ok;
 }
 
@@ -8603,7 +8625,7 @@ static void stage4b_mupa(isl_multi_union_pw_aff *mupa)
 {
 	int i, n;
 	require_ptr(mupa, "Stage 4B multi union affine");
-	stage4a_domain_space(isl_multi_union_pw_aff_get_space(mupa));
+	stage4b_domain_space(isl_multi_union_pw_aff_get_space(mupa));
 	n = isl_multi_union_pw_aff_dim(mupa, isl_dim_set);
 	printf("%d\n", n);
 	if (n == 0)
@@ -8636,10 +8658,10 @@ static isl_bool stage4b_node(isl_schedule_node *node, void *user)
 		stage4b_uset(isl_schedule_node_band_get_ast_build_options(node));
 		break;
 	case isl_schedule_node_context:
-		stage4a_set(isl_schedule_node_context_get_context(node));
+		stage4b_set(isl_schedule_node_context_get_context(node));
 		break;
 	case isl_schedule_node_guard:
-		stage4a_set(isl_schedule_node_guard_get_guard(node));
+		stage4b_set(isl_schedule_node_guard_get_guard(node));
 		break;
 	case isl_schedule_node_mark:
 		mark = isl_schedule_node_mark_get_id(node);
@@ -8952,6 +8974,353 @@ static int run_stage4b(int argc, char **argv)
 	return 0;
 }
 
+static void stage4c_constraints(isl_schedule_constraints *sc)
+{
+	stage4b_uset(isl_schedule_constraints_get_domain(sc));
+	stage4b_set(isl_schedule_constraints_get_context(sc));
+	stage4b_union(isl_schedule_constraints_get_validity(sc));
+	stage4b_union(isl_schedule_constraints_get_proximity(sc));
+	stage4b_union(isl_schedule_constraints_get_coincidence(sc));
+	stage4b_union(isl_schedule_constraints_get_conditional_validity_condition(sc));
+	stage4b_union(isl_schedule_constraints_get_conditional_validity(sc));
+}
+
+static void stage4c_tree(isl_schedule *schedule)
+{
+	require_ptr(schedule, "Stage 4C schedule");
+	if (isl_schedule_foreach_schedule_node_top_down(schedule, stage4b_node, NULL) < 0)
+		exit(3);
+}
+
+static isl_schedule *stage4c_capture(isl_schedule_constraints *sc)
+{
+	isl_ctx *ctx = isl_schedule_constraints_get_ctx(sc);
+	isl_schedule *schedule;
+	puts("case");
+	printf("%d %d %d %d %d %d %d\n",
+		isl_options_get_schedule_whole_component(ctx),
+		isl_options_get_schedule_algorithm(ctx),
+		ctx->opt->schedule_parametric,
+		isl_options_get_schedule_maximize_coincidence(ctx),
+		isl_options_get_schedule_outer_coincidence(ctx),
+		isl_options_get_schedule_treat_coalescing(ctx),
+		isl_options_get_schedule_separate_components(ctx));
+	stage4c_constraints(sc);
+	schedule = isl_schedule_constraints_compute_schedule(sc);
+	stage4c_tree(schedule);
+	stage4b_union(isl_schedule_get_map(schedule));
+	return schedule;
+}
+
+static isl_schedule_node *stage4c_capture_group(isl_schedule_node *node, isl_id *id)
+{
+	isl_schedule *schedule = isl_schedule_node_get_schedule(node);
+	isl_size depth = isl_schedule_node_get_tree_depth(node);
+	isl_schedule_node *position = isl_schedule_node_copy(node);
+	int *path = calloc(depth, sizeof(*path));
+	isl_size i;
+	puts("group");
+	puts(isl_id_get_name(id));
+	printf("%d\n", (int)depth);
+	for (i = depth; i > 0; --i) {
+		path[i - 1] = isl_schedule_node_get_child_position(position);
+		position = isl_schedule_node_parent(position);
+	}
+	isl_schedule_node_free(position);
+	for (i = 0; i < depth; ++i)
+		printf("%d\n", path[i]);
+	free(path);
+	stage4c_tree(schedule);
+	isl_schedule_free(schedule);
+	node = isl_schedule_node_group(node, id);
+	require_ptr(node, "group upstream schedule");
+	schedule = isl_schedule_node_get_schedule(node);
+	stage4c_tree(schedule);
+	stage4b_union(isl_schedule_get_map(schedule));
+	isl_schedule_free(schedule);
+	position = isl_schedule_node_child(isl_schedule_node_root(isl_schedule_node_copy(node)), 0);
+	stage4b_union(isl_schedule_node_get_subtree_expansion(position));
+	stage4b_union(isl_union_map_from_union_pw_multi_aff(
+		isl_schedule_node_get_subtree_contraction(position)));
+	isl_schedule_node_free(position);
+	return node;
+}
+
+static isl_schedule_node *stage4c_capture_tile(isl_schedule_node *node,
+	isl_multi_val *sizes)
+{
+	isl_schedule *schedule = isl_schedule_node_get_schedule(node);
+	isl_ctx *ctx = isl_schedule_node_get_ctx(node);
+	printf("%d %d\n", isl_options_get_tile_scale_tile_loops(ctx),
+		isl_options_get_tile_shift_point_loops(ctx));
+	stage4c_tree(schedule);
+	isl_schedule_free(schedule);
+	node = isl_schedule_node_band_tile(node, sizes);
+	require_ptr(node, "tile upstream schedule");
+	schedule = isl_schedule_node_get_schedule(node);
+	stage4c_tree(schedule);
+	stage4b_union(isl_schedule_get_map(schedule));
+	isl_schedule_free(schedule);
+	return node;
+}
+
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) ((int)(sizeof(a) / sizeof((a)[0])))
+#endif
+#define isl_schedule_constraints_compute_schedule stage4c_capture
+#define isl_schedule_node_group stage4c_capture_group
+#define isl_schedule_node_band_tile stage4c_capture_tile
+#include "stage4c_upstream.inc"
+#undef isl_schedule_node_band_tile
+#undef isl_schedule_node_group
+#undef isl_schedule_constraints_compute_schedule
+
+static int stage4c_option(isl_ctx *ctx, const char *option)
+{
+	static const char max_coefficient[] = "--schedule-max-coefficient=";
+	static const char max_constant[] = "--schedule-max-constant-term=";
+
+	if (!strcmp(option, "--schedule-whole-component"))
+		return isl_options_set_schedule_whole_component(ctx, 1);
+	if (!strcmp(option, "--no-schedule-whole-component"))
+		return isl_options_set_schedule_whole_component(ctx, 0);
+	if (!strcmp(option, "--schedule-maximize-coincidence"))
+		return isl_options_set_schedule_maximize_coincidence(ctx, 1);
+	if (!strcmp(option, "--no-schedule-maximize-coincidence"))
+		return isl_options_set_schedule_maximize_coincidence(ctx, 0);
+	if (!strcmp(option, "--schedule-outer-coincidence"))
+		return isl_options_set_schedule_outer_coincidence(ctx, 1);
+	if (!strcmp(option, "--schedule-algorithm=feautrier"))
+		return isl_options_set_schedule_algorithm(ctx, ISL_SCHEDULE_ALGORITHM_FEAUTRIER);
+	if (!strncmp(option, max_coefficient, sizeof(max_coefficient) - 1))
+		return isl_options_set_schedule_max_coefficient(ctx,
+			parse_long(option + sizeof(max_coefficient) - 1));
+	if (!strncmp(option, max_constant, sizeof(max_constant) - 1))
+		return isl_options_set_schedule_max_constant_term(ctx,
+			parse_long(option + sizeof(max_constant) - 1));
+	fprintf(stderr, "unknown Stage 4C option %s\n", option);
+	return -1;
+}
+
+static isl_schedule_node *stage4c_position(isl_schedule *schedule, const char *path)
+{
+	isl_schedule_node *node = isl_schedule_get_root(schedule);
+	for (; *path; ++path) {
+		if (*path < '0' || *path > '9')
+			exit(2);
+		node = isl_schedule_node_child(node, *path - '0');
+		require_ptr(node, "select schedule cursor");
+	}
+	return node;
+}
+
+/* Internal schedule-node transform used by the scheduler itself. */
+extern isl_schedule_node *isl_schedule_node_band_gist(isl_schedule_node *, isl_union_set *);
+
+static int stage4c_transform(isl_ctx *ctx, char **argv)
+{
+	const char *op = argv[3];
+	const char *argument = argv[6];
+	isl_schedule *schedule = isl_schedule_read_from_str(ctx, argv[4]);
+	isl_schedule_node *node;
+	int get_map = 1;
+
+	stage4c_tree(schedule);
+	node = stage4c_position(schedule, argv[5]);
+	if (!strcmp(op, "scale"))
+		node = isl_schedule_node_band_scale(node, isl_multi_val_read_from_str(ctx, argument));
+	else if (!strcmp(op, "scale-down"))
+		node = isl_schedule_node_band_scale_down(node, isl_multi_val_read_from_str(ctx, argument));
+	else if (!strcmp(op, "mod"))
+		node = isl_schedule_node_band_mod(node, isl_multi_val_read_from_str(ctx, argument));
+	else if (!strcmp(op, "tile-isolate")) {
+		isl_options_set_on_error(ctx, ISL_ON_ERROR_CONTINUE);
+		node = isl_schedule_node_band_tile(node, isl_multi_val_read_from_str(ctx, argument));
+		if (!node) {
+			puts("rejected");
+			isl_schedule_free(schedule);
+			return 0;
+		}
+	} else if (!strcmp(op, "split"))
+		node = isl_schedule_node_band_split(node, parse_long(argument));
+	else if (!strcmp(op, "shift")) {
+		isl_multi_union_pw_aff *shift = isl_multi_union_pw_aff_read_from_str(ctx, argument);
+		stage4b_mupa(isl_multi_union_pw_aff_copy(shift));
+		node = isl_schedule_node_band_shift(node, shift);
+	} else if (!strcmp(op, "sink"))
+		node = isl_schedule_node_band_sink(node);
+	else if (!strcmp(op, "cut"))
+		node = isl_schedule_node_cut(node);
+	else if (!strcmp(op, "delete"))
+		node = isl_schedule_node_delete(node);
+	else if (!strcmp(op, "splice"))
+		node = isl_schedule_node_sequence_splice_child(node, parse_long(argument));
+	else if (!strcmp(op, "splice-all"))
+		node = isl_schedule_node_sequence_splice_children(node);
+	else if (!strcmp(op, "gist") || !strcmp(op, "order-before") ||
+		!strcmp(op, "order-after") || !strcmp(op, "intersect") ||
+		!strcmp(op, "insert-filter")) {
+		isl_union_set *domain = isl_union_set_read_from_str(ctx, argument);
+		stage4b_uset(isl_union_set_copy(domain));
+		if (!strcmp(op, "gist"))
+			node = isl_schedule_node_band_gist(node, domain);
+		else if (!strcmp(op, "order-before"))
+			node = isl_schedule_node_order_before(node, domain);
+		else if (!strcmp(op, "order-after"))
+			node = isl_schedule_node_order_after(node, domain);
+		else if (!strcmp(op, "insert-filter"))
+			node = isl_schedule_node_insert_filter(node, domain);
+		else {
+			schedule = isl_schedule_intersect_domain(schedule, domain);
+			isl_schedule_node_free(node);
+			node = isl_schedule_get_root(schedule);
+		}
+	} else if (!strcmp(op, "insert-sequence") || !strcmp(op, "insert-set")) {
+		isl_union_set *first = isl_union_set_read_from_str(ctx, argument);
+		isl_union_set *second = isl_union_set_read_from_str(ctx, argv[7]);
+		isl_union_set_list *filters = isl_union_set_list_alloc(ctx, 2);
+		stage4b_uset(isl_union_set_copy(first));
+		stage4b_uset(isl_union_set_copy(second));
+		filters = isl_union_set_list_add(filters, first);
+		filters = isl_union_set_list_add(filters, second);
+		node = !strcmp(op, "insert-sequence") ?
+			isl_schedule_node_insert_sequence(node, filters) :
+			isl_schedule_node_insert_set(node, filters);
+	} else if (!strcmp(op, "sequence") || !strcmp(op, "set") ||
+		!strcmp(op, "graft-before") || !strcmp(op, "graft-after")) {
+		isl_schedule *other = isl_schedule_read_from_str(ctx, argument);
+		stage4c_tree(other);
+		if (!strcmp(op, "graft-before") || !strcmp(op, "graft-after")) {
+			isl_schedule_node *graft = isl_schedule_get_root(other);
+			node = !strcmp(op, "graft-before") ?
+				isl_schedule_node_graft_before(node, graft) :
+				isl_schedule_node_graft_after(node, graft);
+			isl_schedule_free(other);
+			get_map = 0;
+		} else {
+			schedule = !strcmp(op, "sequence") ?
+				isl_schedule_sequence(schedule, other) :
+				isl_schedule_set(schedule, other);
+			isl_schedule_node_free(node);
+			node = isl_schedule_get_root(schedule);
+		}
+	} else if (!strcmp(op, "gist-params")) {
+		isl_set *context = isl_set_read_from_str(ctx, argument);
+		stage4b_set(isl_set_copy(context));
+		schedule = isl_schedule_gist_domain_params(schedule, context);
+		isl_schedule_node_free(node);
+		node = isl_schedule_get_root(schedule);
+	} else if (!strcmp(op, "pullback") || !strcmp(op, "expand")) {
+		isl_union_pw_multi_aff *mapping = isl_union_pw_multi_aff_read_from_str(ctx, argument);
+		stage4b_union(isl_union_map_from_union_pw_multi_aff(isl_union_pw_multi_aff_copy(mapping)));
+		if (!strcmp(op, "pullback"))
+			schedule = isl_schedule_pullback_union_pw_multi_aff(schedule, mapping);
+		else {
+			isl_schedule *other = isl_schedule_read_from_str(ctx, argv[7]);
+			stage4c_tree(other);
+			schedule = isl_schedule_expand(schedule, mapping, other);
+		}
+		isl_schedule_node_free(node);
+		node = isl_schedule_get_root(schedule);
+	} else
+		exit(2);
+
+	isl_schedule_free(schedule);
+	require_ptr(node, op);
+	schedule = isl_schedule_node_get_schedule(node);
+	stage4c_tree(schedule);
+	if (get_map)
+		stage4b_union(isl_schedule_get_map(schedule));
+	isl_schedule_free(schedule);
+	isl_schedule_node_free(node);
+	return 0;
+}
+
+static int run_stage4c(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	isl_schedule_constraints *sc;
+	isl_schedule *schedule, *reference;
+	FILE *file;
+	int i;
+
+	if (argc == 5 && !strcmp(argv[2], "constraints-apply")) {
+		isl_union_map *mapping;
+		ctx = isl_ctx_alloc();
+		sc = isl_schedule_constraints_read_from_str(ctx, argv[3]);
+		require_ptr(sc, "read transformed constraints");
+		mapping = isl_union_map_read_from_str(ctx, argv[4]);
+		stage4c_constraints(sc);
+		stage4b_union(isl_union_map_copy(mapping));
+		sc = isl_schedule_constraints_apply(sc, mapping);
+		require_ptr(sc, "apply constraints");
+		stage4c_constraints(sc);
+		isl_schedule_constraints_free(sc);
+		isl_ctx_free(ctx);
+		return 0;
+	}
+	if (argc == 3 && !strcmp(argv[2], "tile")) {
+		int result;
+		ctx = isl_ctx_alloc();
+		result = test_tile(ctx);
+		isl_ctx_free(ctx);
+		return result < 0 ? 3 : 0;
+	}
+	if ((argc == 7 || argc == 8) && !strcmp(argv[2], "transform")) {
+		int result;
+		ctx = isl_ctx_alloc();
+		result = stage4c_transform(ctx, argv);
+		isl_ctx_free(ctx);
+		return result;
+	}
+	if (argc == 4 && !strcmp(argv[2], "upstream")) {
+		int result;
+		ctx = isl_ctx_alloc();
+		result = parse_long(argv[3]) ? test_schedule_whole(ctx) :
+			test_schedule_incremental(ctx);
+		isl_ctx_free(ctx);
+		return result < 0 ? 3 : 0;
+	}
+	if (argc == 3 && !strcmp(argv[2], "group")) {
+		int result;
+		ctx = isl_ctx_alloc();
+		result = test_schedule_tree(ctx) || test_schedule_tree_prefix(ctx) ||
+			test_schedule_tree_group(ctx);
+		isl_ctx_free(ctx);
+		return result ? 3 : 0;
+	}
+	if (argc < 6 || strcmp(argv[2], "benchmark"))
+		return 2;
+	ctx = isl_ctx_alloc();
+	for (i = 5; i < argc; ++i)
+		if (stage4c_option(ctx, argv[i]) < 0)
+			exit(2);
+	file = fopen(argv[3], "r");
+	require_ptr(file, "open schedule constraints");
+	sc = isl_schedule_constraints_read_from_file(ctx, file);
+	fclose(file);
+	require_ptr(sc, "read schedule constraints");
+	stage4c_constraints(sc);
+	schedule = isl_schedule_constraints_compute_schedule(sc);
+	require_ptr(schedule, "compute C schedule");
+	file = fopen(argv[4], "r");
+	require_ptr(file, "open reference schedule");
+	reference = isl_schedule_read_from_file(ctx, file);
+	fclose(file);
+	require_ptr(reference, "read reference schedule");
+	if (isl_schedule_plain_is_equal(schedule, reference) != isl_bool_true) {
+		fprintf(stderr, "%s differs from its upstream reference\n", argv[3]);
+		exit(3);
+	}
+	isl_schedule_free(reference);
+	if (isl_schedule_foreach_schedule_node_top_down(schedule, stage4b_node, NULL) < 0)
+		exit(3);
+	stage4b_union(isl_schedule_get_map(schedule));
+	isl_schedule_free(schedule);
+	isl_ctx_free(ctx);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -8959,6 +9328,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE4C"))
+		return run_stage4c(argc, argv);
 	if (!strcmp(argv[1], "STAGE4B"))
 		return run_stage4b(argc, argv);
 	if (!strcmp(argv[1], "STAGE4A"))

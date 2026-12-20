@@ -349,3 +349,172 @@ impl FilterPrefix {
         Ok(())
     }
 }
+
+impl Schedule {
+    /// Apply a fallible edit to each node in postorder and return the edited schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns a callback error or an interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a callback returns a cursor from another context.
+    pub fn try_map_schedule_node_bottom_up(
+        self,
+        f: impl FnMut(ScheduleNode) -> IslResult<ScheduleNode>,
+    ) -> IslResult<Self> {
+        Ok(self
+            .into_root()
+            .try_map_descendant_bottom_up(f)?
+            .schedule()
+            .clone())
+    }
+
+    /// Apply an edit to each node in postorder and return the edited schedule.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a returned cursor belongs to another context or the traversal fails.
+    #[must_use]
+    pub fn map_schedule_node_bottom_up(
+        self,
+        mut f: impl FnMut(ScheduleNode) -> ScheduleNode,
+    ) -> Self {
+        self.try_map_schedule_node_bottom_up(|node| Ok(f(node)))
+            .expect("schedule traversal failed")
+    }
+}
+
+impl ScheduleNode {
+    /// Test this subtree in preorder, stopping at the first false result.
+    ///
+    /// # Errors
+    ///
+    /// Returns a callback error or an interruption.
+    pub fn try_every_descendant(
+        &self,
+        mut f: impl FnMut(&Self) -> IslResult<bool>,
+    ) -> IslResult<bool> {
+        let mut node = self.clone();
+        loop {
+            self.ctx().check_tick()?;
+            if !f(&node)? {
+                return Ok(false);
+            }
+            if node.child_count() != 0 {
+                node = node.first_child();
+                continue;
+            }
+            while node.depth() > self.depth() && !node.has_next_sibling() {
+                self.ctx().check_tick()?;
+                node = node.parent();
+            }
+            if node.depth() == self.depth() {
+                return Ok(true);
+            }
+            node = node.next_sibling();
+        }
+    }
+
+    /// Test this subtree in preorder, stopping at the first false result.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the traversal is interrupted.
+    pub fn every_descendant(&self, mut f: impl FnMut(&Self) -> bool) -> bool {
+        self.try_every_descendant(|node| Ok(f(node)))
+            .expect("schedule traversal failed")
+    }
+
+    /// Visit the ancestors of this cursor in order from the root to its parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns a callback error or an interruption.
+    pub fn try_foreach_ancestor_top_down(
+        &self,
+        mut f: impl FnMut(&Self) -> IslResult<()>,
+    ) -> IslResult<()> {
+        self.ctx().check_tick()?;
+        let mut ancestors = Vec::with_capacity(self.depth());
+        let mut node = self.clone();
+        while node.has_parent() {
+            self.ctx().check_tick()?;
+            node = node.parent();
+            ancestors.push(node.clone());
+        }
+        for ancestor in ancestors.iter().rev() {
+            self.ctx().check_tick()?;
+            f(ancestor)?;
+        }
+        Ok(())
+    }
+
+    /// Visit the ancestors of this cursor in order from the root to its parent.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the traversal is interrupted.
+    pub fn foreach_ancestor_top_down(&self, mut f: impl FnMut(&Self)) {
+        self.try_foreach_ancestor_top_down(|node| {
+            f(node);
+            Ok(())
+        })
+        .expect("schedule traversal failed");
+    }
+
+    /// Apply a fallible postorder edit, continuing from each returned cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a callback error or an interruption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a callback returns a cursor from another context.
+    pub fn try_map_descendant_bottom_up(
+        self,
+        mut f: impl FnMut(Self) -> IslResult<Self>,
+    ) -> IslResult<Self> {
+        let ctx = self.ctx().clone();
+        let depth = self.depth();
+        let mut node = self;
+        loop {
+            while node.child_count() != 0 {
+                ctx.check_tick()?;
+                node = node.first_child();
+            }
+            loop {
+                ctx.check_tick()?;
+                node = f(node)?;
+                ctx.assert_same(node.ctx());
+                if node.depth() <= depth {
+                    return Ok(node);
+                }
+                if node.has_next_sibling() {
+                    node = node.next_sibling();
+                    break;
+                }
+                node = node.parent();
+            }
+        }
+    }
+
+    /// Apply a postorder edit, continuing from each returned cursor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a returned cursor belongs to another context or the traversal fails.
+    pub fn map_descendant_bottom_up(self, mut f: impl FnMut(Self) -> Self) -> Self {
+        self.try_map_descendant_bottom_up(|node| Ok(f(node)))
+            .expect("schedule traversal failed")
+    }
+
+    query!(
+        schedule_depth,
+        try_schedule_depth,
+        usize,
+        "Return the number of outer schedule dimensions."
+    );
+}

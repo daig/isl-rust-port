@@ -1,4 +1,13 @@
+mod band;
+mod constraints;
+mod group;
+#[cfg(test)]
+mod interruption_tests;
 mod queries;
+mod reset_user;
+mod scheduler;
+mod transforms;
+mod tree_queries;
 
 use crate::aff::parameters_match;
 use crate::int::Int;
@@ -201,12 +210,23 @@ fn loop_type_space(parameters: &Space, name: &str, isolate: bool) -> SetSpace {
     }
 }
 
-fn add_loop_types(mut options: UnionSet, types: &[AstLoopType], isolate: bool) -> UnionSet {
+fn add_loop_types(options: UnionSet, types: &[AstLoopType], isolate: bool) -> UnionSet {
+    add_loop_types_with(options, types, isolate, |_| Ok(())).expect("infallible loop options")
+}
+
+fn add_loop_types_with(
+    mut options: UnionSet,
+    types: &[AstLoopType],
+    isolate: bool,
+    mut tick: impl FnMut(&Context) -> IslResult<()>,
+) -> IslResult<UnionSet> {
     let mut first = 0;
     while first < types.len() {
+        tick(options.ctx())?;
         let kind = types[first];
         let mut end = first + 1;
         while end < types.len() && types[end] == kind {
+            tick(options.ctx())?;
             end += 1;
         }
         if let Some((_, name)) = LOOP_TYPES.iter().find(|(loop_type, _)| *loop_type == kind) {
@@ -235,7 +255,7 @@ fn add_loop_types(mut options: UnionSet, types: &[AstLoopType], isolate: bool) -
         }
         first = end;
     }
-    options
+    Ok(options)
 }
 
 #[derive(Clone, Debug)]
@@ -443,9 +463,14 @@ impl Schedule {
     }
 
     pub fn root(&self) -> ScheduleNode {
+        self.clone().into_root()
+    }
+
+    fn into_root(self) -> ScheduleNode {
+        let current = CursorSubtree::Explicit(Rc::clone(&self.0.root));
         ScheduleNode(crate::cow::new(CursorState {
-            schedule: self.clone(),
-            current: CursorSubtree::Explicit(Rc::clone(&self.0.root)),
+            schedule: self,
+            current,
             path: None,
         }))
     }
@@ -809,7 +834,11 @@ impl ScheduleNode {
     }
 
     /// Number of outer schedule dimensions, excluding the current node's band.
-    pub(crate) fn try_schedule_depth(&self) -> IslResult<usize> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the computation fails or is interrupted.
+    pub fn try_schedule_depth(&self) -> IslResult<usize> {
         let mut depth = 0usize;
         let mut path = self.0.path.as_deref();
         while let Some(frame) = path {
@@ -817,7 +846,7 @@ impl ScheduleNode {
             if let ScheduleTreeKind::Band { state, .. } = &frame.parent_tree.kind {
                 depth = depth
                     .checked_add(state.partial_schedule.len())
-                    .expect("schedule depth overflow");
+                    .ok_or_else(|| crate::IslError::Internal("schedule depth overflow".into()))?;
             }
             path = frame.parent.as_deref();
         }
@@ -882,45 +911,73 @@ impl ScheduleNode {
     /// Panics if parameter spaces differ, the insertion crosses the root or
     /// a sequence/set filter edge, or the subtree is anchored.
     pub fn insert_partial_schedule(self, partial_schedule: MultiUnionPwAff) -> Self {
-        self.ctx().assert_same(partial_schedule.ctx());
-        assert!(
-            !self.is_subtree_anchored(),
-            "cannot insert band node in anchored subtree"
-        );
-        assert!(
-            parameters_match(self.0.schedule.parameter_space(), partial_schedule.space(),),
-            "partial schedule has a different parameter space"
-        );
-        let members = partial_schedule.len();
-        let ast_build_options = UnionSet::empty(partial_schedule.space().clone().params());
-        let state = BandState::new(
-            partial_schedule,
-            vec![false; members],
-            false,
-            false,
-            ast_build_options,
-            vec![AstLoopType::Default; members],
-            vec![AstLoopType::Default; members],
-        );
-        self.insert_unary(|child| ScheduleTreeKind::Band { state, child })
+        self.try_insert_partial_schedule(partial_schedule)
+            .expect("cannot insert partial schedule")
     }
 
+    /// Insert an integral band immediately above this node.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid tree position or an interrupted computation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any operand belongs to another context.
+    pub fn try_insert_partial_schedule(self, partial_schedule: MultiUnionPwAff) -> IslResult<Self> {
+        self.ctx().assert_same(partial_schedule.ctx());
+        self.ctx().check_tick()?;
+        self.try_check_insert()?;
+        if self.is_subtree_anchored() {
+            return Err(crate::IslError::Invalid(
+                "cannot insert band node in anchored subtree".into(),
+            ));
+        }
+        crate::relation::check_named_alignment(
+            self.schedule().parameter_space(),
+            partial_schedule.space(),
+        )?;
+        let state = BandState::from_partial_schedule(partial_schedule)?;
+        let child = self.current_subtree();
+        self.try_replace_subtree(CursorSubtree::Explicit(ScheduleTree::new(
+            ScheduleTreeKind::Band { state, child },
+        )))
+    }
+
+    /// Insert a context immediately above this node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands are incompatible, insertion is invalid or
+    /// computation is interrupted.
     #[track_caller]
     pub fn insert_context(self, context: Set) -> Self {
-        self.validate_parameter_payload(context.space(), "context");
-        self.insert_unary(|child| ScheduleTreeKind::Context { context, child })
+        self.try_insert_context(context)
+            .expect("cannot insert schedule context")
     }
 
+    /// Insert a filter immediately above this node, merging with a current filter node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands are incompatible, insertion is invalid or
+    /// computation is interrupted.
     #[track_caller]
     pub fn insert_filter(self, filter: UnionSet) -> Self {
-        self.validate_parameter_payload(filter.parameter_space(), "filter");
-        self.insert_unary(|child| ScheduleTreeKind::Filter { filter, child })
+        self.try_insert_filter(filter)
+            .expect("cannot insert schedule filter")
     }
 
+    /// Insert a guard immediately above this node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands are incompatible, insertion is invalid or
+    /// computation is interrupted.
     #[track_caller]
     pub fn insert_guard(self, guard: Set) -> Self {
-        self.validate_parameter_payload(guard.space(), "guard");
-        self.insert_unary(|child| ScheduleTreeKind::Guard { guard, child })
+        self.try_insert_guard(guard)
+            .expect("cannot insert schedule guard")
     }
 
     #[track_caller]
@@ -929,20 +986,38 @@ impl ScheduleNode {
         self.insert_unary(|child| ScheduleTreeKind::Mark { mark, child })
     }
 
+    /// Insert a sequence node with the given child filters above this subtree.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands are incompatible, the filter list is empty,
+    /// insertion is invalid or computation is interrupted.
     #[track_caller]
     pub fn insert_sequence(self, filters: impl IntoIterator<Item = UnionSet>) -> Self {
-        self.insert_filter_children(filters, true)
+        self.try_insert_sequence(filters)
+            .expect("cannot insert schedule sequence")
     }
 
+    /// Insert a set node with the given child filters above this subtree.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operands are incompatible, the filter list is empty,
+    /// insertion is invalid or computation is interrupted.
     #[track_caller]
     pub fn insert_set(self, filters: impl IntoIterator<Item = UnionSet>) -> Self {
-        self.insert_filter_children(filters, false)
+        self.try_insert_set(filters)
+            .expect("cannot insert schedule set")
     }
 
     fn validate_parameter_payload(&self, payload_space: &Space, name: &str) {
         self.ctx().assert_same(payload_space.ctx());
         assert!(
-            parameters_match(self.0.schedule.parameter_space(), payload_space),
+            crate::relation::check_named_alignment(
+                self.0.schedule.parameter_space(),
+                payload_space
+            )
+            .is_ok(),
             "schedule {name} has a different parameter space"
         );
     }
@@ -959,6 +1034,23 @@ impl ScheduleNode {
         );
     }
 
+    fn try_check_insert(&self) -> IslResult<()> {
+        if !self.has_parent() {
+            return Err(crate::IslError::Invalid(
+                "cannot insert node outside of root".into(),
+            ));
+        }
+        if matches!(
+            self.parent_kind(),
+            ScheduleNodeKind::Sequence | ScheduleNodeKind::Set
+        ) {
+            return Err(crate::IslError::Invalid(
+                "cannot insert node between set or sequence node and its filter children".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn insert_unary(
         self,
         make_kind: impl FnOnce(Option<Rc<ScheduleTree>>) -> ScheduleTreeKind,
@@ -966,35 +1058,6 @@ impl ScheduleNode {
         self.check_insert();
         let child = self.current_subtree();
         self.replace_current(ScheduleTree::new(make_kind(child)))
-    }
-
-    fn insert_filter_children(
-        self,
-        filters: impl IntoIterator<Item = UnionSet>,
-        sequence: bool,
-    ) -> Self {
-        let filters = filters.into_iter().collect::<Vec<_>>();
-        for filter in &filters {
-            self.ctx().assert_same(filter.ctx());
-        }
-        self.check_insert();
-        let child = self.current_subtree();
-        let children = filters
-            .into_iter()
-            .map(|filter| {
-                self.validate_parameter_payload(filter.parameter_space(), "filter");
-                ScheduleTree::new(ScheduleTreeKind::Filter {
-                    filter,
-                    child: child.clone(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let kind = if sequence {
-            ScheduleTreeKind::Sequence(children)
-        } else {
-            ScheduleTreeKind::Set(children)
-        };
-        self.replace_current(ScheduleTree::new(kind))
     }
 
     pub(crate) fn current_subtree(&self) -> Option<Rc<ScheduleTree>> {
@@ -1005,10 +1068,25 @@ impl ScheduleNode {
         self.replace_current_subtree(CursorSubtree::Explicit(replacement))
     }
 
-    fn replace_current_subtree(mut self, replacement: CursorSubtree) -> Self {
+    fn try_replace_subtree(self, replacement: CursorSubtree) -> IslResult<Self> {
+        self.replace_current_subtree_with(replacement, Context::check_tick)
+    }
+
+    fn replace_current_subtree(self, replacement: CursorSubtree) -> Self {
+        self.replace_current_subtree_with(replacement, |_| Ok(()))
+            .expect("infallible schedule replacement")
+    }
+
+    fn replace_current_subtree_with(
+        mut self,
+        replacement: CursorSubtree,
+        mut tick: impl FnMut(&Context) -> IslResult<()>,
+    ) -> IslResult<Self> {
+        tick(self.ctx())?;
         let mut ancestors = Vec::with_capacity(self.depth());
         let mut path = self.0.path.as_deref();
         while let Some(frame) = path {
+            tick(self.ctx())?;
             record_cursor_path_step();
             ancestors.push((Rc::clone(&frame.parent_tree), frame.index));
             path = frame.parent.as_deref();
@@ -1044,6 +1122,7 @@ impl ScheduleNode {
         let mut child = replacement.explicit();
         let mut rebuilt = Vec::with_capacity(ancestors.len());
         for (parent, index) in ancestors {
+            tick(self.ctx())?;
             record_cursor_path_step();
             let parent = ScheduleTree::new(replace_child(&parent.kind, index, child));
             child = Some(Rc::clone(&parent));
@@ -1054,6 +1133,7 @@ impl ScheduleNode {
 
         let mut path = None;
         for (depth, (parent_tree, index)) in rebuilt.into_iter().rev().enumerate() {
+            tick(self.ctx())?;
             path = Some(crate::cow::new(CursorFrame {
                 parent: path,
                 parent_tree,
@@ -1066,7 +1146,7 @@ impl ScheduleNode {
         state.schedule = schedule;
         state.current = replacement;
         state.path = path;
-        self
+        Ok(self)
     }
 
     #[track_caller]
@@ -1575,7 +1655,7 @@ impl ScheduleConstraintsData {
     }
 }
 
-/// Persistent, always-valid input state for future schedule synthesis.
+/// Persistent input state for schedule synthesis.
 pub struct ScheduleConstraints(Rc<ScheduleConstraintsData>);
 
 impl Clone for ScheduleConstraints {
@@ -1713,7 +1793,7 @@ fn parameter_context_space(parameters: &Space) -> Space {
 fn validate_constraint_context(parameters: &Space, context: &Set) {
     parameters.ctx().assert_same(context.ctx());
     assert!(
-        parameters_match(parameters, context.space()),
+        crate::relation::check_named_alignment(parameters, context.space()).is_ok(),
         "schedule context has a different parameter space"
     );
     assert_eq!(
@@ -1725,9 +1805,8 @@ fn validate_constraint_context(parameters: &Space, context: &Set) {
 
 fn validate_constraint_relation(parameters: &Space, relation: &UnionMap) {
     parameters.ctx().assert_same(relation.ctx());
-    assert_eq!(
-        parameters,
-        relation.parameter_space(),
+    assert!(
+        crate::relation::check_named_alignment(parameters, relation.parameter_space()).is_ok(),
         "schedule relation has a different parameter space"
     );
 }
