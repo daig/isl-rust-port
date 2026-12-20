@@ -1,2 +1,0 @@
-# Final empty TSV fields are represented by a trailing delimiter.
-c-dependency-map/include-edges.tsv -whitespace
