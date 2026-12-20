@@ -8167,6 +8167,102 @@ static int run_stage3c(int argc, char **argv)
 	return status;
 }
 
+/* These predicates are exported by isl_transitive_closure.c. */
+isl_bool isl_map_is_transitively_closed(isl_map *map);
+isl_bool isl_union_map_is_transitively_closed(isl_union_map *map);
+
+static void stage3d_space(isl_space *space)
+{
+	int domain = isl_space_domain_is_wrapping(space) > 0;
+	int range = isl_space_range_is_wrapping(space) > 0;
+
+	stage3c_space(isl_space_copy(space));
+	printf("%d %d\n", domain, range);
+	if (domain)
+		stage3d_space(isl_space_unwrap(isl_space_domain(isl_space_copy(space))));
+	if (range)
+		stage3d_space(isl_space_unwrap(isl_space_range(isl_space_copy(space))));
+	isl_space_free(space);
+}
+
+static isl_stat stage3d_print_map(isl_map *map, void *user)
+{
+	(void)user;
+	require_ptr(map, "Stage 3D map");
+	stage3d_space(isl_map_get_space(map));
+	print_stage3a_input(map);
+	puts("end");
+	isl_map_free(map);
+	return isl_stat_ok;
+}
+
+static int run_stage3d(int argc, char **argv)
+{
+	isl_ctx *ctx;
+	const char *op;
+	isl_bool exact = isl_bool_true;
+	int status = 0;
+
+	if (argc < 5 || argc > 6)
+		return 2;
+	op = argv[2];
+	ctx = isl_ctx_alloc();
+	ctx->opt->closure = (unsigned)parse_long(argv[3]);
+	if (!strncmp(op, "union-", 6)) {
+		isl_union_map *map = isl_union_map_read_from_str(ctx, argv[4]);
+		require_ptr(map, op);
+		if (!strcmp(op, "union-closed")) {
+			printf("%d\n", isl_union_map_is_transitively_closed(map));
+			goto free_union;
+		}
+		if (!strcmp(op, "union-closure"))
+			map = isl_union_map_transitive_closure(map, &exact);
+		else if (!strcmp(op, "union-power"))
+			map = isl_union_map_power(map, &exact);
+		else if (!strcmp(op, "union-fixed") && argc == 6)
+			map = isl_union_map_fixed_power_val(map,
+				isl_val_read_from_str(ctx, argv[5]));
+		else if (strcmp(op, "union-input")) {
+			status = 2;
+			goto free_union;
+		}
+		require_ptr(map, op);
+		printf("%d\n", exact);
+		stage3d_space(isl_union_map_get_space(map));
+		printf("%d\n", (int)isl_union_map_n_map(map));
+		if (isl_union_map_foreach_map(map, &stage3d_print_map, NULL) < 0)
+			status = 3;
+free_union:
+		isl_union_map_free(map);
+	} else {
+		isl_map *map = isl_map_read_from_str(ctx, argv[4]);
+		require_ptr(map, op);
+		if (!strcmp(op, "closed")) {
+			printf("%d\n", isl_map_is_transitively_closed(map));
+			isl_map_free(map);
+			goto done;
+		}
+		if (!strcmp(op, "closure"))
+			map = isl_map_transitive_closure(map, &exact);
+		else if (!strcmp(op, "power"))
+			map = isl_map_power(map, &exact);
+		else if (!strcmp(op, "lengths"))
+			map = isl_map_reaching_path_lengths(map, &exact);
+		else if (!strcmp(op, "fixed") && argc == 6)
+			map = isl_map_fixed_power_val(map, isl_val_read_from_str(ctx, argv[5]));
+		else if (strcmp(op, "input")) {
+			isl_map_free(map);
+			status = 2;
+			goto done;
+		}
+		printf("%d\n", exact);
+		stage3d_print_map(map, NULL);
+	}
+done:
+	isl_ctx_free(ctx);
+	return status;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr, "missing oracle mode\n");
@@ -8174,6 +8270,8 @@ int main(int argc, char **argv) {
 	}
 	if (!strcmp(argv[1], "STAGE3C"))
 		return run_stage3c(argc, argv);
+	if (!strcmp(argv[1], "STAGE3D"))
+		return run_stage3d(argc, argv);
 	if (!strcmp(argv[1], "STAGE3B"))
 		return run_stage3b(argc, argv);
 	if (!strcmp(argv[1], "STAGE3A-CONTAINER"))

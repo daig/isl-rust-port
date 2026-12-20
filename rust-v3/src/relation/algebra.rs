@@ -1811,6 +1811,7 @@ fn reset_union_space(core: &mut Rc<UnionCore>, space: Space, tick: &mut Tick<'_>
     }
     let core = UnionCore::make_mut(core);
     for part in &mut core.disjuncts {
+        tick()?;
         RelationCore::replace_space(part, space.clone());
         simplify::finalize(RelationCore::make_mut(part).data_mut(), &mut *tick)?;
     }
@@ -2682,6 +2683,18 @@ fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<()>
 }
 
 impl Map {
+    pub(super) fn try_reset_space(mut self, space: Space) -> IslResult<Self> {
+        let ctx = self.ctx().clone();
+        ctx.check_tick()?;
+        reset_union_space(&mut self.core, space, &mut || ctx.check_tick())?;
+        Ok(self)
+    }
+
+    pub(super) fn try_from_range(set: Set) -> IslResult<Self> {
+        let space = set.space().clone().from_range_raw();
+        set.into_map().try_reset_space(space)
+    }
+
     pub(crate) fn try_reverse_for_predicate(mut self) -> IslResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
@@ -2762,7 +2775,9 @@ impl Map {
         if !domain.space().is_proper_set() || !range.space().is_proper_set() {
             return Err(IslError::Invalid("expected proper set spaces".into()));
         }
-        Self::from_domain(domain).try_apply_range(Self::from_range(range))
+        Self::try_from_range(domain)?
+            .try_reverse_for_predicate()?
+            .try_apply_range(Self::try_from_range(range)?)
     }
 }
 

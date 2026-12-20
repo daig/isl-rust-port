@@ -18,6 +18,8 @@ mod scan;
 mod simple_hull;
 #[path = "math/stride.rs"]
 mod stride;
+#[path = "math/transitive_closure.rs"]
+mod transitive_closure;
 mod union_algebra;
 #[path = "math/vertices.rs"]
 mod vertices;

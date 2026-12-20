@@ -13198,3 +13198,439 @@ fn stage3c_unknown_locals_large_counts_and_lower_dimensional_simplices() {
         4
     );
 }
+
+// The operations and inputs in upstream isl_test.c test_closure.
+const STAGE3D_CLOSURES: &[(&str, &str, &str)] = &[
+    (
+        "COCOA example 1 power",
+        "power",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i + 1 and j2 = j + 1 and 1 <= i and i < n and 1 <= j and j < n
+        or i2 = i + 1 and j2 = j - 1 and 1 <= i and i < n and 2 <= j and j <= n }",
+    ),
+    (
+        "COCOA example 1 closure",
+        "closure",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i + 1 and j2 = j + 1 and 1 <= i and i < n and 1 <= j and j < n
+        or i2 = i + 1 and j2 = j - 1 and 1 <= i and i < n and 2 <= j and j <= n }",
+    ),
+    (
+        "One-dimensional chain",
+        "closure",
+        r"[n] -> { [x] -> [y] : y = x + 1 and 0 <= x and x <= n and  0 <= y and y <= n }",
+    ),
+    (
+        "COCOA example 2",
+        "closure",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i + 2 and j2 = j + 2 and 1 <= i and i < n - 1 and 1 <= j and j
+        < n - 1 or i2 = i + 2 and j2 = j - 2 and 1 <= i and i < n - 1 and 3 <= j and j <= n }",
+    ),
+    (
+        "COCOA Figure 2 left",
+        "closure",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i + 2 and j2 = j and i <= 2 j - 3 and i <= n - 2 and j <= 2 i -
+        1 and j <= n or i2 = i and j2 = j + 2 and i <= 2 j - 1 and i <= n and j <= 2 i - 3 and j <= n -
+        2 or i2 = i + 1 and j2 = j + 1 and i <= 2 j - 1 and i <= n - 1 and j <= 2 i - 1 and j <= n - 1 }",
+    ),
+    (
+        "COCOA Figure 2 right power",
+        "power",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i + 3 and j2 = j and i <= 2 j - 4 and i <= n - 3 and j <= 2 i -
+        1 and j <= n or i2 = i and j2 = j + 3 and i <= 2 j - 1 and i <= n and j <= 2 i - 4 and j <= n -
+        3 or i2 = i + 1 and j2 = j + 1 and i <= 2 j - 1 and i <= n - 1 and j <= 2 i - 1 and j <= n - 1 }",
+    ),
+    (
+        "COCOA Figure 2 right closure",
+        "closure",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i + 3 and j2 = j and i <= 2 j - 4 and i <= n - 3 and j <= 2 i -
+        1 and j <= n or i2 = i and j2 = j + 3 and i <= 2 j - 1 and i <= n and j <= 2 i - 4 and j <= n -
+        3 or i2 = i + 1 and j2 = j + 1 and i <= 2 j - 1 and i <= n - 1 and j <= 2 i - 1 and j <= n - 1 }",
+    ),
+    (
+        "COCOA Figure 1 right closure",
+        "closure",
+        r"{ [x,y] -> [x,y+1] : 0 <= x <= 3 and 0 <= -2x + 3y <= 3 and 0 <= -2x + 3y + 3 <= 3; [x,y] ->
+        [x+1,y] : 0 <= x <= 2 and 0 <= -2x + 3y <= 3 and 0 <= -2x + 3y - 2 <= 3 }",
+    ),
+    (
+        "COCOA Figure 1 right power",
+        "power",
+        r"{ [x,y] -> [x,y+1] : 0 <= x <= 3 and 0 <= -2x + 3y <= 3 and 0 <= -2x + 3y + 3 <= 3; [x,y] ->
+        [x+1,y] : 0 <= x <= 2 and 0 <= -2x + 3y <= 3 and 0 <= -2x + 3y - 2 <= 3 }",
+    ),
+    (
+        "COCOA Theorem 1 counterexample",
+        "closure",
+        r"{ [i,j] -> [i2,j2] : i = 0 and 0 <= j and j <= 1 and i2 = 1 and j2 = j or i = 0 and j = 0 and i2
+        = 0 and j2 = 1 }",
+    ),
+    (
+        "Parametric stride and interval steps",
+        "closure",
+        r"[m,n] -> { [i,j] -> [i2,j2] : i2 = i and j2 = j + 2 and 1 <= i,i2 <= n and 1 <= j,j2 <= m or i2
+        = i + 1 and 3 <= j2 - j <= 4 and 1 <= i,i2 <= n and 1 <= j,j2 <= m }",
+    ),
+    (
+        "Kelly et al. Figure 12 lexicographic increment",
+        "closure",
+        r"[n] -> { [i,j] -> [i2,j2] : i2 = i and j2 = j + 1 and 1 <= i,j,j+1 <= n or j = n and j2 = 1 and
+        i2 = i + 1 and 1 <= i,i+1 <= n }",
+    ),
+    (
+        "Omega closure4",
+        "closure",
+        r"[m,n] -> { [x,y] -> [x2,y2] : x2 = x and y2 = y + 1 and 1 <= x,y <= 10 or x2 = x + 1 and y2 = y
+        and 1 <= x <= 20 && 5 <= y <= 15 }",
+    ),
+    (
+        "Inexact parametric increment",
+        "closure",
+        r"[n] -> { [x] -> [y]: 1 <= n <= y - x <= 10 }",
+    ),
+    (
+        "Four-dimensional step",
+        "closure",
+        r"[n, m] -> { [i0, i1, i2, i3] -> [o0, o1, o2, o3] : i3 = 1 and o0 = i0 and o1 = -1 + i1 and o2 =
+        -1 + i2 and o3 = -2 + i2 and i1 <= -1 + i0 and i1 >= 1 - m + i0 and i1 >= 2 and i1 <= n and i2
+        >= 3 and i2 <= 1 + n and i2 <= m }",
+    ),
+    (
+        "Disjoint one-step edges",
+        "closure",
+        r"{[0] -> [1]; [2] -> [3]}",
+    ),
+    (
+        "Wrapped seven-dimensional relation",
+        "closure",
+        r"[n] -> { [[i0, i1, 1, 0, i0] -> [i5, 1]] -> [[i0, -1 + i1, 2, 0, i0] -> [-1 + i5, 2]] : exists
+        (e0 = [(3 - n)/3]: i5 >= 2 and i1 >= 2 and 3i0 <= -1 + n and i1 <= -1 + n and i5 <= -1 + n and
+        3e0 >= 1 - n and 3e0 <= 2 - n and 3i0 >= -2 + n); [[i0, i1, 2, 0, i0] -> [i5, 1]] -> [[i0, i1,
+        1, 0, i0] -> [-1 + i5, 2]] : exists (e0 = [(3 - n)/3]: i5 >= 2 and i1 >= 1 and 3i0 <= -1 + n and
+        i1 <= -1 + n and i5 <= -1 + n and 3e0 >= 1 - n and 3e0 <= 2 - n and 3i0 >= -2 + n); [[i0, i1, 1,
+        0, i0] -> [i5, 2]] -> [[i0, -1 + i1, 2, 0, i0] -> [i5, 1]] : exists (e0 = [(3 - n)/3]: i1 >= 2
+        and i5 >= 1 and 3i0 <= -1 + n and i1 <= -1 + n and i5 <= -1 + n and 3e0 >= 1 - n and 3e0 <= 2 -
+        n and 3i0 >= -2 + n); [[i0, i1, 2, 0, i0] -> [i5, 2]] -> [[i0, i1, 1, 0, i0] -> [i5, 1]] :
+        exists (e0 = [(3 - n)/3]: i5 >= 1 and i1 >= 1 and 3i0 <= -1 + n and i1 <= -1 + n and i5 <= -1 +
+        n and 3e0 >= 1 - n and 3e0 <= 2 - n and 3i0 >= -2 + n) }",
+    ),
+];
+
+const STAGE3D_STEP: &str = "{ [i] -> [i + 1] }";
+const STAGE3D_COUNTER: &str = "{ [a = 0:1, b = 0:15, c = 0:1, d = 0:1, 0] -> [a, b, c, d, 1];
+    [a = 0:1, b = 0:15, c = 0:1, 0, 1] -> [a, b, c, 1, 0];
+    [a = 0:1, b = 0:15, 0, 1, 1] -> [a, b, 1, 0, 0];
+    [a = 0:1, b = 0:14, 1, 1, 1] -> [a, 1 + b, 0, 0, 0];
+    [0, 15, 1, 1, 1] -> [1, 0, 0, 0, 0] }";
+const STAGE3D_MUTUAL: &str = "{ A[i] -> B[i] : 0 <= i < 10;
+    B[i] -> A[i + 1] : 0 <= i < 9; C[i] -> C[i + 2] : 0 <= i < 8 }";
+
+fn stage3d_oracle(ctx: &Context, op: &str, input: &str, exponent: Option<&str>) -> String {
+    let mut args = vec![
+        "STAGE3D".to_owned(),
+        op.to_owned(),
+        (ctx.closure() as u8).to_string(),
+        input.to_owned(),
+    ];
+    args.extend(exponent.map(str::to_owned));
+    run_oracle(&args)
+}
+
+fn stage3d_space(ctx: &Context, lines: &mut std::str::Lines<'_>) -> Space {
+    let mut space = stage3c_space(ctx, lines.next().unwrap());
+    let nested = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|flag| flag == "1");
+    for (is_nested, tuple) in nested.zip([SpaceTuple::In, SpaceTuple::Out]) {
+        if is_nested {
+            space = space.set_nested(tuple, stage3d_space(ctx, lines));
+        }
+    }
+    space
+}
+
+fn stage3d_read_map(ctx: &Context, lines: &mut std::str::Lines<'_>) -> Map {
+    let space = stage3d_space(ctx, lines);
+    let rows = lines
+        .take_while(|line| *line != "end")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (space, maps, _) = stage3_relation_rows(ctx, &rows, false, Some(space));
+    maps.into_iter().fold(
+        Map::empty(MapSpace::try_from_space(space).unwrap()),
+        Map::add_basic_map,
+    )
+}
+
+fn stage3d_map(ctx: &Context, op: &str, input: &str, exponent: Option<&str>) -> (Map, bool) {
+    let text = stage3d_oracle(ctx, op, input, exponent);
+    let mut lines = text.lines();
+    let exact = lines.next().unwrap() == "1";
+    let map = stage3d_read_map(ctx, &mut lines);
+    assert!(lines.next().is_none());
+    (map, exact)
+}
+
+fn stage3d_union(ctx: &Context, op: &str, input: &str, exponent: Option<&str>) -> (UnionMap, bool) {
+    let text = stage3d_oracle(ctx, op, input, exponent);
+    let mut lines = text.lines();
+    let exact = lines.next().unwrap() == "1";
+    let params = stage3d_space(ctx, &mut lines);
+    let count: usize = lines.next().unwrap().parse().unwrap();
+    let mut union = UnionMap::empty(params);
+    for _ in 0..count {
+        union = union.add_map(stage3d_read_map(ctx, &mut lines));
+    }
+    assert!(lines.next().is_none());
+    (union, exact)
+}
+
+#[test]
+fn stage3d_upstream_closures_and_powers_match_c() {
+    use isl::ClosureAlgorithm::{Box, Isl};
+
+    let ctx = Context::new();
+    for algorithm in [Isl, Box] {
+        ctx.set_closure(algorithm);
+        for &(name, op, input) in STAGE3D_CLOSURES.iter().chain(
+            [
+                ("COCOA Figure 2 left power", "power", STAGE3D_CLOSURES[4].2),
+                ("Named transformation", "closure", "{ S[i] -> S[i + 1] }"),
+                (
+                    "Named transformation power",
+                    "power",
+                    "{ S[i] -> S[i + 1] }",
+                ),
+                (
+                    "Empty transformation power",
+                    "power",
+                    "{ S[i] -> S[j] : false }",
+                ),
+                ("Zero-dimensional cycle", "closure", "{ [] -> [] }"),
+            ]
+            .iter(),
+        ) {
+            let map = stage3d_map(&ctx, "input", input, None).0;
+            let (expected, expected_exact) = stage3d_map(&ctx, op, input, None);
+            let (actual, exact) = match op {
+                "power" => map.try_power(),
+                "closure" => map.try_transitive_closure(),
+                _ => unreachable!(),
+            }
+            .unwrap_or_else(|error| panic!("{algorithm:?} {name}: {error}"));
+            assert_eq!(exact, expected_exact, "{algorithm:?} {name}");
+            assert_eq!(actual.space(), expected.space(), "{algorithm:?} {name}");
+            assert!(actual.is_equal(&expected), "{algorithm:?} {name}");
+            if op == "power" {
+                assert_eq!(actual.space().dim_name(SpaceDim::In, 0), Some("k"));
+            }
+        }
+    }
+}
+
+#[test]
+fn stage3d_nonconstant_delta_and_partitioned_paths_match_c() {
+    use isl::ClosureAlgorithm::{Box, Isl};
+
+    let ctx = Context::new();
+    for algorithm in [Isl, Box] {
+        ctx.set_closure(algorithm);
+        for input in [
+            "[n] -> { [x] -> [y] : y = 2n - x and 1 <= y - x <= 10 }",
+            "[n] -> { [x] -> [x + 2n] : 1 <= n <= 5 }",
+            "[n] -> { [x] -> [y] : 1 <= y - x <= 10 and (y - x + n) mod 3 = 0 }",
+            "[n] -> { [x] -> [y] : 1 <= y - x <= 10 and (y - x) mod 3 = 0 and n mod 2 = 1 }",
+            "{ [x] -> [y] : exists z : 2z <= y - x <= 3z and 1 <= y - x <= 10 }",
+            "{ S[0] -> S[1]; S[1] -> S[2]; S[2] -> S[3] }",
+            "{ [[x] -> [y]] -> [[x + 1] -> [y]] : x = 0 or x = 1 }",
+            "{ [0] -> [1]; [1] -> [0] }",
+        ] {
+            let map = stage3d_map(&ctx, "input", input, None).0;
+            for (op, result) in [
+                ("closure", map.clone().try_transitive_closure()),
+                ("power", map.clone().try_power()),
+                ("lengths", map.try_reaching_path_lengths()),
+            ] {
+                let (actual, exact) =
+                    result.unwrap_or_else(|error| panic!("{algorithm:?} {op} {input}: {error}"));
+                let (expected, expected_exact) = stage3d_map(&ctx, op, input, None);
+                assert_eq!(exact, expected_exact, "{algorithm:?} {op} {input}");
+                assert!(
+                    actual.is_equal(&expected),
+                    "{algorithm:?} {op} {input}\n{actual:?}\n{expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stage3d_fixed_powers_match_c() {
+    let ctx = Context::new();
+    for (input, exp) in [
+        (STAGE3D_STEP, 23),
+        (STAGE3D_COUNTER, 128),
+        (STAGE3D_STEP, -1),
+        (STAGE3D_STEP, -5),
+    ] {
+        let expected = stage3d_map(&ctx, "fixed", input, Some(&exp.to_string())).0;
+        let map = stage3d_map(&ctx, "input", input, None).0;
+        assert!(map.fixed_power(exp).is_equal(&expected), "exponent {exp}");
+    }
+    for exp in [3_i64, -5] {
+        let map = stage3d_union(&ctx, "union-input", STAGE3D_MUTUAL, None).0;
+        let expected = stage3d_union(&ctx, "union-fixed", STAGE3D_MUTUAL, Some(&exp.to_string())).0;
+        assert!(
+            map.fixed_power(exp).is_equal(&expected),
+            "union exponent {exp}"
+        );
+    }
+}
+
+#[test]
+fn stage3d_path_lengths_predicates_and_union_operations_match_c() {
+    use isl::ClosureAlgorithm::{Box, Isl};
+
+    let ctx = Context::new();
+    for algorithm in [Isl, Box] {
+        ctx.set_closure(algorithm);
+        for input in [
+            STAGE3D_STEP,
+            STAGE3D_CLOSURES[0].2,
+            STAGE3D_CLOSURES[8].2,
+            "{ S[i] -> S[i+1] : 0 <= i < 5 }",
+            "{ [i] -> [j] : i < j }",
+            "{ [i] -> [j] : false }",
+        ] {
+            let map = stage3d_map(&ctx, "input", input, None).0;
+            assert_eq!(
+                map.is_transitively_closed(),
+                stage3d_oracle(&ctx, "closed", input, None) == "1",
+                "{input}"
+            );
+            let (expected, expected_exact) = stage3d_map(&ctx, "lengths", input, None);
+            let (actual, exact) = map.try_reaching_path_lengths().unwrap();
+            assert_eq!(exact, expected_exact, "{algorithm:?} {input}");
+            assert_eq!(actual.space(), expected.space(), "{algorithm:?} {input}");
+            assert!(actual.is_equal(&expected), "{algorithm:?} {input}");
+        }
+
+        for input in [
+            "{ }",
+            STAGE3D_STEP,
+            STAGE3D_MUTUAL,
+            "{ A[x] -> B[x]; B[x] -> A[x + 1] }",
+        ] {
+            let map = stage3d_union(&ctx, "union-input", input, None).0;
+            assert_eq!(
+                map.is_transitively_closed(),
+                stage3d_oracle(&ctx, "union-closed", input, None) == "1",
+                "{input}"
+            );
+            let (expected, expected_exact) = stage3d_union(&ctx, "union-closure", input, None);
+            let (actual, exact) = map.clone().try_transitive_closure().unwrap();
+            assert_eq!(exact, expected_exact, "{algorithm:?} union closure {input}");
+            assert!(
+                actual.is_equal(&expected),
+                "{algorithm:?} union closure {input}"
+            );
+            let (expected, expected_exact) = stage3d_union(&ctx, "union-power", input, None);
+            let (actual, exact) = map.try_power().unwrap();
+            assert_eq!(exact, expected_exact, "{algorithm:?} union power {input}");
+            assert!(
+                actual.is_equal(&expected),
+                "{algorithm:?} union power {input}"
+            );
+            let name = (input == STAGE3D_STEP).then_some("k");
+            for part in actual.entries() {
+                assert_eq!(part.space().dim_name(SpaceDim::In, 0), name);
+            }
+        }
+    }
+}
+
+#[test]
+fn stage3d_closure_options_and_incompatible_spaces() {
+    use isl::{ClosureAlgorithm, ContextOptions, IslError};
+
+    let ctx = Context::with_options(ContextOptions::default().with_closure(ClosureAlgorithm::Box));
+    let input = STAGE3D_CLOSURES[0].2;
+    let map = stage3d_map(&ctx, "input", input, None).0;
+    let (boxed, boxed_exact) = map.clone().try_transitive_closure().unwrap();
+    ctx.set_closure(ClosureAlgorithm::Isl);
+    let (isl, isl_exact) = map.try_transitive_closure().unwrap();
+    assert!(isl_exact && !boxed_exact);
+    assert!(isl.is_strict_subset(&boxed));
+
+    let map = stage3d_map(&ctx, "input", "{ A[x] -> B[x + 1] }", None).0;
+    assert!(matches!(map.clone().try_power(), Err(IslError::Invalid(_))));
+    for algorithm in [ClosureAlgorithm::Isl, ClosureAlgorithm::Box] {
+        ctx.set_closure(algorithm);
+        assert!(matches!(
+            map.clone().try_transitive_closure(),
+            Err(IslError::Invalid(_))
+        ));
+    }
+}
+
+#[test]
+fn stage3d_closure_and_power_propagate_interruption() {
+    use isl::IslError;
+
+    let ctx = Context::new();
+    let map = stage3d_map(&ctx, "input", STAGE3D_CLOSURES[0].2, None).0;
+    let union = stage3d_union(&ctx, "union-input", STAGE3D_MUTUAL, None).0;
+    let counter = stage3d_map(&ctx, "input", STAGE3D_COUNTER, None).0;
+    for limit in [1, 32, 256, 1024] {
+        let error = IslError::QuotaExceeded {
+            max_operations: limit,
+        };
+        assert_eq!(
+            ctx.with_max_operations(limit, |_| map.clone().try_transitive_closure())
+                .unwrap_err(),
+            error
+        );
+        assert_eq!(
+            ctx.with_max_operations(limit, |_| counter.clone().try_fixed_power(128))
+                .unwrap_err(),
+            error
+        );
+        assert_eq!(
+            ctx.with_max_operations(limit, |_| union.clone().try_transitive_closure())
+                .unwrap_err(),
+            error
+        );
+    }
+
+    let unrelated = Context::new();
+    let exp = unrelated.val(2);
+    let check_context_first = || {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| counter
+                .clone()
+                .try_fixed_power(exp.clone())))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| union
+                .clone()
+                .try_fixed_power(exp.clone())))
+            .is_err()
+        );
+    };
+    ctx.with_max_operations(1, |ctx| {
+        ctx.check()?;
+        check_context_first();
+        Ok(())
+    })
+    .unwrap();
+
+    ctx.cancel_token().cancel();
+    check_context_first();
+    assert_eq!(map.try_transitive_closure().unwrap_err(), IslError::Aborted);
+    assert_eq!(counter.try_fixed_power(128).unwrap_err(), IslError::Aborted);
+    assert_eq!(
+        union.try_transitive_closure().unwrap_err(),
+        IslError::Aborted
+    );
+}
