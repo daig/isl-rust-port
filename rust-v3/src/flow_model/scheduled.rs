@@ -90,17 +90,17 @@ fn compute(input: &UnionAccessInfoData) -> IslResult<UnionFlow> {
         order_parameters,
     ] {
         ctx.check_tick()?;
-        check_named_alignment(&parameters, model)?;
+        check_named_alignment(&parameters, model);
         parameters = parameters.align_params(model);
     }
     let original_must = input.must_source.clone().align_params(&parameters);
     let original_may = input.may_source.clone().align_params(&parameters);
     let kill = input.kill.clone().align_params(&parameters);
-    let has_kill = !kill.try_is_empty()?;
+    let has_kill = !kill.is_empty()?;
     // Kills stop the search like writes. Classify what survives against
     // the original source relations after projecting away the schedule.
-    let must = original_must.clone().try_union(kill)?;
-    let may = original_may.clone().try_subtract(must.clone())?;
+    let must = original_must.clone().union(kill)?;
+    let may = original_may.clone().subtract(must.clone())?;
     let input_maps = [input.sink.clone().align_params(&parameters), must, may];
 
     let mut result = Results::new(&parameters);
@@ -161,16 +161,16 @@ fn compute(input: &UnionAccessInfoData) -> IslResult<UnionFlow> {
     if has_kill {
         let moved = intersect_source_data(&result.must, &original_may)?;
         result.must = intersect_source_data(&result.must, &original_must)?;
-        let sources = original_must.try_union(original_may)?;
-        result.may = intersect_source_data(&result.may, &sources)?.try_union(moved)?;
+        let sources = original_must.union(original_may)?;
+        result.may = intersect_source_data(&result.may, &sources)?.union(moved)?;
     }
     result.finish()
 }
 
 // Retain the iteration domain next to the schedule coordinates: [S -> D] -> A.
 fn introduce_schedule(accesses: &UnionMap, schedule: &UnionMap) -> IslResult<UnionMap> {
-    let prefix = schedule.clone().try_reverse()?.try_range_map()?;
-    prefix.try_apply_range(accesses.clone())
+    let prefix = schedule.clone().reverse()?.range_map()?;
+    prefix.apply_range(accesses.clone()).map_err(Into::into)
 }
 
 fn before_node(first: &ScheduleNode, second: &ScheduleNode) -> IslResult<usize> {
@@ -291,16 +291,14 @@ impl Results {
             self.must_no_source = self
                 .must_no_source
                 .clone()
-                .add_map(flow.try_no_source(true)?.try_domain_factor_range()?);
+                .add_map(flow.try_no_source(true)?.domain_factor_range()?);
             self.may_no_source = self
                 .may_no_source
                 .clone()
-                .add_map(flow.try_no_source(false)?.try_domain_factor_range()?);
+                .add_map(flow.try_no_source(false)?.domain_factor_range()?);
             flow.try_foreach(|dep, must, _| {
                 let curried = dep.map_space().range_curry();
-                let dep = dep
-                    .try_reset_space(curried.into_space())?
-                    .try_factor_range()?;
+                let dep = dep.try_reset_space(curried.into_space())?.factor_range()?;
                 let destination = if must { &mut self.must } else { &mut self.may };
                 *destination = destination.clone().add_map(dep);
                 Ok(())
@@ -311,8 +309,8 @@ impl Results {
 
     fn finish(self) -> IslResult<UnionFlow> {
         UnionFlow::try_from_parts(
-            self.must.clone().try_range_factor_domain()?,
-            &self.may.clone().try_range_factor_domain()?,
+            self.must.clone().range_factor_domain()?,
+            &self.may.clone().range_factor_domain()?,
             self.must,
             &self.may,
             self.must_no_source,
@@ -335,7 +333,7 @@ fn intersect_source_data(deps: &UnionMap, accesses: &UnionMap) -> IslResult<Unio
                 .tuple_is_equal(SpaceTuple::In, access.space(), SpaceTuple::In)
                 && data.tuple_is_equal(SpaceTuple::Out, access.space(), SpaceTuple::Out)
             {
-                result = result.add_map(dep.clone().try_intersect_range_factor_range(access)?);
+                result = result.add_map(dep.clone().intersect_range_factor_range(access)?);
             }
         }
     }

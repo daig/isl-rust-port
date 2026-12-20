@@ -28,9 +28,9 @@ impl AstBuild {
         } else {
             let domain = coalesce_preserve(self.eliminate_for_bounds(domain)?)?;
             if kind == AstLoopType::Atomic || self.pure_outer_disjunction(&domain)? {
-                vec![domain.try_unshifted_simple_hull()?]
+                vec![domain.unshifted_simple_hull()?]
             } else {
-                domain.try_make_disjoint()?.basic_sets().collect()
+                domain.make_disjoint()?.basic_sets().collect()
             }
         };
         self.generate_parallel_regions(executed, regions)
@@ -41,13 +41,13 @@ impl AstBuild {
             return Ok(false);
         }
         let depth = self.0.depth;
-        let inner = domain.clone().try_drop_constraints_not_involving_dims(
+        let inner = domain.clone().drop_constraints_not_involving_dims(
             SetDim::Set,
             depth,
             dimensions(domain.space()) - depth,
         )?;
-        let hull = Set::from_basic_set(inner.clone().try_plain_unshifted_simple_hull()?);
-        inner.try_plain_is_equal(&hull)
+        let hull = Set::from_basic_set(inner.clone().plain_unshifted_simple_hull()?);
+        Ok(inner.plain_is_equal(&hull))
     }
 
     pub(super) fn isolate_domain(&self, band: &ScheduleNode) -> IslResult<Set> {
@@ -58,7 +58,7 @@ impl AstBuild {
             if option.space().tuple_name(SpaceTuple::Set) == Some("isolate")
                 && dimensions(option.space()) == dimensions(domain)
             {
-                isolated = isolated.try_union(self.input_constraint(&option.try_flatten()?)?)?;
+                isolated = isolated.union(self.input_constraint(&option.flatten()?)?)?;
             }
         }
         Ok(isolated)
@@ -78,33 +78,31 @@ impl AstBuild {
             .isolated
             .as_ref()
             .ok_or_else(|| invalid("missing isolation domain"))?;
-        let isolated = isolated.clone().try_intersect(domain.clone())?;
-        if self.specialize(isolated.clone())?.try_is_empty()? {
+        let isolated = isolated.clone().intersect(domain.clone())?;
+        if self.specialize(isolated.clone())?.is_empty()? {
             return self.tree_base(executed, domain, ordinary);
         }
-        let isolated = Set::from_basic_set(self.eliminate(isolated)?.try_unshifted_simple_hull()?);
+        let isolated = Set::from_basic_set(self.eliminate(isolated)?.unshifted_simple_hull()?);
         let mut relative = Map::universe(map_space(domain.space(), domain.space())?);
         for i in 0..depth {
-            relative = relative.try_equate(MapDim::In, i, MapDim::Out, i)?;
+            relative = relative.equate(MapDim::In, i, MapDim::Out, i)?;
         }
-        let relative = relative.try_order_gt(MapDim::In, depth, MapDim::Out, depth)?;
-        let before = isolated.clone().try_apply(relative.clone())?;
-        let after = isolated.clone().try_apply(relative.reverse())?;
-        let remainder = domain.try_subtract(isolated.clone())?;
+        let relative = relative.order_gt(MapDim::In, depth, MapDim::Out, depth)?;
+        let before = isolated.clone().apply(relative.clone())?;
+        let after = isolated.clone().apply(relative.reverse())?;
+        let remainder = domain.subtract(isolated.clone())?;
         let isolated_type = band.band_member_isolate_ast_loop_type(position);
         let only_after =
-            !remainder.try_is_disjoint_from(&after)? && remainder.try_is_disjoint_from(&before)?;
+            !remainder.is_disjoint_from(&after)? && remainder.is_disjoint_from(&before)?;
         let (before, after, other) = if only_after {
             let empty = Set::empty(remainder.set_space());
             (empty.clone(), remainder, empty)
         } else {
             let other = remainder
-                .try_subtract(before.clone())?
-                .try_subtract(after.clone())?;
-            let after = after
-                .try_subtract(isolated.clone())?
-                .try_subtract(before.clone())?;
-            let before = before.try_subtract(isolated.clone())?;
+                .subtract(before.clone())?
+                .subtract(after.clone())?;
+            let after = after.subtract(isolated.clone())?.subtract(before.clone())?;
+            let before = before.subtract(isolated.clone())?;
             (before, after, other)
         };
         let mut result = Vec::new();
@@ -129,12 +127,12 @@ impl AstBuild {
         let count = executed.len();
         let executed = executed
             .clone()
-            .try_intersect_domain(UnionSet::from_set(scope.clone()))?;
-        if executed.try_is_empty()? {
+            .intersect_domain(UnionSet::from_set(scope.clone()))?;
+        if executed.is_empty()? {
             return Ok(Vec::new());
         }
         let executed = order_executed(executed, count)?;
-        let domain = executed.clone().try_domain()?.try_as_set()?;
+        let domain = executed.clone().domain()?.as_set()?;
         if isolated {
             return self.tree_base(&executed, domain, kind);
         }
@@ -142,16 +140,16 @@ impl AstBuild {
         let width = dimensions(scope.space());
         let outer = self
             .specialize(scope)?
-            .try_eliminate(SetDim::Set, depth, width - depth)?
-            .try_remove_unknown_divs()?;
-        let hull = Set::from_basic_set(outer.clone().try_unshifted_simple_hull()?);
-        let guard = outer.try_gist(hull)?;
+            .eliminate(SetDim::Set, depth, width - depth)?
+            .remove_unknown_divs()?;
+        let hull = Set::from_basic_set(outer.clone().unshifted_simple_hull()?);
+        let guard = outer.gist(hull)?;
         let sub = self.clone().restrict_generated(guard.clone())?;
         let mut grafts = graft::fuse(&sub, sub.tree_base(&executed, domain, kind)?)?;
         if let [graft] = grafts.as_mut_slice()
             && !guard.plain_is_universe()
         {
-            graft.guard = graft::store_guard(self, graft.guard.clone().try_intersect(guard)?)?;
+            graft.guard = graft::store_guard(self, graft.guard.clone().intersect(guard)?)?;
         }
         Ok(grafts)
     }
@@ -165,27 +163,23 @@ impl AstBuild {
         let atomic = self.option_domain("atomic", space)?;
         let unroll = self
             .option_domain("unroll", space)?
-            .try_subtract(atomic.clone())?;
+            .subtract(atomic.clone())?;
         let separate = self
             .option_domain("separate", space)?
-            .try_subtract(atomic.clone())?
-            .try_subtract(unroll.clone())?;
-        let options = [
-            atomic,
-            unroll.try_coalesce()?.try_make_disjoint()?,
-            separate,
-        ];
+            .subtract(atomic.clone())?
+            .subtract(unroll.clone())?;
+        let options = [atomic, unroll.coalesce()?.make_disjoint()?, separate];
         let mut regions = Vec::new();
         let mut done = Set::empty(set_space(space)?);
         for class in self.separation_classes(domain)? {
-            let new = class.try_subtract(done.clone())?;
-            done = done.try_union(new.clone())?;
+            let new = class.subtract(done.clone())?;
+            done = done.union(new.clone())?;
             regions.extend(self.map_class_regions(executed, domain, new, &options)?);
         }
-        let remainder = if done.try_is_empty()? {
+        let remainder = if done.is_empty()? {
             Set::universe(set_space(space)?)
         } else {
-            self.eliminate(domain.clone())?.try_subtract(done)?
+            self.eliminate(domain.clone())?.subtract(done)?
         };
         regions.extend(self.map_class_regions(executed, domain, remainder, &options)?);
         Ok(regions)
@@ -202,50 +196,43 @@ impl AstBuild {
         let mut regions = Vec::new();
         let atomic = atomic
             .clone()
-            .try_intersect(class.clone())?
-            .try_intersect(domain.clone())?;
-        if !atomic.try_is_empty()? {
-            let hull = coalesce_preserve(self.eliminate(atomic)?)?.try_unshifted_simple_hull()?;
+            .intersect(class.clone())?
+            .intersect(domain.clone())?;
+        if !atomic.is_empty()? {
+            let hull = coalesce_preserve(self.eliminate(atomic)?)?.unshifted_simple_hull()?;
             let hull = Set::from_basic_set(hull);
-            let scoped = hull
-                .clone()
-                .try_intersect(class.clone())?
-                .try_make_disjoint()?;
-            class = class.try_subtract(hull)?;
+            let scoped = hull.clone().intersect(class.clone())?.make_disjoint()?;
+            class = class.subtract(hull)?;
             regions.extend(scoped.basic_sets());
         }
         for part in unroll.basic_sets() {
             self.ctx().check_tick()?;
             let part = Set::from_basic_set(part)
-                .try_intersect(class.clone())?
-                .try_intersect(domain.clone())?;
+                .intersect(class.clone())?
+                .intersect(domain.clone())?;
             let mut used = Set::empty(domain.set_space());
             for bounds in self.unroll_regions(part)? {
                 let bounds = Set::from_basic_set(bounds);
-                used = used.try_union(bounds.clone())?;
-                let scoped = bounds.try_intersect(class.clone())?.try_make_disjoint()?;
+                used = used.union(bounds.clone())?;
+                let scoped = bounds.intersect(class.clone())?.make_disjoint()?;
                 regions.extend(scoped.basic_sets());
             }
-            class = class.try_subtract(used)?;
+            class = class.subtract(used)?;
         }
-        let scope = separate.clone().try_intersect(class.clone())?;
+        let scope = separate.clone().intersect(class.clone())?;
         let scoped = executed
             .clone()
-            .try_intersect_domain(UnionSet::from_set(scope))?;
-        if !scoped.try_is_empty()? {
+            .intersect_domain(UnionSet::from_set(scope))?;
+        if !scoped.is_empty()? {
             let scoped = order_executed(scoped, executed.len())?;
             regions.extend(self.separate_regions(&scoped, domain.space())?);
         }
         let remainder = class
             .clone()
-            .try_subtract(separate.clone())?
-            .try_intersect(domain.clone())?;
-        let remainder = self.eliminate_for_bounds(remainder)?.try_intersect(class)?;
-        regions.extend(
-            coalesce_preserve(remainder)?
-                .try_make_disjoint()?
-                .basic_sets(),
-        );
+            .subtract(separate.clone())?
+            .intersect(domain.clone())?;
+        let remainder = self.eliminate_for_bounds(remainder)?.intersect(class)?;
+        regions.extend(coalesce_preserve(remainder)?.make_disjoint()?.basic_sets());
         Ok(regions)
     }
 
@@ -261,22 +248,19 @@ impl AstBuild {
                 continue;
             }
             let position = self.ctx().val(self.0.depth - self.0.outer_pos);
-            let map = map.try_fix_val(MapDim::Out, 0, position)?.try_coalesce()?;
-            let range = map.clone().try_range()?.try_project_out_all_params()?;
-            range.try_foreach_point(|point| {
+            let map = map.fix_val(MapDim::Out, 0, position)?.coalesce()?;
+            let range = map.clone().range()?.project_out_all_params()?;
+            for point in range.points()? {
+                let point = point?;
                 self.ctx().check_tick()?;
                 let class = point.coordinate(SetDim::Set, 1);
-                let domain = map
-                    .clone()
-                    .try_fix_val(MapDim::Out, 1, class)?
-                    .try_domain()?;
-                let class = self.specialize(domain)?.try_gist(self.context().clone())?;
+                let domain = map.clone().fix_val(MapDim::Out, 1, class)?.domain()?;
+                let class = self.specialize(domain)?.gist(self.context().clone())?;
                 let class = self.eliminate(class)?;
-                if !class.try_plain_is_disjoint(schedule_domain)? {
+                if !class.plain_is_disjoint(schedule_domain)? {
                     classes.push(class);
                 }
-                Ok(())
-            })?;
+            }
         }
         Ok(classes)
     }
@@ -285,14 +269,16 @@ impl AstBuild {
         let first = self.0.depth + 1;
         let width = dimensions(domain.space());
         domain
-            .try_detect_equalities()?
-            .try_eliminate(SetDim::Set, first, width - first)
+            .detect_equalities()?
+            .eliminate(SetDim::Set, first, width - first)
+            .map_err(Into::into)
     }
 
     pub(super) fn eliminate_divs(&self, domain: Set) -> IslResult<Set> {
         domain
-            .try_remove_unknown_divs()?
-            .try_remove_divs_involving_dims(SetDim::Set, self.0.depth, 1)
+            .remove_unknown_divs()?
+            .remove_divs_involving_dims(SetDim::Set, self.0.depth, 1)
+            .map_err(Into::into)
     }
 
     fn eliminate(&self, domain: Set) -> IslResult<Set> {
@@ -318,20 +304,20 @@ impl AstBuild {
         for part in domain.basic_sets() {
             self.ctx().check_tick()?;
             let part = Set::from_basic_set(part);
-            let map = iterator_map(part.clone(), self.0.depth)?.try_remove_divs_involving_dims(
+            let map = iterator_map(part.clone(), self.0.depth)?.remove_divs_involving_dims(
                 MapDim::Out,
                 0,
                 1,
             )?;
             // Retain the row order used by the split's set unions in either case.
-            let part = part.try_normalize()?;
+            let part = part.normalize()?;
             for basic in part.basic_sets() {
                 normalized = normalized.add_basic_set(basic);
             }
             if map.plain_is_single_valued() {
                 fixed.push(part);
             } else {
-                core = core.try_union(part)?;
+                core = core.union(part)?;
             }
         }
         let domain = if domain.is_disjoint() {
@@ -339,33 +325,35 @@ impl AstBuild {
         } else {
             normalized
         };
-        if fixed.is_empty() || core.try_is_empty()? {
+        if fixed.is_empty() || core.is_empty()? {
             return Ok(domain);
         }
-        let stride = core.try_stride_info(self.0.depth)?;
+        let stride = core.stride_info(self.0.depth)?;
         let step = stride.stride();
         if step.is_one() {
             return Ok(domain);
         }
         let outer = iterator_map(core.clone(), self.0.depth)?
-            .try_domain()?
-            .try_plain_unshifted_simple_hull()?;
+            .domain()?
+            .plain_unshifted_simple_hull()?;
         let congruence = self
             .stride_constraint(&step, stride.offset())?
-            .try_intersect(Set::from_basic_set(outer))?;
+            .intersect(Set::from_basic_set(outer))?;
         let mut split = empty;
         for part in fixed {
             self.ctx().check_tick()?;
-            if part.try_is_subset(&congruence)? {
-                core = core.try_union(part)?;
+            if part.is_subset(&congruence)? {
+                core = core.union(part)?;
             } else {
-                split = split.try_union(part)?;
+                split = split.union(part)?;
             }
         }
-        if split.try_is_empty()? {
+        if split.is_empty()? {
             Ok(domain)
         } else {
-            core.try_subtract(split.clone())?.try_union(split)
+            core.subtract(split.clone())?
+                .union(split)
+                .map_err(Into::into)
         }
     }
 
@@ -381,10 +369,8 @@ impl AstBuild {
                 continue;
             }
             if option_space.tuple_is_equal(SpaceTuple::In, space, SpaceTuple::Set) {
-                let selected = option
-                    .try_fix_val(MapDim::Out, 0, position.clone())?
-                    .try_domain()?;
-                domain = domain.try_union(selected)?;
+                let selected = option.fix_val(MapDim::Out, 0, position.clone())?.domain()?;
+                domain = domain.union(selected)?;
             }
         }
         self.eliminate(domain)
@@ -400,24 +386,21 @@ impl AstBuild {
             self.ctx().check_tick()?;
             if explicit {
                 let width = map.space().tuple_dim(SpaceTuple::Out).unwrap_or(0);
-                map = map.try_drop_constraints_involving_dims(MapDim::Out, 0, width)?;
+                map = map.drop_constraints_involving_dims(MapDim::Out, 0, width)?;
             }
-            let mut part = map.try_domain()?;
+            let mut part = map.domain()?;
             part = if explicit {
-                part.try_detect_equalities()?
-                    .try_drop_constraints_involving_dims(SetDim::Set, depth + 1, tail)?
-                    .try_remove_divs_involving_dims(SetDim::Set, depth, 1)?
-                    .try_remove_unknown_divs()?
+                part.detect_equalities()?
+                    .drop_constraints_involving_dims(SetDim::Set, depth + 1, tail)?
+                    .remove_divs_involving_dims(SetDim::Set, depth, 1)?
+                    .remove_unknown_divs()?
             } else {
                 self.eliminate(part)?
             };
-            part = part
-                .try_remove_redundancies()?
-                .try_coalesce()?
-                .try_make_disjoint()?;
-            let new = part.clone().try_subtract(domain.clone())?;
-            let old = domain.clone().try_subtract(part.clone())?;
-            domain = domain.try_intersect(part)?.try_union(new)?.try_union(old)?;
+            part = part.remove_redundancies()?.coalesce()?.make_disjoint()?;
+            let new = part.clone().subtract(domain.clone())?;
+            let old = domain.clone().subtract(part.clone())?;
+            domain = domain.intersect(part)?.union(new)?.union(old)?;
         }
         Ok(domain.basic_sets().collect())
     }
@@ -425,9 +408,9 @@ impl AstBuild {
     fn unroll_regions(&self, domain: Set) -> IslResult<Vec<BasicSet>> {
         let domain = self
             .eliminate_inner(domain)?
-            .try_intersect(self.context().clone())?;
+            .intersect(self.context().clone())?;
         let depth = self.0.depth;
-        let stride = domain.try_stride_info(depth)?;
+        let stride = domain.stride_info(depth)?;
         let space = domain.space();
         let mut coordinates: Vec<_> = coordinate_mapping(space, space, 0)?
             .iter()
@@ -436,14 +419,14 @@ impl AstBuild {
         let iterator = coordinates[depth].clone();
         coordinates[depth] = iterator
             .clone()
-            .try_scale_val(stride.stride())?
-            .try_add(stride.offset().clone())?;
+            .scale_val(stride.stride())
+            .add(stride.offset().clone());
         let expansion = MultiAff::new(map_space(space, space)?, coordinates);
-        let domain = self.eliminate_divs(domain.try_preimage_multi_aff(expansion.clone())?)?;
-        if domain.try_is_empty()? {
+        let domain = self.eliminate_divs(domain.preimage_multi_aff(expansion.clone())?)?;
+        if domain.is_empty()? {
             return Ok(Vec::new());
         }
-        let expansion = BasicMap::try_from_multi_aff(expansion)?;
+        let expansion = BasicMap::from_multi_aff(expansion)?;
         let (lower, iterations) = self.unroll_lower(&domain, &iterator, &expansion)?;
         let mut result = Vec::new();
         for offset in 0..iterations {
@@ -451,13 +434,13 @@ impl AstBuild {
             let slice = unroll_slice(&iterator, &lower, offset)?;
             let hull = domain
                 .clone()
-                .try_intersect(Set::from_basic_set(slice.clone()))?
-                .try_unshifted_simple_hull()?;
+                .intersect(Set::from_basic_set(slice.clone()))?
+                .unshifted_simple_hull()?;
             // Keep only independent bounds when returning to the strided coordinates.
             result.push(
-                hull.try_intersect(slice)?
-                    .try_apply(expansion.clone())?
-                    .try_remove_redundancies()?,
+                hull.intersect(slice)?
+                    .apply(expansion.clone())?
+                    .remove_redundancies()?,
             );
         }
         Ok(result)
@@ -469,7 +452,7 @@ impl AstBuild {
         iterator: &Aff,
         expansion: &BasicMap,
     ) -> IslResult<(Aff, i64)> {
-        let hull = domain.clone().try_simple_hull()?;
+        let hull = domain.clone().simple_hull()?;
         let local = hull.local_space();
         let column = 1 + local.space().n_param() + self.0.depth;
         let mut best: Option<(Aff, i64)> = None;
@@ -486,13 +469,13 @@ impl AstBuild {
                 Val::from_integer(self.ctx(), coefficient),
                 IntVec::from_ints(self.ctx(), row),
             )
-            .try_normalize()?
-            .try_ceil()?;
+            .normalize()
+            .ceil();
             let relative = iterator
                 .clone()
-                .try_sub(bound.clone())?
-                .try_add(Aff::val_on_domain(iterator.local_space().clone(), 1))?;
-            let width = domain.try_max_val(&relative)?;
+                .sub(bound.clone())
+                .add(Aff::val_on_domain(iterator.local_space().clone(), 1));
+            let width = domain.max_val(&relative)?;
             let Some((width, denominator)) = width.finite_parts() else {
                 continue;
             };
@@ -532,9 +515,10 @@ impl AstBuild {
         let slice = unroll_slice(iterator, lower, 0)?;
         let expanded = domain
             .clone()
-            .try_intersect(Set::from_basic_set(slice))?
-            .try_apply(Map::from_basic_map(expansion.clone()))?;
-        let mapping = PwMultiAff::try_from_map(iterator_map(expanded, self.0.depth)?)?;
+            .intersect(Set::from_basic_set(slice))?
+            .apply(Map::from_basic_map(expansion.clone()))?;
+        let mapping = PwMultiAff::from_map(iterator_map(expanded, self.0.depth)?)?
+            .expect("single-valued mapping");
         Ok(mapping
             .pieces()
             .filter_map(|(_, value)| value.iter().next().map(|aff| aff.local_space().n_div()))
@@ -544,10 +528,7 @@ impl AstBuild {
 }
 
 fn unroll_slice(iterator: &Aff, lower: &Aff, offset: i64) -> IslResult<BasicSet> {
-    let value = lower
-        .clone()
-        .try_sub(iterator.clone())?
-        .try_add_constant_val(offset)?;
+    let value = lower.clone().sub(iterator.clone()).add_constant_val(offset);
     let (_, row) = value
         .finite_parts()
         .ok_or_else(|| invalid("invalid unroll bound"))?;
@@ -555,5 +536,5 @@ fn unroll_slice(iterator: &Aff, lower: &Aff, offset: i64) -> IslResult<BasicSet>
         value.local_space().clone(),
         IntVec::from_ints(value.ctx(), row.to_vec()),
     );
-    BasicSet::try_from_constraint(slice)
+    BasicSet::try_from_constraint(slice).map_err(Into::into)
 }

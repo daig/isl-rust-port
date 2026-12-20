@@ -319,7 +319,7 @@ fn same_source_parameter_domain_objects_match_c() {
         let result_space = params.clone().insert_dims(SpaceDim::Set, 0, 1);
         let multi = MultiUnionPwAff::new(
             SetSpace::try_from_space(result_space).unwrap(),
-            vec![union_aff],
+            vec![union_aff.unwrap()],
             None,
         )
         .drop_range_dims(..);
@@ -331,7 +331,7 @@ fn same_source_parameter_domain_objects_match_c() {
         let rust = format!(
             "SET|{}|{}|{}|{}|{}|{}|{}\nPOINT|{}|{}/1|{}/1\nAFF|{}|{}/1|{}/1|{}/1\nMULTI|{}|{}|{}\nSCHEDULE|{}|{}\nAST|{}|{}",
             u8::from(basic.space() == &params),
-            u8::from(basic.is_universe()),
+            u8::from(basic.is_universe().unwrap()),
             u8::from(set.space().is_params()),
             set.n_basic_set(),
             u8::from(union.len() == 1 && union.entries().all(|entry| entry.space().is_params())),
@@ -2841,26 +2841,32 @@ fn same_source_semantic_union_insertion_matches_c() {
             union_map = union_map.add_map(map);
 
             let affine = Aff::zero_on_domain(LocalSpace::from(set_space));
-            union_aff = union_aff.add_pw_aff(PwAff::from_aff(affine));
+            union_aff = union_aff.add_pw_aff(PwAff::from_aff(affine)).unwrap();
 
             let map_affine = Aff::zero_on_domain(LocalSpace::from(
                 ctx.set_space(0, 1).set_tuple_id(domain_id),
             ));
             let multi = MultiAff::new(map_runtime, vec![map_affine]);
-            union_multi = union_multi.add_pw_multi_aff(PwMultiAff::from_multi_aff(multi));
+            union_multi = union_multi
+                .add_pw_multi_aff(PwMultiAff::from_multi_aff(multi))
+                .unwrap();
         }
 
         let empty_set_runtime = ctx
             .set_space(0, 1)
             .set_tuple_id(ctx.id(format!("S{COUNT}")));
         union_set = union_set.add_set(Set::empty(empty_set_runtime.clone()));
-        union_aff = union_aff.add_pw_aff(PwAff::empty(empty_set_runtime));
+        union_aff = union_aff
+            .add_pw_aff(PwAff::empty(empty_set_runtime))
+            .unwrap();
         let empty_map_runtime = ctx
             .map_space(0, 1, 1)
             .set_domain_tuple_id(ctx.id(format!("D{COUNT}")))
             .set_range_tuple_id(ctx.id("R"));
         union_map = union_map.add_map(Map::empty(empty_map_runtime.clone()));
-        union_multi = union_multi.add_pw_multi_aff(PwMultiAff::empty(empty_map_runtime, None));
+        union_multi = union_multi
+            .add_pw_multi_aff(PwMultiAff::empty(empty_map_runtime, None))
+            .unwrap();
 
         let domain_runtime = ctx.set_space(0, 1).set_tuple_name("D");
         let point_domain = |point: i64| {
@@ -2877,9 +2883,11 @@ fn same_source_semantic_union_insertion_matches_c() {
         };
         let merged_multi = UnionPwMultiAff::empty(ctx.params_space(0))
             .add_pw_multi_aff(point_pw_multi_aff("R", 0))
+            .unwrap()
             .add_pw_multi_aff(point_pw_multi_aff("R", 1));
         let grouped_multi = UnionPwMultiAff::empty(ctx.params_space(0))
             .add_pw_multi_aff(point_pw_multi_aff("R", 0))
+            .unwrap()
             .add_pw_multi_aff(point_pw_multi_aff("U", 1));
 
         assert_eq!(
@@ -2891,7 +2899,10 @@ fn same_source_semantic_union_insertion_matches_c() {
             ],
             c_counts[..4],
         );
-        assert_eq!([merged_multi.len(), grouped_multi.len()], c_counts[6..8]);
+        assert_eq!(
+            [merged_multi.unwrap().len(), grouped_multi.unwrap().len()],
+            c_counts[6..8]
+        );
     });
 }
 
@@ -2947,11 +2958,13 @@ fn same_source_union_equality_matches_c() {
                     } else {
                         [0, 2, 1, 1]
                     };
-                    union.add_pw_aff(PwAff::from_aff(Aff::from_coefficients(
-                        local,
-                        1_i64,
-                        ctx.int_vec(coefficients),
-                    )))
+                    union
+                        .add_pw_aff(PwAff::from_aff(Aff::from_coefficients(
+                            local,
+                            1_i64,
+                            ctx.int_vec(coefficients),
+                        )))
+                        .unwrap()
                 })
         };
         let multi_affines = |names, order: [(&'static str, &'static str, i64); 3]| {
@@ -2963,10 +2976,12 @@ fn same_source_union_equality_matches_c() {
                         Constraint::equality(local.clone(), ctx.int_vec([-point, 0, 0, 1]));
                     let set =
                         Set::from_basic_set(BasicSet::from_constraints(local, vec![equality]));
-                    union.add_pw_multi_aff(PwMultiAff::empty(
-                        map_for(names, domain, range, 0),
-                        Some(set),
-                    ))
+                    union
+                        .add_pw_multi_aff(PwMultiAff::empty(
+                            map_for(names, domain, range, 0),
+                            Some(set),
+                        ))
+                        .unwrap()
                 },
             )
         };
@@ -3055,7 +3070,7 @@ fn same_source_parameter_domain_and_full_expression_spaces_match_c() {
                 piecewise.len(),
                 zero.len(),
                 zero_elements.len(),
-                u8::from(zero.domain().plain_is_equal(&universe)),
+                u8::from(zero.domain().unwrap().plain_is_equal(&universe)),
                 u8::from(
                     zero_elements
                         .explicit_domain()
@@ -3066,9 +3081,13 @@ fn same_source_parameter_domain_and_full_expression_spaces_match_c() {
             lines[2]
         );
         assert_eq!(zero.pieces().next().unwrap().1.len(), 0);
-        assert!(PwMultiAff::empty_in_space(zero.space().clone(), None).is_empty());
+        assert!(
+            PwMultiAff::empty_in_space(zero.space().clone(), None)
+                .is_empty()
+                .unwrap()
+        );
         let union = UnionPwMultiAff::empty(params.clone()).add_pw_multi_aff(piecewise);
-        assert_eq!(union.len(), 1);
+        assert_eq!(union.unwrap().len(), 1);
 
         #[cfg(feature = "polynomial")]
         {
@@ -3149,8 +3168,8 @@ fn same_source_union_alignment_and_insertion_policy_matches_c() {
             [
                 q_then_p(set.parameter_space()),
                 q_then_p(maps.parameter_space()),
-                q_then_p(affines.parameter_space()),
-                q_then_p(multi.parameter_space())
+                q_then_p(affines.unwrap().parameter_space()),
+                q_then_p(multi.unwrap().parameter_space())
             ],
             values[..4]
         );
@@ -3169,11 +3188,11 @@ fn same_source_union_alignment_and_insertion_policy_matches_c() {
         let union =
             UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(point_multi("X", 0));
         let overlapping = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            union.clone().add_pw_multi_aff(point_multi("Y", 0))
+            union.clone().unwrap().add_pw_multi_aff(point_multi("Y", 0))
         }));
-        let disjoint = union.add_pw_multi_aff(point_multi("Y", 1));
+        let disjoint = union.unwrap().add_pw_multi_aff(point_multi("Y", 1));
         assert_eq!(
-            [usize::from(overlapping.is_err()), disjoint.len()],
+            [usize::from(overlapping.is_err()), disjoint.unwrap().len()],
             values[7..]
         );
         // The unit tests in expression.rs and polynomial.rs construct the disjoint
@@ -3225,8 +3244,8 @@ fn same_source_union_dropped_params_matches_c() {
                 "UNIONDROP|{},{},{},{}",
                 u8::from(s1.drop_params(..).plain_is_equal(&s2)),
                 u8::from(m1.drop_params(..).plain_is_equal(&m2)),
-                u8::from(a1.drop_params(..).plain_is_equal(&a2)),
-                u8::from(ma1.drop_params(..).plain_is_equal(&ma2))
+                u8::from(a1.unwrap().drop_params(..).plain_is_equal(&a2.unwrap())),
+                u8::from(ma1.unwrap().drop_params(..).plain_is_equal(&ma2.unwrap()))
             ),
             c
         );
@@ -3314,7 +3333,7 @@ fn same_source_multi_union_affine_alignment_and_equality_match_c() {
             let mut union = UnionPwAff::empty(named(ctx.params_space(2)));
             for name in names {
                 let aff = Aff::from_coefficients(domain(name), 1_i64, ctx.int_vec(coefficients));
-                union = union.add_pw_aff(PwAff::from_aff(aff));
+                union = union.add_pw_aff(PwAff::from_aff(aff)).unwrap();
             }
             let result = ctx
                 .set_space(2, 1)
@@ -3387,10 +3406,10 @@ fn same_source_union_nan_alias_matches_c() {
         assert_eq!(
             format!(
                 "UNIONNAN|{},{},{},{},1,0,1,0",
-                u8::from(a1.plain_is_equal(&a1.clone())),
-                u8::from(a1.plain_is_equal(&a2)),
-                u8::from(ma1.plain_is_equal(&ma1.clone())),
-                u8::from(ma1.plain_is_equal(&ma2))
+                u8::from(a1.clone().unwrap().plain_is_equal(&a1.clone().unwrap())),
+                u8::from(a1.unwrap().plain_is_equal(&a2.unwrap())),
+                u8::from(ma1.clone().unwrap().plain_is_equal(&ma1.clone().unwrap())),
+                u8::from(ma1.unwrap().plain_is_equal(&ma2.unwrap()))
             ),
             c
         );
@@ -3507,7 +3526,7 @@ fn write_schedule_band_fixture(ctx: &Context, p: Space, band: ScheduleNode, rust
     writeln!(
         rust,
         "RESET|{},{}",
-        u8::from(reset.band_ast_build_options().is_empty()),
+        u8::from(reset.band_ast_build_options().is_empty().unwrap()),
         u8::from(!reset.is_subtree_anchored())
     )
     .unwrap();
@@ -4187,7 +4206,7 @@ fn same_source_hermite_kernel_and_lift_match_c() {
             .collect();
         // in/out dims of resulting basic map
         assert_eq!(parts[2].parse::<i32>().unwrap_or(-1), 0);
-        assert!(lift.n_inequality() == 0 || lift.is_universe());
+        assert!(lift.n_inequality() == 0 || lift.is_universe().unwrap());
         let _ = parts;
     });
 }
@@ -6811,15 +6830,19 @@ fn stage2_compression_matches_c() {
                         b.variable_compression()
                     } else {
                         b.final_variable_compression(usize::try_from(extra[0]).unwrap())
-                    };
+                    }
+                    .unwrap();
                     format!("{}\n{}", stage2_matrix(&t), stage2_matrix(&t2))
                 }
-                "parameter" => stage2_matrix(&b.parameter_compression(ctx.int_vec(extra.to_vec()))),
+                "parameter" => stage2_matrix(
+                    &b.parameter_compression(&ctx.int_vec(extra.to_vec()))
+                        .unwrap(),
+                ),
                 "extended" => {
                     let cols = usize::try_from(extra[0]).unwrap();
                     let a =
                         ctx.int_mat(extra[1..].chunks_exact(cols).map(<[i64]>::to_vec).collect());
-                    stage2_matrix(&b.parameter_compression_ext(a))
+                    stage2_matrix(&b.parameter_compression_ext(&a).unwrap())
                 }
                 _ => unreachable!("unknown compression {op}"),
             };
@@ -7210,18 +7233,20 @@ fn stage2_basic_map_passes_match_c() {
                 continue;
             }
             let rust = match op {
-                "normalize" => basic.normalize_constraints(),
-                "gauss" => basic.gauss(),
+                "normalize" => basic.normalize_constraints().unwrap(),
+                "gauss" => basic.gauss().unwrap(),
                 "sort" => basic.sort_constraints(),
-                "duplicate" => basic.remove_duplicate_constraints(true),
-                "pairs" => basic.detect_inequality_pairs(),
-                "unit" => basic.eliminate_pure_unit_divs(),
-                "reduce" => basic.reduce_coefficients(),
-                "finalize" => basic.finalize(),
-                "hull" => basic.plain_affine_hull(),
-                "sort-divs" => basic.sort_divs(),
-                "order-divs" => basic.order_divs(),
-                "drop-other" => basic.drop_constraints_not_involving_dims(MapDim::Out, 0, 1),
+                "duplicate" => basic.remove_duplicate_constraints(true).unwrap(),
+                "pairs" => basic.detect_inequality_pairs().unwrap(),
+                "unit" => basic.eliminate_pure_unit_divs().unwrap(),
+                "reduce" => basic.reduce_coefficients().unwrap(),
+                "finalize" => basic.finalize().unwrap(),
+                "hull" => basic.plain_affine_hull().unwrap(),
+                "sort-divs" => basic.sort_divs().unwrap(),
+                "order-divs" => basic.order_divs().unwrap(),
+                "drop-other" => basic
+                    .drop_constraints_not_involving_dims(MapDim::Out, 0, 1)
+                    .unwrap(),
                 "reverse" => basic.reverse(),
                 "neg" => basic.neg(),
                 _ => unreachable!("unknown relation operation {op}"),
@@ -7290,10 +7315,11 @@ fn stage2_alignment_gist_and_predicates_match_c() {
             let basic = basic.basic_map(&ctx);
             let model = other.basic_map(&ctx);
             let rust = match op {
-                "align" => basic.align_divs(&model),
-                "gist" => basic.plain_gist(model),
+                "align" => basic.align_divs(&model).unwrap(),
+                "gist" => basic.plain_gist(model).unwrap(),
                 "union-gist" => Map::from_basic_map(basic)
                     .plain_gist_basic_map(model)
+                    .unwrap()
                     .basic_maps()
                     .next()
                     .unwrap(),
@@ -7415,7 +7441,7 @@ fn stage2_residue_classes_match_c() {
                 pos.to_string(),
             ];
             fixture.args(&mut args);
-            let (m, r) = fixture.basic_set(&ctx).dim_residue_class(pos);
+            let (m, r) = fixture.basic_set(&ctx).dim_residue_class(pos).unwrap();
             assert_eq!(
                 format!("{},{}", stage2_value(&m), stage2_value(&r)),
                 run_oracle(&args),
@@ -7433,7 +7459,7 @@ fn stage2_residue_classes_match_c() {
         }
         .basic_set(&ctx);
         let union = left.union(right);
-        let (m, r) = union.dim_residue_class(1);
+        let (m, r) = union.dim_residue_class(1).unwrap();
         let args = [
             "RESIDUECLASS",
             "set",
@@ -7446,7 +7472,7 @@ fn stage2_residue_classes_match_c() {
             run_oracle(&args)
         );
         let empty = Set::empty(ctx.set_space(0, 2).into_space().try_into_set().unwrap());
-        let (m, r) = empty.dim_residue_class(1);
+        let (m, r) = empty.dim_residue_class(1).unwrap();
         let args = ["RESIDUECLASS", "set", "1", "{ [i,j] : false }"].map(str::to_owned);
         assert_eq!(
             format!("{},{}", stage2_value(&m), stage2_value(&r)),
@@ -7472,7 +7498,7 @@ fn stage2_local_space_operations_match_c() {
             left.involves_dims(LocalSpaceDim::Div, 1, 1),
         ]
         .map(u8::from);
-        let point = left.try_extend_point_vec(ctx.int_vec(vec![1, -8])).unwrap();
+        let point = left.extend_point_vec(ctx.int_vec(vec![1, -8]));
         let values = (0..point.len())
             .map(|i| point.element(i).to_i64().unwrap().to_string())
             .collect::<Vec<_>>()
@@ -7771,9 +7797,9 @@ fn stage2b_rational_lp_matches_c() {
                     args.extend(objective.iter().chain([&2]).map(ToString::to_string));
                     let f = ctx.int_vec(objective.clone());
                     let result = if exact {
-                        basic.solve_lp(max, &f, 2)
+                        basic.solve_lp(max, &f, 2).unwrap()
                     } else {
-                        basic.try_solve_lp_rounded(max, &f, 2).unwrap()
+                        basic.solve_lp_rounded(max, &f, 2).unwrap()
                     };
                     assert_eq!(
                         stage2_lp_result(result, true),
@@ -7796,14 +7822,14 @@ fn stage2b_rational_lp_matches_c() {
             outside.args(&mut args);
             args.extend(["0", "1", "1"].map(str::to_owned));
             assert_eq!(
-                stage2_lp_result(map.solve_lp(max, &ctx.int_vec([0, 1]), 1), false),
+                stage2_lp_result(map.solve_lp(max, &ctx.int_vec([0, 1]), 1).unwrap(), false),
                 run_oracle(&args)
             );
         }
         let set =
             Set::from_basic_set(interval.basic_set(&ctx)).add_basic_set(outside.basic_set(&ctx));
         assert_eq!(
-            stage2_lp_result(set.solve_lp(true, &ctx.int_vec([0, 1]), 1), false),
+            stage2_lp_result(set.solve_lp(true, &ctx.int_vec([0, 1]), 1).unwrap(), false),
             "13/2"
         );
     });
@@ -7852,14 +7878,14 @@ fn stage2b_affine_lp_merges_divisions_and_aligns_parameters() {
             } else {
                 basic.min_lp_val(&objective)
             };
-            assert_eq!(stage2_val(&value), run_oracle(&args));
+            assert_eq!(stage2_val(&value.unwrap()), run_oracle(&args));
             let set = Set::from_basic_set(basic.clone());
             let value = if max {
                 set.max_lp_val(&objective)
             } else {
                 set.min_lp_val(&objective)
             };
-            assert_eq!(stage2_val(&value), run_oracle(&args));
+            assert_eq!(stage2_val(&value.unwrap()), run_oracle(&args));
         }
     });
 }
@@ -7927,9 +7953,11 @@ fn stage2b_tableau_passes_match_c() {
         for (op, basic) in fixtures {
             let args = stage2_args(op, op == "cone", basic);
             let rust = match op {
-                "cone" => stage2_set_result(&basic.basic_set(&ctx).recession_cone()),
-                "implicit" => stage2_map_result(&basic.basic_map(&ctx).implicit_equalities()),
-                _ => stage2_map_result(&basic.basic_map(&ctx).remove_redundancies()),
+                "cone" => stage2_set_result(&basic.basic_set(&ctx).recession_cone().unwrap()),
+                "implicit" => {
+                    stage2_map_result(&basic.basic_map(&ctx).implicit_equalities().unwrap())
+                }
+                _ => stage2_map_result(&basic.basic_map(&ctx).remove_redundancies().unwrap()),
             };
             assert_eq!(rust, run_oracle(&args), "{args:?}");
         }
@@ -8038,7 +8066,11 @@ fn stage2b_division_elimination_matches_c() {
                 _ => unreachable!(),
             };
             let args = stage2_args(op, false, fixture);
-            assert_eq!(stage2_map_result(&result), run_oracle(&args), "{args:?}");
+            assert_eq!(
+                stage2_map_result(&result.unwrap()),
+                run_oracle(&args),
+                "{args:?}"
+            );
         }
     });
 }
@@ -8072,7 +8104,7 @@ fn stage2b_equality_removal_matches_c() {
                 ..space
             },
         ] {
-            let (set, forward, backward) = fixture.basic_set(&ctx).remove_equalities();
+            let (set, forward, backward) = fixture.basic_set(&ctx).remove_equalities().unwrap();
             let result = format!(
                 "{}\n{}\n{}",
                 stage2_set_result(&set),
@@ -8148,7 +8180,11 @@ fn stage2b_basic_products_and_projection_match_c() {
                 "intersect-params" => left.intersect_params(b.basic_set(&ctx)),
                 _ => unreachable!(),
             };
-            assert_eq!(stage2_map_result(&result), run_oracle(&args), "{args:?}");
+            assert_eq!(
+                stage2_map_result(&result.unwrap()),
+                run_oracle(&args),
+                "{args:?}"
+            );
         }
 
         let rational = Stage2Basic {
@@ -8171,7 +8207,11 @@ fn stage2b_basic_products_and_projection_match_c() {
                 _ => basic.remove_dims(MapDim::In, 0, 1),
             };
             args.extend(["1", "0", "1"].map(str::to_owned));
-            assert_eq!(stage2_map_result(&result), run_oracle(&args), "{args:?}");
+            assert_eq!(
+                stage2_map_result(&result.unwrap()),
+                run_oracle(&args),
+                "{args:?}"
+            );
         }
 
         for op in [
@@ -8189,24 +8229,28 @@ fn stage2b_basic_products_and_projection_match_c() {
             let mut args = stage2_args(op, false, left);
             let map = left.basic_map(&ctx);
             let rust = match op {
-                "domain" => stage2_set_result(&map.domain()),
-                "range" => stage2_set_result(&map.range()),
-                "domain-map" => stage2_map_result(&map.domain_map()),
-                "range-map" => stage2_map_result(&map.range_map()),
-                "equate" => stage2_map_result(&map.equate(MapDim::In, 0, MapDim::Out, 0)),
-                "order-ge" => stage2_map_result(&map.order_ge(MapDim::In, 0, MapDim::Out, 0)),
-                "order-gt" => stage2_map_result(&map.order_gt(MapDim::In, 0, MapDim::Out, 0)),
+                "domain" => stage2_set_result(&map.domain().unwrap()),
+                "range" => stage2_set_result(&map.range().unwrap()),
+                "domain-map" => stage2_map_result(&map.domain_map().unwrap()),
+                "range-map" => stage2_map_result(&map.range_map().unwrap()),
+                "equate" => stage2_map_result(&map.equate(MapDim::In, 0, MapDim::Out, 0).unwrap()),
+                "order-ge" => {
+                    stage2_map_result(&map.order_ge(MapDim::In, 0, MapDim::Out, 0).unwrap())
+                }
+                "order-gt" => {
+                    stage2_map_result(&map.order_gt(MapDim::In, 0, MapDim::Out, 0).unwrap())
+                }
                 "fix-si" => {
                     args.push("3".into());
-                    stage2_map_result(&map.fix_si(MapDim::Out, 0, 3))
+                    stage2_map_result(&map.fix_si(MapDim::Out, 0, 3).unwrap())
                 }
                 "fix-val" => {
                     args.push("3".into());
-                    stage2_map_result(&map.fix_val(MapDim::Out, 0, ctx.val(3)))
+                    stage2_map_result(&map.fix_val(MapDim::Out, 0, ctx.val(3)).unwrap())
                 }
                 _ => {
                     args.push("2".into());
-                    stage2_map_result(&map.floordiv_val(2))
+                    stage2_map_result(&map.floordiv_val(2).unwrap())
                 }
             };
             assert_eq!(rust, run_oracle(&args), "{args:?}");
@@ -8219,7 +8263,7 @@ fn stage2b_basic_products_and_projection_match_c() {
         let mut args = stage2_args("apply", true, input);
         left.args(&mut args);
         assert_eq!(
-            stage2_set_result(&input.basic_set(&ctx).apply(left.basic_map(&ctx))),
+            stage2_set_result(&input.basic_set(&ctx).apply(left.basic_map(&ctx)).unwrap()),
             run_oracle(&args)
         );
         for op in ["lower", "upper", "params"] {
@@ -8236,7 +8280,11 @@ fn stage2b_basic_products_and_projection_match_c() {
                 }
                 _ => set.params(),
             };
-            assert_eq!(stage2_set_result(&result), run_oracle(&args), "{args:?}");
+            assert_eq!(
+                stage2_set_result(&result.unwrap()),
+                run_oracle(&args),
+                "{args:?}"
+            );
         }
     });
 }
@@ -8258,7 +8306,7 @@ fn stage2b_basic_set_intersect_params_matches_c_for_equal_spaces() {
         let result = lower
             .basic_set(&ctx)
             .intersect_params(upper.basic_set(&ctx));
-        assert_eq!(stage2_set_result(&result), run_oracle(&args));
+        assert_eq!(stage2_set_result(&result.unwrap()), run_oracle(&args));
     });
 }
 
@@ -8306,18 +8354,23 @@ fn stage2b_affine_preimage_matches_c() {
                 ("preimage-range", false, relation),
             ] {
                 let rust = match op {
-                    "preimage" => {
-                        stage2_set_result(&fixture.basic_set(&ctx).preimage_multi_aff(aff.clone()))
-                    }
+                    "preimage" => stage2_set_result(
+                        &fixture
+                            .basic_set(&ctx)
+                            .preimage_multi_aff(aff.clone())
+                            .unwrap(),
+                    ),
                     "preimage-domain" => stage2_map_result(
                         &fixture
                             .basic_map(&ctx)
-                            .preimage_domain_multi_aff(aff.clone()),
+                            .preimage_domain_multi_aff(aff.clone())
+                            .unwrap(),
                     ),
                     _ => stage2_map_result(
                         &fixture
                             .basic_map(&ctx)
-                            .preimage_range_multi_aff(aff.clone()),
+                            .preimage_range_multi_aff(aff.clone())
+                            .unwrap(),
                     ),
                 };
                 let mut args = stage2_args(op, set, fixture);
@@ -8361,7 +8414,7 @@ fn stage2b_union_normalization_and_predicates_match_c() {
             let result = if op == "plain-equal" {
                 u8::from(a.plain_is_equal(&b)).to_string()
             } else if op == "plain-disjoint" {
-                u8::from(a.plain_is_disjoint(&b)).to_string()
+                u8::from(a.plain_is_disjoint(&b).unwrap()).to_string()
             } else {
                 let map = if op == "union" {
                     a.union(b)
@@ -8369,6 +8422,7 @@ fn stage2b_union_normalization_and_predicates_match_c() {
                     a.add_basic_map(right.basic_map(&ctx)).normalize()
                 };
                 let parts = map
+                    .unwrap()
                     .basic_maps()
                     .map(|part| stage2_map_result(&part))
                     .collect::<Vec<_>>();
@@ -8409,7 +8463,11 @@ fn stage2b_tableau_pivot_orders_match_c_for_coupled_bounds() {
                     ("redundant", basic.clone().remove_redundancies()),
                 ] {
                     let args = stage2_args(op, false, fixture);
-                    assert_eq!(stage2_map_result(&result), run_oracle(&args), "{args:?}");
+                    assert_eq!(
+                        stage2_map_result(&result.unwrap()),
+                        run_oracle(&args),
+                        "{args:?}"
+                    );
                 }
             }
         }
@@ -8457,7 +8515,11 @@ fn stage2b_division_dimension_dependencies_match_c() {
                 };
                 let mut args = stage2_args(op, true, fixture);
                 args.extend(["2", "0", "1"].map(str::to_owned));
-                assert_eq!(stage2_set_result(&result), run_oracle(&args), "{args:?}");
+                assert_eq!(
+                    stage2_set_result(&result.unwrap()),
+                    run_oracle(&args),
+                    "{args:?}"
+                );
             }
         }
     });
@@ -8507,18 +8569,21 @@ fn stage2b_union_algebra_matches_c() {
                 "domain" => map
                     .clone()
                     .domain()
+                    .unwrap()
                     .basic_sets()
                     .map(|p| stage2_set_result(&p))
                     .collect(),
                 "range" => map
                     .clone()
                     .range()
+                    .unwrap()
                     .basic_sets()
                     .map(|p| stage2_set_result(&p))
                     .collect(),
                 "params" => map
                     .clone()
                     .params()
+                    .unwrap()
                     .basic_sets()
                     .map(|p| stage2_set_result(&p))
                     .collect(),
@@ -8543,7 +8608,11 @@ fn stage2b_union_algebra_matches_c() {
                             input.preimage_range_multi_aff(affine.clone())
                         }
                     };
-                    result.basic_maps().map(|p| stage2_map_result(&p)).collect()
+                    result
+                        .unwrap()
+                        .basic_maps()
+                        .map(|p| stage2_map_result(&p))
+                        .collect()
                 }
             };
             assert_eq!(
@@ -8577,7 +8646,11 @@ fn stage2b_preimage_aligns_component_divisions() {
         let mut args = stage2_args("preimage", true, fixture);
         args.push("{ [x, y] -> [(floor(x/2)), (floor((y+1)/3))] }".into());
         let result = fixture.basic_set(&ctx).preimage_multi_aff(affine);
-        assert_eq!(stage2_set_result(&result), run_oracle(&args), "{args:?}");
+        assert_eq!(
+            stage2_set_result(&result.unwrap()),
+            run_oracle(&args),
+            "{args:?}"
+        );
     });
 }
 
@@ -8597,7 +8670,7 @@ fn stage2b_scaled_bounds_and_implicit_disjointness_match_c() {
         let mut args = stage2_args("plain-disjoint", true, fixed);
         other.args(&mut args);
         assert_eq!(
-            u8::from(a.plain_is_disjoint(&b)).to_string(),
+            u8::from(a.plain_is_disjoint(&b).unwrap()).to_string(),
             run_oracle(&args)
         );
     });
@@ -8660,7 +8733,7 @@ fn stage2c_reduced_bases_match_c() {
             for fixture in [skinny, skewed, subspace] {
                 let args = stage2c_args("basis", true, 2, first, fixture);
                 assert_eq!(
-                    stage2_matrix(&fixture.basic_set(&ctx).reduced_basis()),
+                    stage2_matrix(&fixture.basic_set(&ctx).reduced_basis().unwrap()),
                     run_oracle(&args),
                     "{args:?}"
                 );
@@ -8762,9 +8835,13 @@ fn stage2c_sampling_and_emptiness_match_c() {
                 for op in ["empty", "point", "sample"] {
                     let basic = fixture.basic_set(&ctx);
                     let result = match op {
-                        "empty" => u8::from(basic.is_empty()).to_string(),
-                        "point" => stage2c_point(&basic.sample_point()),
-                        _ => stage2_set_result(&basic.sample()),
+                        "empty" => u8::from(basic.is_empty().unwrap()).to_string(),
+                        "point" => basic
+                            .sample_point()
+                            .unwrap()
+                            .as_ref()
+                            .map_or_else(|| "void".into(), stage2c_point),
+                        _ => stage2_set_result(&basic.sample().unwrap()),
                     };
                     let args = stage2c_args(op, true, mode, false, fixture);
                     assert_eq!(result, run_oracle(&args), "{args:?}");
@@ -8803,7 +8880,11 @@ fn stage2c_integer_equalities_and_hulls_match_c() {
                     bset.affine_hull()
                 };
                 let args = stage2c_args(op, true, 2, false, fixture);
-                assert_eq!(stage2_set_result(&result), run_oracle(&args), "{args:?}");
+                assert_eq!(
+                    stage2_set_result(&result.unwrap()),
+                    run_oracle(&args),
+                    "{args:?}"
+                );
                 let map_fixture = Stage2Basic {
                     inputs: 1,
                     outputs: 1,
@@ -8816,7 +8897,11 @@ fn stage2c_integer_equalities_and_hulls_match_c() {
                     bmap.affine_hull()
                 };
                 let args = stage2c_args(op, false, 2, false, map_fixture);
-                assert_eq!(stage2_map_result(&result), run_oracle(&args), "{args:?}");
+                assert_eq!(
+                    stage2_map_result(&result.unwrap()),
+                    run_oracle(&args),
+                    "{args:?}"
+                );
             }
         }
         let union = Set::from_basic_set(even.basic_set(&ctx))
@@ -8824,7 +8909,7 @@ fn stage2c_integer_equalities_and_hulls_match_c() {
         let mut args = stage2c_args("union-hull", true, 2, false, even);
         shifted.args(&mut args);
         assert_eq!(
-            stage2_set_result(&union.affine_hull()),
+            stage2_set_result(&union.unwrap().affine_hull().unwrap()),
             run_oracle(&args),
             "{args:?}"
         );
@@ -8865,7 +8950,7 @@ fn stage2c_integer_optima_match_c() {
                 set.dim_max_val(0),
             ]
             .iter()
-            .map(stage2_val)
+            .map(|v| stage2_val(v.as_ref().unwrap()))
             .collect::<Vec<_>>()
             .join(",");
             let mut args = stage2c_args("opt", true, 2, false, fixture);
@@ -8882,7 +8967,7 @@ fn stage2c_integer_optima_match_c() {
             set.dim_max_val(0),
         ]
         .iter()
-        .map(stage2_val)
+        .map(|v| stage2_val(v.as_ref().unwrap()))
         .collect::<Vec<_>>()
         .join(",");
         let mut args = stage2c_args("opt", true, 2, false, triangle);
@@ -8958,24 +9043,35 @@ fn stage2c_map_algebra_matches_c() {
         let b = Map::from_basic_map(right.basic_map(&ctx));
         let set = Set::from_basic_set(domain.basic_set(&ctx));
         let binary: &[Operation] = &[
-            ("intersect", Map::intersect),
-            ("apply-range", Map::apply_range),
-            ("apply-domain", Map::apply_domain),
-            ("sum", Map::sum),
-            ("product", Map::product),
-            ("flat-product", Map::flat_product),
-            ("domain-product", Map::domain_product),
-            ("range-product", Map::range_product),
-            ("flat-domain-product", Map::flat_domain_product),
-            ("flat-range-product", Map::flat_range_product),
-            ("lex-lt", Map::lex_lt_map),
-            ("lex-le", Map::lex_le_map),
-            ("lex-gt", Map::lex_gt_map),
-            ("lex-ge", Map::lex_ge_map),
-            ("factor-domain", |a, b| a.product(b).factor_domain()),
-            ("factor-range", |a, b| a.product(b).factor_range()),
+            ("intersect", |a, b| a.intersect(b).unwrap()),
+            ("apply-range", |a, b| a.apply_range(b).unwrap()),
+            ("apply-domain", |a, b| a.apply_domain(b).unwrap()),
+            ("sum", |a, b| a.sum(b).unwrap()),
+            ("product", |a, b| a.product(b).unwrap()),
+            ("flat-product", |a, b| a.flat_product(b).unwrap()),
+            ("domain-product", |a, b| a.domain_product(b).unwrap()),
+            ("range-product", |a, b| a.range_product(b).unwrap()),
+            ("flat-domain-product", |a, b| {
+                a.flat_domain_product(b).unwrap()
+            }),
+            ("flat-range-product", |a, b| {
+                a.flat_range_product(b).unwrap()
+            }),
+            ("lex-lt", |a, b| a.lex_lt_map(b).unwrap()),
+            ("lex-le", |a, b| a.lex_le_map(b).unwrap()),
+            ("lex-gt", |a, b| a.lex_gt_map(b).unwrap()),
+            ("lex-ge", |a, b| a.lex_ge_map(b).unwrap()),
+            ("factor-domain", |a, b| {
+                a.product(b).unwrap().factor_domain().unwrap()
+            }),
+            ("factor-range", |a, b| {
+                a.product(b).unwrap().factor_range().unwrap()
+            }),
             ("intersect-domain-factor-range", |a, b| {
-                a.domain_product(b.clone()).intersect_domain_factor_range(b)
+                a.domain_product(b.clone())
+                    .unwrap()
+                    .intersect_domain_factor_range(b)
+                    .unwrap()
             }),
         ];
         for (op, apply) in binary {
@@ -8991,7 +9087,11 @@ fn stage2c_map_algebra_matches_c() {
             ("range", a.clone().intersect_range(set.clone())),
         ] {
             let args = stage2c_algebra_args(op, false, &[left], Some((true, &[domain])));
-            assert_eq!(stage2c_map_render(&result), run_oracle(&args), "{op}");
+            assert_eq!(
+                stage2c_map_render(&result.unwrap()),
+                run_oracle(&args),
+                "{op}"
+            );
         }
         for (op, result) in [
             ("equate", a.clone().equate(MapDim::In, 0, MapDim::Out, 0)),
@@ -9003,7 +9103,11 @@ fn stage2c_map_algebra_matches_c() {
             ("order-gt", a.order_gt(MapDim::In, 0, MapDim::Out, 0)),
         ] {
             let args = stage2c_algebra_args(op, false, &[left], None);
-            assert_eq!(stage2c_map_render(&result), run_oracle(&args), "{op}");
+            assert_eq!(
+                stage2c_map_render(&result.unwrap()),
+                run_oracle(&args),
+                "{op}"
+            );
         }
     });
 }
@@ -9031,34 +9135,49 @@ fn stage2c_set_algebra_matches_c() {
             ("flat-product", a.clone().flat_product(b.clone())),
             (
                 "factor-domain",
-                a.clone().product(b.clone()).factor_domain(),
+                a.clone().product(b.clone()).unwrap().factor_domain(),
             ),
-            ("factor-range", a.clone().product(b.clone()).factor_range()),
+            (
+                "factor-range",
+                a.clone().product(b.clone()).unwrap().factor_range(),
+            ),
             (
                 "intersect-factor-domain",
                 a.clone()
                     .product(b.clone())
+                    .unwrap()
                     .intersect_factor_domain(a.clone()),
             ),
             ("sum", a.clone().sum(b.clone())),
         ] {
             let args = stage2c_algebra_args(op, true, &[left], Some((true, &[right])));
-            assert_eq!(stage2c_set_render(&result), run_oracle(&args), "{op}");
+            assert_eq!(
+                stage2c_set_render(&result.unwrap()),
+                run_oracle(&args),
+                "{op}"
+            );
         }
         for (op, result) in [
             ("from", Map::from_domain_and_range(a.clone(), b.clone())),
-            ("flatten-map", a.clone().product(b.clone()).flatten_map()),
+            (
+                "flatten-map",
+                a.clone().product(b.clone()).unwrap().flatten_map(),
+            ),
             ("lex-lt", a.clone().lex_lt_set(b.clone())),
             ("lex-le", a.clone().lex_le_set(b.clone())),
             ("lex-gt", a.clone().lex_gt_set(b.clone())),
             ("lex-ge", a.clone().lex_ge_set(b)),
         ] {
             let args = stage2c_algebra_args(op, true, &[left], Some((true, &[right])));
-            assert_eq!(stage2c_map_render(&result), run_oracle(&args), "{op}");
+            assert_eq!(
+                stage2c_map_render(&result.unwrap()),
+                run_oracle(&args),
+                "{op}"
+            );
         }
         let args = stage2c_algebra_args("apply", true, &[left], Some((false, &[map])));
         let applied = a.clone().apply(Map::from_basic_map(map.basic_map(&ctx)));
-        assert_eq!(stage2c_set_render(&applied), run_oracle(&args));
+        assert_eq!(stage2c_set_render(&applied.unwrap()), run_oracle(&args));
 
         let pma = PwMultiAff::from_multi_aff(MultiAff::new(
             MapSpace::anonymous(&ctx, 0, 1, 1),
@@ -9071,7 +9190,7 @@ fn stage2c_set_algebra_matches_c() {
         let mut args = stage2c_algebra_args("preimage", true, &[left], None);
         args.push("{ [x] -> [(1 + 2x)] }".into());
         assert_eq!(
-            stage2c_set_render(&a.preimage_pw_multi_aff(pma)),
+            stage2c_set_render(&a.preimage_pw_multi_aff(pma).unwrap()),
             run_oracle(&args)
         );
     });
@@ -9093,21 +9212,21 @@ fn stage2c_filtered_intersection_and_empty_removal_match_c() {
         assert!(!b.plain_is_empty());
         let args = stage2c_algebra_args("intersect", true, &[left], Some((true, &[right])));
         let result = a.clone().intersect(b.clone());
-        assert!(result.plain_is_empty());
-        assert_eq!(stage2c_set_render(&result), run_oracle(&args));
+        assert!(result.clone().unwrap().plain_is_empty());
+        assert_eq!(stage2c_set_render(&result.unwrap()), run_oracle(&args));
 
         let args = stage2c_algebra_args("remove-empty", true, &[left, right], None);
         let union = a.union(b);
         assert_eq!(
-            stage2c_set_render(&union.clone().remove_empty_parts()),
+            stage2c_set_render(&union.clone().unwrap().remove_empty_parts().unwrap()),
             run_oracle(&args)
         );
         let args = stage2c_algebra_args("prove-and-remove-empty", true, &[left, right], None);
-        for part in union.basic_sets() {
+        for part in union.clone().unwrap().basic_sets() {
             let _ = part.is_empty();
         }
         assert_eq!(
-            stage2c_set_render(&union.remove_empty_parts()),
+            stage2c_set_render(&union.unwrap().remove_empty_parts().unwrap()),
             run_oracle(&args)
         );
     });
@@ -9146,7 +9265,7 @@ fn stage2c_union_optimization_matches_c_across_disjuncts() {
             right.args(&mut args);
             args.push("{ [x, y] -> [(x)] }".into());
             assert_eq!(
-                stage2_val(&a.union(b).min_val(&objective)),
+                stage2_val(&a.union(b).unwrap().min_val(&objective).unwrap()),
                 run_oracle(&args)
             );
         }
@@ -9176,13 +9295,16 @@ fn stage2c_expression_optima_match_c() {
         let multi_pw = isl::MultiPwAff::new(map_space.clone(), vec![pa.clone(), pb.clone()], None);
         let upa = UnionPwAff::empty(space.clone().params()).add_pw_aff(pa.clone());
         let upb = UnionPwAff::empty(space.params()).add_pw_aff(pb);
-        let multi_union =
-            isl::MultiUnionPwAff::new(map_space.range(), vec![upa.clone(), upb], None);
+        let multi_union = isl::MultiUnionPwAff::new(
+            map_space.range(),
+            vec![upa.clone().unwrap(), upb.unwrap()],
+            None,
+        );
         let scalar = [
             pa.clone().min_val(),
             pa.max_val(),
-            upa.clone().min_val(),
-            upa.max_val(),
+            upa.clone().unwrap().min_val(),
+            upa.unwrap().max_val(),
         ];
         let multi = [
             pma.clone().min_multi_val(),
@@ -9194,8 +9316,9 @@ fn stage2c_expression_optima_match_c() {
         ];
         let results = scalar
             .iter()
-            .map(stage2_val)
+            .map(|v| stage2_val(v.as_ref().unwrap()))
             .chain(multi.iter().map(|vals| {
+                let vals = vals.as_ref().unwrap();
                 let values = vals
                     .iter()
                     .map(|value| stage2_val(&value))
@@ -9237,11 +9360,12 @@ fn stage2c_parameter_intersections_and_domain_ids_match_c() {
     Context::with(|ctx| {
         let domain = Set::from_basic_set(params.basic_set(&ctx)).params();
         let args = stage2c_algebra_args("params", false, &[map], Some((true, &[params])));
-        let relation = Map::from_basic_map(map.basic_map(&ctx)).intersect_params(domain.clone());
-        assert_eq!(stage2c_map_render(&relation), run_oracle(&args));
+        let relation =
+            Map::from_basic_map(map.basic_map(&ctx)).intersect_params(domain.clone().unwrap());
+        assert_eq!(stage2c_map_render(&relation.unwrap()), run_oracle(&args));
         let args = stage2c_algebra_args("params", true, &[set], Some((true, &[params])));
-        let relation = Set::from_basic_set(set.basic_set(&ctx)).intersect_params(domain);
-        assert_eq!(stage2c_set_render(&relation), run_oracle(&args));
+        let relation = Set::from_basic_set(set.basic_set(&ctx)).intersect_params(domain.unwrap());
+        assert_eq!(stage2c_set_render(&relation.unwrap()), run_oracle(&args));
 
         let map = Stage2Basic {
             ineq: &[&[0, 1, 1, 0]],
@@ -9267,13 +9391,23 @@ fn stage2c_parameter_intersections_and_domain_ids_match_c() {
         let result = Map::from_basic_map(relation).intersect_domain(Set::from_basic_set(set));
         let mut snapshot = format!(
             "{},{}\n",
-            result.space().dim_name(SpaceDim::In, 0).unwrap(),
-            result.space().dim_name(SpaceDim::In, 1).unwrap()
+            result
+                .clone()
+                .unwrap()
+                .space()
+                .dim_name(SpaceDim::In, 0)
+                .unwrap(),
+            result
+                .clone()
+                .unwrap()
+                .space()
+                .dim_name(SpaceDim::In, 1)
+                .unwrap()
         );
-        write!(snapshot, "{}", stage2c_map_render(&result)).unwrap();
+        write!(snapshot, "{}", stage2c_map_render(&result.clone().unwrap())).unwrap();
         let args = stage2c_algebra_args("domain-ids", false, &[map], Some((true, &[domain])));
         assert_eq!(snapshot, run_oracle(&args));
-        let part = result.basic_maps().next().unwrap();
+        let part = result.unwrap().basic_maps().next().unwrap();
         assert_eq!(part.space().dim_name(SpaceDim::In, 0), Some("copied"));
         assert_eq!(part.space().dim_name(SpaceDim::In, 1), Some("retained"));
     });
@@ -9293,20 +9427,20 @@ fn stage2c_projection_lex_prefix_and_map_preimages_match_c() {
         let args = stage2c_algebra_args("project-map", true, &[domain], None);
         let projection =
             Set::from_basic_set(domain.basic_set(&ctx)).project_onto_map(SetDim::Set, 1, 1);
-        assert_eq!(stage2c_map_render(&projection), run_oracle(&args));
+        assert_eq!(stage2c_map_render(&projection.unwrap()), run_oracle(&args));
 
         let shape = Stage2Basic::map(3, 2);
         let space = MapSpace::anonymous(&ctx, 0, 3, 2);
         let mut args = stage2c_algebra_args("lex-prefix", false, &[shape], None);
         args.push("2".into());
         assert_eq!(
-            stage2c_map_render(&Map::lex_le_first(space.clone(), 2)),
+            stage2c_map_render(&Map::lex_le_first(space.clone(), 2).unwrap()),
             run_oracle(&args)
         );
-        assert!(matches!(
-            Map::try_lex_ge_first(space, 3),
-            Err(isl::IslError::Invalid(_))
-        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Map::lex_ge_first(space, 3)))
+                .is_err()
+        );
 
         let local = LocalSpace::from(ctx.set_space(0, 1));
         let expression = PwMultiAff::from_multi_aff(MultiAff::new(
@@ -9326,7 +9460,11 @@ fn stage2c_projection_lex_prefix_and_map_preimages_match_c() {
         ] {
             let mut args = stage2c_algebra_args(op, false, &[relation], None);
             args.push("{ [x] -> [(1 + 2x)] }".into());
-            assert_eq!(stage2c_map_render(&result), run_oracle(&args), "{op}");
+            assert_eq!(
+                stage2c_map_render(&result.unwrap()),
+                run_oracle(&args),
+                "{op}"
+            );
         }
     });
 }
@@ -9347,7 +9485,10 @@ fn stage2c_map_hulls_make_joint_strides_explicit() {
             .union(Map::from_basic_map(right.basic_map(&ctx)));
         let mut args = stage2c_args("union-hull", false, 2, false, left);
         right.args(&mut args);
-        assert_eq!(stage2_map_result(&map.affine_hull()), run_oracle(&args));
+        assert_eq!(
+            stage2_map_result(&map.unwrap().affine_hull().unwrap()),
+            run_oracle(&args)
+        );
     });
 }
 
@@ -9531,10 +9672,10 @@ fn stage2d_parametric_lexopt_matches_c() {
                         )
                     };
                     let mut args = stage2d_args(op, &ctx, false, &[fixture]);
-                    stage2d_map(&mut args, &graph);
+                    stage2d_map(&mut args, &graph.unwrap());
                     assert_eq!(run_oracle(&args), "1", "{op}, {strategy:?}, {symmetry}");
                     let mut args = stage2d_args(&format!("{op}-pw"), &ctx, false, &[fixture]);
-                    stage2d_map(&mut args, &Map::from_pw_multi_aff(pw));
+                    stage2d_map(&mut args, &Map::from_pw_multi_aff(pw.unwrap()).unwrap());
                     assert_eq!(run_oracle(&args), "1", "{op}-pw, {strategy:?}, {symmetry}");
                 }
             }
@@ -9545,7 +9686,8 @@ fn stage2d_parametric_lexopt_matches_c() {
                     basic.partial_lexmax(dom)
                 } else {
                     basic.partial_lexmin(dom)
-                };
+                }
+                .unwrap();
                 let op = if maximize {
                     "partial-max"
                 } else {
@@ -9565,11 +9707,12 @@ fn stage2d_parametric_lexopt_matches_c() {
                     split
                         .basic_map(&ctx)
                         .partial_lexmin_pw_multi_aff(domain.basic_set(&ctx))
-                };
+                }
+                .unwrap();
                 let mut args = stage2d_args(&format!("{op}-pw"), &ctx, false, &[split]);
                 args.push("1".into());
                 domain.args(&mut args);
-                stage2d_map(&mut args, &Map::from_pw_multi_aff(pw));
+                stage2d_map(&mut args, &Map::from_pw_multi_aff(pw).unwrap());
                 stage2d_set(&mut args, &empty);
                 assert_eq!(
                     run_oracle(&args),
@@ -9614,40 +9757,51 @@ fn stage2d_difference_and_quantifiers_match_c() {
         let evens = Set::from_basic_set(even.basic_set(&ctx));
         let odd = evens.clone().complement();
         let mut args = stage2d_args("complement", &ctx, true, &[even]);
-        stage2d_set(&mut args, &odd);
+        stage2d_set(&mut args, &odd.clone().unwrap());
         assert_eq!(run_oracle(&args), "1");
-        assert!(evens.clone().union(odd).is_universe());
+        assert!(
+            evens
+                .clone()
+                .union(odd.unwrap())
+                .unwrap()
+                .is_universe()
+                .unwrap()
+        );
 
         let overlapped = Set::from_basic_set(lower.basic_set(&ctx))
             .union(Set::from_basic_set(upper.basic_set(&ctx)));
-        let difference = overlapped.clone().subtract(evens);
+        let difference = overlapped.clone().unwrap().subtract(evens);
         let mut args = stage2d_args("subtract", &ctx, true, &[lower, upper]);
         args.push("1".into());
         even.args(&mut args);
-        stage2d_set(&mut args, &difference);
+        stage2d_set(&mut args, &difference.unwrap());
         assert_eq!(run_oracle(&args), "1");
 
-        let disjoint = overlapped.make_disjoint();
-        assert!(disjoint.is_disjoint());
-        let parts = disjoint.basic_sets().collect::<Vec<_>>();
+        let disjoint = overlapped.unwrap().make_disjoint();
+        assert!(disjoint.clone().unwrap().is_disjoint());
+        let parts = disjoint.clone().unwrap().basic_sets().collect::<Vec<_>>();
         for (i, part) in parts.iter().enumerate() {
-            assert!(parts[..i].iter().all(|other| part.is_disjoint_from(other)));
+            assert!(
+                parts[..i]
+                    .iter()
+                    .all(|other| part.is_disjoint_from(other).unwrap())
+            );
         }
         let mut args = stage2d_args("make-disjoint", &ctx, true, &[lower, upper]);
-        stage2d_set(&mut args, &disjoint);
+        stage2d_set(&mut args, &disjoint.unwrap());
         assert_eq!(run_oracle(&args), "1");
 
         for input in [even, multiple_unknowns] {
             let basic = input.basic_set(&ctx);
             let computed = basic.clone().compute_divs();
-            assert!(computed.divs_known());
+            assert!(computed.clone().unwrap().divs_known());
             for (op, output) in [
                 ("compute", computed),
                 ("align", Set::from_basic_set(basic.clone()).align_divs()),
                 ("lift", Set::from_basic_set(basic).lift()),
             ] {
                 let mut args = stage2d_args(op, &ctx, true, &[input]);
-                stage2d_set(&mut args, &output);
+                stage2d_set(&mut args, &output.unwrap());
                 assert_eq!(run_oracle(&args), "1", "{op}, {strategy:?}");
             }
         }
@@ -9686,30 +9840,30 @@ fn stage2d_semantic_predicates_and_deltas_match_c() {
         let a = inputs
             .iter()
             .map(|case| Map::from_basic_map(case.basic_map(&ctx)))
-            .reduce(Map::union)
+            .reduce(|a, b| a.union(b).unwrap())
             .unwrap();
         let b = Map::from_basic_map(band.basic_map(&ctx));
         let mut args = stage2d_args("predicates", &ctx, false, inputs);
         args.push("1".into());
         band.args(&mut args);
         let rust = stage2d_bools([
-            a.is_subset(&b),
-            a.is_strict_subset(&b),
-            a.is_equal(&b),
-            a.is_disjoint_from(&b),
-            a.is_universe(),
-            a.is_single_valued(),
-            a.is_injective(),
-            a.is_bijective(),
-            a.is_identity(),
-            a.is_translation(),
+            a.is_subset(&b).unwrap(),
+            a.is_strict_subset(&b).unwrap(),
+            a.is_equal(&b).unwrap(),
+            a.is_disjoint_from(&b).unwrap(),
+            a.is_universe().unwrap(),
+            a.is_single_valued().unwrap(),
+            a.is_injective().unwrap(),
+            a.is_bijective().unwrap(),
+            a.is_identity().unwrap(),
+            a.is_translation().unwrap(),
         ]);
         assert_eq!(rust, run_oracle(&args));
         let mut args = stage2d_args("deltas", &ctx, false, inputs);
-        stage2d_set(&mut args, &a.clone().deltas());
+        stage2d_set(&mut args, &a.clone().deltas().unwrap());
         assert_eq!(run_oracle(&args), "1");
         let mut args = stage2d_args("deltas-map", &ctx, false, inputs);
-        stage2d_map(&mut args, &a.deltas_map());
+        stage2d_map(&mut args, &a.deltas_map().unwrap());
         assert_eq!(run_oracle(&args), "1");
     }
 }
@@ -9743,20 +9897,20 @@ fn stage2d_set_predicates_and_point_membership_match_c() {
         let a = inputs
             .iter()
             .map(|case| Set::from_basic_set(case.basic_set(&ctx)))
-            .reduce(Set::union)
+            .reduce(|a, b| a.union(b).unwrap())
             .unwrap();
         let b = Set::from_basic_set(interval.basic_set(&ctx));
         let mut args = stage2d_args("predicates", &ctx, true, inputs);
         args.push("1".into());
         interval.args(&mut args);
         let rust = stage2d_bools([
-            a.is_subset(&b),
-            a.is_strict_subset(&b),
-            a.is_equal(&b),
-            a.is_disjoint_from(&b),
-            a.is_universe(),
-            a.is_singleton(),
-            a.is_box(),
+            a.is_subset(&b).unwrap(),
+            a.is_strict_subset(&b).unwrap(),
+            a.is_equal(&b).unwrap(),
+            a.is_disjoint_from(&b).unwrap(),
+            a.is_universe().unwrap(),
+            a.is_singleton().unwrap(),
+            a.is_box().unwrap(),
         ]);
         assert_eq!(rust, run_oracle(&args));
         for x in [-3_i64, 0, 2, 5] {
@@ -9764,7 +9918,7 @@ fn stage2d_set_predicates_and_point_membership_match_c() {
             args.push(x.to_string());
             let point = Point::new(SetSpace::anonymous(&ctx, 0, 1), 1, ctx.int_vec([x]));
             assert_eq!(
-                u8::from(a.contains_point(&point)).to_string(),
+                u8::from(a.contains_point(&point).unwrap()).to_string(),
                 run_oracle(&args)
             );
         }
@@ -9809,15 +9963,15 @@ fn stage2d_set_union_optima_match_c() {
         .union(Set::from_basic_set(second.basic_set(&ctx)));
     let dom = Set::from_basic_set(domain.basic_set(&ctx)).params();
     for (op, graph) in [
-        ("lexmin", set.clone().lexmin()),
-        ("lexmax", set.clone().lexmax()),
+        ("lexmin", set.clone().unwrap().lexmin().unwrap()),
+        ("lexmax", set.clone().unwrap().lexmax().unwrap()),
         (
             "lexmin-pw",
-            Set::from_pw_multi_aff(set.clone().lexmin_pw_multi_aff()),
+            Set::from_pw_multi_aff(set.clone().unwrap().lexmin_pw_multi_aff().unwrap()).unwrap(),
         ),
         (
             "lexmax-pw",
-            Set::from_pw_multi_aff(set.clone().lexmax_pw_multi_aff()),
+            Set::from_pw_multi_aff(set.clone().unwrap().lexmax_pw_multi_aff().unwrap()).unwrap(),
         ),
     ] {
         let mut args = stage2d_args(op, &ctx, true, &[first, second]);
@@ -9825,8 +9979,20 @@ fn stage2d_set_union_optima_match_c() {
         assert_eq!(run_oracle(&args), "1");
     }
     for (op, (graph, empty)) in [
-        ("partial-min", set.clone().partial_lexmin(dom.clone())),
-        ("partial-max", set.clone().partial_lexmax(dom.clone())),
+        (
+            "partial-min",
+            set.clone()
+                .unwrap()
+                .partial_lexmin(dom.clone().unwrap())
+                .unwrap(),
+        ),
+        (
+            "partial-max",
+            set.clone()
+                .unwrap()
+                .partial_lexmax(dom.clone().unwrap())
+                .unwrap(),
+        ),
     ] {
         let mut args = stage2d_args(op, &ctx, true, &[first, second]);
         args.push("1".into());
@@ -9836,12 +10002,18 @@ fn stage2d_set_union_optima_match_c() {
         assert_eq!(run_oracle(&args), "1\n1");
     }
     for (op, graph) in [
-        ("dim-min", Set::from_pw_aff(set.clone().dim_min(1))),
-        ("dim-max", Set::from_pw_aff(set.dim_max(1))),
+        (
+            "dim-min",
+            Set::from_pw_aff(set.clone().unwrap().dim_min(1).unwrap()),
+        ),
+        (
+            "dim-max",
+            Set::from_pw_aff(set.unwrap().dim_max(1).unwrap()),
+        ),
     ] {
         let mut args = stage2d_args(op, &ctx, true, &[first, second]);
         args.push("1".into());
-        stage2d_set(&mut args, &graph);
+        stage2d_set(&mut args, &graph.unwrap());
         assert_eq!(run_oracle(&args), "1");
     }
 }
@@ -9875,28 +10047,35 @@ fn stage2d_map_side_differences_and_dimension_optima_match_c() {
         (
             "subtract-domain",
             domain,
-            map.clone().subtract_domain(dom.clone()),
+            map.clone().unwrap().subtract_domain(dom.clone()),
         ),
         (
             "subtract-range",
             range,
             map.clone()
+                .unwrap()
                 .subtract_range(Set::from_basic_set(range.basic_set(&ctx))),
         ),
     ] {
         let mut args = stage2d_args(op, &ctx, false, &[map_a, map_b]);
         args.push("1".into());
         excluded.args(&mut args);
-        stage2d_map(&mut args, &graph);
+        stage2d_map(&mut args, &graph.unwrap());
         assert_eq!(run_oracle(&args), "1");
     }
     for (op, graph) in [
-        ("dim-min", Map::from_pw_aff(map.clone().dim_min(1))),
-        ("dim-max", Map::from_pw_aff(map.dim_max(1))),
+        (
+            "dim-min",
+            Map::from_pw_aff(map.clone().unwrap().dim_min(1).unwrap()),
+        ),
+        (
+            "dim-max",
+            Map::from_pw_aff(map.unwrap().dim_max(1).unwrap()),
+        ),
     ] {
         let mut args = stage2d_args(op, &ctx, false, &[map_a, map_b]);
         args.push("1".into());
-        stage2d_map(&mut args, &graph);
+        stage2d_map(&mut args, &graph.unwrap());
         assert_eq!(run_oracle(&args), "1");
     }
 }
@@ -9921,25 +10100,32 @@ fn stage2d_piecewise_equality_matches_c() {
     let split = left
         .clone()
         .intersect_domain(Set::from_basic_set(positive.basic_set(&ctx)))
+        .unwrap()
         .add_disjoint(
             left.clone()
-                .intersect_domain(Set::from_basic_set(negative.basic_set(&ctx))),
+                .intersect_domain(Set::from_basic_set(negative.basic_set(&ctx)))
+                .unwrap(),
         );
     let unsplit_scalar = PwAff::from_aff(linear);
-    let split_scalar = Map::from_pw_multi_aff(split.clone()).dim_min(0);
+    let split_scalar = Map::from_pw_multi_aff(split.clone().unwrap())
+        .unwrap()
+        .dim_min(0);
 
     let c_left = "{ [x] -> [(1+x)] }";
     let c_right = "{ [x] -> [(1+x)] : x >= 0; [x] -> [(1+x)] : x < 0 }";
     for (kind, actual) in [
-        ("scalar", unsplit_scalar.is_equal(&split_scalar)),
-        ("piecewise-multi", left.is_equal(&split)),
+        (
+            "scalar",
+            unsplit_scalar.is_equal(split_scalar.clone().unwrap()),
+        ),
+        ("piecewise-multi", left.is_equal(split.unwrap())),
     ] {
         let args = ["STAGE2D-AFF-EQUAL", kind, c_left, c_right].map(str::to_owned);
-        assert_eq!(u8::from(actual).to_string(), run_oracle(&args));
-        assert!(actual);
+        assert_eq!(u8::from(actual.unwrap()).to_string(), run_oracle(&args));
+        assert!(actual.unwrap());
     }
     let a = MultiPwAff::new(space.clone(), vec![unsplit_scalar], None);
-    let b = MultiPwAff::new(space.clone(), vec![split_scalar], None);
+    let b = MultiPwAff::new(space.clone(), vec![split_scalar.unwrap()], None);
     let args = [
         "STAGE2D-AFF-EQUAL",
         "multi",
@@ -9947,7 +10133,10 @@ fn stage2d_piecewise_equality_matches_c() {
         "{ [x] -> [(1+x : x >= 0; 1+x : x < 0)] }",
     ]
     .map(str::to_owned);
-    assert_eq!(u8::from(a.is_equal(&b)).to_string(), run_oracle(&args));
+    assert_eq!(
+        u8::from(a.is_equal(&b).unwrap()).to_string(),
+        run_oracle(&args)
+    );
 
     let nan = Aff::nan_on_domain(local);
     let scalar_nan = PwAff::from_aff(nan.clone());
@@ -9958,8 +10147,8 @@ fn stage2d_piecewise_equality_matches_c() {
     ] {
         let c_nan = "{ [x] -> [(NaN)] }";
         let args = ["STAGE2D-AFF-EQUAL", kind, c_nan, c_nan].map(str::to_owned);
-        assert_eq!(u8::from(actual).to_string(), run_oracle(&args));
-        assert!(!actual);
+        assert_eq!(u8::from(actual.unwrap()).to_string(), run_oracle(&args));
+        assert!(!actual.unwrap());
     }
     let nan = MultiPwAff::new(space.clone(), vec![scalar_nan], None);
     let args = [
@@ -9969,11 +10158,16 @@ fn stage2d_piecewise_equality_matches_c() {
         "{ [x] -> [NaN] }",
     ]
     .map(str::to_owned);
-    assert_eq!(u8::from(nan.is_equal(&nan)).to_string(), run_oracle(&args));
-    assert!(matches!(
-        Map::try_from_pw_multi_aff(multi_nan),
-        Err(isl::IslError::Invalid(_))
-    ));
+    assert_eq!(
+        u8::from(nan.is_equal(&nan).unwrap()).to_string(),
+        run_oracle(&args)
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Map::from_pw_multi_aff(
+            multi_nan
+        )))
+        .is_err()
+    );
 }
 
 #[test]
@@ -9992,12 +10186,16 @@ fn stage2d_affine_composition_and_projection() {
         function
             .clone()
             .pullback_multi_aff(inner)
+            .unwrap()
             .is_equal(&desired)
+            .unwrap()
     );
     assert!(
         function
             .substitute(0, &PwAff::from_aff(addition))
+            .unwrap()
             .is_equal(&desired)
+            .unwrap()
     );
 
     let limited = Stage2Basic {
@@ -10010,13 +10208,16 @@ fn stage2d_affine_composition_and_projection() {
     let zero = Aff::zero_on_domain(local);
     let expression = PwMultiAff::from_multi_aff(MultiAff::new(map, vec![zero]))
         .intersect_domain(Set::from_basic_set(limited.basic_set(&ctx)));
-    let reduced = expression.project_out(MapDim::In, 1, 1);
+    let reduced = expression.unwrap().project_out(MapDim::In, 1, 1);
     let expected = Stage2Basic {
         eq: &[&[0, 1, 0], &[0, 0, 1]],
         ..Stage2Basic::map(1, 1)
     };
     assert!(
-        Map::from_pw_multi_aff(reduced).is_equal(Map::from_basic_map(expected.basic_map(&ctx)))
+        Map::from_pw_multi_aff(reduced.unwrap())
+            .unwrap()
+            .is_equal(Map::from_basic_map(expected.basic_map(&ctx)))
+            .unwrap()
     );
 }
 
@@ -10035,16 +10236,20 @@ fn stage2d_projected_divisions_and_parameter_compression_match_c() {
     for strategy in [isl::PipContext::Gbr, isl::PipContext::Lexmin] {
         let ctx = Context::with_options(isl::ContextOptions::default().with_pip_context(strategy));
         let projected = original.basic_set(&ctx).project_out(SetDim::Set, 1, 2);
-        let known = projected.compute_divs();
-        assert!(known.divs_known());
+        let known = projected.unwrap().compute_divs();
+        assert!(known.clone().unwrap().divs_known());
         let mut args = stage2d_args("project-compute", &ctx, true, &[original]);
         args.extend(["1".to_owned(), "2".to_owned()]);
-        stage2d_set(&mut args, &known);
+        stage2d_set(&mut args, &known.clone().unwrap());
         assert_eq!(run_oracle(&args), "1", "{strategy:?}");
-        let lifted = known.lift();
-        assert_eq!(lifted.space().tuple_name(SpaceTuple::Set), Some("lifted"));
+        let lifted = known.unwrap().lift();
+        assert_eq!(
+            lifted.clone().unwrap().space().tuple_name(SpaceTuple::Set),
+            Some("lifted")
+        );
         assert!(
             lifted
+                .unwrap()
                 .basic_sets()
                 .all(|part| part.local_space().n_div() == 0)
         );
@@ -10082,7 +10287,7 @@ fn stage2d_small_parametric_integer_programs_match_c() {
             let map = fixture.basic_map(&ctx);
             for (op, optimum) in [("lexmin", map.clone().lexmin()), ("lexmax", map.lexmax())] {
                 let mut args = stage2d_args(op, &ctx, false, &[fixture]);
-                stage2d_map(&mut args, &optimum);
+                stage2d_map(&mut args, &optimum.unwrap());
                 assert_eq!(run_oracle(&args), "1", "{op}, {strategy:?}, {rows:?}");
             }
         }
@@ -10108,7 +10313,7 @@ fn stage2d_basic_set_partial_optima_match_c() {
         ("lexmax", basic.clone().lexmax()),
     ] {
         let mut args = stage2d_args(op, &ctx, true, &[fixture]);
-        stage2d_set(&mut args, &optimum);
+        stage2d_set(&mut args, &optimum.unwrap());
         assert_eq!(run_oracle(&args), "1");
     }
     let parameters = context.basic_set(&ctx).params();
@@ -10117,20 +10322,23 @@ fn stage2d_basic_set_partial_optima_match_c() {
             "partial-min-pw",
             basic
                 .clone()
-                .partial_lexmin_pw_multi_aff(parameters.clone()),
+                .partial_lexmin_pw_multi_aff(parameters.clone().unwrap())
+                .unwrap(),
         ),
         (
             "partial-max-pw",
-            basic.partial_lexmax_pw_multi_aff(parameters),
+            basic
+                .partial_lexmax_pw_multi_aff(parameters.unwrap())
+                .unwrap(),
         ),
     ] {
         let mut args = stage2d_args(op, &ctx, true, &[fixture]);
         args.push("1".into());
         context.args(&mut args);
-        stage2d_set(&mut args, &Set::from_pw_multi_aff(pma));
+        stage2d_set(&mut args, &Set::from_pw_multi_aff(pma).unwrap());
         stage2d_set(&mut args, &remainder);
         assert_eq!(run_oracle(&args), "1\n1");
-        assert!(!remainder.try_is_empty().unwrap());
+        assert!(!remainder.is_empty().unwrap());
     }
 }
 
@@ -10148,7 +10356,7 @@ fn stage2d_nonparametric_optimum_rows_match_c() {
     ] {
         let mut args = stage2d_args(op, &ctx, true, &[fixture]);
         args.push("structure".into());
-        assert_eq!(stage2c_set_render(&optimum), run_oracle(&args));
+        assert_eq!(stage2c_set_render(&optimum.unwrap()), run_oracle(&args));
     }
 }
 
@@ -10159,7 +10367,7 @@ fn stage2d_parametric_split_rows_match_c() {
     let result = fixture.basic_map(&ctx).lexmin();
     let mut args = stage2d_args("lexmin", &ctx, false, &[fixture]);
     args.push("structure".into());
-    assert_eq!(stage2c_map_render(&result), run_oracle(&args));
+    assert_eq!(stage2c_map_render(&result.unwrap()), run_oracle(&args));
 }
 
 fn stage2e_args(operation: &str, set: bool, operands: &[&str]) -> Vec<String> {
@@ -10225,8 +10433,8 @@ fn stage2e_hulls_keep_input_directions_and_distinguish_shifted_bounds() {
             map.plain_unshifted_simple_hull(),
         ),
     ] {
-        stage2e_check_set(op, &[text], &Set::from_basic_set(set_hull));
-        stage2e_check_map(op, &[map_text], &Map::from_basic_map(map_hull));
+        stage2e_check_set(op, &[text], &Set::from_basic_set(set_hull.unwrap()));
+        stage2e_check_map(op, &[map_text], &Map::from_basic_map(map_hull.unwrap()));
     }
 }
 
@@ -10246,7 +10454,7 @@ fn stage2e_simple_hull_and_gist_preserve_required_strides() {
     for divisor in [2, 4] {
         let subject = stride(12, 0);
         let context = stride(divisor, 0);
-        let result = Set::from_basic_set(subject.gist(context));
+        let result = Set::from_basic_set(subject.gist(context).unwrap());
         let text = format!("{{ [x] : x mod {divisor} = 0 }}");
         stage2e_check_set("gist-basic", &["{ [x] : x mod 12 = 0 }", &text], &result);
     }
@@ -10259,7 +10467,7 @@ fn stage2e_simple_hull_and_gist_preserve_required_strides() {
         stage2e_check_set(
             op,
             &["{ [x] : x mod 4 = 0; [x] : x mod 4 = 2 }"],
-            &Set::from_basic_set(hull),
+            &Set::from_basic_set(hull.unwrap()),
         );
     }
 }
@@ -10282,7 +10490,12 @@ fn stage2e_gist_compresses_equalities_and_uses_union_context_bounds() {
             "{ [x,y] : y >= -1 and x >= 2 }",
             "{ [x,y] : y = 2x and x >= 0 }",
         ],
-        &Set::from_basic_set(subject.basic_set(&ctx).gist(context.basic_set(&ctx))),
+        &Set::from_basic_set(
+            subject
+                .basic_set(&ctx)
+                .gist(context.basic_set(&ctx))
+                .unwrap(),
+        ),
     );
     let left = Stage2Basic {
         ineq: &[&[0, 1, 0], &[-1, 0, 1]],
@@ -10301,9 +10514,13 @@ fn stage2e_gist_compresses_equalities_and_uses_union_context_bounds() {
     stage2e_check_set(
         "gist-union",
         &operands,
-        &subject.clone().gist(context.clone()),
+        &subject.clone().gist(context.clone()).unwrap(),
     );
-    stage2e_check_set("gist-plain", &operands, &subject.plain_gist(context));
+    stage2e_check_set(
+        "gist-plain",
+        &operands,
+        &subject.plain_gist(context).unwrap(),
+    );
 }
 
 #[test]
@@ -10362,7 +10579,7 @@ fn stage2e_map_gist_contexts_align_and_keep_the_other_tuple() {
             "[p0] -> { : p0 >= 0 }",
         ),
     ] {
-        stage2e_check_map(op, &[source, context], &result);
+        stage2e_check_map(op, &[source, context], &result.unwrap());
     }
 }
 
@@ -10395,36 +10612,47 @@ fn stage2e_piecewise_arithmetic_and_comparisons_match_c() {
         "{ [x] -> [(10-x)] : 2 <= x <= 8 }",
     ];
     for (op, value) in [
-        ("pw-add", left.clone().add(right.clone())),
-        ("pw-sub", left.clone().sub(right.clone())),
-        ("pw-min", left.clone().min(right.clone())),
-        ("pw-max", left.clone().max(right.clone())),
-        ("pw-union-add", left.clone().union_add(right.clone())),
-        ("pw-mod", left.clone().mod_val(3)),
+        ("pw-add", left.clone().unwrap().add(right.clone().unwrap())),
+        ("pw-sub", left.clone().unwrap().sub(right.clone().unwrap())),
+        ("pw-min", left.clone().unwrap().min(right.clone().unwrap())),
+        ("pw-max", left.clone().unwrap().max(right.clone().unwrap())),
+        (
+            "pw-union-add",
+            left.clone().unwrap().union_add(right.clone().unwrap()),
+        ),
+        ("pw-mod", left.clone().unwrap().mod_val(3)),
     ] {
-        stage2e_check_map(op, &operands, &Map::from_pw_aff(value));
+        stage2e_check_map(op, &operands, &Map::from_pw_aff(value.unwrap()).unwrap());
     }
-    stage2e_check_map("pw-compare", &operands, &left.clone().lt_map(right.clone()));
+    stage2e_check_map(
+        "pw-compare",
+        &operands,
+        &left
+            .clone()
+            .unwrap()
+            .lt_map(right.clone().unwrap())
+            .unwrap(),
+    );
     let rational = PwAff::from_aff(x.clone().scale_down_val(2));
     let zero = PwAff::from_aff(Aff::zero_on_domain(local));
     stage2e_check_map(
         "pw-compare",
         &["{ [x] -> [(0)] }", "{ [y] -> [(y/2)] }"],
-        &zero.lt_map(rational),
+        &zero.lt_map(rational).unwrap(),
     );
     let fractional = PwAff::from_aff(x.clone().add_constant_val(1).scale_down_val(2));
     stage2e_check_set(
         "pw-pos-set",
         &["{ [x] -> [((x+1)/2)] }", "{ [x] -> [(0)] }"],
-        &fractional.pos_set(),
+        &fractional.pos_set().unwrap(),
     );
     let condition = left_domain.indicator_function();
     stage2e_check_map(
         "indicator",
         &["{ [x] : 0 <= x <= 6 }"],
-        &Map::from_pw_aff(condition.clone()),
+        &Map::from_pw_aff(condition.clone().unwrap()).unwrap(),
     );
-    let value = condition.cond(left, right);
+    let value = condition.unwrap().cond(left.unwrap(), right.unwrap());
     stage2e_check_map(
         "pw-cond",
         &[
@@ -10432,14 +10660,14 @@ fn stage2e_piecewise_arithmetic_and_comparisons_match_c() {
             operands[0],
             operands[1],
         ],
-        &Map::from_pw_aff(value),
+        &Map::from_pw_aff(value.unwrap()).unwrap(),
     );
     let a = PwAff::from_aff(x.add_constant_val(1).scale_down_val(3));
     for (op, value) in [("pw-floor", a.clone().floor()), ("pw-ceil", a.ceil())] {
         stage2e_check_map(
             op,
             &["{ [x] -> [((x+1)/3)] }", operands[1]],
-            &Map::from_pw_aff(value),
+            &Map::from_pw_aff(value.unwrap()).unwrap(),
         );
     }
 }
@@ -10455,12 +10683,12 @@ fn stage2e_multi_piecewise_conversion_preimages_and_bounds_match_c() {
     );
     let mapping = isl::MultiPwAff::from_multi_aff(mapping);
     let converted = PwMultiAff::from_multi_pw_aff(mapping.clone());
-    let mapping = isl::MultiPwAff::from_pw_multi_aff(converted);
+    let mapping = isl::MultiPwAff::from_pw_multi_aff(converted.unwrap());
     let text = "{ [x] -> [(2x+1)] }";
     stage2e_check_map(
         "mpa-convert",
         &[text],
-        &Map::from_multi_pw_aff(mapping.clone()),
+        &Map::from_multi_pw_aff(mapping.clone().unwrap()).unwrap(),
     );
     let set = Set::from_basic_set(
         Stage2Basic {
@@ -10472,18 +10700,20 @@ fn stage2e_multi_piecewise_conversion_preimages_and_bounds_match_c() {
     stage2e_check_set(
         "mpa-preimage",
         &[text, "{ [x] : 1 <= x <= 7 }"],
-        &set.preimage_multi_pw_aff(mapping.clone()),
+        &set.preimage_multi_pw_aff(mapping.clone().unwrap()).unwrap(),
     );
     let map = Map::universe(MapSpace::anonymous(&ctx, 0, 1, 1));
     stage2e_check_map(
         "mpa-upper",
         &[text, "{ [x] -> [y] }"],
-        &map.clone().upper_bound_multi_pw_aff(mapping.clone()),
+        &map.clone()
+            .upper_bound_multi_pw_aff(mapping.clone().unwrap())
+            .unwrap(),
     );
     stage2e_check_map(
         "mpa-lower",
         &[text, "{ [x] -> [y] }"],
-        &map.lower_bound_multi_pw_aff(mapping),
+        &map.lower_bound_multi_pw_aff(mapping.unwrap()).unwrap(),
     );
 }
 
@@ -10508,7 +10738,7 @@ fn stage2e_union_composition_and_predicates_match_c() {
         ("union-subtract", a.clone().subtract(b.clone())),
         ("union-gist", a.clone().gist(b.clone())),
     ] {
-        stage2e_check_map(op, &text, &result.as_map());
+        stage2e_check_map(op, &text, &result.unwrap().as_map().unwrap());
     }
     let local = LocalSpace::from(ctx.map_space(0, 1, 1).set_range_tuple_name("other"));
     let different_target = Map::from_basic_map(BasicMap::from_constraints(
@@ -10516,7 +10746,7 @@ fn stage2e_union_composition_and_predicates_match_c() {
         b_data.constraints(&local),
     ));
     let both = a.clone().add_map(different_target);
-    assert!(!both.is_single_valued());
+    assert!(!both.is_single_valued().unwrap());
     let oracle = stage2e_args(
         "union-predicates",
         false,
@@ -10526,9 +10756,9 @@ fn stage2e_union_composition_and_predicates_match_c() {
         run_oracle(&oracle),
         format!(
             "{}|{}|{}",
-            u8::from(both.is_subset(&a)),
-            u8::from(both.is_equal(&a)),
-            u8::from(both.is_single_valued())
+            u8::from(both.is_subset(&a).unwrap()),
+            u8::from(both.is_equal(&a).unwrap()),
+            u8::from(both.is_single_valued().unwrap())
         ),
     );
 }
@@ -10563,7 +10793,7 @@ fn stage2e_integer_gist_tightens_compressed_rows_and_removes_integer_redundancy(
             ..Stage2Basic::map(0, 2)
         }
         .basic_set(&ctx);
-        let result = Set::from_basic_set(subject.gist(context));
+        let result = Set::from_basic_set(subject.gist(context).unwrap());
         stage2e_check_set("gist-basic", &[source, context_text], &result);
     }
 }
@@ -10586,13 +10816,19 @@ fn stage2e_union_expression_conversions_and_optima_match_c() {
     stage2e_check_map(
         "upma-add",
         &[left_text, right_text],
-        &UnionMap::from_union_pw_multi_aff(a.clone().add(b)).as_map(),
+        &UnionMap::from_union_pw_multi_aff(a.clone().unwrap().add(b.unwrap()).unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
-    let value = isl::MultiUnionPwAff::from_union_pw_multi_aff(a);
+    let value = isl::MultiUnionPwAff::from_union_pw_multi_aff(a.unwrap());
     stage2e_check_map(
         "mupa-graph",
         &["[{ [x] -> [(x)] }, { [x] -> [(-x)] }]"],
-        &UnionMap::from_multi_union_pw_aff(value.clone()).as_map(),
+        &UnionMap::from_multi_union_pw_aff(value.clone().unwrap().unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
     let domain = UnionSet::from_basic_set(
         Stage2Basic {
@@ -10609,25 +10845,30 @@ fn stage2e_union_expression_conversions_and_optima_match_c() {
             "[{ [x] -> [(x)] }, { [x] -> [(-x)] }]",
         ],
     );
-    let min = domain.min_multi_union_pw_aff(&value);
-    let max = domain.max_multi_union_pw_aff(&value);
+    let min = domain.min_multi_union_pw_aff(&value.clone().unwrap().unwrap());
+    let max = domain.max_multi_union_pw_aff(&value.unwrap().unwrap());
     assert_eq!(
         run_oracle(&args),
         format!(
             "{},{}|{},{}",
-            min.at(0).to_i64().unwrap(),
-            max.at(0).to_i64().unwrap(),
-            min.at(1).to_i64().unwrap(),
-            max.at(1).to_i64().unwrap()
+            min.clone().unwrap().at(0).to_i64().unwrap(),
+            max.clone().unwrap().at(0).to_i64().unwrap(),
+            min.unwrap().at(1).to_i64().unwrap(),
+            max.unwrap().at(1).to_i64().unwrap()
         )
     );
     stage2e_check_map(
         "upa-add",
         &["{ [x] -> [(x)] }", "{ [x] -> [(x+1)] }"],
         &UnionMap::from_union_pw_aff(
-            UnionPwAff::from_aff(x.clone()).add(UnionPwAff::from_aff(x.add_constant_val(1))),
+            UnionPwAff::from_aff(x.clone())
+                .unwrap()
+                .add(UnionPwAff::from_aff(x.add_constant_val(1)).unwrap())
+                .unwrap(),
         )
-        .as_map(),
+        .unwrap()
+        .as_map()
+        .unwrap(),
     );
 }
 
@@ -10644,12 +10885,12 @@ fn stage2e_union_lexopt_preimages_and_deltas_match_c() {
         ("union-lexmin", union.clone().lexmin()),
         ("union-lexmax", union.clone().lexmax()),
     ] {
-        stage2e_check_map(op, &[text, "{ }"], &result.as_map());
+        stage2e_check_map(op, &[text, "{ }"], &result.unwrap().as_map().unwrap());
     }
     stage2e_check_set(
         "union-deltas",
         &[text, "{ }"],
-        &union.clone().deltas().as_set(),
+        &union.clone().deltas().unwrap().as_set().unwrap(),
     );
     let local = LocalSpace::from(ctx.set_space(0, 1));
     let value = Aff::var_on_domain(local, SetDim::Set, 0).scale_val(2);
@@ -10657,7 +10898,11 @@ fn stage2e_union_lexopt_preimages_and_deltas_match_c() {
     stage2e_check_map(
         "union-preimage",
         &[text, "{ }", "{ [x] -> [(2x)] }"],
-        &union.preimage_domain_union_pw_multi_aff(multi).as_map(),
+        &union
+            .preimage_domain_union_pw_multi_aff(multi.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 }
 
@@ -10677,7 +10922,7 @@ fn stage2e_affine_gist_and_piecewise_pullbacks_match_c() {
     stage2e_check_map(
         "pw-gist",
         &["{ [x] -> [(floor(x/3))] }", "{ [x] -> [(0)] }", "{ [7] }"],
-        &Map::from_pw_aff(value.clone().gist(domain)),
+        &Map::from_pw_aff(value.clone().gist(domain).unwrap()).unwrap(),
     );
     let inner = PwMultiAff::from_pw_aff(PwAff::from_aff(x.scale_val(2).add_constant_val(1)));
     stage2e_check_map(
@@ -10687,7 +10932,7 @@ fn stage2e_affine_gist_and_piecewise_pullbacks_match_c() {
             "{ [x] -> [(0)] }",
             "{ [x] -> [(2x+1)] }",
         ],
-        &Map::from_pw_aff(value.pullback_pw_multi_aff(inner)),
+        &Map::from_pw_aff(value.pullback_pw_multi_aff(inner).unwrap()).unwrap(),
     );
 }
 
@@ -10714,7 +10959,7 @@ fn stage2e_union_set_operations_match_c() {
         ("union-subtract", left.clone().subtract(right.clone())),
         ("union-gist", left.gist(right)),
     ] {
-        stage2e_check_set(op, &text, &actual.as_set());
+        stage2e_check_set(op, &text, &actual.unwrap().as_set().unwrap());
     }
 }
 
@@ -10731,18 +10976,52 @@ fn stage2e_zero_output_conversion_retains_the_explicit_domain() {
     let space = MapSpace::anonymous(&ctx, 0, 1, 0);
     let value = isl::MultiPwAff::new(space, Vec::new(), Some(domain.clone()));
     let common = PwMultiAff::from_multi_pw_aff(value);
-    assert!(common.domain().is_equal(&domain));
-    let separate = isl::MultiPwAff::from_pw_multi_aff(common);
-    assert!(separate.domain().is_equal(&domain));
-    let union = isl::MultiUnionPwAff::from_multi_pw_aff(separate);
+    assert!(
+        common
+            .clone()
+            .unwrap()
+            .domain()
+            .unwrap()
+            .is_equal(&domain)
+            .unwrap()
+    );
+    let separate = isl::MultiPwAff::from_pw_multi_aff(common.unwrap());
+    assert!(
+        separate
+            .clone()
+            .unwrap()
+            .domain()
+            .unwrap()
+            .is_equal(&domain)
+            .unwrap()
+    );
+    let union = isl::MultiUnionPwAff::from_multi_pw_aff(separate.unwrap());
     let union_domain = UnionSet::from_set(domain);
-    assert!(union.domain().is_equal(&union_domain));
-    let restored = UnionPwMultiAff::from_multi_union_pw_aff(union.clone());
-    assert!(restored.domain().is_equal(&union_domain));
+    assert!(
+        union
+            .clone()
+            .unwrap()
+            .domain()
+            .unwrap()
+            .is_equal(&union_domain)
+            .unwrap()
+    );
+    let restored = UnionPwMultiAff::from_multi_union_pw_aff(union.clone().unwrap());
+    assert!(
+        restored
+            .unwrap()
+            .domain()
+            .unwrap()
+            .is_equal(&union_domain)
+            .unwrap()
+    );
     stage2e_check_map(
         "mupa-graph",
         &["([] : { [x] : 3 <= x <= 6 })"],
-        &UnionMap::from_multi_union_pw_aff(union).as_map(),
+        &UnionMap::from_multi_union_pw_aff(union.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 }
 
@@ -10764,7 +11043,11 @@ fn stage2e_set_bounds_apply_parameter_expressions() {
         ),
         ("mpa-upper", set.upper_bound_multi_pw_aff(value)),
     ] {
-        stage2e_check_set(op, &["[p] -> { [(p/2)] }", "[p] -> { [x] }"], &result);
+        stage2e_check_set(
+            op,
+            &["[p] -> { [(p/2)] }", "[p] -> { [x] }"],
+            &result.unwrap(),
+        );
     }
 }
 
@@ -10778,14 +11061,16 @@ fn stage2e_union_map_comparison_at_affine_tuples_matches_c() {
     for (op, result) in [
         (
             "union-eq-at",
-            relation.clone().eq_at_multi_union_pw_aff(mapping.clone()),
+            relation
+                .clone()
+                .eq_at_multi_union_pw_aff(mapping.clone().unwrap()),
         ),
         (
             "union-lex-at",
-            relation.lex_lt_at_multi_union_pw_aff(mapping),
+            relation.lex_lt_at_multi_union_pw_aff(mapping.unwrap()),
         ),
     ] {
-        stage2e_check_map(op, &operands, &result.as_map());
+        stage2e_check_map(op, &operands, &result.unwrap().as_map().unwrap());
     }
 }
 
@@ -10879,7 +11164,7 @@ fn stage3a_read_map(ctx: &Context, args: &[String]) -> Map {
 fn stage3a_compare_coalesce(ctx: &Context, mut args: Vec<String>, input: &Set) -> usize {
     let coalesced = input
         .clone()
-        .try_coalesce()
+        .coalesce()
         .unwrap_or_else(|err| panic!("{args:?}: {err}"));
     args.push(u8::from(ctx.coalesce_bounded_wrapping()).to_string());
     args.push(u8::from(ctx.coalesce_preserve_locals()).to_string());
@@ -10934,14 +11219,21 @@ fn stage3a_coalesce_preserves_shared_intersections() {
         let input = lhs.intersect(rhs);
         let shared = input.clone();
         let mut before = Vec::new();
-        stage2d_set(&mut before, &shared);
+        stage2d_set(&mut before, &shared.clone().unwrap());
         let mut args = stage3a_args("intersection", true, left);
         args.push(right.into());
-        stage3a_compare_coalesce(&ctx, args, &input);
+        stage3a_compare_coalesce(&ctx, args, &input.clone().unwrap());
         let mut after = Vec::new();
-        stage2d_set(&mut after, &shared);
+        stage2d_set(&mut after, &shared.clone().unwrap());
         assert_eq!(after, before);
-        assert!(input.coalesce().is_equal(&shared));
+        assert!(
+            input
+                .unwrap()
+                .coalesce()
+                .unwrap()
+                .is_equal(shared.unwrap())
+                .unwrap()
+        );
     }
 }
 
@@ -11002,23 +11294,20 @@ fn stage3a_map_to_affine_matches_c() {
     for (is_set, text, valid) in cases {
         let mut args = stage3a_args("extract", is_set, text);
         let result = if is_set {
-            stage3a_read_set(&ctx, &args).try_as_pw_multi_aff()
+            stage3a_read_set(&ctx, &args).as_pw_multi_aff()
         } else {
-            stage3a_read_map(&ctx, &args).try_as_pw_multi_aff()
+            stage3a_read_map(&ctx, &args).as_pw_multi_aff()
         };
         if valid {
             let result = result.unwrap_or_else(|e| panic!("{text}: {e}"));
             if is_set {
-                stage2d_set(&mut args, &Set::from_pw_multi_aff(result));
+                stage2d_set(&mut args, &Set::from_pw_multi_aff(result.unwrap()).unwrap());
             } else {
-                stage2d_map(&mut args, &Map::from_pw_multi_aff(result));
+                stage2d_map(&mut args, &Map::from_pw_multi_aff(result.unwrap()).unwrap());
             }
             assert_eq!(run_oracle(&args), "1", "{text}");
         } else {
-            assert!(
-                matches!(result, Err(isl::IslError::Invalid(_))),
-                "{text}: {result:?}"
-            );
+            assert!(matches!(result, Ok(None)), "{text}: {result:?}");
             args.push("invalid".into());
             assert_eq!(run_oracle(&args), "invalid", "{text}");
         }
@@ -11034,9 +11323,8 @@ fn stage3a_basic_set_equalities_match_c() {
     ] {
         let mut args = stage3a_args("basic-equalities", true, text);
         let (_, _, sets) = stage3a_input(&ctx, &args, true);
-        let actual =
-            MultiAff::try_from_basic_set_equalities(sets.into_iter().next().unwrap()).unwrap();
-        stage2d_set(&mut args, &Set::from_multi_aff(actual));
+        let actual = MultiAff::from_basic_set_equalities(sets.into_iter().next().unwrap()).unwrap();
+        stage2d_set(&mut args, &Set::from_multi_aff(actual).unwrap());
         assert_eq!(run_oracle(&args), "1", "{text}");
     }
 }
@@ -11053,21 +11341,21 @@ fn stage3a_coalesce_and_extraction_are_interruptible() {
         ),
     );
     assert!(matches!(
-        ctx.with_max_operations(6, |_| input.clone().try_coalesce()),
-        Err(isl::IslError::QuotaExceeded { .. })
+        ctx.with_max_operations(6, |_| input.clone().coalesce()),
+        Err(isl::LimitError::QuotaExceeded { .. })
     ));
     assert!(matches!(
-        ctx.with_max_operations(6, |_| input.clone().try_as_pw_multi_aff()),
-        Err(isl::IslError::QuotaExceeded { .. })
+        ctx.with_max_operations(6, |_| input.clone().as_pw_multi_aff()),
+        Err(isl::LimitError::QuotaExceeded { .. })
     ));
     ctx.cancel_token().cancel();
     assert!(matches!(
-        input.clone().try_coalesce(),
-        Err(isl::IslError::Aborted)
+        input.clone().coalesce(),
+        Err(isl::LimitError::Aborted)
     ));
     assert!(matches!(
-        input.try_as_pw_multi_aff(),
-        Err(isl::IslError::Aborted)
+        input.as_pw_multi_aff(),
+        Err(isl::LimitError::Aborted)
     ));
 }
 
@@ -11588,7 +11876,7 @@ fn stage3a_coalescing_on_unreduced_unions_matches_c() {
             true,
             "{ [0,0,0]; [a,b,a+b] : a,b >= 0 and a+b > 0 }",
         ),
-        &union,
+        &union.unwrap(),
     );
     let mut after = Vec::new();
     stage2d_set(&mut after, &sibling);
@@ -11653,108 +11941,109 @@ fn stage3a_container_map(op: &str, text: &str, extra: &[&str], actual: &Map) -> 
 }
 
 #[test]
-fn stage3a_container_coalescing_matches_c() {
+fn stage3a_container_coalescing_matches_c() -> isl::LimitResult<()> {
     let ctx = Context::new();
-    let interval = |lo, hi| {
+    let interval = |lo, hi| -> isl::LimitResult<Set> {
         Set::universe(SetSpace::anonymous(&ctx, 0, 1))
-            .lower_bound_val(SetDim::Set, 0, lo)
+            .lower_bound_val(SetDim::Set, 0, lo)?
             .upper_bound_val(SetDim::Set, 0, hi)
     };
-    let a = interval(0, 2);
-    let b = interval(3, 5);
+    let a = interval(0, 2)?;
+    let b = interval(3, 5)?;
     let base = Aff::var_on_domain(LocalSpace::from(a.space().clone()), SetDim::Set, 0);
-    let split =
-        PwAff::from_piece(a.clone(), base.clone()).add_disjoint(PwAff::from_piece(b.clone(), base));
+    let split = PwAff::from_piece(a.clone(), base.clone())?
+        .add_disjoint(PwAff::from_piece(b.clone(), base)?)?;
     let text = "{ [x] -> [(x)] : 0 <= x <= 2; [x] -> [(x)] : 3 <= x <= 5 }";
 
-    let pw = split.clone().coalesce();
-    let graph = Map::from_pw_aff(pw.clone());
+    let pw = split.clone().coalesce()?;
+    let graph = Map::from_pw_aff(pw.clone())?;
     assert_eq!(
         stage3a_container_map("pw-aff", text, &[], &graph).0,
-        pw.len()
+        pw.clone().len()
     );
-    assert_eq!(pw.len(), 1);
-    assert_eq!(pw.domain().n_basic_set(), 1);
+    assert_eq!(pw.clone().len(), 1);
+    assert_eq!(pw.domain()?.n_basic_set(), 1);
 
     let pma = PwMultiAff::from_pw_aff(split.clone());
-    let coalesced = pma.clone().coalesce();
-    let graph = Map::from_pw_multi_aff(coalesced.clone());
+    let coalesced = pma.clone().coalesce()?;
+    let graph = Map::from_pw_multi_aff(coalesced.clone())?;
     assert_eq!(
         stage3a_container_map("pw-multi-aff", text, &[], &graph).0,
-        coalesced.len()
+        coalesced.clone().len()
     );
-    assert_eq!(coalesced.domain().n_basic_set(), 1);
+    assert_eq!(coalesced.domain()?.n_basic_set(), 1);
 
-    let input = isl::MultiPwAff::from_pw_multi_aff(pma.clone());
-    let output = input.coalesce();
-    let graph = Map::from_multi_pw_aff(output.clone());
+    let input = isl::MultiPwAff::from_pw_multi_aff(pma.clone())?;
+    let output = input.coalesce()?;
+    let graph = Map::from_multi_pw_aff(output.clone())?;
     assert_eq!(
         stage3a_container_map("multi-pw-aff", text, &[], &graph).0,
-        output.at(0).len()
+        output.clone().at(0).len()
     );
-    assert_eq!(output.at(0).domain().n_basic_set(), 1);
+    assert_eq!(output.at(0).domain()?.n_basic_set(), 1);
 
-    let union_scalar = UnionPwAff::from_pw_aff(split).coalesce();
-    let entry = union_scalar.entries().next().unwrap();
+    let union_scalar = UnionPwAff::from_pw_aff(split)?.coalesce()?;
+    let entry = union_scalar.clone().entries().next().unwrap();
     assert_eq!(
         stage3a_container_map(
             "union-pw-aff",
             text,
             &[],
-            &UnionMap::from_union_pw_aff(union_scalar).as_map()
+            &UnionMap::from_union_pw_aff(union_scalar)?.as_map()?
         )
         .0,
         entry.len()
     );
-    assert_eq!(entry.domain().n_basic_set(), 1);
+    assert_eq!(entry.domain()?.n_basic_set(), 1);
 
-    let union_tuple = UnionPwMultiAff::from_pw_multi_aff(pma.clone()).coalesce();
-    let entry = union_tuple.entries().next().unwrap();
+    let union_tuple = UnionPwMultiAff::from_pw_multi_aff(pma.clone())?.coalesce()?;
+    let entry = union_tuple.clone().entries().next().unwrap();
     assert_eq!(
         stage3a_container_map(
             "union-pw-multi-aff",
             text,
             &[],
-            &UnionMap::from_union_pw_multi_aff(union_tuple).as_map()
+            &UnionMap::from_union_pw_multi_aff(union_tuple)?.as_map()?
         )
         .0,
         entry.len()
     );
-    assert_eq!(entry.domain().n_basic_set(), 1);
+    assert_eq!(entry.domain()?.n_basic_set(), 1);
 
-    let mupa =
-        isl::MultiUnionPwAff::from_multi_pw_aff(isl::MultiPwAff::from_pw_multi_aff(pma)).coalesce();
-    let entry = mupa.at(0).entries().next().unwrap();
-    let graph = UnionMap::from_multi_union_pw_aff(mupa).as_map();
+    let mupa = isl::MultiUnionPwAff::from_multi_pw_aff(isl::MultiPwAff::from_pw_multi_aff(pma)?)?
+        .coalesce()?;
+    let entry = mupa.clone().at(0).entries().next().unwrap();
+    let graph = UnionMap::from_multi_union_pw_aff(mupa)?.as_map()?;
     assert_eq!(
         stage3a_container_map("multi-union-pw-aff", text, &[], &graph).0,
         entry.len()
     );
-    assert_eq!(entry.domain().n_basic_set(), 1);
+    assert_eq!(entry.domain()?.n_basic_set(), 1);
 
     let union = UnionMap::from_map(stage3a_read_map(
         &ctx,
         &stage3a_args("coalesce", false, text),
     ));
-    let sibling = union.clone().as_map();
-    let actual = union.coalesce().as_map();
+    let sibling = union.clone().as_map()?;
+    let actual = union.coalesce()?.as_map()?;
     assert_eq!(
-        stage3a_container_map("union-map", text, &[], &actual).1,
-        actual.n_basic_map()
+        stage3a_container_map("union-map", text, &[], &actual.clone()).1,
+        actual.clone().n_basic_map()
     );
     assert_eq!(sibling.n_basic_map(), 2);
-    assert!(actual.is_equal(&sibling));
+    assert!(actual.is_equal(sibling)?);
 
-    let actual = UnionSet::from_set(a.union(b)).coalesce().as_set();
+    let actual = UnionSet::from_set(a.union(b)?).coalesce()?.as_set()?;
     let mut args =
         stage3a_container_args("union-set", "{ [x] : 0 <= x <= 2; [x] : 3 <= x <= 5 }", &[]);
-    stage2d_set(&mut args, &actual);
+    stage2d_set(&mut args, &actual.clone());
     assert_eq!(run_oracle(&args), format!("0 {} 1", actual.n_basic_set()));
 
-    let nan = Aff::nan_on_domain(LocalSpace::from(interval(0, 0).space().clone()));
-    let distinct = PwAff::from_piece(interval(0, 2), nan.clone())
-        .add_disjoint(PwAff::from_piece(interval(3, 5), nan));
-    assert_eq!(distinct.coalesce().len(), 2);
+    let nan = Aff::nan_on_domain(LocalSpace::from(interval(0, 0)?.space().clone()));
+    let distinct = PwAff::from_piece(interval(0, 2)?, nan.clone())?
+        .add_disjoint(PwAff::from_piece(interval(3, 5)?, nan)?)?;
+    assert_eq!(distinct.coalesce()?.len(), 2);
+    Ok(())
 }
 
 #[test]
@@ -11763,43 +12052,58 @@ fn stage3a_union_affine_extraction_matches_c() {
     let text = "{ [x] -> [y = floor(x/3), z = x] : x >= 0 }";
     let map = stage3a_read_map(&ctx, &stage3a_args("extract", false, text));
     let union = UnionMap::from_map(map.clone());
-    let value = union.clone().as_union_pw_multi_aff();
-    let graph = UnionMap::from_union_pw_multi_aff(value.clone()).as_map();
-    stage3a_container_map("from-union-map", text, &[], &graph);
+    let value = union.clone().as_union_pw_multi_aff().unwrap().unwrap();
+    let graph = UnionMap::from_union_pw_multi_aff(value.clone())
+        .unwrap()
+        .as_map();
+    stage3a_container_map("from-union-map", text, &[], &graph.unwrap());
     for coordinates in [union.as_multi_union_pw_aff(), value.as_multi_union_pw_aff()] {
-        let graph = UnionMap::from_multi_union_pw_aff(coordinates).as_map();
-        stage3a_container_map("coordinates-from-union-map", text, &[], &graph);
+        let graph = UnionMap::from_multi_union_pw_aff(coordinates.unwrap().unwrap())
+            .unwrap()
+            .as_map();
+        stage3a_container_map("coordinates-from-union-map", text, &[], &graph.unwrap());
     }
 
     let text = "[n] -> { [2n,n+1] : n >= 0 }";
     let set = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, text));
-    let value = UnionPwMultiAff::from_union_set(UnionSet::from_set(set));
+    let value = UnionPwMultiAff::from_union_set(UnionSet::from_set(set))
+        .unwrap()
+        .unwrap();
     let actual = Set::from_pw_multi_aff(value.entries().next().unwrap());
     let mut args = stage3a_container_args("from-union-set", text, &[]);
-    stage2d_set(&mut args, &actual);
+    stage2d_set(&mut args, &actual.unwrap());
     assert_eq!(run_oracle(&args), "1 1 1");
 
     let text = "{ [x,y] : 0 <= x <= 4 and y = x+1 }";
     let set = stage3a_read_set(&ctx, &stage3a_args("coalesce", true, text));
     let union = UnionSet::from_set(set);
-    assert!(UnionPwMultiAff::try_from_union_set(union.clone()).is_err());
+    assert!(
+        UnionPwMultiAff::from_union_set(union.clone())
+            .unwrap()
+            .is_none()
+    );
     let identity = union.identity_union_pw_multi_aff();
     stage3a_container_map(
         "union-set-identity",
         text,
         &[],
-        &UnionMap::from_union_pw_multi_aff(identity).as_map(),
+        &UnionMap::from_union_pw_multi_aff(identity.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 
     let empty = UnionMap::empty(ctx.params_space(0));
     assert!(
         empty
             .clone()
-            .try_as_union_pw_multi_aff()
+            .as_union_pw_multi_aff()
+            .unwrap()
             .unwrap()
             .is_empty()
+            .unwrap()
     );
-    assert!(empty.try_as_multi_union_pw_aff().is_err());
+    assert!(empty.as_multi_union_pw_aff().unwrap().is_none());
     let mut args = stage3a_container_args("coordinates-from-union-map", "{ }", &[]);
     args.push("invalid".into());
     assert_eq!(run_oracle(&args), "invalid");
@@ -11828,9 +12132,9 @@ fn stage3a_union_affine_extraction_matches_c() {
         let zero = Aff::zero_on_domain(LocalSpace::from(from.clone()));
         Map::from_multi_aff(MultiAff::new(space, vec![zero]))
     };
-    let mixed = UnionMap::from_map(graph(&a, &x)).add_map(graph(&b, &y));
-    assert!(mixed.clone().try_as_union_pw_multi_aff().is_ok());
-    assert!(mixed.try_as_multi_union_pw_aff().is_err());
+    let mixed = UnionMap::from_map(graph(&a, &x).unwrap()).add_map(graph(&b, &y).unwrap());
+    assert!(mixed.clone().as_union_pw_multi_aff().is_ok());
+    assert!(mixed.as_multi_union_pw_aff().unwrap().is_none());
     let mut args = stage3a_container_args(
         "coordinates-from-union-map",
         "{ A[i] -> X[0]; B[i] -> Y[0] }",
@@ -11839,8 +12143,8 @@ fn stage3a_union_affine_extraction_matches_c() {
     args.push("invalid".into());
     assert_eq!(run_oracle(&args), "invalid");
 
-    let conflicting = UnionMap::from_map(graph(&a, &x)).add_map(graph(&a, &y));
-    assert!(conflicting.try_as_union_pw_multi_aff().is_err());
+    let conflicting = UnionMap::from_map(graph(&a, &x).unwrap()).add_map(graph(&a, &y).unwrap());
+    assert!(conflicting.as_union_pw_multi_aff().unwrap().is_none());
     let mut args = stage3a_container_args("from-union-map", "{ A[i] -> X[0]; A[i] -> Y[0] }", &[]);
     args.push("invalid".into());
     assert_eq!(run_oracle(&args), "invalid");
@@ -11853,8 +12157,9 @@ fn stage3a_parametric_liftings_match_c() {
     let domain_space = SetSpace::set_from_params(params.clone()).insert_set_dims(0, 1);
     let domain = Set::universe(domain_space)
         .lower_bound_val(SetDim::Set, 0, 0)
+        .unwrap()
         .upper_bound_val(SetDim::Set, 0, 3);
-    let domain = UnionSet::from_set(domain);
+    let domain = UnionSet::from_set(domain.unwrap());
     let p = Aff::var_on_domain(LocalSpace::from(params.clone()), SetDim::Param, 0);
     let pa = PwAff::from_aff(p.clone().scale_down_val(3).floor());
     let text = "[p] -> { [x] : 0 <= x <= 3 }";
@@ -11863,7 +12168,10 @@ fn stage3a_parametric_liftings_match_c() {
         "pw-aff-on-domain",
         text,
         &["[p] -> { [(floor(p/3))] }"],
-        &UnionMap::from_union_pw_aff(lifted).as_map(),
+        &UnionMap::from_union_pw_aff(lifted.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 
     let range = SetSpace::set_from_params(params.clone()).insert_set_dims(0, 2);
@@ -11873,7 +12181,10 @@ fn stage3a_parametric_liftings_match_c() {
         "multi-val-on-domain",
         text,
         &["[p] -> { [4,-2] }"],
-        &UnionMap::from_multi_union_pw_aff(lifted).as_map(),
+        &UnionMap::from_multi_union_pw_aff(lifted.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 
     let ma = MultiAff::new_in_space(
@@ -11885,7 +12196,10 @@ fn stage3a_parametric_liftings_match_c() {
         "multi-aff-on-domain",
         text,
         &["[p] -> { [(p),(p+1)] }"],
-        &UnionMap::from_multi_union_pw_aff(lifted).as_map(),
+        &UnionMap::from_multi_union_pw_aff(lifted.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 
     let nonnegative = Set::universe(SetSpace::try_from_space(params.clone()).unwrap())
@@ -11893,23 +12207,41 @@ fn stage3a_parametric_liftings_match_c() {
     let negative = Set::universe(SetSpace::try_from_space(params.clone()).unwrap())
         .upper_bound_val(SetDim::Param, 0, -1);
     let reflected = MultiAff::new_in_space(range.into_space(), vec![p.clone().neg(), p]);
-    let value = PwMultiAff::from_piece(nonnegative, ma)
-        .add_disjoint(PwMultiAff::from_piece(negative, reflected));
-    let lifted = isl::MultiUnionPwAff::pw_multi_aff_on_domain(domain.clone(), value);
+    let value = PwMultiAff::from_piece(nonnegative.unwrap(), ma)
+        .unwrap()
+        .add_disjoint(PwMultiAff::from_piece(negative.unwrap(), reflected).unwrap());
+    let lifted = isl::MultiUnionPwAff::pw_multi_aff_on_domain(domain.clone(), value.unwrap());
     stage3a_container_map(
         "pw-multi-aff-on-domain",
         text,
         &["[p] -> { [(p),(p+1)] : p >= 0; [(-p),(p)] : p < 0 }"],
-        &UnionMap::from_multi_union_pw_aff(lifted).as_map(),
+        &UnionMap::from_multi_union_pw_aff(lifted.unwrap())
+            .unwrap()
+            .as_map()
+            .unwrap(),
     );
 
     let zero = isl::MultiUnionPwAff::multi_val_on_domain(
         domain.clone(),
         MultiVal::zero(SetSpace::set_from_params(params)),
     );
-    assert!(zero.explicit_domain().unwrap().is_equal(&domain));
-    let graph = UnionMap::from_multi_union_pw_aff(zero).as_map();
-    stage3a_container_map("multi-val-on-domain", text, &["[p] -> { [] }"], &graph);
+    assert!(
+        zero.clone()
+            .unwrap()
+            .explicit_domain()
+            .unwrap()
+            .is_equal(&domain)
+            .unwrap()
+    );
+    let graph = UnionMap::from_multi_union_pw_aff(zero.unwrap())
+        .unwrap()
+        .as_map();
+    stage3a_container_map(
+        "multi-val-on-domain",
+        text,
+        &["[p] -> { [] }"],
+        &graph.unwrap(),
+    );
 }
 
 #[test]
@@ -11921,26 +12253,25 @@ fn stage3a_parameter_set_rejections_and_aff_div_merging() {
     let param_empty = Set::empty(param_space);
     let param_uset = UnionSet::from_set(param_set.clone());
 
-    assert!(matches!(
-        MultiAff::try_from_basic_set_equalities(param_bset),
-        Err(isl::IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        PwMultiAff::try_from_set(param_set),
-        Err(isl::IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        PwMultiAff::try_from_set(param_empty),
-        Err(isl::IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        UnionPwMultiAff::try_from_union_set(param_uset.clone()),
-        Err(isl::IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        param_uset.try_identity_union_pw_multi_aff(),
-        Err(isl::IslError::Invalid(_))
-    ));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            MultiAff::from_basic_set_equalities(param_bset)
+        }))
+        .is_err()
+    );
+    assert!(PwMultiAff::from_set(param_set).unwrap().is_none());
+    assert!(PwMultiAff::from_set(param_empty).unwrap().is_none());
+    assert!(
+        UnionPwMultiAff::from_union_set(param_uset.clone())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || param_uset.identity_union_pw_multi_aff()
+        ))
+        .is_err()
+    );
 
     let dom_space = SetSpace::anonymous(&ctx, 0, 2);
     let ls = LocalSpace::from(dom_space.clone().into_space());
@@ -11959,14 +12290,14 @@ fn stage3a_parameter_set_rejections_and_aff_div_merging() {
     ));
     let simplified = combined.gist(y_zero.clone());
     let expected = d2.clone().scale_val(2);
-    assert_eq!(simplified.local_space().n_div(), 1);
-    assert!(simplified.plain_is_equal(&expected));
+    assert_eq!(simplified.clone().unwrap().local_space().n_div(), 1);
+    assert!(simplified.unwrap().plain_is_equal(&expected));
 
     let nested = d2.add_constant_val(1).scale_down_val(3).floor();
     let flat_expected = x.add_constant_val(2).scale_down_val(6).floor();
     let nested_gisted = nested.gist(y_zero);
-    assert_eq!(nested_gisted.local_space().n_div(), 1);
-    assert!(nested_gisted.plain_is_equal(&flat_expected));
+    assert_eq!(nested_gisted.clone().unwrap().local_space().n_div(), 1);
+    assert!(nested_gisted.unwrap().plain_is_equal(&flat_expected));
 }
 
 fn stage3b_args(ctx: &Context, op: &str, is_set: bool, input: &str) -> Vec<String> {
@@ -12034,7 +12365,7 @@ fn stage3b_upstream_convex_hulls_match_c_with_both_algorithms() {
 fn stage3b_check_convex(ctx: &Context, operation: &str, input: &str) {
     let mut args = stage3b_args(ctx, operation, true, input);
     let hull = stage3b_set(ctx, &args, None)
-        .try_convex_hull()
+        .convex_hull()
         .unwrap_or_else(|error| panic!("{:?} {input}: {error}", ctx.convex_hull()));
     stage2d_set(&mut args, &Set::from_basic_set(hull));
     assert_eq!(run_oracle(&args), "1", "{args:?}");
@@ -12060,7 +12391,7 @@ fn stage3b_upstream_dual_cones_match_c() {
             .next()
             .unwrap_or_else(|| BasicSet::empty(set.set_space()));
         let dual = basic
-            .try_coefficients()
+            .coefficients()
             .unwrap_or_else(|error| panic!("{input}: {error}"));
         assert!(dual.is_rational());
         stage2d_set(&mut args, &Set::from_basic_set(dual));
@@ -12081,7 +12412,7 @@ fn stage3b_upstream_dual_cones_match_c() {
             .next()
             .unwrap_or_else(|| BasicSet::empty(SetSpace::try_from_space(space.clone()).unwrap()));
         let dual = basic
-            .try_solutions()
+            .solutions()
             .unwrap_or_else(|error| panic!("{input}: {error}"));
         assert!(dual.is_rational());
         stage2d_set(&mut args, &Set::from_basic_set(dual));
@@ -12116,7 +12447,7 @@ fn stage3b_boundedness_matches_c() {
             if dim == SetDim::Param { "0" } else { "2" }.into(),
             pos.to_string(),
         ]);
-        stage3b_compare_bounds(&args, result);
+        stage3b_compare_bounds(&args, result.into_iter().collect::<Result<_, _>>().unwrap());
     }
     let maps = [
         (
@@ -12151,7 +12482,7 @@ fn stage3b_boundedness_matches_c() {
             MapDim::Out => "2",
         };
         args.extend([dim.into(), pos.to_string()]);
-        stage3b_compare_bounds(&args, result);
+        stage3b_compare_bounds(&args, result.into_iter().collect::<Result<_, _>>().unwrap());
     }
 }
 
@@ -12187,14 +12518,14 @@ fn stage3b_lineality_and_hull_variants_match_c() {
         let mut args = stage3b_args(&ctx, op, true, input);
         let set = stage3b_set(&ctx, &args, None);
         let hull = match op {
-            "lineality" => set.basic_sets().next().unwrap().try_lineality_space(),
-            "combined-lineality" => set.try_combined_lineality_space(),
-            "polyhedral" => set.try_polyhedral_hull(),
+            "lineality" => set.basic_sets().next().unwrap().lineality_space(),
+            "combined-lineality" => set.combined_lineality_space(),
+            "polyhedral" => set.polyhedral_hull(),
             "bounded-simple" => {
-                assert!(!set.clone().simple_hull().is_bounded());
-                let result = set.try_bounded_simple_hull();
+                assert!(!set.clone().simple_hull().unwrap().is_bounded().unwrap());
+                let result = set.bounded_simple_hull();
                 assert!(
-                    result.as_ref().is_ok_and(BasicSet::is_bounded),
+                    result.as_ref().is_ok_and(|set| set.is_bounded().unwrap()),
                     "{result:?}"
                 );
                 result
@@ -12224,10 +12555,10 @@ fn stage3b_lineality_and_hull_variants_match_c() {
         let mut args = stage3b_args(&ctx, op, false, input);
         let map = stage3b_map(&ctx, &args, None);
         let hull = match op {
-            "lineality" => map.basic_maps().next().unwrap().try_lineality_space(),
-            "combined-lineality" => map.try_combined_lineality_space(),
-            "convex" => map.try_convex_hull(),
-            "polyhedral" => map.try_polyhedral_hull(),
+            "lineality" => map.basic_maps().next().unwrap().lineality_space(),
+            "combined-lineality" => map.combined_lineality_space(),
+            "convex" => map.convex_hull(),
+            "polyhedral" => map.polyhedral_hull(),
             _ => unreachable!(),
         }
         .unwrap_or_else(|error| panic!("{args:?}: {error}"));
@@ -12274,10 +12605,13 @@ fn stage3b_union_hulls_match_c_by_tuple_space() {
             args.push(model.into());
             stage2d_set(
                 &mut args,
-                &result.extract_set(SetSpace::try_from_space(space).unwrap()),
+                &result
+                    .clone()
+                    .unwrap()
+                    .extract_set(SetSpace::try_from_space(space).unwrap()),
             );
         }
-        assert_eq!(result.len(), 2);
+        assert_eq!(result.unwrap().len(), 2);
         assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
     }
 
@@ -12312,10 +12646,13 @@ fn stage3b_union_hulls_match_c_by_tuple_space() {
         args.push(model.into());
         stage2d_map(
             &mut args,
-            &result.extract_map(MapSpace::try_from_space(space).unwrap()),
+            &result
+                .clone()
+                .unwrap()
+                .extract_map(MapSpace::try_from_space(space).unwrap()),
         );
     }
-    assert_eq!(result.len(), 2);
+    assert_eq!(result.unwrap().len(), 2);
     assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
 }
 
@@ -12343,8 +12680,8 @@ fn stage3b_set_and_union_duals_match_c() {
     );
     let union = UnionSet::from_set(set_a).add_set(set_b);
     let coeff = union.clone().coefficients();
-    assert_eq!(coeff.parameter_space().n_param(), 0);
-    assert_eq!(coeff.len(), 2);
+    assert_eq!(coeff.clone().unwrap().parameter_space().n_param(), 0);
+    assert_eq!(coeff.clone().unwrap().len(), 2);
     let mut args = stage3b_args(
         &ctx,
         "union-coefficients",
@@ -12357,6 +12694,8 @@ fn stage3b_set_and_union_duals_match_c() {
     ] {
         args.push(model.into());
         let entry = coeff
+            .clone()
+            .unwrap()
             .entries()
             .find(|entry| {
                 entry
@@ -12375,8 +12714,8 @@ fn stage3b_set_and_union_duals_match_c() {
     }
     assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
 
-    let solutions = coeff.solutions();
-    assert!(solutions.is_equal(&union));
+    let solutions = coeff.unwrap().solutions();
+    assert!(solutions.clone().unwrap().is_equal(&union).unwrap());
     let mut args = stage3b_args(
         &ctx,
         "union-solutions",
@@ -12390,7 +12729,10 @@ fn stage3b_set_and_union_duals_match_c() {
         args.push(model.into());
         stage2d_set(
             &mut args,
-            &solutions.extract_set(SetSpace::try_from_space(space).unwrap()),
+            &solutions
+                .clone()
+                .unwrap()
+                .extract_set(SetSpace::try_from_space(space).unwrap()),
         );
     }
     assert_eq!(run_oracle(&args), "2\n1\n1", "{args:?}");
@@ -12402,7 +12744,7 @@ fn stage3b_set_and_union_duals_match_c() {
         "{ [x] : 0 <= x <= 2; [x] : 4 <= x <= 5 }",
     );
     let result = stage3b_set(&ctx, &args, None).coefficients();
-    stage2d_set(&mut args, &Set::from_basic_set(result));
+    stage2d_set(&mut args, &Set::from_basic_set(result.unwrap()));
     assert_eq!(run_oracle(&args), "1", "{args:?}");
 
     let space = MapSpace::anonymous(&ctx, 0, 1, 1).wrap().into_space();
@@ -12414,7 +12756,7 @@ fn stage3b_set_and_union_duals_match_c() {
         [[c] -> [a]] : c >= 0 and a = -1 }",
     );
     let result = stage3b_set(&ctx, &args, Some(space)).solutions();
-    stage2d_set(&mut args, &Set::from_basic_set(result));
+    stage2d_set(&mut args, &Set::from_basic_set(result.unwrap()));
     assert_eq!(run_oracle(&args), "1", "{args:?}");
 }
 
@@ -12548,20 +12890,20 @@ fn stage3c_strides_match_c() {
         let info = if is_set {
             let set = stage3c_set(&ctx, text);
             let c_stride = lines.next().unwrap().parse::<i64>().unwrap();
-            assert_eq!(set.stride(pos).to_i64(), Some(c_stride), "{text}");
+            assert_eq!(set.stride(pos).unwrap().to_i64(), Some(c_stride), "{text}");
             set.stride_info(pos)
         } else {
             stage3c_map(&ctx, text).range_stride_info(pos)
         };
-        assert_eq!(info.stride(), stride, "{text}");
+        assert_eq!(info.clone().unwrap().stride(), stride, "{text}");
         let reference = stage3c_aff(
-            info.offset().local_space().space().clone(),
+            info.clone().unwrap().offset().local_space().space().clone(),
             lines.next().unwrap(),
         );
-        let actual = info.offset().clone();
+        let actual = info.unwrap().offset().clone();
         let actual = PwAff::from_aff(actual.mod_val(&stride));
         let reference = PwAff::from_aff(reference.mod_val(&stride));
-        assert!(actual.is_equal(&reference), "{text}");
+        assert!(actual.is_equal(&reference).unwrap(), "{text}");
     }
 }
 
@@ -12585,10 +12927,10 @@ fn stage3c_fixed_boxes_match_c() {
     ] {
         let set = stage3c_set(&ctx, text);
         let hull = set
-            .try_simple_fixed_box_hull()
+            .simple_fixed_box_hull()
             .unwrap_or_else(|e| panic!("{text}: {e}"));
         stage3c_compare_box(&hull, "box-set", text);
-        stage3c_compare_box(&set.lattice_tile(), "tile-set", text);
+        stage3c_compare_box(&set.lattice_tile().unwrap(), "tile-set", text);
     }
     for text in [
         "{ [N] -> [i, N - 4i] : -14 + N <= 16i <= 1 + N }",
@@ -12599,10 +12941,10 @@ fn stage3c_fixed_boxes_match_c() {
     ] {
         let map = stage3c_map(&ctx, text);
         let hull = map
-            .try_range_simple_fixed_box_hull()
+            .range_simple_fixed_box_hull()
             .unwrap_or_else(|e| panic!("{text}: {e}"));
         stage3c_compare_box(&hull, "box-map", text);
-        stage3c_compare_box(&map.range_lattice_tile(), "tile-map", text);
+        stage3c_compare_box(&map.range_lattice_tile().unwrap(), "tile-map", text);
     }
 }
 
@@ -12641,7 +12983,7 @@ fn stage3c_compare_box(actual: &isl::FixedBox, op: &str, text: &str) {
         let actual = PwMultiAff::from_multi_aff(actual.offset().clone());
         let reference = PwMultiAff::from_multi_aff(reference);
         assert!(
-            actual.is_equal(&reference),
+            actual.is_equal(&reference).unwrap(),
             "{op} {text}\n{actual:?}\n{reference:?}"
         );
     }
@@ -12689,25 +13031,34 @@ fn stage3c_scans_match_c() {
         let mut lines = output.lines();
         let count = lines.next().unwrap().parse::<i64>().unwrap();
         let mut points = Vec::new();
-        set.try_foreach_point(|point| {
-            points.push(stage3c_point_key(&point));
-            Ok(())
-        })
-        .unwrap_or_else(|e| panic!("{text}: {e}"));
+        for point in set.points().unwrap() {
+            points.push(stage3c_point_key(&point.unwrap()));
+        }
+
         points.sort_unstable();
         let mut expected: Vec<_> = lines.collect();
         expected.sort_unstable();
         assert_eq!(points, expected, "{text}");
-        assert_eq!(set.count_val().to_i64(), Some(count), "{text}");
-        assert_eq!(set.count_upto(4).to_i64(), Some(count.min(4)), "{text}");
+        assert_eq!(set.count_val().unwrap().to_i64(), Some(count), "{text}");
+        assert_eq!(
+            set.count_upto(4).unwrap().to_i64(),
+            Some(count.min(4)),
+            "{text}"
+        );
         if set.n_basic_set() == 1 {
             let basic = set.basic_sets().next().unwrap();
             let mut basic_points = Vec::new();
-            basic.foreach_point(|point| basic_points.push(stage3c_point_key(&point)));
+            for point in basic.points().unwrap() {
+                basic_points.push(stage3c_point_key(&point.unwrap()));
+            }
             basic_points.sort_unstable();
             assert_eq!(basic_points, expected, "{text}");
-            assert_eq!(basic.count_val().to_i64(), Some(count), "{text}");
-            assert_eq!(basic.count_upto(4).to_i64(), Some(count.min(4)), "{text}");
+            assert_eq!(basic.count_val().unwrap().to_i64(), Some(count), "{text}");
+            assert_eq!(
+                basic.count_upto(4).unwrap().to_i64(),
+                Some(count.min(4)),
+                "{text}"
+            );
         }
     }
 
@@ -12722,13 +13073,20 @@ fn stage3c_scans_match_c() {
         u.add_set(stage3c_set(&ctx, member))
     });
     let mut actual = Vec::new();
-    union.foreach_point(|point| actual.push(stage3c_point_key(&point)));
+    for set in union.entries() {
+        for point in set.points().unwrap() {
+            actual.push(stage3c_point_key(&point.unwrap()));
+        }
+    }
     actual.sort_unstable();
     let output = stage3c_oracle("scan-union", text, None);
     let mut expected: Vec<_> = output.lines().collect();
     expected.sort_unstable();
     assert_eq!(actual, expected);
-    assert_eq!(union.count_val().to_u64(), Some(expected.len() as u64));
+    assert_eq!(
+        union.count_val().unwrap().to_u64(),
+        Some(expected.len() as u64)
+    );
 }
 
 const STAGE3C_VERTICES: &[&str] = &[
@@ -12794,9 +13152,12 @@ fn stage3c_vertex_match(
                 return false;
             }
             let vertex = vertices.vertex(*id);
-            let activity = Set::from_basic_set(vertex.domain());
-            activity.is_equal(&domain)
-                && PwMultiAff::from_piece(activity, vertex.expr()).is_equal(&reference)
+            let activity = Set::from_basic_set(vertex.domain().unwrap());
+            activity.is_equal(&domain).unwrap()
+                && PwMultiAff::from_piece(activity, vertex.expr().unwrap())
+                    .unwrap()
+                    .is_equal(reference.clone().unwrap())
+                    .unwrap()
         })
         .unwrap_or_else(|| panic!("missing Rust vertex for {reference:?}"))
 }
@@ -12851,7 +13212,7 @@ fn stage3c_vertices_and_chambers_match_c() {
         let (_, _, mut sets) = stage3c_input(&ctx, text, true);
         let source = sets.pop().unwrap();
         let vertices = source
-            .try_compute_vertices()
+            .compute_vertices()
             .unwrap_or_else(|e| panic!("{text}: {e}"));
         assert_eq!(vertices.source().space(), source.space(), "{text}");
         assert!(vertices.source().is_rational(), "{text}");
@@ -12871,77 +13232,110 @@ fn stage3c_vertices_and_chambers_match_c() {
         let (mut chambers, expected_disjoint) = stage3c_read_chambers(&vertices, &output, &params);
         let empty = Set::empty(SetSpace::try_from_space(params).unwrap());
         let mut covered = empty.clone();
-        vertices.foreach_cell(|cell| {
-            assert!(cell.domain().is_rational(), "{text}");
-            let domain = Set::from_basic_set(cell.domain().clone());
-            let mut ids = Vec::new();
-            cell.foreach_vertex(|vertex| ids.push(vertex.id()));
-            ids.sort_unstable();
-            let index = chambers
-                .iter()
-                .position(|r| r.ids == ids && r.domain.is_equal(&domain))
-                .unwrap_or_else(|| panic!("missing chamber {domain:?} {ids:?} for {text}"));
-            let mut reference = chambers.swap_remove(index);
-            let mut simplices = Vec::new();
-            cell.foreach_simplex(|simplex| {
-                assert_eq!(simplex.vertex_ids().len(), dimension + 1, "{text}");
-                assert!(simplex.domain().plain_is_equal(cell.domain()));
-                let mut ids = simplex.vertex_ids().to_vec();
+        vertices
+            .foreach_cell(|cell| {
+                assert!(cell.domain().is_rational(), "{text}");
+                let domain = Set::from_basic_set(cell.domain().clone());
+                let mut ids = Vec::new();
+                cell.foreach_vertex(|vertex| {
+                    ids.push(vertex.id());
+                    Ok(())
+                })
+                .unwrap();
                 ids.sort_unstable();
-                simplices.push(ids);
-            });
-            simplices.sort_unstable();
-            reference.simplices.sort_unstable();
-            assert_eq!(simplices, reference.simplices, "{text}");
-            covered = covered.clone().union(domain);
-            stage3c_check_slice(&source, &cell, text, compressed);
-        });
+                let index = chambers
+                    .iter()
+                    .position(|r| r.ids == ids && r.domain.is_equal(&domain).unwrap())
+                    .unwrap_or_else(|| panic!("missing chamber {domain:?} {ids:?} for {text}"));
+                let mut reference = chambers.swap_remove(index);
+                let mut simplices = Vec::new();
+                cell.foreach_simplex(|simplex| {
+                    assert_eq!(simplex.vertex_ids().len(), dimension + 1, "{text}");
+                    assert!(simplex.domain().plain_is_equal(cell.domain()));
+                    let mut ids = simplex.vertex_ids().to_vec();
+                    ids.sort_unstable();
+                    simplices.push(ids);
+                    Ok(())
+                })
+                .unwrap();
+                simplices.sort_unstable();
+                reference.simplices.sort_unstable();
+                assert_eq!(simplices, reference.simplices, "{text}");
+                covered = covered.clone().union(domain).unwrap();
+                stage3c_check_slice(&source, &cell, text, compressed);
+                Ok(())
+            })
+            .unwrap();
         assert!(chambers.is_empty(), "{text}");
         // C exposes integer-tightened constraints when its compression
         // makes implicit equalities explicit.
         let projected = if compressed {
-            source.detect_equalities()
+            source.detect_equalities().unwrap()
         } else {
             source
         }
         .set_rational(true)
-        .params();
-        assert!(Set::from_basic_set(projected).is_equal(&covered), "{text}");
+        .params()
+        .unwrap();
+        assert!(
+            Set::from_basic_set(projected).is_equal(&covered).unwrap(),
+            "{text}"
+        );
 
         let mut disjoint: Vec<Set> = Vec::new();
-        vertices.foreach_disjoint_cell(|cell| {
-            assert!(!cell.domain().is_rational(), "{text}");
-            let domain = Set::from_basic_set(cell.domain().clone());
-            assert!(
-                disjoint
-                    .iter()
-                    .all(|other| domain.clone().intersect(other.clone()).is_empty()),
-                "{text}"
-            );
-            disjoint.push(domain);
-        });
+        vertices
+            .foreach_disjoint_cell(|cell| {
+                assert!(!cell.domain().is_rational(), "{text}");
+                let domain = Set::from_basic_set(cell.domain().clone());
+                assert!(
+                    disjoint.iter().all(|other| domain
+                        .clone()
+                        .intersect(other.clone())
+                        .unwrap()
+                        .is_empty()
+                        .unwrap()),
+                    "{text}"
+                );
+                disjoint.push(domain);
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(disjoint.len(), expected_disjoint.len(), "{text}");
-        let actual = disjoint.into_iter().fold(empty.clone(), Set::union);
-        let expected = expected_disjoint.into_iter().fold(empty, Set::union);
-        assert!(actual.is_equal(&expected), "{text}");
+        let actual = disjoint
+            .into_iter()
+            .fold(empty.clone(), |a, b| a.union(b).unwrap());
+        let expected = expected_disjoint
+            .into_iter()
+            .fold(empty, |a, b| a.union(b).unwrap());
+        assert!(actual.is_equal(&expected).unwrap(), "{text}");
     }
 }
 
 fn stage3c_check_slice(source: &BasicSet, cell: &isl::Cell, text: &str, compressed: bool) {
-    let sample = cell.domain().clone().set_rational(false).sample_point();
+    let sample = cell
+        .domain()
+        .clone()
+        .set_rational(false)
+        .sample_point()
+        .unwrap()
+        .unwrap();
     assert!(!sample.is_void());
-    assert!(cell.domain().contains_point(&sample));
+    assert!(cell.domain().contains_point(&sample).unwrap());
     let mut slice = source.clone().set_rational(true);
     for i in 0..source.space().n_param() {
-        slice = slice.fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i));
+        slice = slice
+            .fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i))
+            .unwrap();
     }
     let mut vertices = Set::empty(source.set_space());
     cell.foreach_vertex(|vertex| {
         let local = LocalSpace::from(source.space().clone());
-        let expr = vertex.expr();
+        let expr = vertex.expr().unwrap();
         let mut point = BasicSet::universe(source.set_space()).set_rational(true);
         for i in 0..source.space().n_param() {
-            point = point.fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i));
+            point = point
+                .fix_val(SetDim::Param, i, sample.coordinate(SetDim::Param, i))
+                .unwrap();
         }
         for (i, aff) in expr.iter().enumerate() {
             let value = aff.eval(&sample);
@@ -12955,11 +13349,14 @@ fn stage3c_check_slice(source: &BasicSet, cell: &isl::Cell, text: &str, compress
             ));
         }
         vertices = vertices.clone().add_basic_set(point);
-    });
-    let hull = vertices.convex_hull().set_rational(true);
+        Ok(())
+    })
+    .unwrap();
+    let hull = vertices.convex_hull().unwrap().set_rational(true);
     assert!(
         Set::from_basic_set(slice.clone().set_rational(!compressed))
-            .is_equal(Set::from_basic_set(hull.clone().set_rational(!compressed))),
+            .is_equal(Set::from_basic_set(hull.clone().set_rational(!compressed)))
+            .unwrap(),
         "{text} at {:?}\nslice: {:?}\nhull: {:?}",
         (0..sample.space().n_param())
             .map(|i| sample.coordinate(SetDim::Param, i))
@@ -12971,7 +13368,6 @@ fn stage3c_check_slice(source: &BasicSet, cell: &isl::Cell, text: &str, compress
 
 #[test]
 fn stage3c_errors_quota_and_cancellation() {
-    use isl::IslError;
     let ctx = Context::new();
     let bounded = stage3c_set(&ctx, "{ [x,y] : 0 <= x <= 100 and 0 <= y-20x <= 2 }");
     let source = bounded.basic_sets().next().unwrap();
@@ -12981,96 +13377,91 @@ fn stage3c_errors_quota_and_cancellation() {
     let map = stage3c_map(&ctx, "{ [x] -> [y] : y >= x }");
 
     assert!(matches!(
-        unbounded.try_count_val(),
-        Err(IslError::Invalid(_))
+        unbounded.count_val(),
+        Err(isl::ScanError::Unbounded)
     ));
-    assert!(matches!(
-        unbounded.try_foreach_point(|_| Ok(())),
-        Err(IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        divisions
+    assert!(matches!(unbounded.points(), Err(isl::ScanError::Unbounded)));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| divisions
             .basic_sets()
             .next()
             .unwrap()
-            .try_compute_vertices(),
-        Err(IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        bounded.try_stride_info(2),
-        Err(IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        params.try_stride_info(0),
-        Err(IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        map.try_range_stride_info(1),
-        Err(IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        params.try_simple_fixed_box_hull(),
-        Err(IslError::Invalid(_))
-    ));
-    assert!(matches!(
-        params.try_lattice_tile(),
-        Err(IslError::Invalid(_))
-    ));
+            .compute_vertices()))
+        .is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded.stride_info(2))).is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| params.stride_info(0))).is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map.range_stride_info(1)))
+            .is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || params.simple_fixed_box_hull()
+        ))
+        .is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| params.lattice_tile())).is_err()
+    );
     for invalid in [ctx.val(-1), ctx.val(1) / 2, ctx.val_infty(), ctx.val_nan()] {
-        assert!(matches!(
-            bounded.try_count_upto(invalid),
-            Err(IslError::Invalid(_))
-        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded.count_upto(invalid)))
+                .is_err()
+        );
     }
 
-    let hull = bounded.simple_fixed_box_hull();
-    assert!(hull.plain_is_equal(&bounded.simple_fixed_box_hull()));
-    assert!(!hull.plain_is_equal(&divisions.simple_fixed_box_hull()));
+    let hull = bounded.simple_fixed_box_hull().unwrap();
+    assert!(hull.plain_is_equal(&bounded.simple_fixed_box_hull().unwrap()));
+    assert!(!hull.plain_is_equal(&divisions.simple_fixed_box_hull().unwrap()));
     assert!(
         !unbounded
             .simple_fixed_box_hull()
-            .plain_is_equal(&unbounded.simple_fixed_box_hull())
+            .unwrap()
+            .plain_is_equal(&unbounded.simple_fixed_box_hull().unwrap())
     );
 
-    let mut visited = 0;
-    let failure = bounded.try_foreach_point(|_| {
-        visited += 1;
-        Err(IslError::Invalid("callback".into()))
-    });
-    assert!(matches!(failure, Err(IslError::Invalid(message)) if message == "callback"));
-    assert_eq!(visited, 1);
+    assert_eq!(bounded.points().unwrap().take(1).count(), 1);
 
+    assert!(matches!(
+        ctx.with_max_operations(3, |_| bounded.count_val()),
+        Err(isl::ScanError::Limit(isl::LimitError::QuotaExceeded { .. }))
+    ));
     for result in [
-        ctx.with_max_operations(3, |_| bounded.try_count_val().map(drop)),
-        ctx.with_max_operations(3, |_| bounded.try_simple_fixed_box_hull().map(drop)),
-        ctx.with_max_operations(3, |_| source.try_compute_vertices().map(drop)),
+        ctx.with_max_operations(3, |_| bounded.simple_fixed_box_hull().map(drop)),
+        ctx.with_max_operations(3, |_| source.compute_vertices().map(drop)),
     ] {
-        assert!(
-            matches!(result, Err(IslError::QuotaExceeded { .. })),
-            "{result:?}"
-        );
+        assert!(matches!(result, Err(isl::LimitError::QuotaExceeded { .. })));
     }
     ctx.cancel_token().cancel();
-    for result in [
-        bounded.try_count_val().map(drop),
-        bounded.try_simple_fixed_box_hull().map(drop),
-        source.try_compute_vertices().map(drop),
-    ] {
-        assert!(matches!(result, Err(IslError::Aborted)), "{result:?}");
-    }
-
+    assert!(matches!(
+        bounded.count_val(),
+        Err(isl::ScanError::Limit(isl::LimitError::Aborted))
+    ));
+    assert_eq!(
+        bounded.simple_fixed_box_hull().unwrap_err(),
+        isl::LimitError::Aborted
+    );
+    assert_eq!(
+        source.compute_vertices().unwrap_err(),
+        isl::LimitError::Aborted
+    );
     let other = Context::new();
     let other_max = other.val(1);
     let other_box = stage3c_set(&other, "{ [x,y] : 0 <= x,y <= 4 }").simple_fixed_box_hull();
     for compare in [
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(bounded.try_count_upto(&other_max));
+            drop(source.count_upto(&other_max));
         })),
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drop(bounded.count_upto(&other_max));
         })),
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = hull.plain_is_equal(&other_box);
+            let _ = hull.plain_is_equal(&other_box.unwrap());
         })),
     ] {
         assert!(compare.is_err());
@@ -13090,38 +13481,62 @@ fn stage3c_vertex_zero_dimensional_and_integral_activity() {
         let (_, _, mut sets) = stage3c_input(&ctx, text, true);
         let source = sets.pop().unwrap();
         let vertices = source
-            .try_compute_vertices()
+            .compute_vertices()
             .unwrap_or_else(|e| panic!("{text}: {e}"));
         let params = source.space().clone().params();
         let output = stage3c_oracle("vertices", text, None);
         let (cells, disjoint) = stage3c_read_chambers(&vertices, &output, &params);
         assert_eq!(vertices.n_cell(), cells.len(), "{text}");
         let mut count = 0;
-        vertices.foreach_vertex(|vertex| {
-            assert_eq!(vertex.id(), count);
-            assert!(vertex.set().is_rational());
-            assert!(!vertex.domain().is_rational());
-            count += 1;
-        });
+        vertices
+            .foreach_vertex(|vertex| {
+                assert_eq!(vertex.id(), count);
+                assert!(vertex.set().is_rational());
+                assert!(!vertex.domain().unwrap().is_rational());
+                count += 1;
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(count, vertices.n_vertex());
         let mut actual = Vec::new();
         vertices
-            .foreach_disjoint_cell(|cell| actual.push(Set::from_basic_set(cell.domain().clone())));
+            .foreach_disjoint_cell(|cell| {
+                actual.push(Set::from_basic_set(cell.domain().clone()));
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(actual.len(), disjoint.len());
         assert!(
             actual
                 .iter()
-                .all(|a| disjoint.iter().any(|c| a.is_equal(c))),
+                .all(|a| disjoint.iter().any(|c| a.is_equal(c).unwrap())),
             "{text}"
         );
     }
 
     let space = ctx.set_space(0, 1);
     let empty = BasicSet::empty(space).compute_vertices();
-    assert_eq!((empty.n_vertex(), empty.n_cell()), (0, 0));
-    empty.foreach_vertex(|_| panic!("empty geometry has a vertex"));
-    empty.foreach_cell(|_| panic!("empty geometry has a chamber"));
-    empty.foreach_disjoint_cell(|_| panic!("empty geometry has a disjoint chamber"));
+    assert_eq!(
+        (
+            empty.clone().unwrap().n_vertex(),
+            empty.clone().unwrap().n_cell()
+        ),
+        (0, 0)
+    );
+    empty
+        .clone()
+        .unwrap()
+        .foreach_vertex(|_| panic!("empty geometry has a vertex"))
+        .unwrap();
+    empty
+        .clone()
+        .unwrap()
+        .foreach_cell(|_| panic!("empty geometry has a chamber"))
+        .unwrap();
+    empty
+        .unwrap()
+        .foreach_disjoint_cell(|_| panic!("empty geometry has a disjoint chamber"))
+        .unwrap();
 }
 
 #[test]
@@ -13136,9 +13551,11 @@ fn stage3c_unknown_locals_large_counts_and_lower_dimensional_simplices() {
             .collect(),
     );
     assert_eq!(basic.local_space().n_div(), 1);
-    assert_eq!(basic.count_val(), ctx.val(2));
+    assert_eq!(basic.count_val().unwrap(), ctx.val(2));
     let mut points = Vec::new();
-    basic.foreach_point(|p| points.push(p.coordinate(SetDim::Set, 0).to_i64().unwrap()));
+    for point in basic.points().unwrap() {
+        points.push(point.unwrap().coordinate(SetDim::Set, 0).to_i64().unwrap());
+    }
     points.sort_unstable();
     assert_eq!(points, [0, 1]);
 
@@ -13146,25 +13563,31 @@ fn stage3c_unknown_locals_large_counts_and_lower_dimensional_simplices() {
     let large = ctx.val(1u128 << 100);
     let interval = BasicSet::universe(space.clone())
         .lower_bound_si(SetDim::Set, 0, 0)
+        .unwrap()
         .upper_bound_val(SetDim::Set, 0, &large);
-    assert_eq!(interval.count_val(), &large + 1);
-    assert_eq!(interval.count_upto(&large), large);
+    assert_eq!(interval.clone().unwrap().count_val().unwrap(), &large + 1);
+    assert_eq!(interval.unwrap().count_upto(&large).unwrap(), large);
 
     let local = LocalSpace::from(ctx.set_space(0, 2));
     let empty = BasicSet::from_constraints(
         local.clone(),
         vec![Constraint::equality(local, ctx.int_vec([-1, 2, 0]))],
     );
-    assert_eq!(empty.count_val(), ctx.val(0));
+    assert_eq!(empty.count_val().unwrap(), ctx.val(0));
 
     let text = "[p] -> { [x,y,z] : z=x+y and 0 <= x,y <= p }";
     let (_, _, mut sets) = stage3c_input(&ctx, text, true);
     let vertices = sets.pop().unwrap().compute_vertices();
     let mut simplices = Vec::new();
-    vertices.cell(0).foreach_simplex(|cell| {
-        assert_eq!(cell.vertex_ids().len(), 3);
-        simplices.push(cell.vertex_ids().to_vec());
-    });
+    vertices
+        .unwrap()
+        .cell(0)
+        .foreach_simplex(|cell| {
+            assert_eq!(cell.vertex_ids().len(), 3);
+            simplices.push(cell.vertex_ids().to_vec());
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(simplices.len(), 2);
     assert_eq!(
         simplices
@@ -13390,14 +13813,14 @@ fn stage3d_upstream_closures_and_powers_match_c() {
             let map = stage3d_map(&ctx, "input", input, None).0;
             let (expected, expected_exact) = stage3d_map(&ctx, op, input, None);
             let (actual, exact) = match op {
-                "power" => map.try_power(),
-                "closure" => map.try_transitive_closure(),
+                "power" => map.power(),
+                "closure" => map.transitive_closure(),
                 _ => unreachable!(),
             }
             .unwrap_or_else(|error| panic!("{algorithm:?} {name}: {error}"));
             assert_eq!(exact, expected_exact, "{algorithm:?} {name}");
             assert_eq!(actual.space(), expected.space(), "{algorithm:?} {name}");
-            assert!(actual.is_equal(&expected), "{algorithm:?} {name}");
+            assert!(actual.is_equal(&expected).unwrap(), "{algorithm:?} {name}");
             if op == "power" {
                 assert_eq!(actual.space().dim_name(SpaceDim::In, 0), Some("k"));
             }
@@ -13424,16 +13847,16 @@ fn stage3d_nonconstant_delta_and_partitioned_paths_match_c() {
         ] {
             let map = stage3d_map(&ctx, "input", input, None).0;
             for (op, result) in [
-                ("closure", map.clone().try_transitive_closure()),
-                ("power", map.clone().try_power()),
-                ("lengths", map.try_reaching_path_lengths()),
+                ("closure", map.clone().transitive_closure()),
+                ("power", map.clone().power()),
+                ("lengths", map.reaching_path_lengths()),
             ] {
                 let (actual, exact) =
                     result.unwrap_or_else(|error| panic!("{algorithm:?} {op} {input}: {error}"));
                 let (expected, expected_exact) = stage3d_map(&ctx, op, input, None);
                 assert_eq!(exact, expected_exact, "{algorithm:?} {op} {input}");
                 assert!(
-                    actual.is_equal(&expected),
+                    actual.is_equal(&expected).unwrap(),
                     "{algorithm:?} {op} {input}\n{actual:?}\n{expected:?}"
                 );
             }
@@ -13452,13 +13875,16 @@ fn stage3d_fixed_powers_match_c() {
     ] {
         let expected = stage3d_map(&ctx, "fixed", input, Some(&exp.to_string())).0;
         let map = stage3d_map(&ctx, "input", input, None).0;
-        assert!(map.fixed_power(exp).is_equal(&expected), "exponent {exp}");
+        assert!(
+            map.fixed_power(exp).unwrap().is_equal(&expected).unwrap(),
+            "exponent {exp}"
+        );
     }
     for exp in [3_i64, -5] {
         let map = stage3d_union(&ctx, "union-input", STAGE3D_MUTUAL, None).0;
         let expected = stage3d_union(&ctx, "union-fixed", STAGE3D_MUTUAL, Some(&exp.to_string())).0;
         assert!(
-            map.fixed_power(exp).is_equal(&expected),
+            map.fixed_power(exp).unwrap().is_equal(&expected).unwrap(),
             "union exponent {exp}"
         );
     }
@@ -13481,15 +13907,15 @@ fn stage3d_path_lengths_predicates_and_union_operations_match_c() {
         ] {
             let map = stage3d_map(&ctx, "input", input, None).0;
             assert_eq!(
-                map.is_transitively_closed(),
+                map.is_transitively_closed().unwrap(),
                 stage3d_oracle(&ctx, "closed", input, None) == "1",
                 "{input}"
             );
             let (expected, expected_exact) = stage3d_map(&ctx, "lengths", input, None);
-            let (actual, exact) = map.try_reaching_path_lengths().unwrap();
+            let (actual, exact) = map.reaching_path_lengths().unwrap();
             assert_eq!(exact, expected_exact, "{algorithm:?} {input}");
             assert_eq!(actual.space(), expected.space(), "{algorithm:?} {input}");
-            assert!(actual.is_equal(&expected), "{algorithm:?} {input}");
+            assert!(actual.is_equal(&expected).unwrap(), "{algorithm:?} {input}");
         }
 
         for input in [
@@ -13500,22 +13926,22 @@ fn stage3d_path_lengths_predicates_and_union_operations_match_c() {
         ] {
             let map = stage3d_union(&ctx, "union-input", input, None).0;
             assert_eq!(
-                map.is_transitively_closed(),
+                map.is_transitively_closed().unwrap(),
                 stage3d_oracle(&ctx, "union-closed", input, None) == "1",
                 "{input}"
             );
             let (expected, expected_exact) = stage3d_union(&ctx, "union-closure", input, None);
-            let (actual, exact) = map.clone().try_transitive_closure().unwrap();
+            let (actual, exact) = map.clone().transitive_closure().unwrap();
             assert_eq!(exact, expected_exact, "{algorithm:?} union closure {input}");
             assert!(
-                actual.is_equal(&expected),
+                actual.is_equal(&expected).unwrap(),
                 "{algorithm:?} union closure {input}"
             );
             let (expected, expected_exact) = stage3d_union(&ctx, "union-power", input, None);
-            let (actual, exact) = map.try_power().unwrap();
+            let (actual, exact) = map.power().unwrap();
             assert_eq!(exact, expected_exact, "{algorithm:?} union power {input}");
             assert!(
-                actual.is_equal(&expected),
+                actual.is_equal(&expected).unwrap(),
                 "{algorithm:?} union power {input}"
             );
             let name = (input == STAGE3D_STEP).then_some("k");
@@ -13528,52 +13954,54 @@ fn stage3d_path_lengths_predicates_and_union_operations_match_c() {
 
 #[test]
 fn stage3d_closure_options_and_incompatible_spaces() {
-    use isl::{ClosureAlgorithm, ContextOptions, IslError};
+    use isl::{ClosureAlgorithm, ContextOptions};
 
     let ctx = Context::with_options(ContextOptions::default().with_closure(ClosureAlgorithm::Box));
     let input = STAGE3D_CLOSURES[0].2;
     let map = stage3d_map(&ctx, "input", input, None).0;
-    let (boxed, boxed_exact) = map.clone().try_transitive_closure().unwrap();
+    let (boxed, boxed_exact) = map.clone().transitive_closure().unwrap();
     ctx.set_closure(ClosureAlgorithm::Isl);
-    let (isl, isl_exact) = map.try_transitive_closure().unwrap();
+    let (isl, isl_exact) = map.transitive_closure().unwrap();
     assert!(isl_exact && !boxed_exact);
-    assert!(isl.is_strict_subset(&boxed));
+    assert!(isl.is_strict_subset(&boxed).unwrap());
 
     let map = stage3d_map(&ctx, "input", "{ A[x] -> B[x + 1] }", None).0;
-    assert!(matches!(map.clone().try_power(), Err(IslError::Invalid(_))));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map.clone().power())).is_err()
+    );
     for algorithm in [ClosureAlgorithm::Isl, ClosureAlgorithm::Box] {
         ctx.set_closure(algorithm);
-        assert!(matches!(
-            map.clone().try_transitive_closure(),
-            Err(IslError::Invalid(_))
-        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| map
+                .clone()
+                .transitive_closure()))
+            .is_err()
+        );
     }
 }
 
 #[test]
 fn stage3d_closure_and_power_propagate_interruption() {
-    use isl::IslError;
-
     let ctx = Context::new();
     let map = stage3d_map(&ctx, "input", STAGE3D_CLOSURES[0].2, None).0;
     let union = stage3d_union(&ctx, "union-input", STAGE3D_MUTUAL, None).0;
     let counter = stage3d_map(&ctx, "input", STAGE3D_COUNTER, None).0;
     for limit in [1, 32, 256, 1024] {
-        let error = IslError::QuotaExceeded {
+        let error = isl::LimitError::QuotaExceeded {
             max_operations: limit,
         };
         assert_eq!(
-            ctx.with_max_operations(limit, |_| map.clone().try_transitive_closure())
+            ctx.with_max_operations(limit, |_| map.clone().transitive_closure())
                 .unwrap_err(),
             error
         );
         assert_eq!(
-            ctx.with_max_operations(limit, |_| counter.clone().try_fixed_power(128))
+            ctx.with_max_operations(limit, |_| counter.clone().fixed_power(128))
                 .unwrap_err(),
             error
         );
         assert_eq!(
-            ctx.with_max_operations(limit, |_| union.clone().try_transitive_closure())
+            ctx.with_max_operations(limit, |_| union.clone().transitive_closure())
                 .unwrap_err(),
             error
         );
@@ -13585,30 +14013,36 @@ fn stage3d_closure_and_power_propagate_interruption() {
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| counter
                 .clone()
-                .try_fixed_power(exp.clone())))
+                .fixed_power(exp.clone())))
             .is_err()
         );
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| union
                 .clone()
-                .try_fixed_power(exp.clone())))
+                .fixed_power(exp.clone())))
             .is_err()
         );
     };
     ctx.with_max_operations(1, |ctx| {
         ctx.check()?;
         check_context_first();
-        Ok(())
+        isl::LimitResult::Ok(())
     })
     .unwrap();
 
     ctx.cancel_token().cancel();
     check_context_first();
-    assert_eq!(map.try_transitive_closure().unwrap_err(), IslError::Aborted);
-    assert_eq!(counter.try_fixed_power(128).unwrap_err(), IslError::Aborted);
     assert_eq!(
-        union.try_transitive_closure().unwrap_err(),
-        IslError::Aborted
+        map.transitive_closure().unwrap_err(),
+        isl::LimitError::Aborted
+    );
+    assert_eq!(
+        counter.fixed_power(128).unwrap_err(),
+        isl::LimitError::Aborted
+    );
+    assert_eq!(
+        union.transitive_closure().unwrap_err(),
+        isl::LimitError::Aborted
     );
 }
 
@@ -13798,7 +14232,7 @@ mod stage4a {
         let actual_domain = actual.domain();
         let expected_domain = expected.domain();
         assert!(
-            actual_domain.is_equal(&expected_domain),
+            actual_domain.is_equal(&expected_domain).unwrap(),
             "bound domains differ for {case}"
         );
         for guard in actual
@@ -13807,7 +14241,7 @@ mod stage4a {
             .chain(expected.pieces().map(|(guard, _)| guard))
         {
             let sample = guard.clone().sample_point();
-            if !sample.is_void() {
+            if let Some(sample) = sample.unwrap() {
                 assert_eq!(
                     actual.eval(&sample),
                     expected.eval(&sample),
@@ -13822,10 +14256,10 @@ mod stage4a {
                 }
                 let sample = (0..n)
                     .fold(guard.clone(), |guard, i| {
-                        guard.fix_si(SetDim::Param, i, offset)
+                        guard.fix_si(SetDim::Param, i, offset).unwrap()
                     })
                     .sample_point();
-                if !sample.is_void() {
+                if let Some(sample) = sample.unwrap() {
                     assert_eq!(
                         actual.eval(&sample),
                         expected.eval(&sample),
@@ -13839,11 +14273,11 @@ mod stage4a {
             for (guard, fold) in actual.pieces() {
                 for (other_guard, other_fold) in expected.pieces() {
                     let common = guard.clone().intersect(other_guard);
-                    if common.is_empty() {
+                    if common.clone().unwrap().is_empty().unwrap() {
                         continue;
                     }
-                    let left = fold.clone().gist(common.clone());
-                    let right = other_fold.gist(common);
+                    let left = fold.clone().gist(common.clone().unwrap());
+                    let right = other_fold.gist(common.unwrap());
                     assert!(
                         left.plain_is_equal(&right),
                         "bound fold structure differs for {case}"
@@ -14090,18 +14524,17 @@ mod stage4a {
                 let n_param = guard.space().n_param();
                 for offset in [-3, -1, 0, 1, 2, 3, 10, 50, 100] {
                     let scan = (0..n_param).fold(guard.clone(), |domain, i| {
-                        domain.fix_si(SetDim::Param, i, offset)
+                        domain.fix_si(SetDim::Param, i, offset).unwrap()
                     });
-                    scan.try_foreach_point(|point| {
+                    for point in scan.points().unwrap() {
+                        let point = point.unwrap();
                         let value = exact.eval(&point);
                         assert!(
                             under.eval(&point) <= value && value <= over.eval(&point),
                             "{name}: {}",
                             stage3c_point_key(&point)
                         );
-                        Ok(())
-                    })
-                    .unwrap();
+                    }
                 }
             }
         }
@@ -14137,12 +14570,14 @@ mod stage4a {
         }
         let input = "{ A[x] -> x^2; B[x] -> -x^2 }";
         let sample = "{ A[6] }";
-        let actual = union(&ctx, input).eval(&set(&ctx, sample).sample_point());
+        let actual = union(&ctx, input).eval(&set(&ctx, sample).sample_point().unwrap().unwrap());
         assert_eq!(actual, value(&ctx, &oracle("union-eval", input, &[sample])));
         let input = "{ [x] -> x^2 }";
         let x_squared = pwqp(&ctx, input);
         let empty = "{ [x] : false }";
-        let void = x_squared.eval(&set(&ctx, empty).sample_point());
+        let empty_set = set(&ctx, empty);
+        assert!(empty_set.sample_point().unwrap().is_none());
+        let void = x_squared.eval(&Point::void(empty_set.set_space()));
         assert!(void.is_nan() && value(&ctx, &oracle("eval", input, &[empty])).is_nan());
         let half = Point::new(
             SetSpace::try_from_space(x_squared.domain_space().clone()).unwrap(),
@@ -14238,18 +14673,21 @@ mod stage4a {
             let cost = ctx
                 .with_max_operations(0, |ctx| {
                     operation()?;
-                    Ok(ctx.operations())
+                    isl::IslResult::Ok(ctx.operations())
                 })
                 .unwrap();
             for quota in [2, cost / 4, cost / 2] {
                 let budget = ctx.with_max_operations(quota, |_| operation());
                 assert!(
-                    matches!(budget, Err(IslError::QuotaExceeded { .. })),
+                    matches!(
+                        budget,
+                        Err(IslError::Limit(isl::LimitError::QuotaExceeded { .. }))
+                    ),
                     "quota {quota} of {cost}: {budget:?}"
                 );
             }
             ctx.cancel_token().cancel();
-            assert_eq!(operation(), Err(IslError::Aborted));
+            assert_eq!(operation(), Err(IslError::Limit(isl::LimitError::Aborted)));
             ctx.resume();
         };
         for algorithm in [BoundAlgorithm::Bernstein, BoundAlgorithm::Range] {
@@ -14294,42 +14732,42 @@ mod stage4a {
                         .or_else(|| panic.downcast_ref::<&str>().copied())
                         .unwrap();
                     assert_eq!(text, "cannot combine isl objects from different contexts");
-                    Ok(())
+                    isl::IslResult::Ok(())
                 })
                 .unwrap();
             }
         };
         assert_first(&|| {
-            let _ = lhs.clone().try_add(rhs.clone());
+            let _ = lhs.clone().add(rhs.clone());
         });
         assert_first(&|| {
             let _ = lhs.clone().try_mul(rhs.clone());
         });
         assert_first(&|| {
-            let _ = local.clone().try_sub(foreign.clone());
+            let _ = local.clone().sub(foreign.clone());
         });
         assert_first(&|| {
             let _ = fold.clone().try_fold(other_fold.clone());
         });
         assert_first(&|| {
-            let _ = lhs.clone().try_scale_val(b.val(2));
+            let _ = lhs.clone().scale_val(b.val(2));
         });
         assert_first(&|| {
-            let _ = fold.clone().try_scale_down_val(b.val(2));
+            let _ = fold.clone().scale_down_val(b.val(2));
         });
         assert_first(&|| {
-            let _ = local.clone().try_fix_val(SetDim::Set, 0, b.val(1));
+            let _ = local.clone().fix_val(SetDim::Set, 0, b.val(1));
         });
         assert_first(&|| {
-            let _ = lhs.try_eval(&point);
+            let _ = lhs.eval(&point);
         });
         assert_first(&|| {
-            let _ = fold.try_eval(&point);
+            let _ = fold.eval(&point);
         });
         assert_first(&|| {
             let _ = lhs
                 .clone()
-                .try_substitute(SetDim::Set, 0, std::slice::from_ref(&rhs));
+                .substitute(SetDim::Set, 0, std::slice::from_ref(&rhs));
         });
         assert_first(&|| {
             let _ = set

@@ -167,7 +167,9 @@ impl BandState {
                     if !option
                         .clone()
                         .fix_val(crate::SetDim::Set, 0, position)
+                        .expect("loop option restriction")
                         .is_empty()
+                        .expect("loop option emptiness")
                     {
                         assert_eq!(
                             *member,
@@ -810,7 +812,7 @@ impl ScheduleNode {
     }
 
     pub(crate) fn try_same_position(&self, other: &Self) -> IslResult<bool> {
-        self.same_position_with(other, || self.ctx().check_tick())
+        self.same_position_with(other, || self.ctx().check_tick().map_err(Into::into))
     }
 
     fn same_position_with(
@@ -852,7 +854,7 @@ impl ScheduleNode {
             if let ScheduleTreeKind::Band { state, .. } = &frame.parent_tree.kind {
                 depth = depth
                     .checked_add(state.partial_schedule.len())
-                    .ok_or_else(|| crate::IslError::Internal("schedule depth overflow".into()))?;
+                    .ok_or_else(|| crate::IslError::__Bridge("schedule depth overflow".into()))?;
             }
             path = frame.parent.as_deref();
         }
@@ -942,14 +944,14 @@ impl ScheduleNode {
         self.ctx().check_tick()?;
         self.try_check_insert()?;
         if self.is_subtree_anchored() {
-            return Err(crate::IslError::Invalid(
+            return Err(crate::IslError::__Bridge(
                 "cannot insert band node in anchored subtree".into(),
             ));
         }
         crate::relation::check_named_alignment(
             self.schedule().parameter_space(),
             partial_schedule.space(),
-        )?;
+        );
         let state = BandState::from_partial_schedule(partial_schedule)?;
         let child = self.current_subtree();
         self.try_replace_subtree(CursorSubtree::Explicit(ScheduleTree::new(
@@ -1027,11 +1029,7 @@ impl ScheduleNode {
     fn validate_parameter_payload(&self, payload_space: &Space, name: &str) {
         self.ctx().assert_same(payload_space.ctx());
         assert!(
-            crate::relation::check_named_alignment(
-                self.0.schedule.parameter_space(),
-                payload_space
-            )
-            .is_ok(),
+            crate::relation::can_align(self.0.schedule.parameter_space(), payload_space),
             "schedule {name} has a different parameter space"
         );
     }
@@ -1050,7 +1048,7 @@ impl ScheduleNode {
 
     fn try_check_insert(&self) -> IslResult<()> {
         if !self.has_parent() {
-            return Err(crate::IslError::Invalid(
+            return Err(crate::IslError::__Bridge(
                 "cannot insert node outside of root".into(),
             ));
         }
@@ -1058,7 +1056,7 @@ impl ScheduleNode {
             self.parent_kind(),
             ScheduleNodeKind::Sequence | ScheduleNodeKind::Set
         ) {
-            return Err(crate::IslError::Invalid(
+            return Err(crate::IslError::__Bridge(
                 "cannot insert node between set or sequence node and its filter children".into(),
             ));
         }
@@ -1083,7 +1081,7 @@ impl ScheduleNode {
     }
 
     fn try_replace_subtree(self, replacement: CursorSubtree) -> IslResult<Self> {
-        self.replace_current_subtree_with(replacement, Context::check_tick)
+        self.replace_current_subtree_with(replacement, |ctx| ctx.check_tick().map_err(Into::into))
     }
 
     fn replace_current_subtree(self, replacement: CursorSubtree) -> Self {
@@ -1825,7 +1823,7 @@ fn parameter_context_space(parameters: &Space) -> Space {
 fn validate_constraint_context(parameters: &Space, context: &Set) {
     parameters.ctx().assert_same(context.ctx());
     assert!(
-        crate::relation::check_named_alignment(parameters, context.space()).is_ok(),
+        crate::relation::can_align(parameters, context.space()),
         "schedule context has a different parameter space"
     );
     assert_eq!(
@@ -1838,7 +1836,7 @@ fn validate_constraint_context(parameters: &Space, context: &Set) {
 fn validate_constraint_relation(parameters: &Space, relation: &UnionMap) {
     parameters.ctx().assert_same(relation.ctx());
     assert!(
-        crate::relation::check_named_alignment(parameters, relation.parameter_space()).is_ok(),
+        crate::relation::can_align(parameters, relation.parameter_space()),
         "schedule relation has a different parameter space"
     );
 }
@@ -1956,8 +1954,8 @@ mod tests {
             else {
                 panic!("expected expansion");
             };
-            assert!(contraction.is_empty());
-            assert!(expansion.is_empty());
+            assert!(contraction.is_empty().unwrap());
+            assert!(expansion.is_empty().unwrap());
 
             let extension = UnionMap::empty(params.clone());
             let extension_node = leaf(&base).insert_extension(extension);
@@ -2365,7 +2363,7 @@ mod tests {
             assert!(view.band_ast_build_options().plain_is_equal(options));
             let reset = restored.band_set_ast_build_options(UnionSet::empty(p.clone()));
             let view = &reset;
-            assert!(view.band_ast_build_options().is_empty());
+            assert!(view.band_ast_build_options().is_empty().unwrap());
             for i in 0..4 {
                 assert_eq!(view.band_member_ast_loop_type(i), AstLoopType::Default);
                 assert_eq!(
@@ -2480,18 +2478,19 @@ mod tests {
                     .next()
                     .expect("default universe context")
                     .is_universe()
+                    .unwrap()
             );
-            assert!(defaults.validity().is_empty());
-            assert!(defaults.proximity().is_empty());
-            assert!(defaults.coincidence().is_empty());
-            assert!(defaults.condition().is_empty());
-            assert!(defaults.conditional_validity().is_empty());
+            assert!(defaults.validity().is_empty().unwrap());
+            assert!(defaults.proximity().is_empty().unwrap());
+            assert!(defaults.coincidence().is_empty().unwrap());
+            assert!(defaults.condition().is_empty().unwrap());
+            assert!(defaults.conditional_validity().is_empty().unwrap());
 
             let via_new = ScheduleConstraints::new(ScheduleConstraintsData {
                 context: defaults.context().clone(),
                 ..ScheduleConstraintsData::on_domain(UnionSet::empty(parameters(&ctx)))
             });
-            assert!(via_new.validity().is_empty());
+            assert!(via_new.validity().is_empty().unwrap());
             assert!(
                 via_new
                     .context()
@@ -2499,13 +2498,14 @@ mod tests {
                     .next()
                     .expect("universe context")
                     .is_universe()
+                    .unwrap()
             );
 
             let original = defaults.clone();
             let relation = UnionMap::empty(parameters(&ctx));
             let changed = defaults.set_validity(relation);
-            assert!(original.validity().is_empty());
-            assert!(changed.validity().is_empty());
+            assert!(original.validity().is_empty().unwrap());
+            assert!(changed.validity().is_empty().unwrap());
             assert!(!Rc::ptr_eq(&original.0, &changed.0));
 
             let preserved = changed.clone();
@@ -2513,7 +2513,7 @@ mod tests {
             assert_panics(|| {
                 let _ = changed.set_proximity(mismatched);
             });
-            assert!(preserved.proximity().is_empty());
+            assert!(preserved.proximity().is_empty().unwrap());
 
             let non_parameter_context = Set::universe(ctx.set_space(0, 1));
             let still_preserved = preserved.clone();
@@ -2527,6 +2527,7 @@ mod tests {
                     .next()
                     .expect("preserved universe context")
                     .is_universe()
+                    .unwrap()
             );
         });
     }

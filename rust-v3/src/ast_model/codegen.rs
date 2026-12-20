@@ -13,7 +13,7 @@ use crate::{
 use std::rc::Rc;
 
 fn invalid(message: &str) -> IslError {
-    IslError::Invalid(message.into())
+    IslError::__Bridge(message.into())
 }
 
 impl AstBuild {
@@ -43,11 +43,9 @@ impl AstBuild {
         };
         let space = SetSpace::set_from_params(build.context().space().clone()).into_space();
         let build = build.extend(&space)?;
-        let hull = Set::from_basic_set(build.context().clone().try_simple_hull()?);
-        let executed = UnionMap::try_from_domain_and_range(
-            UnionSet::from_set(hull),
-            domain.clone().try_coalesce()?,
-        )?;
+        let hull = Set::from_basic_set(build.context().clone().simple_hull()?);
+        let executed =
+            UnionMap::from_domain_and_range(UnionSet::from_set(hull), domain.clone().coalesce()?)?;
         let grafts = build.dispatch(root.child(0), order_executed(executed, 1)?)?;
         graft::materialize(&build, grafts)
     }
@@ -82,10 +80,7 @@ impl AstBuild {
         self.ctx().check_tick()?;
         let schedule = order_executed(schedule, DEFAULT_UNION_SIZE)?;
         let count = schedule.len();
-        let executed = schedule
-            .try_coalesce()?
-            .try_remove_redundancies()?
-            .try_reverse()?;
+        let executed = schedule.coalesce()?.remove_redundancies()?.reverse()?;
         let executed = order_executed(executed, count)?;
         let build = self.aligned_for_codegen(&executed)?;
         graft::materialize(&build, build.generate_code(executed, false)?)
@@ -133,7 +128,7 @@ impl AstBuild {
     fn align(mut self, model: &Space) -> IslResult<Self> {
         self.ctx().assert_same(model.ctx());
         self.ctx().check_tick()?;
-        crate::relation::check_named_alignment(self.context().space(), model)?;
+        crate::relation::check_named_alignment(self.context().space(), model);
         let state = Rc::make_mut(&mut self.0);
         state.context = state.context.clone().align_params(model.clone());
         state.generated = state.generated.clone().align_params(model.clone());
@@ -158,30 +153,26 @@ impl AstBuild {
         let parametric = state.context.space().is_params();
         let universe = Set::universe(set_space(inner)?);
         if parametric {
-            state.context = universe
-                .clone()
-                .try_intersect_params(state.context.clone())?;
-            state.generated = universe
-                .clone()
-                .try_intersect_params(state.generated.clone())?;
-            state.pending = universe.try_intersect_params(state.pending.clone())?;
+            state.context = universe.clone().intersect_params(state.context.clone())?;
+            state.generated = universe.clone().intersect_params(state.generated.clone())?;
+            state.pending = universe.intersect_params(state.pending.clone())?;
         } else {
-            state.context = state.context.clone().try_product(universe.clone())?;
-            state.generated = state.generated.clone().try_product(universe.clone())?;
-            state.pending = state.pending.clone().try_product(universe)?;
+            state.context = state.context.clone().product(universe.clone())?;
+            state.generated = state.generated.clone().product(universe.clone())?;
+            state.pending = state.pending.clone().product(universe)?;
         }
         let space = state.context.space();
         if !parametric {
             let projection =
                 coordinate_mapping(space, inner, dimensions(space) - dimensions(inner))?;
-            state.options = UnionMap::from_map(Map::try_from_multi_aff(projection)?)
-                .try_apply_range(state.options.clone())?;
+            state.options = UnionMap::from_map(Map::from_multi_aff(projection)?)
+                .apply_range(state.options.clone())?;
         }
         let flattened = flat_space(space)?;
         let mut input = coordinate_mapping(space, &flattened, 0)?;
         if let Some(outer) = state.internal_to_input.take() {
             let prefix = coordinate_mapping(space, &outer.space().clone().domain_raw(), 0)?;
-            let outer = outer.try_pullback_multi_aff(prefix)?;
+            let outer = outer.pullback_multi_aff(prefix);
             let width = outer.iter().len();
             let coordinates = outer
                 .iter()
@@ -200,11 +191,11 @@ impl AstBuild {
         }
         if let Some(values) = state.values.take() {
             let projection = coordinate_mapping(space, &values.space().clone().domain_raw(), 0)?;
-            let pulled = values.try_pullback_multi_aff(projection)?;
+            let pulled = values.pullback_multi_aff(projection);
             let local = LocalSpace::from(space.clone());
             let mut coordinates: Vec<_> = pulled.iter().cloned().collect();
             for i in coordinates.len()..width {
-                coordinates.push(Aff::try_var_on_domain(local.clone(), SetDim::Set, i)?);
+                coordinates.push(Aff::var_on_domain(local.clone(), SetDim::Set, i));
             }
             state.values = Some(MultiAff::new(map_space(space, space)?, coordinates));
         }
@@ -258,7 +249,7 @@ impl AstBuild {
             let universe = Set::universe(domain.set_space());
             let mut maps = executed
                 .clone()
-                .try_intersect_domain(UnionSet::from_set(universe))?;
+                .intersect_domain(UnionSet::from_set(universe))?;
             maps = order_executed(maps, count)?;
             let outer = !build.context().space().is_params();
             let additional_space = if outer {
@@ -287,19 +278,19 @@ impl AstBuild {
                         .wrap()
                         .into_space();
                     let prefix = coordinate_mapping(&internal, build.context().space(), 0)?;
-                    let projection = projection.try_pullback_multi_aff(prefix)?;
+                    let projection = projection.pullback_multi_aff(prefix);
                     let tail =
                         coordinate_mapping(&internal, &range, dimensions(build.context().space()))?;
                     let elements = projection.iter().chain(tail.iter()).cloned().collect();
                     let projection = MultiAff::new(map_space(&internal, &external)?, elements);
                     let count = maps.len();
-                    maps = order_executed(maps.try_preimage_domain_multi_aff(projection)?, count)?;
+                    maps = order_executed(maps.preimage_domain_multi_aff(projection)?, count)?;
                 }
                 range
             } else {
-                let context = Set::from_basic_set(build.context().clone().try_simple_hull()?);
+                let context = Set::from_basic_set(build.context().clone().simple_hull()?);
                 let count = maps.len();
-                maps = order_executed(maps.try_intersect_params(context)?, count)?;
+                maps = order_executed(maps.intersect_params(context)?, count)?;
                 domain.space().clone()
             };
             let inner = build.extend(&additional_space)?;
@@ -315,16 +306,16 @@ impl AstBuild {
                 partial_schedule, ..
             } => {
                 let build_space = self.context().space();
-                crate::relation::check_named_alignment(build_space, partial_schedule.space())?;
+                crate::relation::check_named_alignment(build_space, partial_schedule.space());
                 let result_space = partial_schedule.space().clone().align_params(build_space);
                 if result_space.n_param() != build_space.n_param() {
                     return Err(invalid("band cannot introduce parameters"));
                 }
-                let added = UnionMap::try_from_multi_union_pw_aff(partial_schedule.clone())?;
+                let added = UnionMap::from_multi_union_pw_aff(partial_schedule.clone())?;
                 if !executed
                     .clone()
-                    .try_range()?
-                    .try_is_subset(&added.clone().try_domain()?)?
+                    .range()?
+                    .is_subset(&added.clone().domain()?)?
                 {
                     return Err(invalid("band schedule does not cover all active instances"));
                 }
@@ -333,8 +324,8 @@ impl AstBuild {
                 }
                 let count = executed.len();
                 let extended = executed
-                    .try_domain_product(added.try_reverse()?)?
-                    .try_detect_equalities()?;
+                    .domain_product(added.reverse()?)?
+                    .detect_equalities()?;
                 let mut build = self
                     .extend(&result_space)?
                     .set_schedule_node(Some(node.clone()));
@@ -350,7 +341,7 @@ impl AstBuild {
             ScheduleNodeView::Expansion { expansion, .. } => {
                 let count = executed.parameter_space().n_param();
                 let len = executed.len();
-                let executed = order_executed(executed.try_apply_range(expansion.clone())?, len)?;
+                let executed = order_executed(executed.apply_range(expansion.clone())?, len)?;
                 if executed.parameter_space().n_param() > count {
                     return Err(invalid("expansion cannot introduce parameters"));
                 }
@@ -360,21 +351,21 @@ impl AstBuild {
                 let map = self.original_coordinates(&flat_space(self.context().space())?, 0)?;
                 let mut extension = extension
                     .clone()
-                    .try_preimage_domain_multi_aff(map)?
-                    .try_intersect_domain(UnionSet::from_set(Set::from_basic_set(
-                        self.0.generated.clone().try_simple_hull()?,
+                    .preimage_domain_multi_aff(map)?
+                    .intersect_domain(UnionSet::from_set(Set::from_basic_set(
+                        self.0.generated.clone().simple_hull()?,
                     )))?;
                 if let Some(values) = &self.0.values {
-                    extension = extension.try_preimage_domain_multi_aff(values.clone())?;
+                    extension = extension.preimage_domain_multi_aff(values.clone())?;
                 }
-                self.dispatch(node.child(0), executed.try_union(extension)?)
+                self.dispatch(node.child(0), executed.union(extension)?)
             }
             ScheduleNodeView::Filter(filter) => {
-                let restricted = executed.clone().try_intersect_range(filter.clone())?;
-                if restricted.try_is_empty()? {
+                let restricted = executed.clone().intersect_range(filter.clone())?;
+                if restricted.is_empty()? {
                     return Ok(Vec::new());
                 }
-                let executed = if executed.try_is_equal(&restricted)? {
+                let executed = if executed.is_equal(&restricted)? {
                     executed
                 } else {
                     order_executed(restricted, executed.len())?
@@ -406,8 +397,8 @@ impl AstBuild {
         let context = build.input_constraint(&context)?;
         let build = build.restrict_generated(context.clone())?;
         let count = executed.len();
-        let executed = executed.try_intersect_domain(UnionSet::from_set(Set::from_basic_set(
-            context.try_simple_hull()?,
+        let executed = executed.intersect_domain(UnionSet::from_set(Set::from_basic_set(
+            context.simple_hull()?,
         )))?;
         let executed = order_executed(executed, count)?;
         let top_level =
@@ -422,12 +413,12 @@ impl AstBuild {
             return Ok(grafts);
         }
         let enforced = graft::shared_enforced(&build, &grafts)?
-            .try_project_out(SetDim::Param, original, extra)?
-            .try_remove_unknown_divs()?;
+            .project_out(SetDim::Param, original, extra)?
+            .remove_unknown_divs()?;
         let guard = graft::hoist(&build, &grafts)?
-            .try_remove_divs_involving_dims(SetDim::Param, original, extra)?
-            .try_project_out(SetDim::Param, original, extra)?
-            .try_compute_divs()?;
+            .remove_divs_involving_dims(SetDim::Param, original, extra)?
+            .project_out(SetDim::Param, original, extra)?
+            .compute_divs()?;
         Ok(vec![graft::from_children(
             self, &build, grafts, guard, enforced,
         )?])
@@ -444,7 +435,7 @@ impl AstBuild {
             .clone()
             .align_params(self.context().space().clone());
         let map = self.original_coordinates(constraint.space(), 0)?;
-        constraint.try_preimage_multi_aff(map)
+        constraint.preimage_multi_aff(map).map_err(Into::into)
     }
 
     fn original_coordinates(&self, range: &Space, start: usize) -> IslResult<MultiAff> {
@@ -468,22 +459,22 @@ impl AstBuild {
         executed: UnionMap,
     ) -> IslResult<Vec<Graft>> {
         let space = self.context().space();
-        crate::relation::check_named_alignment(space, guard.space())?;
+        crate::relation::check_named_alignment(space, guard.space());
         if guard.space().clone().align_params(space).n_param() != space.n_param() {
             return Err(invalid("guard cannot introduce parameters"));
         }
         let mut guard = self.input_constraint(guard)?;
         if let Some(values) = &self.0.values {
-            guard = guard.try_preimage_multi_aff(values.clone())?;
+            guard = guard.preimage_multi_aff(values.clone())?;
         }
-        let guard = guard.try_gist(self.0.generated.clone())?;
+        let guard = guard.gist(self.0.generated.clone())?;
         let build = self.clone().restrict_generated(guard.clone())?;
         let mut children = build.dispatch(node.child(0), executed)?;
         let hoisted = graft::hoist(&build, &children)?;
         if hoisted.n_basic_set() > 1 {
             graft::gist_guards(&mut children, &hoisted)?;
         }
-        let guard = guard.try_intersect(hoisted)?;
+        let guard = guard.intersect(hoisted)?;
         let enforced = self.extract_shared_enforced(&children)?;
         Ok(vec![graft::from_children(
             self, &build, children, guard, enforced,
@@ -537,28 +528,28 @@ impl AstBuild {
             self.ctx().check_tick()?;
             return Ok(vec![Graft::new(node, graft::store_guard(self, pending)?)?]);
         }
-        let hull = Set::from_basic_set(self.context().clone().try_simple_hull()?);
+        let hull = Set::from_basic_set(self.context().clone().simple_hull()?);
         let mut grafts = Vec::new();
         for map in executed.entries() {
             self.ctx().check_tick()?;
-            let mut map = map.try_intersect_domain(hull.clone())?;
-            if map.try_is_empty()? {
+            let mut map = map.intersect_domain(hull.clone())?;
+            if map.is_empty()? {
                 continue;
             }
             let single_valued = if map.plain_is_single_valued() {
                 true
             } else {
-                map = map.try_coalesce()?;
-                map.try_is_single_valued()?
+                map = map.coalesce()?;
+                map.is_single_valued()?
             };
             if single_valued {
                 grafts.extend(self.statement(map)?);
             } else {
-                let range = map.clone().try_range()?;
+                let range = map.clone().range()?;
                 let identity =
-                    Map::try_from_multi_aff(MultiAff::try_identity_on_domain(range.set_space())?)?
-                        .try_intersect_domain(range)?;
-                let extended = map.try_domain_product(identity)?;
+                    Map::from_multi_aff(MultiAff::identity_on_domain(range.set_space()))?
+                        .intersect_domain(range)?;
+                let extended = map.domain_product(identity)?;
                 grafts.extend(self.generate_code(UnionMap::from_map(extended), true)?);
             }
         }
@@ -567,29 +558,28 @@ impl AstBuild {
 
     fn specialize(&self, set: Set) -> IslResult<Set> {
         if let Some(values) = &self.0.values {
-            set.try_preimage_multi_aff(values.clone())
+            set.preimage_multi_aff(values.clone()).map_err(Into::into)
         } else {
             Ok(set)
         }
     }
 
     fn statement(&self, map: Map) -> IslResult<Option<Graft>> {
-        let guard = map.clone().try_domain()?.try_compute_divs()?;
-        if guard.try_is_disjoint_from(self.context())? {
+        let guard = map.clone().domain()?.compute_divs()?;
+        if guard.is_disjoint_from(self.context())? {
             return Ok(None);
         }
         let build = self.clone().replace_pending(self.0.pending.clone())?;
-        let guard =
-            build.specialize(coalesce_preserve(guard)?.try_gist(build.0.generated.clone())?)?;
-        let mut mapping = PwMultiAff::try_from_map(map.clone())?;
+        let guard = build.specialize(coalesce_preserve(guard)?.gist(build.0.generated.clone())?)?;
+        let mut mapping = PwMultiAff::from_map(map.clone())?.expect("single-valued mapping");
         if let Some(values) = &build.0.values {
-            mapping = mapping.try_pullback_multi_aff(values.clone())?;
+            mapping = mapping.pullback_multi_aff(values.clone())?;
         }
         let mapping = mapping
-            .try_gist(build.context().clone())?
-            .try_intersect_domain(build.context().clone())?;
+            .gist(build.context().clone())?
+            .intersect_domain(build.context().clone())?;
         let expression =
-            build.lower_multi(&MultiPwAff::try_from_pw_multi_aff(mapping)?, AstOp::Call)?;
+            build.lower_multi(&MultiPwAff::from_pw_multi_aff(mapping)?, AstOp::Call)?;
         let mut node = AstNode::user(expression);
         if let Some(callback) = &self.0.callbacks.at_each_domain {
             let build = build.with_executed(UnionMap::from_map(map));
@@ -619,32 +609,29 @@ fn coordinate_mapping(domain: &Space, range: &Space, start: usize) -> IslResult<
         return Err(invalid("coordinate projection exceeds schedule dimensions"));
     }
     let coordinates = (start..start + count)
-        .map(|i| Aff::try_var_on_domain(local.clone(), SetDim::Set, i))
-        .collect::<IslResult<_>>()?;
+        .map(|i| Aff::var_on_domain(local.clone(), SetDim::Set, i))
+        .collect();
     Ok(MultiAff::new(map_space(domain, range)?, coordinates))
 }
 
 fn flat_space(space: &Space) -> IslResult<Space> {
-    Ok(Set::universe(set_space(space)?)
-        .try_flatten()?
-        .space()
-        .clone())
+    Ok(Set::universe(set_space(space)?).flatten()?.space().clone())
 }
 
 fn unembed(mut grafts: Vec<Graft>, product: bool) -> IslResult<Vec<Graft>> {
     for graft in &mut grafts {
         (graft.guard, graft.enforced) = if product {
             (
-                graft.guard.clone().try_unwrap()?.try_domain()?,
-                graft.enforced.clone().try_unwrap()?.try_domain()?,
+                graft.guard.clone().unwrap().domain()?,
+                graft.enforced.clone().unwrap().domain()?,
             )
         } else {
             (
-                graft.guard.clone().try_params()?,
-                graft.enforced.clone().try_params()?,
+                graft.guard.clone().params()?,
+                graft.enforced.clone().params()?,
             )
         };
-        graft.guard = graft.guard.clone().try_compute_divs()?;
+        graft.guard = graft.guard.clone().compute_divs()?;
     }
     Ok(grafts)
 }
@@ -653,9 +640,9 @@ fn coalesce_preserve(set: Set) -> IslResult<Set> {
     let ctx = set.ctx().clone();
     let previous = ctx.coalesce_preserve_locals();
     ctx.set_coalesce_preserve_locals(true);
-    let result = set.try_coalesce();
+    let result = set.coalesce();
     ctx.set_coalesce_preserve_locals(previous);
-    result
+    result.map_err(Into::into)
 }
 
 pub(super) fn hash_byte(hash: u32, byte: u8) -> u32 {
@@ -768,7 +755,7 @@ fn place<T>(ctx: &Context, table: &mut [Option<(u32, T)>], item: (u32, T)) -> Is
 impl AstBuild {
     fn generate_level(&self, executed: UnionMap) -> IslResult<Vec<Graft>> {
         self.ctx().check_tick()?;
-        if executed.try_is_empty()? {
+        if executed.is_empty()? {
             return Ok(Vec::new());
         }
         if self.0.depth == dimensions(self.context().space()) {
@@ -787,7 +774,7 @@ impl AstBuild {
         let mut domains = Vec::with_capacity(maps.len());
         for map in &maps {
             self.ctx().check_tick()?;
-            domains.push(map.clone().try_domain()?);
+            domains.push(map.clone().domain()?);
         }
         let components = crate::graph::try_sccs_by(0..maps.len(), |&i, &j| {
             let order = self.scheduled_after(&domains[i], &domains[j])?;
@@ -800,7 +787,7 @@ impl AstBuild {
             if let Some(band) = &self.0.schedule_node
                 && !matches!(band.clone().child(0).view(), ScheduleNodeView::Leaf)
             {
-                let peers = maps[j].clone().try_apply_domain(maps[i].clone())?;
+                let peers = maps[j].clone().apply_domain(maps[i].clone())?;
                 return Self::after_in_tree(band.clone().child(0), UnionMap::from_map(peers));
             }
             Ok(false)
@@ -833,18 +820,18 @@ impl AstBuild {
                             position,
                         )
                     };
-                    let join = pair(a.clone()).try_range_product(pair(b))?.try_order_ge(
+                    let join = pair(a.clone()).range_product(pair(b))?.order_ge(
                         MapDim::Out,
                         0,
                         MapDim::Out,
                         width - position,
                     )?;
-                    if join.try_is_empty()? {
+                    if join.is_empty()? {
                         continue;
                     }
                     if !join
-                        .try_order_gt(MapDim::Out, 0, MapDim::Out, width - position)?
-                        .try_is_empty()?
+                        .order_gt(MapDim::Out, 0, MapDim::Out, width - position)?
+                        .is_empty()?
                     {
                         return Ok(Ordering::Greater);
                     }
@@ -860,7 +847,7 @@ impl AstBuild {
 
     fn after_in_tree(node: ScheduleNode, peers: UnionMap) -> IslResult<bool> {
         peers.ctx().check_tick()?;
-        if peers.try_is_empty()? {
+        if peers.is_empty()? {
             return Ok(false);
         }
         match node.view() {
@@ -869,39 +856,39 @@ impl AstBuild {
             ScheduleNodeView::Band {
                 partial_schedule, ..
             } => {
-                let partial = UnionMap::try_from_multi_union_pw_aff(partial_schedule.clone())?;
+                let partial = UnionMap::from_multi_union_pw_aff(partial_schedule.clone())?;
                 let schedules = peers
                     .clone()
-                    .try_apply_domain(partial.clone())?
-                    .try_apply_range(partial.clone())?;
+                    .apply_domain(partial.clone())?
+                    .apply_range(partial.clone())?;
                 let greater = partial
                     .clone()
-                    .try_range()?
-                    .try_lex_gt_union_set(partial.clone().try_range()?)?;
-                if !schedules.try_intersect(greater)?.try_is_empty()? {
+                    .range()?
+                    .lex_gt_union_set(partial.clone().range()?)?;
+                if !schedules.intersect(greater)?.is_empty()? {
                     return Ok(true);
                 }
-                let equal = partial.clone().try_apply_range(partial.try_reverse()?)?;
-                Self::after_in_tree(node.child(0), peers.try_intersect(equal)?)
+                let equal = partial.clone().apply_range(partial.reverse()?)?;
+                Self::after_in_tree(node.child(0), peers.intersect(equal)?)
             }
             ScheduleNodeView::Expansion { expansion, .. } => {
                 let expanded = peers
-                    .try_apply_domain(expansion.clone())?
-                    .try_apply_range(expansion.clone())?;
+                    .apply_domain(expansion.clone())?
+                    .apply_range(expansion.clone())?;
                 Self::after_in_tree(node.child(0), expanded)
             }
             ScheduleNodeView::Context(context) => {
                 let prefix = node.try_prefix_schedule_union_map()?;
                 let selected = prefix
                     .clone()
-                    .try_intersect_range(UnionSet::from_set(context.clone()))?;
-                let equal = selected.try_apply_range(prefix.try_reverse()?)?;
-                Self::after_in_tree(node.child(0), peers.try_intersect(equal)?)
+                    .intersect_range(UnionSet::from_set(context.clone()))?;
+                let equal = selected.apply_range(prefix.reverse()?)?;
+                Self::after_in_tree(node.child(0), peers.intersect(equal)?)
             }
             ScheduleNodeView::Filter(filter) => {
                 let selected = peers
-                    .try_intersect_domain(filter.clone())?
-                    .try_intersect_range(filter.clone())?;
+                    .intersect_domain(filter.clone())?
+                    .intersect_range(filter.clone())?;
                 Self::after_in_tree(node.child(0), selected)
             }
             ScheduleNodeView::Sequence | ScheduleNodeView::Set => {
@@ -921,11 +908,11 @@ impl AstBuild {
             if let ScheduleNodeView::Filter(filter) = child.view()
                 && matches!(node.view(), ScheduleNodeView::Sequence)
             {
-                let later = peers.clone().try_intersect_domain(filter.clone())?;
-                if !later.try_intersect_range(earlier.clone())?.try_is_empty()? {
+                let later = peers.clone().intersect_domain(filter.clone())?;
+                if !later.intersect_range(earlier.clone())?.is_empty()? {
                     return Ok(true);
                 }
-                earlier = earlier.try_union(filter.clone())?;
+                earlier = earlier.union(filter.clone())?;
             }
             if Self::after_in_tree(child, peers.clone())? {
                 return Ok(true);
@@ -943,7 +930,7 @@ impl AstBuild {
     }
 
     fn generate_component_regions(&self, executed: &UnionMap) -> IslResult<Vec<Graft>> {
-        let domain = executed.clone().try_domain()?.try_as_set()?;
+        let domain = executed.clone().domain()?.as_set()?;
         if let Some(band) = &self.0.schedule_node {
             return self.tree_regions(band, executed, domain);
         }
@@ -959,7 +946,7 @@ impl AstBuild {
             return self.generate_sorted_regions(executed, regions);
         }
         let groups = crate::graph::try_sccs_by(regions, |left, right| {
-            Ok::<_, IslError>(!self.join_basic_prefix(left, right)?.try_is_empty()?)
+            Ok::<_, IslError>(!self.join_basic_prefix(left, right)?.is_empty()?)
         })?;
         let independent = groups.len() > 1;
         let mut result = Vec::new();
@@ -980,18 +967,18 @@ impl AstBuild {
 
     fn join_basic_prefix(&self, left: &BasicSet, right: &BasicSet) -> IslResult<BasicMap> {
         self.ctx().check_tick()?;
-        let mut relation = BasicMap::try_from_domain_and_range(left.clone(), right.clone())?;
+        let mut relation = BasicMap::from_domain_and_range(left.clone(), right.clone())?;
         for i in 0..self.0.depth {
-            relation = relation.try_equate(MapDim::In, i, MapDim::Out, i)?;
+            relation = relation.equate(MapDim::In, i, MapDim::Out, i)?;
         }
         Ok(relation)
     }
 
     fn join_prefix(&self, left: &Set, right: &Set) -> IslResult<Map> {
         self.ctx().check_tick()?;
-        let mut relation = Map::try_from_domain_and_range(left.clone(), right.clone())?;
+        let mut relation = Map::from_domain_and_range(left.clone(), right.clone())?;
         for i in 0..self.0.depth {
-            relation = relation.try_equate(MapDim::In, i, MapDim::Out, i)?;
+            relation = relation.equate(MapDim::In, i, MapDim::Out, i)?;
         }
         Ok(relation)
     }
@@ -1009,13 +996,13 @@ impl AstBuild {
             };
         }
         let order = crate::graph::try_sccs_by(regions, |left, right| {
-            let relation = self.join_basic_prefix(left, right)?.try_order_ge(
+            let relation = self.join_basic_prefix(left, right)?.order_ge(
                 MapDim::In,
                 depth,
                 MapDim::Out,
                 depth,
             )?;
-            Ok::<_, IslError>(!relation.try_is_empty()?)
+            Ok::<_, IslError>(!relation.is_empty()?)
         })?;
         let mut result = Vec::new();
         for group in order {
@@ -1042,20 +1029,20 @@ impl AstBuild {
             self.ctx().check_tick()?;
             let mut split = vec![region.clone()];
             for prior in pieces {
-                if !prior.try_is_disjoint_from(&region)? {
+                if !prior.is_disjoint_from(&region)? {
                     return Err(invalid("schedule regions in an ordering cycle overlap"));
                 }
                 let relation = self.join_basic_prefix(&region, &prior)?;
                 let before = relation
-                    .try_order_gt(MapDim::In, depth, MapDim::Out, depth)?
-                    .try_range()?;
-                if before.try_is_empty()? {
+                    .order_gt(MapDim::In, depth, MapDim::Out, depth)?
+                    .range()?;
+                if before.is_empty()? {
                     split.push(prior);
                 } else {
                     split.push(before.clone());
                     let after = Set::from_basic_set(prior)
-                        .try_subtract(Set::from_basic_set(before))?
-                        .try_make_disjoint()?;
+                        .subtract(Set::from_basic_set(before))?
+                        .make_disjoint()?;
                     split.extend(after.basic_sets());
                 }
             }

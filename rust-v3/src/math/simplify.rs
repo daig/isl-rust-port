@@ -5,10 +5,10 @@ use super::{
     Tick, seq,
     tab::{self, Tab, TabLpResult},
 };
+use crate::LimitResult;
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
 use crate::storage::DenseRows;
-use crate::{IslError, IslResult};
 use core::cmp::Ordering;
 use core::ops::Range;
 
@@ -86,8 +86,8 @@ pub(crate) fn swap_div(data: &mut BasicRelationData, a: usize, b: usize) {
 
 pub(crate) fn order_divs(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let start = 1 + div_offset(data);
     let n = data.div.rows();
     for i in 0..n {
@@ -100,9 +100,10 @@ pub(crate) fn order_divs(
             let Some(offset) = seq::first_non_zero(&row[start + i..]) else {
                 break;
             };
-            if offset == 0 || attempts == n - i {
-                return Err(IslError::Internal("cyclic integer division".into()));
-            }
+            assert!(
+                !(offset == 0 || attempts == n - i),
+                "cyclic integer division"
+            );
             swap_div(data, i, i + offset);
         }
     }
@@ -111,8 +112,8 @@ pub(crate) fn order_divs(
 
 pub(crate) fn sort_divs(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     order_divs(data, &mut tick)?;
     let start = 1 + div_offset(data);
     for i in 1..data.div.rows() {
@@ -181,8 +182,8 @@ pub(crate) fn expand_divs(
     data: &mut BasicRelationData,
     div: &DenseRows,
     exp: &[usize],
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let old = data.div.rows();
     if div.rows() < old
         || div.columns() != 1 + div_offset(data) + div.rows()
@@ -190,7 +191,7 @@ pub(crate) fn expand_divs(
         || exp.last().is_some_and(|&i| i >= div.rows())
         || !exp.windows(2).all(|pair| pair[0] < pair[1])
     {
-        return Err(IslError::Invalid("not a division expansion".into()));
+        panic!("not a division expansion");
     }
     for _ in old..div.rows() {
         tick()?;
@@ -239,8 +240,8 @@ pub(crate) fn div_is_known(data: &BasicRelationData, i: usize) -> bool {
 pub(crate) fn align_divs(
     dst: &mut BasicRelationData,
     src: &BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let start = 1 + div_offset(src);
     for i in 0..src.div.rows() {
         tick()?;
@@ -321,8 +322,8 @@ fn scale_down_inequality(data: &mut BasicRelationData, i: usize, factor: &Int) {
 
 pub(crate) fn normalize_constraints(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let rational = data.flags.get().contains(F::RATIONAL);
     for i in (0..data.eq.rows()).rev() {
         tick()?;
@@ -365,8 +366,8 @@ pub(crate) fn normalize_constraints(
 
 pub(crate) fn reduce_div_coefficients(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let two = Int::from(2);
     for i in 0..data.div.rows() {
         let denominator = data.div.row(i)[0].clone();
@@ -404,8 +405,8 @@ pub(crate) fn normalize_div_expression(row: &mut [Int]) {
 
 pub(crate) fn normalize_div_expressions(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     for i in 0..data.div.rows() {
         tick()?;
         normalize_div_expression(data.div.row_mut(i));
@@ -431,8 +432,8 @@ pub(crate) fn eliminate_var_using_equality(
     pos: usize,
     pivot: &EqualityPivot<'_>,
     progress: &mut Option<&mut bool>,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let start = div_offset(data);
     let eq = pivot.row;
     let last_div = seq::last_non_zero(&eq[start..]);
@@ -502,10 +503,10 @@ fn set_div_from_eq(
 pub(crate) fn gauss5(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    mut swap: Option<&mut dyn FnMut(usize, usize) -> IslResult<()>>,
-    drop: Option<&mut dyn FnMut(usize) -> IslResult<()>>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut swap: Option<&mut dyn FnMut(usize, usize) -> LimitResult<()>>,
+    drop: Option<&mut dyn FnMut(usize) -> LimitResult<()>>,
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     if swap.is_none() && drop.is_none() {
         order_divs(data, &mut tick)?;
     }
@@ -566,8 +567,8 @@ pub(crate) fn gauss5(
 
 pub(crate) fn gauss(
     data: &mut BasicRelationData,
-    tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     gauss5(data, None, None, None, tick)
 }
 
@@ -610,8 +611,8 @@ pub(crate) fn drop_constraints_involving(data: &mut BasicRelationData, range: Ra
 
 pub(crate) fn remove_redundant_divs(
     data: &mut BasicRelationData,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let start = div_offset(data);
     for i in (0..data.div.rows()).rev() {
         tick()?;
@@ -640,8 +641,8 @@ pub(crate) fn mark_final(data: &BasicRelationData) {
 
 pub(crate) fn finalize(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     remove_redundant_divs(data, &mut tick)?;
     mark_final(data);
     Ok(())
@@ -649,8 +650,8 @@ pub(crate) fn finalize(
 
 pub(crate) fn plain_affine_hull(
     data: &mut BasicRelationData,
-    tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     free_inequality(data, data.ineq.rows());
     finalize(data, tick)
 }
@@ -686,8 +687,8 @@ pub(crate) fn plain_fixed(data: &BasicRelationData, pos: usize) -> Option<Int> {
 pub(crate) fn plain_gist(
     data: &mut BasicRelationData,
     context: &BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     tick()?;
     if plain_is_universe(context)
         || plain_is_universe(data)
@@ -696,9 +697,10 @@ pub(crate) fn plain_gist(
     {
         return Ok(());
     }
-    if (0..context.div.rows()).any(|i| context.div.row(i)[0].is_zero()) {
-        return Err(IslError::Invalid("context has unknown divs".into()));
-    }
+    assert!(
+        !(0..context.div.rows()).any(|i| context.div.row(i)[0].is_zero()),
+        "context has unknown divs"
+    );
     let mut context = context.clone();
     order_divs(&mut context, &mut tick)?;
     align_divs(data, &context, &mut tick)?;
@@ -783,8 +785,8 @@ fn check_for_residues_in_divs(
     bounds: [&[Int]; 2],
     pos: usize,
     sum: &Int,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let mut modified = false;
     for i in 0..data.div.rows() {
         tick()?;
@@ -827,8 +829,8 @@ fn check_for_residues(
     k: usize,
     l: usize,
     sum: &Int,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     if data.flags.get().contains(F::RATIONAL) {
         return Ok(false);
     }
@@ -944,8 +946,8 @@ fn check_for_residue_div(
     lower: usize,
     sum: &Int,
     div: usize,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let mut modified = false;
     let pos = div_offset(data) + div;
     for (i, j) in opposite.iter().copied().enumerate() {
@@ -971,8 +973,8 @@ fn check_for_div_constraints(
     k: usize,
     l: usize,
     sum: &Int,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let start = div_offset(data);
     for div in 0..data.div.rows() {
         tick()?;
@@ -1000,8 +1002,8 @@ fn exploit_opposite_constraints(
     opposite: &[Option<usize>],
     progress: &mut Option<&mut bool>,
     detect_divs: bool,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     for (k, l) in opposite
         .iter()
         .copied()
@@ -1040,8 +1042,8 @@ pub(crate) fn remove_duplicate_constraints(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
     detect_divs: bool,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     use std::collections::HashMap;
     if data.ineq.rows() <= 1 {
         return Ok(());
@@ -1085,8 +1087,8 @@ pub(crate) fn remove_duplicate_constraints(
 pub(crate) fn detect_inequality_pairs(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     loop {
         let mut duplicate = false;
         remove_duplicate_constraints(data, Some(&mut duplicate), false, &mut tick)?;
@@ -1103,8 +1105,8 @@ fn eliminate_div(
     div: usize,
     skip: Option<usize>,
     equivalent: bool,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     eliminate_var_using_equality(
         data,
         div_offset(data) + div,
@@ -1124,8 +1126,8 @@ fn eliminate_div(
 pub(crate) fn eliminate_divs_eq(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     loop {
         order_divs(data, &mut tick)?;
         let start = div_offset(data);
@@ -1162,8 +1164,8 @@ pub(crate) fn eliminate_divs_eq(
 pub(crate) fn remove_duplicate_divs(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     order_divs(data, &mut tick)?;
     let start = div_offset(data);
     let mut index = std::collections::HashMap::new();
@@ -1194,8 +1196,8 @@ pub(crate) fn remove_duplicate_divs(
 pub(crate) fn eliminate_integral_divs(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let mut div = 0;
     while div < data.div.rows() {
         tick()?;
@@ -1215,8 +1217,8 @@ fn eliminate_selected_unit_divs(
     data: &mut BasicRelationData,
     pure: bool,
     mut progress: Option<&mut bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let start = div_offset(data);
     for div in 0..data.div.rows() {
         tick()?;
@@ -1258,22 +1260,22 @@ fn eliminate_selected_unit_divs(
 pub(crate) fn eliminate_unit_divs(
     data: &mut BasicRelationData,
     progress: Option<&mut bool>,
-    tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     eliminate_selected_unit_divs(data, false, progress, tick)
 }
 
 pub(crate) fn eliminate_pure_unit_divs(
     data: &mut BasicRelationData,
-    tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     eliminate_selected_unit_divs(data, true, None, tick)
 }
 
 pub(crate) fn reduce_coefficients(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     tick()?;
     if data.flags.get().contains(F::REDUCED_COEFFICIENTS)
         || data.flags.get().contains(F::RATIONAL)
@@ -1317,8 +1319,8 @@ fn reduce_inequalities(
     data: &mut BasicRelationData,
     t: &RawMat,
     t2: &RawMat,
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let mut tightened = false;
     for i in 0..data.ineq.rows() {
         tick()?;
@@ -1350,8 +1352,8 @@ pub(crate) fn matrix_from_rows(rows: &DenseRows, range: Range<usize>, width: usi
 pub(crate) fn normalize_divs(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     if data.div.rows() == 0 || data.eq.rows() == 0 || data.flags.get().contains(F::NORMALIZED_DIVS)
     {
         return Ok(());
@@ -1447,8 +1449,8 @@ pub(crate) fn normalize_divs(
 
 pub(crate) fn add_known_div_constraints(
     data: &mut BasicRelationData,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     if data.div.rows() == 0 {
         return Ok(());
     }
@@ -1465,8 +1467,8 @@ pub(crate) fn add_known_div_constraints(
 pub(crate) fn drop_constraints_not_involving_dims(
     data: &mut BasicRelationData,
     range: Range<usize>,
-    tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     drop_constraints_by(data, |row| !seq::any_non_zero(&row[range.clone()]));
     add_known_div_constraints(data, tick)
 }
@@ -1475,8 +1477,8 @@ pub(crate) fn drop_constraints_not_involving_dims(
 pub(crate) fn drop_unrelated_constraints(
     data: &mut BasicRelationData,
     mut relevant: Vec<bool>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     assert_eq!(relevant.len() + 1, data.eq.columns());
     if relevant.iter().all(|&value| value) {
         return Ok(());
@@ -1585,7 +1587,7 @@ fn div_may_involve_output(
     i: usize,
     cache: &mut [Option<bool>],
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     tick()?;
     if let Some(known) = cache[i] {
         return Ok(known);
@@ -1613,7 +1615,7 @@ fn find_modulo_constraint_pair(
     m: &Int,
     depends: &[bool],
     tick: &mut Tick<'_>,
-) -> IslResult<Option<usize>> {
+) -> LimitResult<Option<usize>> {
     let start = div_offset(data);
     for i in 0..data.ineq.rows() {
         tick()?;
@@ -1644,7 +1646,7 @@ fn find_modulo_constraint_pair(
 pub(crate) fn output_div_dependencies(
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<bool>> {
+) -> LimitResult<Vec<bool>> {
     let start = div_offset(data);
     let output = start - data.layout().outputs;
     let mut cache = vec![None; data.div.rows()];
@@ -1660,7 +1662,7 @@ pub(crate) fn output_defining_equality(
     pos: usize,
     depends: &[bool],
     tick: &mut Tick<'_>,
-) -> IslResult<Option<DefiningEquality>> {
+) -> LimitResult<Option<DefiningEquality>> {
     let start = div_offset(data);
     let col = start - data.layout().outputs + pos;
     for i in 0..data.eq.rows() {
@@ -1690,7 +1692,7 @@ pub(crate) fn output_defining_equality(
 pub(crate) fn try_plain_is_single_valued(
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let depends = output_div_dependencies(data, tick)?;
     for pos in 0..data.layout().outputs {
         if output_defining_equality(data, pos, &depends, tick)?.is_none() {
@@ -1718,15 +1720,15 @@ pub(crate) fn eliminate_vars(
     data: &mut BasicRelationData,
     pos: usize,
     count: usize,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     if count == 0 || plain_is_empty(data) {
         return Ok(());
     }
     let end = pos
         .checked_add(count)
         .filter(|&end| end < data.eq.columns())
-        .ok_or_else(|| IslError::Invalid("variable elimination range out of bounds".into()))?;
+        .expect("variable elimination range out of bounds");
     let start = div_offset(data);
     for col in (pos + 1..=end).rev() {
         tick()?;
@@ -1806,7 +1808,7 @@ pub(crate) fn eliminate_vars(
     Ok(())
 }
 
-pub(crate) fn remove_divs(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> IslResult<()> {
+pub(crate) fn remove_divs(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<()> {
     let count = data.div.rows();
     let visible = data.layout().variable_width() - count;
     eliminate_vars(data, visible, count, tick)?;
@@ -1820,8 +1822,8 @@ pub(crate) fn remove_divs(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> 
 pub(crate) fn eliminate_divs_ineq(
     data: &mut BasicRelationData,
     mut progress: Option<&mut bool>,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let start = div_offset(data);
     let one = Int::one();
     for i in (0..data.div.rows()).rev() {
@@ -1844,8 +1846,8 @@ pub(crate) fn eliminate_divs_ineq(
 
 pub(crate) fn simplify(
     data: &mut BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let mut progress = true;
     while progress && !plain_is_empty(data) {
         progress = false;
@@ -1867,8 +1869,8 @@ pub(crate) fn simplify(
 pub(crate) fn remove_local(
     data: &mut BasicRelationData,
     pos: usize,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     eliminate_vars(data, div_offset(data) + pos - 1, 1, tick)?;
     if pos < data.div.rows() {
         drop_div(data, pos);
@@ -1879,8 +1881,8 @@ pub(crate) fn remove_local(
 
 pub(crate) fn remove_unknown_divs(
     data: &mut BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     while let Some(i) = (0..data.div.rows()).rev().find(|&i| !div_is_known(data, i)) {
         tick()?;
         remove_local(data, i, tick)?;
@@ -1924,8 +1926,8 @@ fn divs_depending_on(data: &BasicRelationData, range: &Range<usize>) -> Vec<bool
 fn insert_bounds_on_div(
     data: &mut BasicRelationData,
     div: usize,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let definition = data.div.row(div).to_vec();
     let (denom, expression) = definition.split_first().expect("division denominator");
     if denom.is_zero() {
@@ -1983,8 +1985,8 @@ fn insert_bounds_on_div(
 pub(crate) fn remove_divs_involving_vars(
     data: &mut BasicRelationData,
     range: Range<usize>,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     while let Some(i) = divs_depending_on(data, &range)
         .iter()
         .rposition(|&involves| involves)
@@ -1999,8 +2001,8 @@ pub(crate) fn remove_divs_involving_vars(
 pub(crate) fn drop_shifted_inequalities(
     data: &mut BasicRelationData,
     context: &BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let mut index = std::collections::HashMap::new();
     for i in 0..context.ineq.rows() {
         tick()?;
@@ -2025,8 +2027,8 @@ pub(crate) fn drop_shifted_inequalities(
 
 pub(crate) fn drop_constraints_involving_unknown_divs(
     data: &mut BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     while let Some(i) = (0..data.div.rows()).find(|&i| !div_is_known(data, i)) {
         tick()?;
         let col = div_offset(data) + i;
@@ -2041,8 +2043,8 @@ pub(crate) fn drop_constraints_involving_unknown_divs(
 
 fn reduce_unknown_div_equality(
     data: &mut BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     if data.eq.rows() == 0 || (0..data.div.rows()).all(|i| div_is_known(data, i)) {
         return Ok(false);
     }
@@ -2066,8 +2068,10 @@ fn reduce_unknown_div_equality(
         transform.row_mut(0).clone_from_slice(&row[first..]);
         seq::normalize(transform.row_mut(0));
         let transform = transform
-            .try_unimodular_complete(1, &mut *tick)?
-            .hermite_right_inverse(&mut *tick)?;
+            .try_unimodular_complete(1, || tick().map_err(crate::MatrixError::from))
+            .map_err(crate::MatrixError::full_rank)?
+            .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+            .map_err(crate::MatrixError::full_rank)?;
         let div_start = div_offset(data);
         for d in first - div_start..data.div.rows() {
             data.div.row_mut(d)[0] = Int::zero();
@@ -2134,8 +2138,8 @@ fn drop_bounds(data: &mut BasicRelationData, lower: usize, upper: usize) {
 fn redundant_div_bounds(
     data: &mut BasicRelationData,
     pairs: &mut [usize],
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let start = div_offset(data);
     for (i, pair) in pairs.iter_mut().enumerate() {
         tick()?;
@@ -2288,8 +2292,8 @@ fn int_between_bounds(
     col: usize,
     lower: usize,
     upper: usize,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let lo = data.ineq.row(lower);
     let hi = data.ineq.row(upper);
     let common = lo[col].gcd(&hi[col]);
@@ -2328,8 +2332,8 @@ fn int_between_bounds(
 fn drop_more_redundant_divs(
     data: &mut BasicRelationData,
     mut pairs: Vec<usize>,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<bool> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<bool> {
     let start = div_offset(data);
     for (div, &pair) in pairs.iter().enumerate() {
         if pair == 0 {
@@ -2391,8 +2395,8 @@ fn drop_more_redundant_divs(
 
 pub(crate) fn drop_redundant_divs(
     data: &mut BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     while data.div.rows() != 0 {
         tick()?;
         if reduce_unknown_div_equality(data, tick)? {

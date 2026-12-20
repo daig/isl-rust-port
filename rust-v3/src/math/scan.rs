@@ -5,15 +5,14 @@ use crate::int::Int;
 use crate::math::raw_mat::RawMat;
 use crate::math::tab::{Tab, TabLpResult, TabSnap};
 use crate::math::{Tick, gbr, seq};
-use crate::{BasicSet, IntoVal, IslError, IslResult, Point, Set, UnionSet, Val};
+use crate::{BasicSet, IntoVal, LimitResult, Point, Set, UnionSet, Val};
 
-enum Scan<'a> {
+enum Scan {
     Yield(Option<Point>),
-    Points(&'a mut dyn FnMut(Point) -> IslResult<()>),
     Count { total: Int, limit: Int },
 }
 
-impl Scan<'_> {
+impl Scan {
     fn add_count(&mut self, amount: &Int) -> bool {
         let Self::Count { total, limit } = self else {
             unreachable!("range counting requires a counter");
@@ -26,30 +25,22 @@ impl Scan<'_> {
         false
     }
 
-    fn point(&mut self, set: &BasicSet, sample: Vec<Int>) -> IslResult<bool> {
+    fn point(&mut self, set: &BasicSet, sample: Vec<Int>) -> bool {
         match self {
             Self::Yield(slot) => {
                 *slot = Some(make_point(set.space().clone(), sample));
-                Ok(true)
+                true
             }
-            Self::Points(f) => {
-                f(make_point(set.space().clone(), sample))?;
-                Ok(false)
-            }
-            Self::Count { .. } => Ok(self.add_count(&Int::one())),
+            Self::Count { .. } => self.add_count(&Int::one()),
         }
     }
 }
 
-fn unbounded_scan() -> IslError {
-    IslError::Invalid("unbounded set cannot be scanned".into())
-}
-
-fn minimum(tab: &mut Tab, objective: &[Int], tick: &mut Tick<'_>) -> IslResult<Option<Int>> {
+fn minimum(tab: &mut Tab, objective: &[Int], tick: &mut Tick<'_>) -> LimitResult<Option<Int>> {
     match tab.min(objective, &Int::one(), false, false, tick)? {
         TabLpResult::Optimal { numerator, .. } => Ok(Some(numerator)),
         TabLpResult::Empty => Ok(None),
-        TabLpResult::Unbounded => Err(unbounded_scan()),
+        TabLpResult::Unbounded => unreachable!("bounded scan direction"),
     }
 }
 
@@ -70,7 +61,7 @@ struct Search {
     descend: bool,
 }
 impl Scanner {
-    fn new(set: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Option<Self>> {
+    fn new(set: &BasicSet, tick: &mut Tick<'_>) -> Result<Option<Self>, crate::ScanError> {
         tick()?;
         if set.is_explicit_empty() {
             return Ok(None);
@@ -78,7 +69,7 @@ impl Scanner {
         let data = set.core.data();
         let dim = data.layout().variable_width();
         if dim == 0 {
-            return if set.try_is_empty()? {
+            return if set.is_empty()? {
                 Ok(None)
             } else {
                 Ok(Some(Self::Singleton))
@@ -91,10 +82,10 @@ impl Scanner {
         }
         // GBR assumes bounded objectives in every basis direction, including parameters.
         if !Tab::from_recession_cone(data, false, tick)?.cone_is_bounded(tick)? {
-            return if set.try_is_empty()? {
+            return if set.is_empty()? {
                 Ok(None)
             } else {
-                Err(unbounded_scan())
+                Err(crate::ScanError::Unbounded)
             };
         }
         tab.extend_cons(dim + 1);
@@ -112,11 +103,11 @@ impl Scanner {
     fn advance(
         &mut self,
         set: &BasicSet,
-        scan: &mut Scan<'_>,
+        scan: &mut Scan,
         tick: &mut Tick<'_>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         let Self::Search(search) = self else {
-            let stop = scan.point(set, vec![Int::one()])?;
+            let stop = scan.point(set, vec![Int::one()]);
             tick()?;
             return Ok(stop);
         };
@@ -142,9 +133,7 @@ impl Scanner {
                             snapshot: tab.snap(),
                         });
                     } else {
-                        return Err(IslError::Internal(
-                            "scan bounds disagree on feasibility".into(),
-                        ));
+                        panic!("scan bounds disagree on feasibility");
                     }
                 } else if let Some(parent) = levels.last_mut() {
                     tab.rollback(parent.snapshot, tick)?;
@@ -181,7 +170,7 @@ impl Scanner {
             objective[0] = Int::zero();
             *descend = !leaf;
             if leaf {
-                let stop = scan.point(set, tab.extract_integer_sample())?;
+                let stop = scan.point(set, tab.extract_integer_sample());
                 tick()?;
                 tab.rollback(level.snapshot, tick)?;
                 level.min += &Int::one();
@@ -197,7 +186,7 @@ pub struct Points {
     parts: std::collections::VecDeque<(BasicSet, Scanner)>,
 }
 impl Iterator for Points {
-    type Item = IslResult<Point>;
+    type Item = LimitResult<Point>;
     fn next(&mut self) -> Option<Self::Item> {
         while let Some((part, scanner)) = self.parts.front_mut() {
             let mut scan = Scan::Yield(None);
@@ -221,17 +210,19 @@ impl Iterator for Points {
 impl BasicSet {
     /// # Errors
     /// Returns an error for an unbounded set or interruption.
-    pub fn try_points(&self) -> IslResult<Points> {
-        Set::from_basic_set(self.clone()).try_points()
+    #[track_caller]
+    pub fn points(&self) -> Result<Points, crate::ScanError> {
+        Set::from_basic_set(self.clone()).points()
     }
 }
 impl Set {
     /// Check boundedness of every component before yielding any points.
     /// # Errors
     /// Returns an error for an unbounded set or interruption.
-    pub fn try_points(&self) -> IslResult<Points> {
+    #[track_caller]
+    pub fn points(&self) -> Result<Points, crate::ScanError> {
         self.ctx().check_tick()?;
-        let disjoint = self.clone().try_make_disjoint()?.try_compute_divs()?;
+        let disjoint = self.clone().make_disjoint()?.compute_divs()?;
         let mut parts = std::collections::VecDeque::new();
         for part in disjoint.basic_sets() {
             if let Some(scanner) = Scanner::new(&part, &mut || self.ctx().check_tick())? {
@@ -242,14 +233,11 @@ impl Set {
     }
 }
 impl Set {
-    fn scan_points(&self, scan: &mut Scan<'_>) -> IslResult<()> {
+    fn scan_points(&self, scan: &mut Scan) -> Result<(), crate::ScanError> {
         let tick = &mut || self.ctx().check_tick();
-        tick()?;
-        let disjoint = self.clone().try_make_disjoint()?.try_compute_divs()?;
-        for part in disjoint.basic_sets() {
-            if let Some(mut scanner) = Scanner::new(&part, tick)?
-                && scanner.advance(&part, scan, tick)?
-            {
+        // Check every component for boundedness before stopping at a finite limit.
+        for (part, mut scanner) in self.points()?.parts {
+            if scanner.advance(&part, scan, tick)? {
                 break;
             }
         }
@@ -257,95 +245,39 @@ impl Set {
     }
 }
 
-macro_rules! point_scan {
-    () => {
-        /// Visit each distinct integer point.
-        ///
-        /// # Panics
-        ///
-        /// Panics if an unbounded member is encountered or computation fails.
-        #[track_caller]
-        pub fn foreach_point(&self, mut f: impl FnMut(Point)) {
-            self.try_foreach_point(|point| {
-                f(point);
-                Ok(())
-            })
-            .expect("point scan failed");
-        }
-
-        /// Count the distinct integer points.
-        ///
-        /// # Panics
-        ///
-        /// Panics if an unbounded member is encountered or computation fails.
-        #[must_use]
-        #[track_caller]
-        pub fn count_val(&self) -> Val {
-            self.try_count_val().expect("point count failed")
-        }
-    };
-}
-
 macro_rules! limited_count {
     () => {
-        /// Count integer points up to a limit. Zero means unlimited.
-        ///
-        /// # Panics
-        ///
-        /// Panics if the limit is invalid, belongs to another context, or computation fails.
-        #[must_use]
-        #[track_caller]
-        pub fn count_upto(&self, max: impl IntoVal) -> Val {
-            self.try_count_upto(max).expect("point count failed")
-        }
-
         /// Count all distinct integer points.
         ///
         /// # Errors
         ///
         /// Returns an error for an unbounded set or interruption.
-        pub fn try_count_val(&self) -> IslResult<Val> {
-            self.try_count_upto(0)
+        #[track_caller]
+        pub fn count_val(&self) -> Result<Val, crate::ScanError> {
+            self.count_upto(0)
         }
     };
 }
 
 impl Set {
-    point_scan!();
-    /// # Panics
-    /// Panics if scan initialization fails.
-    #[must_use]
-    pub fn points(&self) -> Points {
-        self.try_points().expect("point scan failed")
-    }
     limited_count!();
-
-    /// Visit each distinct integer point.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an unbounded set, interruption, or callback failure.
-    pub fn try_foreach_point(&self, mut f: impl FnMut(Point) -> IslResult<()>) -> IslResult<()> {
-        self.scan_points(&mut Scan::Points(&mut f))
-    }
 
     /// Count distinct integer points up to a limit. Zero means unlimited.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid limit, an unbounded scan, or interruption.
+    /// Returns an error for an unbounded scan or interruption.
     ///
     /// # Panics
     ///
-    /// Panics if the limit belongs to another context.
+    /// Panics if the limit is negative, non-integral or from another context.
     #[track_caller]
-    pub fn try_count_upto(&self, max: impl IntoVal) -> IslResult<Val> {
+    pub fn count_upto(&self, max: impl IntoVal) -> Result<Val, crate::ScanError> {
         let max = max.into_val(self.ctx());
-        if !max.is_integer() || max.is_negative() {
-            return Err(IslError::Invalid(
-                "point count limit must be a nonnegative integer".into(),
-            ));
-        }
+        assert!(
+            max.is_integer() && !max.is_negative(),
+            "point count limit must be a nonnegative integer"
+        );
         let mut scan = Scan::Count {
             total: Int::zero(),
             limit: max.into_integer(),
@@ -359,68 +291,36 @@ impl Set {
 }
 
 impl BasicSet {
-    point_scan!();
-    /// # Panics
-    /// Panics if scan initialization fails.
-    #[must_use]
-    pub fn points(&self) -> Points {
-        self.try_points().expect("point scan failed")
-    }
     limited_count!();
-
-    /// Visit each distinct integer point.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an unbounded set, interruption, or callback failure.
-    pub fn try_foreach_point(&self, f: impl FnMut(Point) -> IslResult<()>) -> IslResult<()> {
-        Set::from_basic_set(self.clone()).try_foreach_point(f)
-    }
 
     /// Count distinct integer points up to a limit. Zero means unlimited.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid limit, an unbounded scan, or interruption.
+    /// Returns an error for an unbounded scan or interruption.
     ///
     /// # Panics
     ///
-    /// Panics if the limit belongs to another context.
+    /// Panics if the limit is negative, non-integral or from another context.
     #[track_caller]
-    pub fn try_count_upto(&self, max: impl IntoVal) -> IslResult<Val> {
+    pub fn count_upto(&self, max: impl IntoVal) -> Result<Val, crate::ScanError> {
         let max = max.into_val(self.ctx());
-        Set::from_basic_set(self.clone()).try_count_upto(max)
+        Set::from_basic_set(self.clone()).count_upto(max)
     }
 }
 
 impl UnionSet {
-    point_scan!();
-
-    /// Visit each distinct integer point in deterministic member-space order.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an unbounded member, interruption, or callback failure.
-    pub fn try_foreach_point(&self, mut f: impl FnMut(Point) -> IslResult<()>) -> IslResult<()> {
-        self.ctx().check_tick()?;
-        let mut members: Vec<_> = self.entries().collect();
-        members.sort_by(|a, b| a.space().cmp(b.space()));
-        for set in members {
-            set.try_foreach_point(&mut f)?;
-        }
-        Ok(())
-    }
-
     /// Count the distinct integer points across all member spaces.
     ///
     /// # Errors
     ///
     /// Returns an error for an unbounded member or interruption.
-    pub fn try_count_val(&self) -> IslResult<Val> {
+    #[track_caller]
+    pub fn count_val(&self) -> Result<Val, crate::ScanError> {
         self.ctx().check_tick()?;
         let mut total = Int::zero();
         for set in self.entries() {
-            total += &set.try_count_val()?.into_integer();
+            total += &set.count_val()?.into_integer();
         }
         Ok(Val::from_integer(self.ctx(), total))
     }
@@ -437,7 +337,10 @@ mod tests {
         let set = ctx.read_set("{ [i,j] : 0 <= i < 100000 and 0 <= j < 100000 }");
         let prefix = ctx
             .with_max_operations(10000, |_| {
-                set.try_points()?.take(5).collect::<IslResult<Vec<_>>>()
+                set.points()?
+                    .take(5)
+                    .collect::<LimitResult<Vec<_>>>()
+                    .map_err(crate::ScanError::from)
             })
             .unwrap();
         assert_eq!(prefix.len(), 5);
@@ -446,9 +349,12 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].rational_coordinates() != pair[1].rational_coordinates())
         );
-        let mut points = set.points();
+        let mut points = set.points().unwrap();
         ctx.cancel_token().cancel();
-        assert!(matches!(points.next(), Some(Err(IslError::Aborted))));
+        assert!(matches!(
+            points.next(),
+            Some(Err(crate::LimitError::Aborted))
+        ));
         assert!(points.next().is_none());
     }
 
@@ -458,17 +364,18 @@ mod tests {
         for space in [ctx.set_space(0, 0).into_space(), ctx.params_space(0)] {
             let typed = SetSpace::try_from_space(space.clone()).unwrap();
             let empty = BasicSet::empty(typed.clone());
-            assert_eq!(empty.count_val(), ctx.val(0));
-            empty.foreach_point(|_| panic!("empty set has a point"));
+            assert_eq!(empty.count_val().unwrap(), ctx.val(0));
+            assert!(empty.points().unwrap().next().is_none());
 
             let universe = BasicSet::universe(typed);
-            assert_eq!(universe.count_val(), ctx.val(1));
+            assert_eq!(universe.count_val().unwrap(), ctx.val(1));
             let mut count = 0;
-            universe.foreach_point(|point| {
+            for point in universe.points().unwrap() {
+                let point = point.unwrap();
                 assert_eq!(point.space(), &space);
                 assert_eq!(point.denominator(), Some(ctx.val(1)));
                 count += 1;
-            });
+            }
             assert_eq!(count, 1);
         }
     }
@@ -479,15 +386,15 @@ mod tests {
         let space = ctx.set_space(0, 1);
         let interval = BasicSet::universe(space)
             .lower_bound_si(SetDim::Set, 0, 0)
+            .unwrap()
             .upper_bound_si(SetDim::Set, 0, 10);
         let token = ctx.cancel_token();
-        let mut count = 0;
-        let result = interval.try_foreach_point(|_| {
-            count += 1;
-            token.cancel();
-            Ok(())
-        });
-        assert_eq!(count, 1);
-        assert!(matches!(result, Err(IslError::Aborted)));
+        let mut points = interval.unwrap().points().unwrap();
+        points.next().unwrap().unwrap();
+        token.cancel();
+        assert!(matches!(
+            points.next(),
+            Some(Err(crate::LimitError::Aborted))
+        ));
     }
 }

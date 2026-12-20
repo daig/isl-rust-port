@@ -294,18 +294,18 @@ impl<'a> Env<'a> {
         Set::empty(self.space.clone())
     }
 
-    pub(super) fn variable(&self, i: usize) -> IslResult<PwAff> {
+    pub(super) fn variable(&self, i: usize) -> PwAff {
         let n = self.space.as_space().n_param();
         let (dim, i) = if i < n {
             (SetDim::Param, i)
         } else {
             (SetDim::Set, i - n)
         };
-        Ok(PwAff::from_aff(Aff::try_var_on_domain(
+        PwAff::from_aff(Aff::var_on_domain(
             LocalSpace::from(self.space.as_space().clone()),
             dim,
             i,
-        )?))
+        ))
     }
 
     pub(super) fn variable_index(&self, token: &Token) -> IslResult<usize> {
@@ -339,7 +339,7 @@ impl<'a> Env<'a> {
             .ok_or_else(|| input.error("expected affine expression"))?;
         let mut result = self.piece(first)?;
         for piece in pieces {
-            result = result.try_union_add(self.piece(piece)?)?;
+            result = result.union_add(self.piece(piece)?)?;
         }
         Ok(result)
     }
@@ -363,16 +363,18 @@ impl<'a> Env<'a> {
             let condition = self.formula(input.head(question))?;
             return self
                 .piecewise(rest.head(colon))?
-                .try_intersect_domain(condition.clone())?
-                .try_add_disjoint(
+                .intersect_domain(condition.clone())?
+                .add_disjoint(
                     self.piecewise(rest.tail(colon + 1))?
-                        .try_intersect_domain(condition.try_complement()?)?,
-                );
+                        .intersect_domain(condition.complement()?)?,
+                )
+                .map_err(Into::into);
         }
         if let Some(colon) = input.position(Char(':')) {
             return self
                 .piecewise(input.head(colon))?
-                .try_intersect_domain(self.formula(input.tail(colon + 1))?);
+                .intersect_domain(self.formula(input.tail(colon + 1))?)
+                .map_err(Into::into);
         }
         self.affine(input)
     }
@@ -390,10 +392,10 @@ impl<'a> Env<'a> {
                 let signed_constant = remaining.first() == Some(Value) && negative;
                 let (mut term, rest) = env.factor(remaining, signed_constant)?;
                 if subtract ^ (negative && !signed_constant) {
-                    term = term.try_scale_val(env.ctx().val(-1))?;
+                    term = term.scale_val(env.ctx().val(-1))?;
                 }
                 result = Some(if let Some(previous) = result {
-                    PwAff::try_add(previous, term)?
+                    PwAff::add(previous, term)?
                 } else {
                     term
                 });
@@ -431,15 +433,12 @@ impl<'a> Env<'a> {
                     }
                     return self.descend(rest, |env, _| {
                         let (value, rest) = env.factor(rest, false)?;
-                        Ok((
-                            value.try_scale_val(Val::from_integer(env.ctx(), number))?,
-                            rest,
-                        ))
+                        Ok((value.scale_val(Val::from_integer(env.ctx(), number))?, rest))
                     });
                 }
                 (self.constant(number), rest)
             }
-            Ident => (self.variable(self.variable_index(token)?)?, input.tail(1)),
+            Ident => (self.variable(self.variable_index(token)?), input.tail(1)),
             Nan => (
                 PwAff::from_aff(Aff::nan_on_domain(LocalSpace::from(
                     self.space.as_space().clone(),
@@ -458,14 +457,15 @@ impl<'a> Env<'a> {
         while let Some(kind @ (Char('*' | '/' | '%') | IntDiv | Mod)) = rest.first() {
             let (number, next) = signed_power(rest.tail(1))?;
             let scalar = Val::from_integer(self.ctx(), number);
-            let offset = rest.tokens[0].offset();
-            value = match kind {
-                Char('*') => value.try_scale_val(scalar),
-                Char('%') | Mod => value.try_mod_val(scalar),
-                IntDiv => value.try_scale_down_val(scalar)?.try_floor(),
-                _ => value.try_scale_down_val(scalar),
+            if !matches!(kind, Char('*')) && !scalar.is_positive() {
+                return Err(rest.error("expected positive divisor"));
             }
-            .map_err(|error| super::parse_context(error, offset))?;
+            value = match kind {
+                Char('*') => value.scale_val(scalar),
+                Char('%') | Mod => value.mod_val(scalar),
+                IntDiv => value.scale_down_val(scalar)?.floor(),
+                _ => value.scale_down_val(scalar),
+            }?;
             rest = next;
         }
         Ok((value, rest))
@@ -486,9 +486,9 @@ impl<'a> Env<'a> {
             for arg in args {
                 let other = self.piecewise(arg)?;
                 result = if kind == Min {
-                    result.try_min(other)?
+                    result.min(other)?
                 } else {
-                    result.try_max(other)?
+                    result.max(other)?
                 };
             }
             return Ok((result, rest));
@@ -498,18 +498,19 @@ impl<'a> Env<'a> {
                 .next()
                 .ok_or_else(|| body.error("expected denominator"))?;
             let val = Val::from_integer(self.ctx(), signed_integer(denominator)?);
-            result = result
-                .try_scale_down_val(val)
-                .map_err(|error| super::parse_context(error, denominator.end))?;
+            if !val.is_positive() {
+                return Err(denominator.error("expected positive denominator"));
+            }
+            result = result.scale_down_val(val)?;
         }
         if args.next().is_some() {
             return Err(body.error("unexpected argument"));
         }
         Ok((
             if matches!(kind, Ceil | Ceild) {
-                result.try_ceil()?
+                result.ceil()?
             } else {
-                result.try_floor()?
+                result.floor()?
             },
             rest,
         ))
@@ -530,12 +531,14 @@ impl<'a> Env<'a> {
         if input.first() == Some(Exists)
             && input.tokens.get(1).is_some_and(|t| t.kind() != Char('('))
         {
-            return base.try_intersect(self.exists(input.tail(1))?);
+            return base
+                .intersect(self.exists(input.tail(1))?)
+                .map_err(Into::into);
         }
         if let Some(index) = input.logical_operators(Implies).next() {
             let left = self.formula_on(input.head(index), base.clone())?;
             let right = self.formula_on(input.tail(index + 1), base.clone())?;
-            return base.try_subtract(left)?.try_union(right);
+            return base.subtract(left)?.union(right).map_err(Into::into);
         }
         for operator in [Or, And] {
             let mut positions = input.logical_operators(operator).peekable();
@@ -546,19 +549,21 @@ impl<'a> Env<'a> {
                 for part in rest.parts(positions.map(|i| i - first - 1)) {
                     let right = self.formula_on(part, base.clone())?;
                     result = if operator == Or {
-                        result.try_union(right)?
+                        result.union(right)?
                     } else {
-                        result.try_intersect(right)?
+                        result.intersect(right)?
                     };
                 }
                 return Ok(result);
             }
         }
         match input.first() {
-            Some(Exists) => base.try_intersect(self.exists(input.tail(1))?),
+            Some(Exists) => base
+                .intersect(self.exists(input.tail(1))?)
+                .map_err(Into::into),
             Some(Not) => {
                 let excludes = self.formula_on(input.tail(1), base.clone())?;
-                base.try_subtract(excludes)
+                base.subtract(excludes).map_err(Into::into)
             }
             Some(True) if input.tokens.len() == 1 => Ok(base),
             Some(False) if input.tokens.len() == 1 => Ok(self.empty()),
@@ -580,7 +585,7 @@ impl<'a> Env<'a> {
                 .peek()
                 .map_or(input.tokens.len(), |(next, _)| *next);
             let right = self.affine_list(input.head(end).tail(index + 1))?;
-            result = result.try_intersect(self.compare_lists(op, &left, &right)?)?;
+            result = result.intersect(self.compare_lists(op, &left, &right)?)?;
             left = right;
         }
         Ok(result)
@@ -607,15 +612,15 @@ impl<'a> Env<'a> {
                 Gt
             };
             for (a, b) in left.iter().zip(right) {
-                result = result.try_union(equal.clone().try_intersect(self.compare(
+                result = result.union(equal.clone().intersect(self.compare(
                     lt,
                     a.clone(),
                     b.clone(),
                 )?)?)?;
-                equal = equal.try_intersect(self.compare(EqEq, a.clone(), b.clone())?)?;
+                equal = equal.intersect(self.compare(EqEq, a.clone(), b.clone())?)?;
             }
             return if matches!(kind, LexLe | LexGe) {
-                result.try_union(equal)
+                result.union(equal).map_err(Into::into)
             } else {
                 Ok(result)
             };
@@ -623,7 +628,7 @@ impl<'a> Env<'a> {
         let mut result = self.universe();
         for a in left {
             for b in right {
-                result = result.try_intersect(self.compare(kind, a.clone(), b.clone())?)?;
+                result = result.intersect(self.compare(kind, a.clone(), b.clone())?)?;
             }
         }
         Ok(result)
@@ -631,7 +636,7 @@ impl<'a> Env<'a> {
 
     pub(super) fn compare(&self, kind: TokenKind, left: PwAff, right: PwAff) -> IslResult<Set> {
         let mut result = self.empty();
-        for (domain, diff) in left.try_sub(right)?.into_pieces() {
+        for (domain, diff) in left.sub(right)?.into_pieces() {
             let make = |aff: Aff, kind, strict| {
                 aff.try_relation(kind, strict, self.rational)
                     .map(Set::from_basic_set)
@@ -641,14 +646,14 @@ impl<'a> Env<'a> {
                 Le => make(diff.neg(), ConstraintKind::Inequality, false)?,
                 Gt => make(diff, ConstraintKind::Inequality, true)?,
                 Ge => make(diff, ConstraintKind::Inequality, false)?,
-                Ne => make(diff.clone(), ConstraintKind::Inequality, true)?.try_union(make(
+                Ne => make(diff.clone(), ConstraintKind::Inequality, true)?.union(make(
                     diff.neg(),
                     ConstraintKind::Inequality,
                     true,
                 )?)?,
                 _ => make(diff, ConstraintKind::Equality, false)?,
             };
-            result = result.try_union(domain.try_intersect(condition)?)?;
+            result = result.union(domain.intersect(condition)?)?;
         }
         Ok(result)
     }
@@ -687,15 +692,15 @@ impl<'a> Env<'a> {
                     names: &names[..start + i],
                     ..env.clone()
                 };
-                set = set.try_intersect(env.compare(
+                set = set.intersect(env.compare(
                     EqEq,
-                    env.variable(start + i)?,
+                    env.variable(start + i),
                     scope.piecewise(expr)?,
                 )?)?;
             }
         }
         set = env.formula_on(body.tail(colon + 1), set)?;
-        set = set.try_project_out(SetDim::Set, first, n)?;
+        set = set.project_out(SetDim::Set, first, n)?;
         set.reset_equal_dim_space(self.space.as_space().clone());
         Ok(set)
     }

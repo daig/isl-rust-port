@@ -9,24 +9,9 @@ use crate::math::{
     Tick, simplify,
     tab::{self, Tab, TabLpResult},
 };
-use crate::{IslError, IslResult, LocalSpace};
+use crate::{LimitResult, LocalSpace};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-
-macro_rules! hull_operation {
-    ($name:ident, $fallible:ident, $result:ty, $doc:literal $(, $arg:ident : $ty:ty)*) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the computation fails or the context interrupts it.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self $(, $arg: $ty)*) -> $result {
-            self.$fallible($($arg),*).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
 
 fn trivial(core: &UnionCore) -> Rc<RelationCore> {
     core.disjuncts.first().cloned().unwrap_or_else(|| {
@@ -38,10 +23,8 @@ fn plain_pair(
     mut left: Rc<RelationCore>,
     mut right: Rc<RelationCore>,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
-    if left.space != right.space {
-        return Err(IslError::Invalid("simple hull spaces differ".into()));
-    }
+) -> LimitResult<Rc<RelationCore>> {
+    assert!(left.space == right.space, "simple hull spaces differ");
     let left_data = RelationCore::make_mut(&mut left).data_mut();
     let right_data = RelationCore::make_mut(&mut right).data_mut();
     for data in [&mut *left_data, &mut *right_data] {
@@ -106,7 +89,7 @@ struct Bounds<'a> {
 }
 
 impl<'a> Bounds<'a> {
-    fn new(data: &'a BasicRelationData, tick: &mut Tick<'_>) -> IslResult<Self> {
+    fn new(data: &'a BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<Self> {
         let mut constants: HashMap<Vec<Int>, Int> = HashMap::new();
         for row in candidates(data) {
             tick()?;
@@ -126,7 +109,7 @@ impl<'a> Bounds<'a> {
         })
     }
 
-    fn bound(&mut self, row: &mut [Int], shift: bool, tick: &mut Tick<'_>) -> IslResult<bool> {
+    fn bound(&mut self, row: &mut [Int], shift: bool, tick: &mut Tick<'_>) -> LimitResult<bool> {
         tick()?;
         if self.tab.is_none() {
             self.tab = Some(Tab::from_basic_map(self.data, false, tick)?);
@@ -145,7 +128,7 @@ impl<'a> Bounds<'a> {
     }
 }
 
-fn bounds<'a>(parts: &'a [Rc<RelationCore>], tick: &mut Tick<'_>) -> IslResult<Vec<Bounds<'a>>> {
+fn bounds<'a>(parts: &'a [Rc<RelationCore>], tick: &mut Tick<'_>) -> LimitResult<Vec<Bounds<'a>>> {
     parts
         .iter()
         .map(|part| Bounds::new(part.data(), tick))
@@ -156,7 +139,7 @@ fn translated_bounds(
     parts: &[Rc<RelationCore>],
     shift: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let mut hull = RelationCore::universe(LocalSpace::from(parts[0].space.clone()));
     let mut bounds = bounds(parts, tick)?;
     let mut earlier = HashSet::new();
@@ -195,7 +178,7 @@ fn translated_bounds(
     Ok(crate::cow::new(hull))
 }
 
-fn simple_hull(map: Map, shift: bool) -> IslResult<BasicMap> {
+fn simple_hull(map: Map, shift: bool) -> LimitResult<BasicMap> {
     let slot = usize::from(shift);
     if let Some(hull) = map.core.memo.simple_hulls.borrow()[slot].clone() {
         return Ok(BasicMap::from_core(hull));
@@ -205,7 +188,7 @@ fn simple_hull(map: Map, shift: bool) -> IslResult<BasicMap> {
     tick()?;
     let input = map.core.clone();
     let map = if map.core.disjuncts.len() > 1 {
-        map.try_detect_equalities()?
+        map.detect_equalities()?
     } else {
         map
     };
@@ -213,8 +196,8 @@ fn simple_hull(map: Map, shift: bool) -> IslResult<BasicMap> {
     let hull = if map.core.disjuncts.len() <= 1 {
         trivial(&map.core)
     } else {
-        let affine = map.clone().try_affine_hull()?;
-        let aligned = map.try_align_divs()?;
+        let affine = map.clone().affine_hull()?;
+        let aligned = map.align_divs()?;
         let Some(model) = aligned.core.disjuncts.first().cloned() else {
             let hull = trivial(&aligned.core);
             input.memo.simple_hulls.borrow_mut()[slot] = Some(hull.clone());
@@ -240,7 +223,7 @@ fn list_bounds(
     parts: &[Rc<RelationCore>],
     list: &[Rc<RelationCore>],
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let mut hull = RelationCore::universe(LocalSpace::from(parts[0].space.clone()));
     let mut bounds = bounds(parts, tick)?;
     let mut rows = Vec::new();
@@ -275,32 +258,13 @@ fn list_bounds(
 }
 
 impl Map {
-    hull_operation!(
-        simple_hull,
-        try_simple_hull,
-        BasicMap,
-        "Compute the simple hull with shifted bounds."
-    );
-    hull_operation!(
-        unshifted_simple_hull,
-        try_unshifted_simple_hull,
-        BasicMap,
-        "Compute the simple hull using input bounds."
-    );
-    hull_operation!(
-        plain_unshifted_simple_hull,
-        try_plain_unshifted_simple_hull,
-        BasicMap,
-        "Retain only bounds common to the disjuncts."
-    );
-    hull_operation!(unshifted_simple_hull_from_map_list, try_unshifted_simple_hull_from_map_list, BasicMap, "Compute a hull using constraints from the supplied maps.", list: &[Self]);
-
     /// Compute the simple hull with shifted bounds.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_simple_hull(self) -> IslResult<BasicMap> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn simple_hull(self) -> LimitResult<BasicMap> {
         simple_hull(self, true)
     }
 
@@ -308,8 +272,9 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_unshifted_simple_hull(self) -> IslResult<BasicMap> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn unshifted_simple_hull(self) -> LimitResult<BasicMap> {
         simple_hull(self, false)
     }
 
@@ -317,15 +282,16 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted.
-    pub fn try_plain_unshifted_simple_hull(self) -> IslResult<BasicMap> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn plain_unshifted_simple_hull(self) -> LimitResult<BasicMap> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
         if self.core.disjuncts.len() <= 1 {
             return Ok(BasicMap::from_core(trivial(&self.core)));
         }
-        let map = self.try_drop_constraints_involving_unknown_divs()?;
+        let map = self.drop_constraints_involving_unknown_divs()?;
         let mut hull = trivial(&map.core);
         for part in &map.core.disjuncts[1..] {
             hull = plain_pair(hull, part.clone(), tick)?;
@@ -337,8 +303,11 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if spaces differ or the computation fails or is interrupted.
-    pub fn try_unshifted_simple_hull_from_map_list(self, list: &[Self]) -> IslResult<BasicMap> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the maps have incompatible spaces.
+    pub fn unshifted_simple_hull_from_map_list(self, list: &[Self]) -> LimitResult<BasicMap> {
         for map in list {
             self.ctx().assert_same(map.ctx());
         }
@@ -346,17 +315,15 @@ impl Map {
         let tick = &mut || ctx.check_tick();
         tick()?;
         if self.plain_is_universe() {
-            return self.try_unshifted_simple_hull();
+            return self.unshifted_simple_hull();
         }
         let mut parts = Vec::new();
         for map in list {
             tick()?;
-            if self.space() != map.space() {
-                return Err(IslError::Invalid("simple hull spaces differ".into()));
-            }
+            assert!(self.space() == map.space(), "simple hull spaces differ");
             parts.extend(
                 map.clone()
-                    .try_compute_divs()?
+                    .compute_divs()?
                     .into_core()
                     .disjuncts
                     .iter()
@@ -371,7 +338,7 @@ impl Map {
         if self.plain_is_empty() {
             let mut parts = parts.into_iter();
             let Some(hull) = parts.next() else {
-                return Err(IslError::Internal("missing simple hull candidate".into()));
+                panic!("missing simple hull candidate");
             };
             return parts
                 .try_fold(hull, |left, right| {
@@ -379,7 +346,7 @@ impl Map {
                 })
                 .map(BasicMap::from_core);
         }
-        let input = self.try_compute_divs()?;
+        let input = self.compute_divs()?;
         if input.plain_is_empty() {
             return Ok(BasicMap::from_core(trivial(&input.core)));
         }
@@ -398,45 +365,25 @@ impl Map {
 }
 
 impl Set {
-    hull_operation!(
-        simple_hull,
-        try_simple_hull,
-        BasicSet,
-        "Compute the simple hull with shifted bounds."
-    );
-    hull_operation!(
-        unshifted_simple_hull,
-        try_unshifted_simple_hull,
-        BasicSet,
-        "Compute the simple hull using input bounds."
-    );
-    hull_operation!(
-        plain_unshifted_simple_hull,
-        try_plain_unshifted_simple_hull,
-        BasicSet,
-        "Retain only bounds common to the disjuncts."
-    );
-    hull_operation!(unshifted_simple_hull_from_set_list, try_unshifted_simple_hull_from_set_list, BasicSet, "Compute a hull using constraints from the supplied sets.", list: &[Self]);
-
     /// Compute the simple hull with shifted bounds.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_simple_hull(self) -> IslResult<BasicSet> {
-        self.into_map()
-            .try_simple_hull()
-            .map(BasicMap::into_basic_set)
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn simple_hull(self) -> LimitResult<BasicSet> {
+        self.into_map().simple_hull().map(BasicMap::into_basic_set)
     }
 
     /// Compute the simple hull using input bounds.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_unshifted_simple_hull(self) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn unshifted_simple_hull(self) -> LimitResult<BasicSet> {
         self.into_map()
-            .try_unshifted_simple_hull()
+            .unshifted_simple_hull()
             .map(BasicMap::into_basic_set)
     }
 
@@ -444,10 +391,11 @@ impl Set {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted.
-    pub fn try_plain_unshifted_simple_hull(self) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn plain_unshifted_simple_hull(self) -> LimitResult<BasicSet> {
         self.into_map()
-            .try_plain_unshifted_simple_hull()
+            .plain_unshifted_simple_hull()
             .map(BasicMap::into_basic_set)
     }
 
@@ -455,14 +403,15 @@ impl Set {
     ///
     /// # Errors
     ///
-    /// Returns an error if spaces differ or the computation fails or is interrupted.
-    pub fn try_unshifted_simple_hull_from_set_list(self, list: &[Self]) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn unshifted_simple_hull_from_set_list(self, list: &[Self]) -> LimitResult<BasicSet> {
         for set in list {
             self.ctx().assert_same(set.ctx());
         }
         let list: Vec<_> = list.iter().cloned().map(Self::into_map).collect();
         self.into_map()
-            .try_unshifted_simple_hull_from_map_list(&list)
+            .unshifted_simple_hull_from_map_list(&list)
             .map(BasicMap::into_basic_set)
     }
 }
@@ -470,15 +419,17 @@ impl Set {
 macro_rules! basic_hull {
     ($basic:ty) => {
         impl $basic {
-            hull_operation!(plain_unshifted_simple_hull, try_plain_unshifted_simple_hull, Self, "Retain only shared bounds and equalities.", other: impl std::borrow::Borrow<Self>);
-
             /// Retain only shared bounds and equalities.
             ///
             /// # Errors
             ///
-            /// Returns an error if spaces differ or the computation is interrupted.
-            pub fn try_plain_unshifted_simple_hull(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
-            let other = other.borrow().clone();
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn plain_unshifted_simple_hull(
+                self,
+                other: impl std::borrow::Borrow<Self>,
+            ) -> LimitResult<Self> {
+                let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
@@ -500,7 +451,7 @@ mod tests {
         let space = SetSpace::anonymous(ctx, 0, 1);
         let first = BasicSet::universe(space.clone()).fix_si(SetDim::Set, 0, 0);
         let second = BasicSet::universe(space).fix_si(SetDim::Set, 0, 3);
-        Set::from_basic_set(first).add_basic_set(second)
+        Set::from_basic_set(first.unwrap()).add_basic_set(second.unwrap())
     }
 
     #[test]
@@ -509,17 +460,20 @@ mod tests {
         let set = input(&ctx);
         let shifted = set.clone().simple_hull();
         let unshifted = set.clone().unshifted_simple_hull();
-        assert!(Rc::ptr_eq(&shifted.core, &set.clone().simple_hull().core));
         assert!(Rc::ptr_eq(
-            &unshifted.core,
-            &set.clone().unshifted_simple_hull().core
+            &shifted.clone().unwrap().core,
+            &set.clone().simple_hull().unwrap().core
         ));
         assert!(Rc::ptr_eq(
-            &unshifted.core,
+            &unshifted.clone().unwrap().core,
+            &set.clone().unshifted_simple_hull().unwrap().core
+        ));
+        assert!(Rc::ptr_eq(
+            &unshifted.unwrap().core,
             set.core.memo.simple_hulls.borrow()[0].as_ref().unwrap()
         ));
         assert!(Rc::ptr_eq(
-            &shifted.core,
+            &shifted.clone().unwrap().core,
             set.core.memo.simple_hulls.borrow()[1].as_ref().unwrap()
         ));
         let sibling = set.clone();
@@ -533,7 +487,10 @@ mod tests {
                 .iter()
                 .all(Option::is_none)
         );
-        assert!(Rc::ptr_eq(&shifted.core, &sibling.simple_hull().core));
+        assert!(Rc::ptr_eq(
+            &shifted.unwrap().core,
+            &sibling.simple_hull().unwrap().core
+        ));
     }
 
     #[test]
@@ -542,15 +499,18 @@ mod tests {
         let set = input(&ctx);
         let domain =
             Set::universe(SetSpace::anonymous(&ctx, 0, 1)).lower_bound_si(SetDim::Set, 0, 0);
-        let hull = ctx.with_max_operations(2, |_| set.clone().try_simple_hull());
-        assert!(matches!(hull, Err(IslError::QuotaExceeded { .. })));
-        let gist = ctx.with_max_operations(2, |_| set.clone().try_gist(domain.clone()));
-        assert!(matches!(gist, Err(IslError::QuotaExceeded { .. })));
+        let hull = ctx.with_max_operations(2, |_| set.clone().simple_hull());
+        assert!(matches!(hull, Err(crate::LimitError::QuotaExceeded { .. })));
+        let gist = ctx.with_max_operations(2, |_| set.clone().gist(domain.clone().unwrap()));
+        assert!(matches!(gist, Err(crate::LimitError::QuotaExceeded { .. })));
         ctx.cancel_token().cancel();
         assert!(matches!(
-            set.clone().try_simple_hull(),
-            Err(IslError::Aborted)
+            set.clone().simple_hull(),
+            Err(crate::LimitError::Aborted)
         ));
-        assert!(matches!(set.try_gist(domain), Err(IslError::Aborted)));
+        assert!(matches!(
+            set.gist(domain.unwrap()),
+            Err(crate::LimitError::Aborted)
+        ));
     }
 }

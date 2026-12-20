@@ -10,20 +10,17 @@ use super::{
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
 use crate::storage::{DenseRows, RowLayout};
-use crate::{GbrMode, IslError, IslResult};
+use crate::{GbrMode, LimitResult};
 
-pub(super) fn tab_equalities(tab: &Tab) -> IslResult<RawMat> {
-    let data = tab
-        .bmap
-        .as_ref()
-        .ok_or_else(|| IslError::Internal("tableau has no tracked relation".into()))?;
+pub(super) fn tab_equalities(tab: &Tab) -> RawMat {
+    let data = tab.bmap.as_ref().expect("tableau has no tracked relation");
     let dim = tab.var.len();
     let n_eq = dim + tab.n_dead - tab.col_var.len();
     if tab.empty || n_eq == 0 {
-        return Ok(RawMat::zero(0, dim));
+        return RawMat::zero(0, dim);
     }
     if n_eq == dim {
-        return Ok(RawMat::identity(dim));
+        return RawMat::identity(dim);
     }
     let mut eq = RawMat::zero(n_eq, dim);
     let mut row = 0;
@@ -40,22 +37,18 @@ pub(super) fn tab_equalities(tab: &Tab) -> IslResult<RawMat> {
         eq.row_mut(row).clone_from_slice(&line[1..]);
         row += 1;
     }
-    if row != n_eq {
-        return Err(IslError::Internal(
-            "unexpected number of tableau equalities".into(),
-        ));
-    }
-    Ok(eq)
+    assert!(row == n_eq, "unexpected number of tableau equalities");
+    eq
 }
 
-fn initial_basis(tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<RawMat> {
+fn initial_basis(tab: &mut Tab, tick: &mut Tick<'_>) -> LimitResult<RawMat> {
     let dim = tab.var.len();
     tab.n_unbounded = 0;
     tab.n_zero = dim + tab.n_dead - tab.col_var.len();
     if tab.empty || tab.n_zero == 0 || tab.n_zero == dim {
         return Ok(RawMat::identity(1 + dim));
     }
-    let (_, _, q) = tab_equalities(tab)?.try_hermite_left(false, false, true, &mut *tick)?;
+    let (_, _, q) = tab_equalities(tab).try_hermite_left(false, false, true, &mut *tick)?;
     q.linear_to_affine(tick)
 }
 
@@ -63,13 +56,13 @@ pub(crate) fn set_initial_basis_with_cone(
     tab: &mut Tab,
     cone: &Tab,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if cone.col_var.len() == cone.n_dead {
         tab.basis = Some(initial_basis(tab, tick)?);
         return Ok(());
     }
-    let eq = tab_equalities(tab)?;
-    let cone_eq = tab_equalities(cone)?;
+    let eq = tab_equalities(tab);
+    let cone_eq = tab_equalities(cone);
     let dim = tab.var.len();
     tab.n_zero = eq.rows();
     tab.n_unbounded = dim - cone_eq.rows();
@@ -81,10 +74,7 @@ pub(crate) fn set_initial_basis_with_cone(
     }
     let (_, u, q) = combined.try_hermite_left(false, true, true, &mut *tick)?;
     tab.basis = Some(q.linear_to_affine(&mut *tick)?);
-    let data = cone
-        .bmap
-        .as_ref()
-        .ok_or_else(|| IslError::Internal("cone has no tracked relation".into()))?;
+    let data = cone.bmap.as_ref().expect("cone has no tracked relation");
     let first = dim - tab.n_unbounded;
     for i in 0..data.ineq.rows() {
         tick()?;
@@ -119,21 +109,19 @@ fn basis_row(tab: &Tab, level: usize) -> &[Int] {
         .row(1 + level)
 }
 
-fn compute_bound(tab: &mut Tab, level: usize, max: bool, tick: &mut Tick<'_>) -> IslResult<Int> {
+fn compute_bound(tab: &mut Tab, level: usize, max: bool, tick: &mut Tick<'_>) -> LimitResult<Int> {
     let mut row = basis_row(tab, level).to_vec();
     if max {
         seq::neg(&mut row[1..]);
     }
     let TabLpResult::Optimal { numerator, .. } = tab.min(&row, &Int::one(), false, false, tick)?
     else {
-        return Err(IslError::Internal(
-            "expected bounded rational solution".into(),
-        ));
+        panic!("expected bounded rational solution");
     };
     Ok(if max { -numerator } else { numerator })
 }
 
-fn fix_level(tab: &mut Tab, level: usize, value: &Int, tick: &mut Tick<'_>) -> IslResult<()> {
+fn fix_level(tab: &mut Tab, level: usize, value: &Int, tick: &mut Tick<'_>) -> LimitResult<()> {
     let mut row = basis_row(tab, level).to_vec();
     row[0] = -value;
     tab.add_valid_eq(&row, tick)
@@ -145,7 +133,7 @@ fn greedy_search(
     max: &mut [Int],
     mut level: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let snap = tab.snap();
     loop {
         tick()?;
@@ -176,14 +164,15 @@ pub(super) fn mat_vec_product(matrix: &RawMat, sample: &[Int]) -> Vec<Int> {
         .collect()
 }
 
-fn round_in_basis(tab: &Tab, sample: &[Int], tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+fn round_in_basis(tab: &Tab, sample: &[Int], tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     let basis = tab.basis.as_ref().expect("initial sampling basis");
     let mut rounded = mat_vec_product(basis, sample);
     vec_ceil(&mut rounded);
     let vector = RawMat::from_packed(rounded.len(), 1, rounded);
     let (_, _, values) = basis
         .clone()
-        .try_inverse_product::<IslError>(vector, tick)?
+        .try_inverse_product(vector, || tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?
         .into_packed();
     Ok(values)
 }
@@ -192,7 +181,7 @@ pub(crate) fn tab_sample(
     tab: &mut Tab,
     mut gbr_mode: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     if tab.empty {
         return Ok(Vec::new());
     }
@@ -272,7 +261,7 @@ fn zero_sample(dim: usize) -> Vec<Int> {
     sample
 }
 
-fn interval_sample(mut data: BasicRelationData, tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+fn interval_sample(mut data: BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     simplify::simplify(&mut data, tick)?;
     if simplify::plain_is_empty(&data) {
         return Ok(Vec::new());
@@ -305,7 +294,7 @@ fn sample_eq(
     bounded: bool,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     let (transform, _) = equalities::basic_set_remove_equalities(&mut data, tick)?;
     let sample = if bounded {
         sample_bounded(&data, gbr, tick)?
@@ -332,7 +321,7 @@ fn factored_sample(
     factors: morph::FactorBasis,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     debug_assert_eq!(factors.map.rows(), data.eq.columns());
     equalities::basic_set_preimage_mat(&mut data, &factors.inv, tick)?;
     let dim = data.layout().outputs;
@@ -359,7 +348,7 @@ fn sample_bounded(
     data: &BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     tick()?;
     if simplify::plain_is_empty(data) {
         return Ok(Vec::new());
@@ -395,7 +384,7 @@ pub(super) fn plug_in(
     data: &mut BasicRelationData,
     sample: &[Int],
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let rows = data.eq.columns();
     let mut transform = RawMat::zero(rows, 1 + rows - sample.len());
     for (i, value) in sample.iter().enumerate() {
@@ -407,7 +396,7 @@ pub(super) fn plug_in(
     equalities::basic_set_preimage_mat(data, &transform, tick)
 }
 
-fn rational_sample(data: &BasicRelationData, tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+fn rational_sample(data: &BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     let tab = Tab::from_basic_map(data, false, tick)?;
     Ok(if tab.empty {
         Vec::new()
@@ -422,13 +411,11 @@ fn round_up_in_cone(
     transform: &RawMat,
     bounded: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     if sample.first() == Some(&Int::one()) {
         return Ok(sample);
     }
-    if sample.is_empty() {
-        return Err(IslError::Internal("missing sample in cone".into()));
-    }
+    assert!(!sample.is_empty(), "missing sample in cone");
     equalities::basic_set_preimage_mat(&mut cone, transform, tick)?;
     if bounded != 0 {
         simplify::eliminate_vars(&mut cone, 0, bounded, tick)?;
@@ -442,9 +429,7 @@ fn round_up_in_cone(
         row[0] = &sum_negative(&row[1..]) - &shift;
     }
     let mut shifted = rational_sample(&cone, tick)?;
-    if shifted.is_empty() {
-        return Err(IslError::Internal("missing sample in shifted cone".into()));
-    }
+    assert!(!shifted.is_empty(), "missing sample in shifted cone");
     vec_ceil(&mut shifted);
     Ok(shifted)
 }
@@ -454,7 +439,7 @@ pub(super) fn sample_with_cone(
     cone: BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     let dim = cone.layout().outputs;
     let bounded = cone.eq.rows();
     let eq = simplify::matrix_from_rows(&cone.eq, 0..bounded, 1 + dim);
@@ -483,7 +468,7 @@ pub(crate) fn basic_set_sample_vec(
     bounded: bool,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     basic_set_sample_data(core.data(), bounded, gbr, tick)
 }
 
@@ -492,17 +477,16 @@ pub(crate) fn basic_set_sample_data(
     bounded: bool,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     tick()?;
     if simplify::plain_is_empty(data) {
         return Ok(Vec::new());
     }
     let layout = data.layout();
-    if layout.parameters + layout.inputs + layout.locals != 0 {
-        return Err(IslError::Invalid(
-            "sampling requires an underlying set".into(),
-        ));
-    }
+    assert!(
+        layout.parameters + layout.inputs + layout.locals == 0,
+        "sampling requires an underlying set"
+    );
     if simplify::plain_is_non_empty(data) {
         return Ok(data.sample.borrow().as_ref().expect("valid sample").clone());
     }

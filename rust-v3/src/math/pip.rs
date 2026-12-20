@@ -14,7 +14,7 @@
 
 use super::{
     Tick, sample, seq, simplify,
-    subtract::{aligned_maps, empty_map, operation, oppose},
+    subtract::{aligned_maps, empty_map, oppose},
     tab::{Tab, TabRowSign},
 };
 use crate::aff::{expression_domain_space, multi_result_dim};
@@ -23,8 +23,8 @@ use crate::local_space::layout_for_space;
 use crate::relation::{BasicMapFlags as F, BasicRelationData, RelationCore, algebra};
 use crate::storage::{DenseRows, IntVec, RowLayout};
 use crate::{
-    Aff, BasicMap, BasicSet, Context, IslError, IslResult, LocalSpace, Map, MapDim, MapSpace,
-    MultiAff, PipContext, PwAff, PwMultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple, Val,
+    Aff, BasicMap, BasicSet, Context, LimitResult, LocalSpace, Map, MapDim, MapSpace, MultiAff,
+    PipContext, PwAff, PwMultiAff, Set, SetSpace, Space, SpaceDim, SpaceTuple, Val,
 };
 use core::cmp::Ordering;
 
@@ -33,7 +33,7 @@ fn is_parameter(tab: &Tab, id: i32) -> bool {
 }
 
 /// Return the finite part of a sample row, expressed in context coordinates.
-fn parameter_line(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+fn parameter_line(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     let mut line = Vec::with_capacity(1 + tab.n_param + tab.n_div);
     line.push(tab.row(row)[1].clone());
     for i in (0..tab.n_param).chain(tab.var.len() - tab.n_div..tab.var.len()) {
@@ -56,7 +56,7 @@ fn lex_column_cmp(
     a: usize,
     b: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<Ordering> {
+) -> LimitResult<Ordering> {
     let off = tab.off();
     for var in &tab.var[tab.n_param..tab.var.len() - tab.n_div] {
         tick()?;
@@ -77,7 +77,7 @@ fn lex_column_cmp(
     Ok(Ordering::Equal)
 }
 
-fn pivot_column(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> IslResult<Option<usize>> {
+fn pivot_column(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> LimitResult<Option<usize>> {
     let mut best = None;
     for col in tab.n_dead..tab.col_var.len() {
         tick()?;
@@ -94,14 +94,14 @@ fn pivot_column(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> IslResult<Option<
     Ok(best)
 }
 
-type Conflict<'a> = dyn FnMut(usize) -> IslResult<()> + 'a;
+type Conflict<'a> = dyn FnMut(usize) -> LimitResult<()> + 'a;
 
 fn report_conflict(
     tab: &Tab,
     row: usize,
     callback: &mut Conflict<'_>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let id = tab.row_var[row];
     if id < 0 {
         callback(usize::try_from(!id).expect("constraint index"))?;
@@ -116,7 +116,7 @@ fn report_conflict(
     Ok(())
 }
 
-fn pivot_negative(tab: &mut Tab, row: usize, tick: &mut Tick<'_>) -> IslResult<()> {
+fn pivot_negative(tab: &mut Tab, row: usize, tick: &mut Tick<'_>) -> LimitResult<()> {
     pivot_negative_reporting(tab, row, &mut None, tick)
 }
 
@@ -125,7 +125,7 @@ fn pivot_negative_reporting(
     row: usize,
     conflict: &mut Option<&mut Conflict<'_>>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     if let Some(col) = pivot_column(tab, row, tick)? {
         set_row_sign(tab, row, TabRowSign::Neg);
@@ -145,7 +145,7 @@ fn set_row_sign(tab: &mut Tab, row: usize, sign: TabRowSign) {
     }
 }
 
-fn obvious_sign(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> IslResult<Option<bool>> {
+fn obvious_sign(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> LimitResult<Option<bool>> {
     let values = tab.row(row);
     if tab.off() == 3 && !values[2].is_zero() {
         return Ok(Some(values[2] >= 0));
@@ -165,7 +165,7 @@ fn obvious_sign(tab: &Tab, row: usize, tick: &mut Tick<'_>) -> IslResult<Option<
     Ok(Some(positive))
 }
 
-fn restore_lexmin(tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<()> {
+fn restore_lexmin(tab: &mut Tab, tick: &mut Tick<'_>) -> LimitResult<()> {
     restore_lexmin_reporting(tab, &mut None, tick)
 }
 
@@ -173,7 +173,7 @@ fn restore_lexmin_reporting(
     tab: &mut Tab,
     conflict: &mut Option<&mut Conflict<'_>>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     while !tab.empty {
         tick()?;
         let mut violated = None;
@@ -201,7 +201,7 @@ fn restore_lexmin_reporting(
     Ok(())
 }
 
-fn add_lexmin_ineq(tab: &mut Tab, line: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+fn add_lexmin_ineq(tab: &mut Tab, line: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
     add_lexmin_ineq_reporting(tab, line, &mut None, tick)
 }
 
@@ -210,7 +210,7 @@ fn add_lexmin_ineq_reporting(
     line: &[Int],
     conflict: &mut Option<&mut Conflict<'_>>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     let id = tab.add_row(line);
     tab.con.last_mut().expect("new constraint").is_nonneg = true;
@@ -232,7 +232,7 @@ fn add_lexmin_ineq_reporting(
     Ok(())
 }
 
-fn add_lexmin_eq(tab: &mut Tab, line: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+fn add_lexmin_eq(tab: &mut Tab, line: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
     tick()?;
     let id = tab.add_row(line);
     let row = tab.variable(id).pos();
@@ -283,7 +283,7 @@ fn tab_for_lexmin(
     big_m: bool,
     maximize: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<Tab> {
+) -> LimitResult<Tab> {
     tick()?;
     let vars = data.layout().variable_width();
     let mut tab = Tab::alloc(2 * data.eq.rows() + data.ineq.rows(), vars, big_m);
@@ -330,7 +330,7 @@ struct FractionalRow {
     integer_variables: bool,
 }
 
-fn fractional_rows(tab: &Tab, tick: &mut Tick<'_>) -> IslResult<Vec<FractionalRow>> {
+fn fractional_rows(tab: &Tab, tick: &mut Tick<'_>) -> LimitResult<Vec<FractionalRow>> {
     let mut fractional = Vec::new();
     for var in &tab.var[tab.n_param..tab.var.len() - tab.n_div] {
         tick()?;
@@ -371,7 +371,7 @@ fn add_cut(
     row: usize,
     division: Option<usize>,
     tick: &mut Tick<'_>,
-) -> IslResult<usize> {
+) -> LimitResult<usize> {
     tick()?;
     let off = tab.off();
     let source = tab.row(row);
@@ -417,7 +417,7 @@ fn cut_to_integer_lexmin(
     tab: &mut Tab,
     strategy: CutStrategy,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     cut_to_integer_reporting(tab, strategy, &mut None, tick)
 }
 
@@ -426,7 +426,7 @@ fn cut_to_integer_reporting(
     strategy: CutStrategy,
     conflict: &mut Option<&mut Conflict<'_>>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     while !tab.empty {
         tick()?;
         let rows = fractional_rows(tab, tick)?;
@@ -452,7 +452,7 @@ fn cut_to_integer_reporting(
 fn underlying_context(
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicRelationData> {
+) -> LimitResult<BasicRelationData> {
     let mut underlying = data.clone();
     let n = underlying.layout().variable_width();
     underlying.div = DenseRows::empty(underlying.eq.columns() + 1);
@@ -462,7 +462,7 @@ fn underlying_context(
     Ok(underlying)
 }
 
-fn shifted(line: &[Int], tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+fn shifted(line: &[Int], tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     let mut result = line.to_vec();
     for c in &line[1..] {
         tick()?;
@@ -484,7 +484,7 @@ impl ContextGbr {
         data: &BasicRelationData,
         underlying: &BasicRelationData,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let unshifted = Tab::from_basic_map(underlying, false, tick)?;
         let mut result = Self {
             unshifted,
@@ -502,7 +502,7 @@ impl ContextGbr {
         Ok(result)
     }
 
-    fn add_ineq(&mut self, row: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    fn add_ineq(&mut self, row: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         if !self.unshifted.empty {
             self.unshifted.add_ineq(row, tick)?;
         }
@@ -519,7 +519,7 @@ impl ContextGbr {
         data: &BasicRelationData,
         ctx: &Context,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Vec<Int>> {
+    ) -> LimitResult<Vec<Int>> {
         if self.unshifted.empty {
             return Ok(Vec::new());
         }
@@ -548,7 +548,7 @@ struct ContextLex {
 }
 
 impl ContextLex {
-    fn new(underlying: &BasicRelationData, tick: &mut Tick<'_>) -> IslResult<Self> {
+    fn new(underlying: &BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<Self> {
         use super::tab::TabLpResult;
 
         let mut relaxation = Tab::from_basic_map(underlying, false, tick)?;
@@ -569,7 +569,7 @@ impl ContextLex {
         })
     }
 
-    fn witness(&self, tick: &mut Tick<'_>) -> IslResult<(bool, Vec<Int>)> {
+    fn witness(&self, tick: &mut Tick<'_>) -> LimitResult<(bool, Vec<Int>)> {
         tick()?;
         let mut tab = self.tab.clone();
         cut_to_integer_lexmin(&mut tab, CutStrategy::All, tick)?;
@@ -603,7 +603,7 @@ struct PipDomain {
 }
 
 impl PipDomain {
-    fn new(data: BasicRelationData, ctx: &Context, tick: &mut Tick<'_>) -> IslResult<Self> {
+    fn new(data: BasicRelationData, ctx: &Context, tick: &mut Tick<'_>) -> LimitResult<Self> {
         tick()?;
         let underlying = underlying_context(&data, tick)?;
         let tableau = match ctx.pip_context() {
@@ -624,7 +624,7 @@ impl PipDomain {
         Ok(result)
     }
 
-    fn check_feasible(&mut self, ctx: &Context, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn check_feasible(&mut self, ctx: &Context, tick: &mut Tick<'_>) -> LimitResult<()> {
         tick()?;
         if self.empty || !self.samples.is_empty() {
             return Ok(());
@@ -643,7 +643,7 @@ impl PipDomain {
         Ok(())
     }
 
-    fn add_ineq(&mut self, row: Vec<Int>, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn add_ineq(&mut self, row: Vec<Int>, tick: &mut Tick<'_>) -> LimitResult<()> {
         tick()?;
         if self.empty {
             return Ok(());
@@ -667,7 +667,7 @@ impl PipDomain {
         Ok(())
     }
 
-    fn test_ineq(&self, row: Vec<Int>, ctx: &Context, tick: &mut Tick<'_>) -> IslResult<Self> {
+    fn test_ineq(&self, row: Vec<Int>, ctx: &Context, tick: &mut Tick<'_>) -> LimitResult<Self> {
         tick()?;
         let mut restricted = self.clone();
         restricted.add_ineq(row, tick)?;
@@ -675,7 +675,7 @@ impl PipDomain {
         Ok(restricted)
     }
 
-    fn add_eq(&mut self, row: Vec<Int>, ctx: &Context, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn add_eq(&mut self, row: Vec<Int>, ctx: &Context, tick: &mut Tick<'_>) -> LimitResult<()> {
         tick()?;
         match &mut self.tableau {
             ContextTableau::Lex(lex) => {
@@ -707,7 +707,7 @@ impl PipDomain {
         self.check_feasible(ctx, tick)
     }
 
-    fn insert_div(&mut self, mut definition: Vec<Int>, tick: &mut Tick<'_>) -> IslResult<usize> {
+    fn insert_div(&mut self, mut definition: Vec<Int>, tick: &mut Tick<'_>) -> LimitResult<usize> {
         tick()?;
         let pos = self.data.alloc_div();
         for point in &mut self.samples {
@@ -742,7 +742,7 @@ fn context_div(
     row: usize,
     for_cut: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<usize> {
+) -> LimitResult<usize> {
     let line = parameter_line(tab, row, tick)?;
     let denom = &tab.row(row)[0];
     let mut div = Vec::with_capacity(1 + line.len());
@@ -780,12 +780,12 @@ fn extract_solution(
     outputs: usize,
     maximize: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<AffineSolution> {
+) -> Result<AffineSolution, crate::LexOptError> {
     let mut values = Vec::with_capacity(outputs);
     for var in &tab.var[tab.n_param..tab.n_param + outputs] {
         tick()?;
         if !var.is_row || tab.row(var.pos())[2] != tab.row(var.pos())[0] {
-            return Err(IslError::Invalid("unbounded lexicographic optimum".into()));
+            return Err(crate::LexOptError::Unbounded);
         }
         let row = var.pos();
         let mut line = parameter_line(tab, row, tick)?;
@@ -806,7 +806,7 @@ fn propagate_equalities(
     domain: &PipDomain,
     ctx: &Context,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     let mut data = underlying_context(&domain.data, tick)?;
     super::affine_hull::detect_equalities(&mut data, ctx.gbr(), tick)?;
@@ -872,7 +872,7 @@ fn best_split(
     mut candidates: Vec<ContextSplit>,
     tab: &Tab,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<ContextSplit>> {
+) -> LimitResult<Option<ContextSplit>> {
     use super::tab::TabLpResult;
 
     if candidates.len() < 2 {
@@ -930,7 +930,7 @@ fn classify_rows(
     domain: &PipDomain,
     ctx: &Context,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<Vec<ContextSplit>>> {
+) -> LimitResult<Option<Vec<ContextSplit>>> {
     let mut splits = Vec::new();
     for row in tab.n_redundant..tab.row_var.len() {
         tick()?;
@@ -989,7 +989,7 @@ fn enforce_row_integrality(
     fraction: FractionalRow,
     ctx: &Context,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let row = fraction.row;
     match (fraction.integer_parameters, fraction.integer_variables) {
         (true, true) => return Ok(false),
@@ -1052,7 +1052,7 @@ fn find_solutions(
     maximize: bool,
     space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<AffineSolution>> {
+) -> Result<Vec<AffineSolution>, crate::LexOptError> {
     let ctx = space.ctx();
     let mut solutions = Vec::new();
     let mut partial = None;
@@ -1153,7 +1153,7 @@ fn prepare(
     outputs: usize,
     domain_space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<(BasicRelationData, BasicRelationData)> {
+) -> LimitResult<(BasicRelationData, BasicRelationData)> {
     simplify::order_divs(&mut data, &mut *tick)?;
     simplify::add_known_div_constraints(&mut data, &mut *tick)?;
     simplify::gauss(&mut data, &mut *tick)?;
@@ -1220,7 +1220,7 @@ fn prepare(
     Ok((data, domain))
 }
 
-fn domain_set(mut data: BasicRelationData, space: Space, tick: &mut Tick<'_>) -> IslResult<Set> {
+fn domain_set(mut data: BasicRelationData, space: Space, tick: &mut Tick<'_>) -> LimitResult<Set> {
     tick()?;
     simplify::simplify(&mut data, &mut *tick)?;
     simplify::finalize(&mut data, &mut *tick)?;
@@ -1233,7 +1233,7 @@ fn solution_value(
     solution: &AffineSolution,
     space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<MultiAff> {
+) -> LimitResult<MultiAff> {
     let domain_space = expression_domain_space(space);
     let mut divisions = solution.divisions.clone();
     let visible = 1 + domain_space.total_dim();
@@ -1254,11 +1254,10 @@ fn solution_value(
         let mut coeff = coeff.clone();
         for &i in unknown.iter().rev() {
             tick()?;
-            if !coeff.remove(visible + i).is_zero() {
-                return Err(IslError::Internal(
-                    "optimum depends on an unknown context division".into(),
-                ));
-            }
+            assert!(
+                coeff.remove(visible + i).is_zero(),
+                "optimum depends on an unknown context division"
+            );
         }
         values.push(
             Aff::from_coefficients(
@@ -1266,7 +1265,7 @@ fn solution_value(
                 Val::from_integer(ctx, denom.clone()),
                 IntVec::from_ints(ctx, coeff),
             )
-            .try_normalize()?,
+            .normalize(),
         );
     }
     Ok(MultiAff::new_in_space(space.clone(), values))
@@ -1276,12 +1275,12 @@ fn solution_piece(
     solution: AffineSolution,
     space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<(Set, MultiAff)> {
+) -> LimitResult<(Set, MultiAff)> {
     let value = solution_value(&solution, space, tick)?;
     let domain = domain_set(solution.domain, expression_domain_space(space), tick)?;
     let domain = if solution.values.is_empty() {
         // Quantifier elimination emits only the feasible parameter domain.
-        domain.try_remove_redundancies()?
+        domain.remove_redundancies()?
     } else {
         domain
     };
@@ -1293,13 +1292,13 @@ fn equal_on_domain(
     b: &MultiAff,
     domain: Set,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     tick()?;
-    let domain = domain.try_compute_divs()?;
+    let domain = domain.compute_divs()?;
     let left =
         PwMultiAff::empty_in_space(a.space().clone(), None).add_piece(domain.clone(), a.clone());
     let right = PwMultiAff::empty_in_space(b.space().clone(), None).add_piece(domain, b.clone());
-    left.try_is_equal(&right)
+    left.is_equal(&right)
 }
 
 fn pop_solutions(
@@ -1309,7 +1308,7 @@ fn pop_solutions(
     space: &Space,
     solutions: &mut Vec<AffineSolution>,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<AffineSolution>> {
+) -> LimitResult<Option<AffineSolution>> {
     tick()?;
     let (mut positive, mut negative) = match (positive, negative) {
         (Some(positive), Some(negative)) => (positive, negative),
@@ -1343,7 +1342,7 @@ fn combine_solutions(
     parent: &BasicRelationData,
     space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<bool>> {
+) -> LimitResult<Option<bool>> {
     tick()?;
     let (a_value, b_value) = (
         solution_value(a, space, tick)?,
@@ -1363,7 +1362,7 @@ fn combine_solutions(
     };
     if chosen.is_some() {
         let full = domain_set(parent.clone(), domain_space, tick)?;
-        if full.try_is_subset(a_domain.union_disjoint(b_domain))? {
+        if full.is_subset(a_domain.union_disjoint(b_domain))? {
             return Ok(chosen);
         }
     }
@@ -1376,7 +1375,7 @@ fn transfer_parameter_equalities(
     domain: &mut PipDomain,
     ctx: &Context,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for (i, variable) in (0..tab.n_param)
         .chain(tab.var.len() - tab.n_div..tab.var.len())
         .enumerate()
@@ -1406,12 +1405,12 @@ fn seed_full_domain(
     domain: &mut BasicRelationData,
     parameters: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     let projection = if basic.space().is_map() {
-        basic.clone().try_domain()?
+        basic.clone().domain()?
     } else {
-        basic.clone().into_basic_set().try_params()?
+        basic.clone().into_basic_set().params()?
     };
     let projection = projection.into_core();
     let mut projected = projection.data().clone();
@@ -1471,7 +1470,11 @@ fn seed_full_domain(
     Ok(())
 }
 
-fn solve_basic(basic: &BasicMap, maximize: bool, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
+fn solve_basic(
+    basic: &BasicMap,
+    maximize: bool,
+    tick: &mut Tick<'_>,
+) -> Result<PwMultiAff, crate::LexOptError> {
     let core = basic.clone().into_core();
     let space = core.space();
     let domain_space = expression_domain_space(space);
@@ -1580,7 +1583,7 @@ fn parameter_compute_divs(
     space: &Space,
     mut data: BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<Set> {
+) -> LimitResult<Set> {
     use super::morph::Morph;
 
     tick()?;
@@ -1591,7 +1594,9 @@ fn parameter_compute_divs(
     }
     if data.eq.rows() == 0 {
         let rel = BasicMap::from_core(RelationCore::from_data(space.clone(), data));
-        return Ok(solve_basic(&rel, false, tick)?.domain());
+        return solve_basic(&rel, false, tick)
+            .map_err(crate::LexOptError::bounded)?
+            .domain();
     }
     let first = 1 + space.n_param();
     let has_parameter_eq = !seq::any_non_zero(&data.eq.row(data.eq.rows() - 1)[first..]);
@@ -1602,7 +1607,7 @@ fn parameter_compute_divs(
         let morph = Morph::variable_compression(&core, SpaceDim::Param, tick)?;
         let compressed = BasicSet::from_core(morph.apply_basic_set(core, tick)?);
         let count = compressed.space().dim(SpaceDim::Set).expect("lifted set");
-        let projected = compressed.try_project_out(crate::SetDim::Set, 0, count)?;
+        let projected = compressed.project_out(crate::SetDim::Set, 0, count)?;
         let projected_core = projected.into_core();
         let result =
             parameter_compute_divs(projected_core.space(), projected_core.data().clone(), tick)?;
@@ -1617,7 +1622,7 @@ fn parameter_compute_divs(
             extended = extended.add_basic_set(BasicSet::from_core(core));
         }
         let restored = Set::from_core(morph.inverse().apply_set(extended.into_core(), tick)?);
-        let projected = restored.try_project_out(crate::SetDim::Set, 0, count)?;
+        let projected = restored.project_out(crate::SetDim::Set, 0, count)?;
         return Ok(reset_parameter_result(projected, &original_space));
     }
     let core = RelationCore::from_data(space.clone(), data);
@@ -1628,10 +1633,12 @@ fn parameter_compute_divs(
     let morph2 = Morph::variable_compression(&lifted, SpaceDim::Set, tick)?;
     let compressed = BasicSet::from_core(morph2.apply_basic_set(lifted, tick)?);
     let count = compressed.space().dim(SpaceDim::Set).expect("lifted set");
-    let projected = compressed.try_project_out(crate::SetDim::Set, 0, count)?;
+    let projected = compressed.project_out(crate::SetDim::Set, 0, count)?;
     let core = projected.into_core();
     let rel = BasicMap::from_core(core);
-    let result = solve_basic(&rel, false, tick)?.domain();
+    let result = solve_basic(&rel, false, tick)
+        .map_err(crate::LexOptError::bounded)?
+        .domain()?;
     let result = reset_parameter_result(result, space);
     Ok(Set::from_core(
         morph.inverse().apply_set(result.into_core(), tick)?,
@@ -1643,7 +1650,7 @@ fn reset_parameter_result(mut result: Set, space: &Space) -> Set {
     result
 }
 
-fn compute_basic_divs(basic: BasicMap, tick: &mut Tick<'_>) -> IslResult<Map> {
+fn compute_basic_divs(basic: BasicMap, tick: &mut Tick<'_>) -> LimitResult<Map> {
     tick()?;
     if basic.divs_known() {
         return Ok(Map::from_basic_map(basic));
@@ -1714,14 +1721,13 @@ impl BasicMap {
         self.local_space().divs_known()
     }
 
-    operation!(compute_divs, try_compute_divs, Map);
-
     /// Compute explicit representations of the existential local variables.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_compute_divs(self) -> IslResult<Map> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn compute_divs(self) -> LimitResult<Map> {
         let ctx = self.ctx().clone();
         compute_basic_divs(self, &mut || ctx.check_tick())
     }
@@ -1734,24 +1740,23 @@ impl BasicSet {
         self.local_space().divs_known()
     }
 
-    operation!(compute_divs, try_compute_divs, Set);
-    operation!(lift, try_lift, Self);
-
     /// Compute explicit representations of the existential local variables.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_compute_divs(self) -> IslResult<Set> {
-        Ok(self.into_basic_map().try_compute_divs()?.into_set())
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn compute_divs(self) -> LimitResult<Set> {
+        Ok(self.into_basic_map().compute_divs()?.into_set())
     }
 
     /// Move local variables into the visible local tuple of the lifted set.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_lift(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn lift(self) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -1769,15 +1774,13 @@ impl Map {
         self.basic_maps().all(|part| part.divs_known())
     }
 
-    operation!(compute_divs, try_compute_divs, Self);
-    operation!(align_divs, try_align_divs, Self);
-
     /// Compute explicit representations of the existential local variables.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_compute_divs(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn compute_divs(self) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -1792,7 +1795,7 @@ impl Map {
             result = if disjoint {
                 result.union_disjoint(part)
             } else {
-                result.try_union(part)?
+                result.union(part)?
             };
         }
         Ok(result)
@@ -1802,9 +1805,10 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_align_divs(self) -> IslResult<Self> {
-        self.try_compute_divs()?.try_align_known_divs()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn align_divs(self) -> LimitResult<Self> {
+        self.compute_divs()?.align_known_divs()
     }
 }
 
@@ -1815,48 +1819,45 @@ impl Set {
         self.basic_sets().all(|part| part.divs_known())
     }
 
-    operation!(compute_divs, try_compute_divs, Self);
-    operation!(align_divs, try_align_divs, Self);
-    operation!(lift, try_lift, Self);
-
     /// Compute explicit representations of the existential local variables.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_compute_divs(self) -> IslResult<Self> {
-        Ok(self.into_map().try_compute_divs()?.into_set())
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn compute_divs(self) -> LimitResult<Self> {
+        Ok(self.into_map().compute_divs()?.into_set())
     }
 
     /// Compute and align all local division definitions across disjuncts.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_align_divs(self) -> IslResult<Self> {
-        self.try_compute_divs()?.try_align_known_divs()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn align_divs(self) -> LimitResult<Self> {
+        self.compute_divs()?.align_known_divs()
     }
 
     /// Lift the common local tuple into the visible coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_lift(self) -> IslResult<Self> {
-        let aligned = self.try_align_divs()?;
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the lifted space is invalid.
+    pub fn lift(self) -> LimitResult<Self> {
+        let aligned = self.align_divs()?;
         let count = aligned
             .basic_sets()
             .next()
             .map_or(0, |part| part.local_space().n_div());
         let space = lifted_space(aligned.space().clone(), count);
-        let mut result = Set::empty(
-            space
-                .try_into_set()
-                .map_err(|_| IslError::Internal("invalid lifted space".into()))?,
-        );
+        let mut result = Set::empty(space.try_into_set().expect("invalid lifted space"));
         for part in aligned.basic_sets() {
             aligned.ctx().check_tick()?;
-            result = result.add_basic_set(part.try_lift()?);
+            result = result.add_basic_set(part.lift()?);
         }
         Ok(if aligned.is_disjoint() {
             result.into_map().mark_disjoint().into_set()
@@ -1866,7 +1867,7 @@ impl Set {
     }
 }
 
-fn restrict_to_domain(map: &Map, domain: &Set, tick: &mut Tick<'_>) -> IslResult<Map> {
+fn restrict_to_domain(map: &Map, domain: &Set, tick: &mut Tick<'_>) -> LimitResult<Map> {
     let side = map.space().is_map().then_some(SpaceTuple::In);
     let mut result = empty_map(map.space().clone());
     for a in map.basic_maps() {
@@ -1885,18 +1886,19 @@ fn lexopt(
     mut map: Map,
     domain: Option<Set>,
     maximize: bool,
-) -> IslResult<(PwMultiAff, Option<Set>)> {
+) -> Result<(PwMultiAff, Option<Set>), crate::LexOptError> {
     let ctx = map.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
     let mut aligned_domain = None;
     if let Some(domain) = domain {
-        let (aligned, domain) = aligned_maps(map, domain.into_map())?;
+        let (aligned, domain) = aligned_maps(map, domain.into_map());
         let domain = domain.into_set();
         map = aligned;
-        if expression_domain_space(map.space()) != *domain.space() {
-            return Err(IslError::Invalid("lexopt domain space differs".into()));
-        }
+        assert!(
+            expression_domain_space(map.space()) == *domain.space(),
+            "lexopt domain space differs"
+        );
         map = restrict_to_domain(&map, &domain, tick)?;
         aligned_domain = Some(domain);
     }
@@ -1905,42 +1907,37 @@ fn lexopt(
         tick()?;
         let optimum = solve_basic(&part, maximize, tick)?;
         result = if maximize {
-            result.try_union_lexmax(optimum)?
+            result.union_lexmax(optimum)?
         } else {
-            result.try_union_lexmin(optimum)?
+            result.union_lexmin(optimum)?
         };
     }
     let empty = if let Some(domain) = aligned_domain {
-        Some(domain.try_subtract(result.domain())?)
+        Some(domain.subtract(result.domain()?)?)
     } else {
         None
     };
     Ok((result, empty))
 }
 
-fn lexopt_graph(value: PwMultiAff) -> IslResult<Map> {
+fn lexopt_graph(value: PwMultiAff) -> LimitResult<Map> {
     let ctx = value.ctx().clone();
     super::subtract::pw_multi_graph(value, &mut || ctx.check_tick())
 }
 
-fn dimension_optimum(map: Map, pos: usize, maximize: bool) -> IslResult<PwAff> {
+fn dimension_optimum(map: Map, pos: usize, maximize: bool) -> Result<PwAff, crate::LexOptError> {
     let ctx = map.ctx().clone();
     ctx.check_tick()?;
     let dim = multi_result_dim(map.space());
-    let size = map
-        .space()
-        .dim(dim)
-        .ok_or_else(|| IslError::Invalid("no output dimensions".into()))?;
-    if pos >= size {
-        return Err(IslError::Invalid("output dimension out of bounds".into()));
-    }
+    let size = map.space().dim(dim).expect("no output dimensions");
+    assert!(pos < size, "output dimension out of bounds");
     let shortened = if map.space().is_map() {
-        map.try_project_out(MapDim::Out, pos + 1, size - pos - 1)?
-            .try_project_out(MapDim::Out, 0, pos)?
+        map.project_out(MapDim::Out, pos + 1, size - pos - 1)?
+            .project_out(MapDim::Out, 0, pos)?
     } else {
         map.into_set()
-            .try_project_out(crate::SetDim::Set, pos + 1, size - pos - 1)?
-            .try_project_out(crate::SetDim::Set, 0, pos)?
+            .project_out(crate::SetDim::Set, pos + 1, size - pos - 1)?
+            .project_out(crate::SetDim::Set, 0, pos)?
             .into_map()
     };
     let (opt, _) = lexopt(shortened, None, maximize)?;
@@ -1954,21 +1951,17 @@ fn dimension_optimum(map: Map, pos: usize, maximize: bool) -> IslResult<PwAff> {
 
 macro_rules! lexopt_direction {
     ($to_map:expr, $from_map:expr, $result:ty, $dom:ty, $to_set:expr, $max:literal;
-     $lex:ident, $try_lex:ident, $partial:ident, $try_partial:ident,
-     $pw:ident, $try_pw:ident, $partial_pw:ident, $try_partial_pw:ident,
-     $dim:ident, $try_dim:ident) => {
-        operation!($lex, $try_lex, $result);
-        operation!($partial, $try_partial, ($result, Set), domain: impl std::borrow::Borrow<$dom>);
-        operation!($pw, $try_pw, PwMultiAff);
-        operation!($partial_pw, $try_partial_pw, (PwMultiAff, Set), domain: impl std::borrow::Borrow<$dom>);
-
+     $lex:ident, $partial:ident,
+     $pw:ident, $partial_pw:ident,
+     $dim:ident) => {
         /// Compute the lexicographic optimum over the relation domain.
         ///
         /// # Errors
         ///
         /// Returns an error if the operation fails or is interrupted.
-        pub fn $try_lex(self) -> IslResult<$result> {
-            Ok($from_map(lexopt_graph(self.$try_pw()?)?))
+        #[track_caller]
+        pub fn $lex(self) -> Result<$result, crate::LexOptError> {
+            Ok($from_map(lexopt_graph(self.$pw()?)?))
         }
 
         /// Compute the optimum on the supplied domain and the inputs with no solution.
@@ -1980,10 +1973,14 @@ macro_rules! lexopt_direction {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $try_partial(self, domain: impl std::borrow::Borrow<$dom>) -> IslResult<($result, Set)> {
+        #[track_caller]
+        pub fn $partial(
+            self,
+            domain: impl std::borrow::Borrow<$dom>,
+        ) -> Result<($result, Set), crate::LexOptError> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
-            let (opt, empty) = self.$try_partial_pw(domain)?;
+            let (opt, empty) = self.$partial_pw(domain)?;
             Ok(($from_map(lexopt_graph(opt)?), empty))
         }
 
@@ -1992,7 +1989,8 @@ macro_rules! lexopt_direction {
         /// # Errors
         ///
         /// Returns an error if the operation fails or is interrupted.
-        pub fn $try_pw(self) -> IslResult<PwMultiAff> {
+        #[track_caller]
+        pub fn $pw(self) -> Result<PwMultiAff, crate::LexOptError> {
             Ok(lexopt($to_map(self), None, $max)?.0)
         }
 
@@ -2005,7 +2003,11 @@ macro_rules! lexopt_direction {
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $try_partial_pw(self, domain: impl std::borrow::Borrow<$dom>) -> IslResult<(PwMultiAff, Set)> {
+        #[track_caller]
+        pub fn $partial_pw(
+            self,
+            domain: impl std::borrow::Borrow<$dom>,
+        ) -> Result<(PwMultiAff, Set), crate::LexOptError> {
             let domain = domain.borrow().clone();
             self.ctx().assert_same(domain.ctx());
             let (opt, empty) = lexopt($to_map(self), Some($to_set(domain)), $max)?;
@@ -2014,21 +2016,11 @@ macro_rules! lexopt_direction {
 
         /// Compute the optimum of one output coordinate.
         ///
-        /// # Panics
-        ///
-        /// Panics for an invalid dimension range or if the operation fails.
-        #[must_use]
-        #[track_caller]
-        pub fn $dim(self, pos: usize) -> PwAff {
-            self.$try_dim(pos).expect("dimension optimization failed")
-        }
-
-        /// Compute the optimum of one output coordinate.
-        ///
         /// # Errors
         ///
         /// Returns an error for an invalid dimension range or interruption.
-        pub fn $try_dim(self, pos: usize) -> IslResult<PwAff> {
+        #[track_caller]
+        pub fn $dim(self, pos: usize) -> Result<PwAff, crate::LexOptError> {
             dimension_optimum($to_map(self), pos, $max)
         }
     };
@@ -2037,13 +2029,13 @@ macro_rules! lexopt_direction {
 macro_rules! lexopt_methods {
     ($to_map:expr, $from_map:expr, $result:ty, $dom:ty, $to_set:expr) => {
         lexopt_direction!($to_map, $from_map, $result, $dom, $to_set, false;
-            lexmin, try_lexmin, partial_lexmin, try_partial_lexmin,
-            lexmin_pw_multi_aff, try_lexmin_pw_multi_aff, partial_lexmin_pw_multi_aff, try_partial_lexmin_pw_multi_aff,
-            dim_min, try_dim_min);
+            lexmin, partial_lexmin,
+            lexmin_pw_multi_aff, partial_lexmin_pw_multi_aff,
+            dim_min);
         lexopt_direction!($to_map, $from_map, $result, $dom, $to_set, true;
-            lexmax, try_lexmax, partial_lexmax, try_partial_lexmax,
-            lexmax_pw_multi_aff, try_lexmax_pw_multi_aff, partial_lexmax_pw_multi_aff, try_partial_lexmax_pw_multi_aff,
-            dim_max, try_dim_max);
+            lexmax, partial_lexmax,
+            lexmax_pw_multi_aff, partial_lexmax_pw_multi_aff,
+            dim_max);
     };
 }
 
@@ -2096,7 +2088,7 @@ fn opposite_bound(
     upper: bool,
     width: Option<&Int>,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<Vec<Int>>> {
+) -> LimitResult<Option<Vec<Int>>> {
     let first = 1 + parameters;
     for i in 0..data.ineq.rows() {
         tick()?;
@@ -2127,7 +2119,7 @@ fn install_context_div(
     parameters: usize,
     mut div: Vec<Int>,
     tick: &mut Tick<'_>,
-) -> IslResult<usize> {
+) -> LimitResult<usize> {
     tick()?;
     simplify::normalize_div_expression(&mut div);
     let context_start = data.eq.columns() - domain.div.rows();
@@ -2156,7 +2148,7 @@ fn output_mod_eq(
     out: usize,
     parameters: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let first = 1 + parameters;
     for i in 0..data.eq.rows() {
         tick()?;
@@ -2220,7 +2212,7 @@ fn output_mod_ineq(
     out: usize,
     parameters: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let first = 1 + parameters;
     let locals = data.eq.columns() - data.div.rows();
     for i in 0..data.ineq.rows() {
@@ -2298,7 +2290,7 @@ fn introduce_output_divs(
     parameters: usize,
     outputs: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if data.flags.get().contains(F::RATIONAL) || simplify::plain_is_empty(data) {
         return Ok(());
     }
@@ -2337,7 +2329,7 @@ fn parallel_constraints(
     parameters: usize,
     outputs: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<usize>> {
+) -> LimitResult<Vec<usize>> {
     use std::collections::BTreeMap;
 
     let first_out = 1 + parameters;
@@ -2383,7 +2375,7 @@ fn solve_symmetric(
     group: &[usize],
     maximize: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<PwMultiAff> {
+) -> Result<PwMultiAff, crate::LexOptError> {
     tick()?;
     let ctx = space.ctx();
     let layout = data.layout();
@@ -2476,9 +2468,9 @@ fn solve_symmetric(
         let minimum = MultiAff::new_in_space(mapping_space.clone(), values);
         let part = optimum
             .clone()
-            .try_pullback_multi_aff(minimum)?
-            .try_intersect_domain(cell)?;
-        result = result.try_add_disjoint(part)?;
+            .pullback_multi_aff(minimum)?
+            .intersect_domain(cell)?;
+        result = result.add_disjoint(part)?;
     }
     Ok(result)
 }
@@ -2488,7 +2480,7 @@ fn detect_nonnegative_parameters(
     domain: &PipDomain,
     ctx: &Context,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for (i, var) in (0..tab.n_param)
         .chain(tab.var.len() - tab.n_div..tab.var.len())
         .enumerate()
@@ -2512,7 +2504,7 @@ pub(crate) struct TabLexmin {
 
 #[allow(dead_code)] // The incremental interface is also used by the scheduling engine.
 impl TabLexmin {
-    pub(crate) fn from_basic_set(set: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Self> {
+    pub(crate) fn from_basic_set(set: &BasicSet, tick: &mut Tick<'_>) -> LimitResult<Self> {
         let data = set.clone().into_core();
         Ok(Self {
             tab: tab_for_lexmin(data.data(), 0, 0, false, false, tick)?,
@@ -2523,11 +2515,12 @@ impl TabLexmin {
         self.tab.var.len()
     }
 
-    pub(crate) fn add_eq(&mut self, line: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn add_eq(&mut self, line: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         tick()?;
-        if line.len() != self.dim() + 1 {
-            return Err(IslError::Invalid("lexmin equality width differs".into()));
-        }
+        assert!(
+            line.len() == self.dim() + 1,
+            "lexmin equality width differs"
+        );
         if self.tab.empty {
             return Ok(());
         }
@@ -2539,7 +2532,7 @@ impl TabLexmin {
         Ok(())
     }
 
-    pub(crate) fn cut_to_integer(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn cut_to_integer(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         cut_to_integer_lexmin(&mut self.tab, CutStrategy::One, tick)
     }
 
@@ -2561,7 +2554,7 @@ fn first_trivial_region(
     sample: &[Int],
     regions: &[TrivialRegion],
     tick: &mut Tick<'_>,
-) -> IslResult<Option<usize>> {
+) -> LimitResult<Option<usize>> {
     let mut trivial = None;
     for (i, region) in regions.iter().enumerate() {
         tick()?;
@@ -2596,7 +2589,7 @@ pub(crate) fn non_trivial_lexmin(
     regions: &[TrivialRegion],
     mut conflict: Option<&mut Conflict<'_>>,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     enum Search {
         Solve(Tab),
         Split {
@@ -2613,9 +2606,7 @@ pub(crate) fn non_trivial_lexmin(
                 || region.directions.columns() > initial.dim() - region.first
         })
     {
-        return Err(IslError::Invalid(
-            "invalid nontrivial region or objective dimensions".into(),
-        ));
+        panic!("invalid nontrivial region or objective dimensions");
     }
 
     let mut best = Vec::new();
@@ -2718,10 +2709,12 @@ mod tests {
                 .map(|row| Constraint::inequality(local.clone(), ctx.int_vec(row)))
                 .to_vec(),
         );
-        let result = ctx.with_max_operations(32, |_| basic.clone().try_lexmin());
+        let result = ctx.with_max_operations(32, |_| basic.clone().lexmin());
         assert!(matches!(
             result,
-            Err(IslError::QuotaExceeded { max_operations: 32 })
+            Err(crate::LexOptError::Limit(
+                crate::LimitError::QuotaExceeded { max_operations: 32 }
+            ))
         ));
         let space = basic.space().clone();
         let core = basic.clone().into_core();
@@ -2745,10 +2738,13 @@ mod tests {
             }
             ctx.check_tick()
         });
-        assert!(matches!(result, Err(IslError::Aborted)));
+        assert!(matches!(
+            result,
+            Err(crate::LexOptError::Limit(crate::LimitError::Aborted))
+        ));
         assert_eq!(calls, 30);
         ctx.resume();
-        assert!(basic.try_lexmin().is_ok());
+        assert!(basic.lexmin().is_ok());
     }
 
     #[test]

@@ -1,81 +1,90 @@
+use crate::OutputFormat;
 use core::fmt;
 
-/// Errors reported by fallible isl operations.
-#[non_exhaustive]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IslError {
-    /// Context was aborted via `Context::abort()` or an active `CancelToken`.
+/// Interruptions reported by checked operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum LimitError {
     Aborted,
-    /// Context exceeded its configured operation budget.
     QuotaExceeded { max_operations: u64 },
-    /// Invalid input or domain argument.
-    Invalid(String),
-    /// Unsupported feature or non-affine construct.
-    Unsupported(String),
-    /// Internal invariant failure.
-    Internal(String),
-    /// Textual parsing failure.
-    Parse {
-        message: String,
-        offset: Option<usize>,
-    },
-    /// Algebraic integer matrix failure.
-    Matrix(MatrixError),
 }
 
-pub type IslResult<T> = Result<T, IslError>;
+pub type LimitResult<T> = Result<T, LimitError>;
 
-impl fmt::Display for IslError {
+impl fmt::Display for LimitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Aborted => f.write_str("context is aborted"),
             Self::QuotaExceeded { max_operations } => {
                 write!(f, "operation quota of {max_operations} exceeded")
             }
-            Self::Invalid(message) => write!(f, "invalid input: {message}"),
-            Self::Unsupported(message) => write!(f, "unsupported: {message}"),
-            Self::Internal(message) => write!(f, "internal error: {message}"),
-            Self::Parse {
-                message,
-                offset: Some(offset),
-            } => {
-                write!(f, "parse error at byte {offset}: {message}")
-            }
-            Self::Parse {
-                message,
-                offset: None,
-            } => write!(f, "parse error: {message}"),
-            Self::Matrix(error) => error.fmt(f),
         }
     }
 }
 
-impl std::error::Error for IslError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl std::error::Error for LimitError {}
+
+/// Lexicographic optimization can have an unbounded optimum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum LexOptError {
+    Limit(LimitError),
+    Unbounded,
+}
+
+impl fmt::Display for LexOptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Matrix(error) => Some(error),
-            _ => None,
+            Self::Limit(e) => e.fmt(f),
+            Self::Unbounded => f.write_str("unbounded lexicographic optimum"),
         }
     }
 }
 
-impl From<MatrixError> for IslError {
-    fn from(error: MatrixError) -> Self {
-        Self::Matrix(error)
+impl std::error::Error for LexOptError {}
+
+impl From<LimitError> for LexOptError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+/// Only bounded sets can be scanned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ScanError {
+    Limit(LimitError),
+    Unbounded,
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(e) => e.fmt(f),
+            Self::Unbounded => f.write_str("unbounded scan"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+impl From<LimitError> for ScanError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
     }
 }
 
 /// Algebraic failure categories for integer matrix operations.
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum MatrixError {
     Singular,
     RankDeficient,
     NonPrimitive,
+    Limit(LimitError),
 }
 
 impl fmt::Display for MatrixError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Limit(e) => e.fmt(f),
             Self::Singular => f.write_str("matrix is singular"),
             Self::RankDeficient => f.write_str("matrix is rank-deficient"),
             Self::NonPrimitive => f.write_str("matrix prefix is full-rank but non-primitive"),
@@ -84,3 +93,253 @@ impl fmt::Display for MatrixError {
 }
 
 impl std::error::Error for MatrixError {}
+
+impl From<LimitError> for MatrixError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+/// Failures while reading an isl object.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ParseError {
+    Syntax {
+        message: String,
+        offset: Option<usize>,
+    },
+    Io(String),
+    DisabledFeature(&'static str),
+    Limit(LimitError),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(e) => e.fmt(f),
+            Self::Syntax {
+                message,
+                offset: Some(i),
+            } => write!(f, "parse error at byte {i}: {message}"),
+            Self::Syntax {
+                message,
+                offset: None,
+            } => write!(f, "parse error: {message}"),
+            Self::Io(s) => f.write_str(s),
+            Self::DisabledFeature(s) => write!(f, "disabled feature: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl From<LimitError> for ParseError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+/// Failures while writing an isl object.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrintError {
+    Io(String),
+    UnsupportedFormat {
+        format: OutputFormat,
+        object: &'static str,
+    },
+    InvalidYamlState(&'static str),
+    Callback(String),
+    Limit(LimitError),
+}
+
+impl fmt::Display for PrintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(e) => e.fmt(f),
+            Self::Io(s) | Self::Callback(s) => f.write_str(s),
+            Self::InvalidYamlState(s) => f.write_str(s),
+            Self::UnsupportedFormat { format, object } => {
+                write!(f, "unsupported {format:?} format for {object}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PrintError {}
+
+impl From<LimitError> for PrintError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+/// Failures while constructing or transforming a schedule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScheduleError {
+    NonDisjointDomains,
+    AnchoredDomainGraft,
+    ExpansionPullback,
+    ExtendedTreeGrouping,
+    ExtensionSubtreeSchedule,
+    InvalidSpec(String),
+    Limit(LimitError),
+}
+
+impl fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(e) => e.fmt(f),
+            Self::InvalidSpec(s) => f.write_str(s),
+            e => write!(f, "{e:?}"),
+        }
+    }
+}
+
+impl std::error::Error for ScheduleError {}
+
+impl From<LimitError> for ScheduleError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+/// Failures during AST generation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CodegenError {
+    CyclicOverlappingRegions,
+    Callback(String),
+    Limit(LimitError),
+}
+
+impl fmt::Display for CodegenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(e) => e.fmt(f),
+            Self::Callback(s) => f.write_str(s),
+            Self::CyclicOverlappingRegions => f.write_str("cyclic overlapping regions"),
+        }
+    }
+}
+
+impl std::error::Error for CodegenError {}
+
+impl From<LimitError> for CodegenError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+/// Errors from operations spanning multiple subsystems.
+#[non_exhaustive]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IslError {
+    Limit(LimitError),
+    LexOpt(LexOptError),
+    Scan(ScanError),
+    Parse(ParseError),
+    Print(PrintError),
+    Matrix(MatrixError),
+    Schedule(ScheduleError),
+    Codegen(CodegenError),
+    #[doc(hidden)]
+    __Bridge(String),
+}
+
+pub type IslResult<T> = Result<T, IslError>;
+
+impl fmt::Display for IslError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit(e) => e.fmt(f),
+            Self::LexOpt(e) => e.fmt(f),
+            Self::Scan(e) => e.fmt(f),
+            Self::Matrix(e) => e.fmt(f),
+            Self::Parse(e) => e.fmt(f),
+            Self::Print(e) => e.fmt(f),
+            Self::Schedule(e) => e.fmt(f),
+            Self::Codegen(e) => e.fmt(f),
+            Self::__Bridge(s) => f.write_str(s),
+        }
+    }
+}
+
+impl std::error::Error for IslError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Limit(e) => Some(e),
+            Self::LexOpt(e) => Some(e),
+            Self::Scan(e) => Some(e),
+            Self::Matrix(e) => Some(e),
+            Self::Parse(e) => Some(e),
+            Self::Print(e) => Some(e),
+            Self::Schedule(e) => Some(e),
+            Self::Codegen(e) => Some(e),
+            Self::__Bridge(_) => None,
+        }
+    }
+}
+
+impl From<LimitError> for IslError {
+    fn from(e: LimitError) -> Self {
+        Self::Limit(e)
+    }
+}
+
+impl From<LexOptError> for IslError {
+    fn from(e: LexOptError) -> Self {
+        Self::LexOpt(e)
+    }
+}
+
+impl From<ScanError> for IslError {
+    fn from(e: ScanError) -> Self {
+        Self::Scan(e)
+    }
+}
+
+impl From<MatrixError> for IslError {
+    fn from(e: MatrixError) -> Self {
+        Self::Matrix(e)
+    }
+}
+
+impl From<ParseError> for IslError {
+    fn from(e: ParseError) -> Self {
+        Self::Parse(e)
+    }
+}
+
+impl From<PrintError> for IslError {
+    fn from(e: PrintError) -> Self {
+        Self::Print(e)
+    }
+}
+
+impl From<ScheduleError> for IslError {
+    fn from(e: ScheduleError) -> Self {
+        Self::Schedule(e)
+    }
+}
+
+impl From<CodegenError> for IslError {
+    fn from(e: CodegenError) -> Self {
+        Self::Codegen(e)
+    }
+}
+
+impl LexOptError {
+    pub(crate) fn bounded(self) -> LimitError {
+        match self {
+            Self::Limit(e) => e,
+            Self::Unbounded => unreachable!("expected bounded optimum"),
+        }
+    }
+}
+
+impl MatrixError {
+    pub(crate) fn full_rank(self) -> LimitError {
+        match self {
+            Self::Limit(e) => e,
+            _ => panic!("matrix invariant failed: {self}"),
+        }
+    }
+}

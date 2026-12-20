@@ -1,5 +1,5 @@
 use crate::id::IdTable;
-use crate::{IslError, IslResult};
+use crate::{IslResult, LimitError, LimitResult};
 use core::fmt;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -487,11 +487,11 @@ impl Context {
     /// # Errors
     ///
     /// Returns any error from `f`.
-    pub fn with_max_operations<T>(
+    pub fn with_max_operations<T, E: From<LimitError>>(
         &self,
         max_operations: u64,
-        f: impl FnOnce(&Self) -> IslResult<T>,
-    ) -> IslResult<T> {
+        f: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
         let _budget = OperationBudget {
             ctx: self,
             max_operations: self.max_operations(),
@@ -509,9 +509,9 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// Returns [`IslError::Aborted`] if the context is aborted or
-    /// [`IslError::QuotaExceeded`] if the current count is at or above the limit.
-    pub fn check(&self) -> IslResult<()> {
+    /// Returns [`LimitError::Aborted`] if the context is aborted or
+    /// [`LimitError::QuotaExceeded`] if the current count is at or above the limit.
+    pub fn check(&self) -> LimitResult<()> {
         self.check_tick()
     }
 
@@ -522,13 +522,13 @@ impl Context {
     }
 
     #[inline]
-    pub(crate) fn check_tick(&self) -> IslResult<()> {
+    pub(crate) fn check_tick(&self) -> LimitResult<()> {
         if self.is_aborted() {
-            return Err(IslError::Aborted);
+            return Err(LimitError::Aborted);
         }
         let max_operations = self.max_operations();
         if max_operations != 0 && self.operations() >= max_operations {
-            return Err(IslError::QuotaExceeded { max_operations });
+            return Err(LimitError::QuotaExceeded { max_operations });
         }
         self.record_op();
         Ok(())
@@ -622,7 +622,7 @@ mod tests {
             assert_eq!(ctx.check(), Ok(()));
             assert_eq!(
                 ctx.check(),
-                Err(IslError::QuotaExceeded { max_operations: 2 })
+                Err(LimitError::QuotaExceeded { max_operations: 2 })
             );
             assert_eq!(ctx.operations(), 2);
         });

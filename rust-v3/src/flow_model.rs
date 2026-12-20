@@ -311,15 +311,11 @@ impl UnionFlow {
                 );
             }
         }
-        let may_dependence = must_dependence
-            .clone()
-            .try_union(non_must_dependence.clone())?;
+        let may_dependence = must_dependence.clone().union(non_must_dependence.clone())?;
         let full_may_dependence = full_must_dependence
             .clone()
-            .try_union(full_non_must_dependence.clone())?;
-        let may_no_source = must_no_source
-            .clone()
-            .try_union(non_must_no_source.clone())?;
+            .union(full_non_must_dependence.clone())?;
+        let may_no_source = must_no_source.clone().union(non_must_no_source.clone())?;
         Ok(Self(crate::cow::new(UnionFlowInner {
             must_dependence,
             may_dependence,
@@ -462,7 +458,7 @@ mod tests {
                 UnionAccessInfo::from_sink(UnionMap::empty(parameters))
                     .execution_order(),
                 ExecutionOrder::Schedule(schedule)
-                    if schedule.domain().is_empty()
+                    if schedule.domain().is_empty().unwrap()
                         && schedule.root().kind() == ScheduleNodeKind::Domain
             ));
         });
@@ -517,7 +513,7 @@ mod tests {
             assert_panics(|| {
                 let _ = access.set_must_source(mismatched);
             });
-            assert!(original.must_source().is_empty());
+            assert!(original.must_source().is_empty().unwrap());
             assert_eq!(original.parameter_space(), &parameters);
         });
     }

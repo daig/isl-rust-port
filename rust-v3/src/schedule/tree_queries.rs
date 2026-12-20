@@ -67,7 +67,7 @@ impl Schedule {
     pub fn try_map(&self) -> IslResult<UnionMap> {
         self.ctx().check_tick()?;
         if self.root().kind() != ScheduleNodeKind::Domain {
-            return Err(IslError::Invalid("root node not a domain node".into()));
+            return Err(IslError::__Bridge("root node not a domain node".into()));
         }
         self.root().first_child().try_subtree_schedule_union_map()
     }
@@ -86,13 +86,17 @@ fn equal_payload(a: &ScheduleNode, b: &ScheduleNode) -> IslResult<bool> {
             && a.loop_types == b.loop_types
             && a.isolate_loop_types == b.isolate_loop_types
             && a.partial_schedule.plain_is_equal(&b.partial_schedule)
-            && a.ast_build_options.try_is_equal(&b.ast_build_options)?),
+            && a.ast_build_options.is_equal(&b.ast_build_options)?),
         (Tree::Context { context: a, .. }, Tree::Context { context: b, .. })
-        | (Tree::Guard { guard: a, .. }, Tree::Guard { guard: b, .. }) => a.try_is_equal(b),
+        | (Tree::Guard { guard: a, .. }, Tree::Guard { guard: b, .. }) => {
+            a.is_equal(b).map_err(Into::into)
+        }
         (Tree::Filter { filter: a, .. }, Tree::Filter { filter: b, .. })
-        | (Tree::Domain { domain: a, .. }, Tree::Domain { domain: b, .. }) => a.try_is_equal(b),
+        | (Tree::Domain { domain: a, .. }, Tree::Domain { domain: b, .. }) => {
+            a.is_equal(b).map_err(Into::into)
+        }
         (Tree::Extension { extension: a, .. }, Tree::Extension { extension: b, .. }) => {
-            a.try_is_equal(b)
+            a.is_equal(b).map_err(Into::into)
         }
         (
             Tree::Expansion {
@@ -105,7 +109,7 @@ fn equal_payload(a: &ScheduleNode, b: &ScheduleNode) -> IslResult<bool> {
                 expansion: be,
                 ..
             },
-        ) => Ok(ac.plain_is_equal(bc) && ae.try_is_equal(be)?),
+        ) => Ok(ac.plain_is_equal(bc) && ae.is_equal(be)?),
         (Tree::Mark { mark: a, .. }, Tree::Mark { mark: b, .. }) => Ok(a == b),
         (a, b) => Ok(a.kind() == b.kind()),
     }
@@ -184,12 +188,14 @@ impl ScheduleNode {
             match node.kind() {
                 Kind::Context | Kind::Guard | Kind::Mark => {}
                 Kind::Band if node.band_n_member() == 0 => {}
-                Kind::Leaf => return UnionMap::try_from_domain(self.try_universe_domain()?),
+                Kind::Leaf => {
+                    return UnionMap::from_domain(self.try_universe_domain()?).map_err(Into::into);
+                }
                 _ => break,
             }
             node = node.first_child();
         }
-        let initial = UnionMap::try_from_domain(initial_domain(&node)?)?;
+        let initial = UnionMap::from_domain(initial_domain(&node)?)?;
         extend_schedule(node, initial)
     }
 
@@ -202,8 +208,7 @@ impl ScheduleNode {
     /// Returns an error if an expansion, contraction or traversal fails.
     pub fn try_subtree_expansion(&self) -> IslResult<UnionMap> {
         let domain = self.try_universe_domain()?;
-        let initial =
-            UnionMap::try_from_union_pw_multi_aff(domain.try_identity_union_pw_multi_aff()?)?;
+        let initial = UnionMap::from_union_pw_multi_aff(domain.identity_union_pw_multi_aff()?)?;
         let result = UnionMap::empty(initial.parameter_space().clone());
         collect_leaf_maps(
             self,
@@ -211,14 +216,16 @@ impl ScheduleNode {
             result,
             |node, map| {
                 if node.kind() == ScheduleNodeKind::Expansion {
-                    map.try_apply_range(node.expansion_expansion().clone())
+                    map.apply_range(node.expansion_expansion().clone())
+                        .map_err(Into::into)
                 } else if is_branch_filter(node) {
-                    map.try_intersect_range(node.filter_set().clone())
+                    map.intersect_range(node.filter_set().clone())
+                        .map_err(Into::into)
                 } else {
                     Ok(map)
                 }
             },
-            UnionMap::try_union,
+            |a, b| UnionMap::union(a, b).map_err(Into::into),
         )
     }
 
@@ -234,9 +241,7 @@ impl ScheduleNode {
     ///
     /// Returns an error if an expansion, contraction or traversal fails.
     pub fn try_subtree_contraction(&self) -> IslResult<UnionPwMultiAff> {
-        let initial = self
-            .try_universe_domain()?
-            .try_identity_union_pw_multi_aff()?;
+        let initial = self.try_universe_domain()?.identity_union_pw_multi_aff()?;
         let result = UnionPwMultiAff::empty(initial.parameter_space().clone());
         collect_leaf_maps(
             self,
@@ -244,14 +249,16 @@ impl ScheduleNode {
             result,
             |node, map| {
                 if node.kind() == ScheduleNodeKind::Expansion {
-                    map.try_pullback_union_pw_multi_aff(node.expansion_contraction().clone())
+                    map.pullback_union_pw_multi_aff(node.expansion_contraction().clone())
+                        .map_err(Into::into)
                 } else if is_branch_filter(node) {
-                    map.try_intersect_domain(node.filter_set().clone())
+                    map.intersect_domain(node.filter_set().clone())
+                        .map_err(Into::into)
                 } else {
                     Ok(map)
                 }
             },
-            UnionPwMultiAff::try_union_add,
+            |a, b| UnionPwMultiAff::union_add(a, b).map_err(Into::into),
         )
     }
 }
@@ -292,32 +299,37 @@ fn initial_domain(node: &ScheduleNode) -> IslResult<UnionSet> {
     use ScheduleNodeKind as Kind;
     node.ctx().check_tick()?;
     match node.kind() {
-        Kind::Band => node.band_partial_schedule().try_domain()?.try_universe(),
-        Kind::Domain => node.domain_set().clone().try_universe(),
-        Kind::Filter => node.filter_set().clone().try_universe(),
+        Kind::Band => node
+            .band_partial_schedule()
+            .domain()?
+            .universe()
+            .map_err(Into::into),
+        Kind::Domain => node.domain_set().clone().universe().map_err(Into::into),
+        Kind::Filter => node.filter_set().clone().universe().map_err(Into::into),
         Kind::Expansion => node
             .expansion_expansion()
             .clone()
-            .try_universe()?
-            .try_domain(),
+            .universe()?
+            .domain()
+            .map_err(Into::into),
         Kind::Sequence | Kind::Set => {
             let mut domain =
                 UnionSet::empty(node.child_at(0).filter_set().parameter_space().clone());
             for i in 0..node.child_count() {
                 node.ctx().check_tick()?;
-                domain = domain.try_union(initial_domain(&node.child_at(i))?)?;
+                domain = domain.union(initial_domain(&node.child_at(i))?)?;
             }
             Ok(domain)
         }
         Kind::Extension => Err(extension_error()),
-        _ => Err(IslError::Internal(
+        _ => Err(IslError::__Bridge(
             "expected a node with schedule information".into(),
         )),
     }
 }
 
 fn extension_error() -> IslError {
-    IslError::Invalid("cannot construct subtree schedule of tree with extension nodes".into())
+    IslError::__Bridge("cannot construct subtree schedule of tree with extension nodes".into())
 }
 
 fn extend_schedule(mut node: ScheduleNode, mut outer: UnionMap) -> IslResult<UnionMap> {
@@ -328,12 +340,12 @@ fn extend_schedule(mut node: ScheduleNode, mut outer: UnionMap) -> IslResult<Uni
             Kind::Leaf => return Ok(outer),
             Kind::Extension => return Err(extension_error()),
             Kind::Sequence | Kind::Set => return extend_branches(&node, &outer),
-            Kind::Band if node.band_n_member() != 0 => outer.try_flat_range_product(
-                UnionMap::try_from_multi_union_pw_aff(node.band_partial_schedule().clone())?,
+            Kind::Band if node.band_n_member() != 0 => outer.flat_range_product(
+                UnionMap::from_multi_union_pw_aff(node.band_partial_schedule().clone())?,
             )?,
-            Kind::Domain => outer.try_intersect_domain(node.domain_set().clone())?,
-            Kind::Filter => outer.try_intersect_domain(node.filter_set().clone())?,
-            Kind::Expansion => outer.try_apply_domain(node.expansion_expansion().clone())?,
+            Kind::Domain => outer.intersect_domain(node.domain_set().clone())?,
+            Kind::Filter => outer.intersect_domain(node.filter_set().clone())?,
+            Kind::Expansion => outer.apply_domain(node.expansion_expansion().clone())?,
             _ => outer,
         };
         node = node.first_child();
@@ -352,12 +364,12 @@ fn extend_branches(node: &ScheduleNode, outer: &UnionMap) -> IslResult<UnionMap>
         let prefix = if separate {
             outer
                 .clone()
-                .try_flat_range_product(constant_schedule(domain, 1, i)?)?
+                .flat_range_product(constant_schedule(domain, 1, i)?)?
         } else {
-            outer.clone().try_intersect_domain(domain)?
+            outer.clone().intersect_domain(domain)?
         };
         let mut branch = extend_schedule(filter.first_child(), prefix)?;
-        if branch.try_is_empty()? {
+        if branch.is_empty()? {
             continue;
         }
         let dim = branch
@@ -373,7 +385,7 @@ fn extend_branches(node: &ScheduleNode, outer: &UnionMap) -> IslResult<UnionMap>
         } else if dim < width {
             branch = pad_schedule(branch, width - dim)?;
         }
-        result = result.try_union(branch)?;
+        result = result.union(branch)?;
     }
     Ok(result)
 }
@@ -382,8 +394,9 @@ fn pad_schedule(map: UnionMap, extra: usize) -> IslResult<UnionMap> {
     if map.plain_is_empty() {
         return Ok(map);
     }
-    let domain = map.clone().try_universe()?.try_domain()?;
-    map.try_flat_range_product(constant_schedule(domain, extra, 0)?)
+    let domain = map.clone().universe()?.domain()?;
+    map.flat_range_product(constant_schedule(domain, extra, 0)?)
+        .map_err(Into::into)
 }
 
 fn constant_schedule(domain: UnionSet, width: usize, value: usize) -> IslResult<UnionMap> {
@@ -392,6 +405,6 @@ fn constant_schedule(domain: UnionSet, width: usize, value: usize) -> IslResult<
     if width == 1 {
         constants = constants.set_at(0, domain.ctx().val(value));
     }
-    let expression = MultiUnionPwAff::try_multi_val_on_domain(domain, constants)?;
-    UnionMap::try_from_multi_union_pw_aff(expression)
+    let expression = MultiUnionPwAff::multi_val_on_domain(domain, constants)?;
+    UnionMap::from_multi_union_pw_aff(expression).map_err(Into::into)
 }

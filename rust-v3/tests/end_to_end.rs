@@ -20,7 +20,7 @@ fn recurrence_dependences_to_tiled_c_and_yaml() {
         .unwrap()
         .compute_flow();
     let expected = ctx.read_union_map("[L, N] -> { Update[i] -> Update[i+1] : L <= i < N-1 }");
-    assert!(flow.must_dependence().is_equal(&expected));
+    assert!(flow.must_dependence().is_equal(&expected).unwrap());
 
     let constraints = ScheduleConstraints::on_domain(domain).set_validity(flow.must_dependence());
     let schedule = ctx
@@ -72,15 +72,18 @@ fn context_readers_report_invalid_text_and_interruption() {
     let ctx = Context::new();
     assert!(matches!(
         ctx.try_read_val("3 4"),
-        Err(IslError::Parse { .. })
+        Err(IslError::Parse(isl::ParseError::Syntax { .. }))
     ));
     assert_eq!(
         ctx.with_max_operations(1, |ctx| ctx.try_read_set("{ S[i] : 0 <= i <= 3 }"))
             .unwrap_err(),
-        IslError::QuotaExceeded { max_operations: 1 }
+        IslError::Limit(isl::LimitError::QuotaExceeded { max_operations: 1 })
     );
     ctx.cancel_token().cancel();
-    assert_eq!(ctx.try_read_val("3").unwrap_err(), IslError::Aborted);
+    assert_eq!(
+        ctx.try_read_val("3").unwrap_err(),
+        IslError::Limit(isl::LimitError::Aborted)
+    );
 }
 
 #[cfg(feature = "stream")]

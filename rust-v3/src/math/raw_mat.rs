@@ -1,6 +1,6 @@
 use super::{Tick, seq};
 use crate::int::Int;
-use crate::{IslResult, MatrixError};
+use crate::{LimitResult, MatrixError};
 use std::ops::Range;
 
 /// Context-free dense matrix. Each row has `columns` active entries out of
@@ -112,7 +112,7 @@ impl RawMat {
         self.columns -= count;
     }
 
-    pub(crate) fn try_rank(&self, tick: &mut Tick<'_>) -> IslResult<usize> {
+    pub(crate) fn try_rank(&self, tick: &mut Tick<'_>) -> LimitResult<usize> {
         let (hermite, _, _) = self
             .clone()
             .try_hermite_left(false, false, false, &mut *tick)?;
@@ -131,7 +131,7 @@ impl RawMat {
         self.swap_columns(0, first, second);
     }
 
-    pub(crate) fn transpose(&self, mut tick: impl FnMut() -> IslResult<()>) -> IslResult<Self> {
+    pub(crate) fn transpose(&self, mut tick: impl FnMut() -> LimitResult<()>) -> LimitResult<Self> {
         let mut result = Self::zero(self.columns, self.rows);
         for i in 0..self.rows {
             tick()?;
@@ -145,8 +145,8 @@ impl RawMat {
     pub(crate) fn product(
         &self,
         right: &Self,
-        mut tick: impl FnMut() -> IslResult<()>,
-    ) -> IslResult<Self> {
+        mut tick: impl FnMut() -> LimitResult<()>,
+    ) -> LimitResult<Self> {
         assert_eq!(self.columns, right.rows);
         let mut result = Self::zero(self.rows, right.columns);
         for i in 0..self.rows {
@@ -160,8 +160,8 @@ impl RawMat {
 
     pub(crate) fn linear_to_affine(
         &self,
-        mut tick: impl FnMut() -> IslResult<()>,
-    ) -> IslResult<Self> {
+        mut tick: impl FnMut() -> LimitResult<()>,
+    ) -> LimitResult<Self> {
         let mut result = Self::zero(1 + self.rows, 1 + self.columns);
         result.row_mut(0)[0] = Int::one();
         for i in 0..self.rows {
@@ -171,7 +171,10 @@ impl RawMat {
         Ok(result)
     }
 
-    pub(crate) fn normalize(&mut self, mut tick: impl FnMut() -> IslResult<()>) -> IslResult<()> {
+    pub(crate) fn normalize(
+        &mut self,
+        mut tick: impl FnMut() -> LimitResult<()>,
+    ) -> LimitResult<()> {
         let mut gcd = Int::zero();
         for i in 0..self.rows {
             tick()?;
@@ -192,8 +195,8 @@ impl RawMat {
     pub(crate) fn affine_direct_sum(
         &self,
         right: &Self,
-        mut tick: impl FnMut() -> IslResult<()>,
-    ) -> IslResult<Self> {
+        mut tick: impl FnMut() -> LimitResult<()>,
+    ) -> LimitResult<Self> {
         assert_eq!(self.rows, right.rows);
         let mut result = Self::zero(self.rows, self.columns + right.columns - 1);
         let denominator = seq::lcm([&self.row(0)[0], &right.row(0)[0]]);
@@ -575,20 +578,6 @@ impl RawMat {
         Ok(lcm)
     }
 
-    /// Solve A X = d B via fraction-free row operations on A and B together.
-    /// The positive scale d is the LCM of the final diagonal of A; it is
-    /// independent of B. This is precisely `isl_mat_inverse_product`.
-    pub(crate) fn inverse_product(
-        self,
-        right: Self,
-        mut tick: impl FnMut(),
-    ) -> Result<Self, MatrixError> {
-        self.try_inverse_product(right, || {
-            tick();
-            Ok::<_, MatrixError>(())
-        })
-    }
-
     pub(crate) fn try_inverse_product<E: From<MatrixError>>(
         mut self,
         mut right: Self,
@@ -657,17 +646,6 @@ impl RawMat {
             }
         }
         Ok(right)
-    }
-
-    pub(crate) fn unimodular_complete(
-        self,
-        rows: usize,
-        mut tick: impl FnMut(),
-    ) -> Result<Self, MatrixError> {
-        self.try_unimodular_complete(rows, || {
-            tick();
-            Ok::<_, MatrixError>(())
-        })
     }
 
     pub(crate) fn try_unimodular_complete<E: From<MatrixError>>(

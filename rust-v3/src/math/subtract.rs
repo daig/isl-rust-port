@@ -24,68 +24,10 @@ use crate::relation::{
 };
 use crate::storage::DenseRows;
 use crate::{
-    Aff, BasicMap, BasicSet, IslError, IslResult, Map, MapSpace, MultiAff, Point, PwAff,
-    PwMultiAff, Set, SetSpace, Space, SpaceTuple,
+    Aff, BasicMap, BasicSet, LimitResult, Map, MapSpace, MultiAff, Point, PwAff, PwMultiAff, Set,
+    SetSpace, Space, SpaceTuple,
 };
 use std::rc::Rc;
-
-macro_rules! predicate {
-    ($name:ident, $fallible:ident, other: &Self) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        /// # Panics
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self, other:impl std::borrow::Borrow<Self>) -> bool {
-            self.$fallible(other.borrow()).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-    ($name:ident, $fallible:ident $(, $other:ident : $ty:ty)?) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self $(, $other: $ty)?) -> bool {
-            $(self.ctx().assert_same($other.ctx());)?
-            self.$fallible($($other)?).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
-pub(crate) use predicate;
-
-macro_rules! operation {
-    ($name:ident, $fallible:ident, $result:ty, $pos:ident : usize, $other:ident : $ty:ty; $assert:ident) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self, $pos: usize, $other: $ty) -> $result {
-            self.ctx().assert_same($assert.ctx());
-            self.$fallible($pos, $other).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-    ($name:ident, $fallible:ident, $result:ty $(, $other:ident : $ty:ty)?) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        #[allow(clippy::should_implement_trait)]
-        pub fn $name(self $(, $other: $ty)?) -> $result {
-            $(self.ctx().assert_same(std::borrow::Borrow::borrow(&$other).ctx());)?
-            self.$fallible($($other)?).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
-pub(crate) use operation;
 
 pub(super) fn empty_map(space: Space) -> Map {
     Map::from_core(crate::cow::new(UnionCore::empty(space)))
@@ -99,11 +41,11 @@ fn universe_map(space: Space) -> Map {
     }
 }
 
-pub(super) fn aligned_maps(mut left: Map, mut right: Map) -> IslResult<(Map, Map)> {
-    check_named_alignment(left.space(), right.space())?;
+pub(super) fn aligned_maps(mut left: Map, mut right: Map) -> (Map, Map) {
+    check_named_alignment(left.space(), right.space());
     left = left.align_params_to(right.space());
     right = right.align_params_to(left.space());
-    Ok((left, right))
+    (left, right)
 }
 
 fn expand_constraint(
@@ -112,7 +54,7 @@ fn expand_constraint(
     div_map: &[usize],
     width: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     let mut expanded = vec![Int::zero(); width];
     expanded[..prefix].clone_from_slice(&row[..prefix]);
     for (&position, coefficient) in div_map.iter().zip(&row[prefix..]) {
@@ -130,7 +72,7 @@ fn tab_add_divs(
     tab: &mut Tab,
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<usize>> {
+) -> LimitResult<Vec<usize>> {
     let prefix = data.div.columns() - data.div.rows();
     let mut div_map = Vec::with_capacity(data.div.rows());
     for i in 0..data.div.rows() {
@@ -164,7 +106,7 @@ fn tab_add_constraints(
     data: &BasicRelationData,
     div_map: &[usize],
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Vec<Int>>> {
+) -> LimitResult<Vec<Vec<Int>>> {
     let prefix = data.eq.columns() - data.div.rows();
     let width = tracked(tab).eq.columns();
     let mut constraints = Vec::with_capacity(2 * data.eq.rows() + data.ineq.rows());
@@ -202,7 +144,7 @@ fn collect_diff(
     excluded: &[Rc<RelationCore>],
     mut collect: impl FnMut(BasicMap) -> bool,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let original = basic.into_core();
     if RelationCore::semantic_is_empty(&original, tick)? {
         return Ok(true);
@@ -304,7 +246,7 @@ pub(super) fn oppose(row: &[Int]) -> Vec<Int> {
     negated
 }
 
-fn ordered_parts(map: &Map, tick: &mut Tick<'_>) -> IslResult<Vec<Rc<RelationCore>>> {
+fn ordered_parts(map: &Map, tick: &mut Tick<'_>) -> LimitResult<Vec<Rc<RelationCore>>> {
     let mut parts = Vec::new();
     for part in map.basic_maps() {
         tick()?;
@@ -318,7 +260,7 @@ fn ordered_parts(map: &Map, tick: &mut Tick<'_>) -> IslResult<Vec<Rc<RelationCor
     Ok(parts)
 }
 
-fn disjoint_aligned(left: &Map, right: &Map, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn disjoint_aligned(left: &Map, right: &Map, tick: &mut Tick<'_>) -> LimitResult<bool> {
     if left.space() != right.space() {
         return Ok(true);
     }
@@ -341,46 +283,34 @@ fn disjoint_aligned(left: &Map, right: &Map, tick: &mut Tick<'_>) -> IslResult<b
 }
 
 impl Map {
-    operation!(subtract, try_subtract, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(subtract_domain, try_subtract_domain, Self, domain: impl std::borrow::Borrow<Set>);
-    operation!(subtract_range, try_subtract_range, Self, range: impl std::borrow::Borrow<Set>);
-    operation!(complement, try_complement, Self);
-    operation!(make_disjoint, try_make_disjoint, Self);
-    predicate!(is_subset, try_is_subset, other: &Self);
-    predicate!(is_strict_subset, try_is_strict_subset, other: &Self);
-    predicate!(is_equal, try_is_equal, other: &Self);
-    predicate!(is_disjoint_from, try_is_disjoint_from, other: &Self);
-    predicate!(is_universe, try_is_universe);
-
     /// Compute the set difference using tableau backtracking.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn subtract(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        let (left, right) = aligned_maps(self, other)?;
-        if left.space() != right.space() {
-            return Err(IslError::Invalid("difference spaces differ".into()));
-        }
-        let left = left.try_normalize()?;
-        let right = right.try_normalize()?;
-        if left.try_plain_is_equal(&right)? {
+        let (left, right) = aligned_maps(self, other);
+        assert!(left.space() == right.space(), "difference spaces differ");
+        let left = left.normalize()?;
+        let right = right.normalize()?;
+        if left.plain_is_equal(&right) {
             return Ok(empty_map(left.space().clone()));
         }
         if disjoint_aligned(&left, &right, tick)? {
             return Ok(left);
         }
-        let left = left.try_compute_divs()?;
-        let right = ordered_parts(&right.try_compute_divs()?, tick)?;
+        let left = left.compute_divs()?;
+        let right = ordered_parts(&right.compute_divs()?, tick)?;
         let mut result = empty_map(left.space().clone());
         let mut pieces = Vec::new();
         for part in left.basic_maps() {
@@ -410,62 +340,65 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn subtract_domain(self, domain: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         self.ctx().check_tick()?;
-        let (map, domain) = aligned_maps(self, domain.into_map())?;
-        map.clone().try_subtract(
-            universe_map(map.space().clone()).try_intersect_domain(domain.into_set())?,
-        )
+        let (map, domain) = aligned_maps(self, domain.into_map());
+        map.clone()
+            .subtract(universe_map(map.space().clone()).intersect_domain(domain.into_set())?)
     }
 
     /// Remove all pairs whose second element belongs to the supplied set.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract_range(self, range: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn subtract_range(self, range: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let range = range.borrow().clone();
         self.ctx().assert_same(range.ctx());
         self.ctx().check_tick()?;
-        let (map, range) = aligned_maps(self, range.into_map())?;
+        let (map, range) = aligned_maps(self, range.into_map());
         map.clone()
-            .try_subtract(universe_map(map.space().clone()).try_intersect_range(range.into_set())?)
+            .subtract(universe_map(map.space().clone()).intersect_range(range.into_set())?)
     }
 
     /// Complement the relation in its space.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_complement(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn complement(self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        universe_map(self.space().clone()).try_subtract(self)
+        universe_map(self.space().clone()).subtract(self)
     }
 
     /// Rewrite the union as a union of pairwise disjoint basic relations.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_make_disjoint(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn make_disjoint(self) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
         if self.is_disjoint() || self.n_basic_map() <= 1 {
             return Ok(self.mark_disjoint());
         }
-        let map = self.try_compute_divs()?;
+        let map = self.compute_divs()?;
         let mut result = empty_map(map.space().clone());
         for part in map.basic_maps() {
             tick()?;
@@ -492,24 +425,25 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn is_subset(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let tick = &mut || self.ctx().check_tick();
         tick()?;
-        let (left, right) = aligned_maps(self.clone(), other.clone())?;
+        let (left, right) = aligned_maps(self.clone(), other.clone());
         if left.space() != right.space() {
             return Ok(false);
         }
-        if left.try_is_empty()? {
+        if left.is_empty()? {
             return Ok(true);
         }
-        if right.try_is_empty()? {
+        if right.is_empty()? {
             return Ok(false);
         }
         if left.basic_maps().any(|part| part.is_rational())
@@ -517,10 +451,10 @@ impl Map {
         {
             return Ok(false);
         }
-        if right.plain_is_universe() || left.try_plain_is_equal(&right)? {
+        if right.plain_is_universe() || left.plain_is_equal(&right) {
             return Ok(true);
         }
-        let right = ordered_parts(&right.try_compute_divs()?, tick)?;
+        let right = ordered_parts(&right.compute_divs()?, tick)?;
         for part in left.basic_maps() {
             tick()?;
             if !collect_diff(part, &right, |_| false, tick)? {
@@ -534,44 +468,46 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
-        Ok(self.try_is_subset(other)? && !other.try_is_subset(self)?)
+        Ok(self.is_subset(other)? && !other.is_subset(self)?)
     }
 
     /// Test equality as relations.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        Ok(self.try_plain_is_equal(other)?
-            || (self.try_is_subset(other)? && other.try_is_subset(self)?))
+        Ok(self.plain_is_equal(other) || (self.is_subset(other)? && other.is_subset(self)?))
     }
 
     /// Test whether the two relations have empty intersection.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let tick = &mut || self.ctx().check_tick();
@@ -579,7 +515,7 @@ impl Map {
         if !self.space().has_equal_tuples(other.space()) {
             return Ok(true);
         }
-        let (left, right) = aligned_maps(self.clone(), other.clone())?;
+        let (left, right) = aligned_maps(self.clone(), other.clone());
         disjoint_aligned(&left, &right, tick)
     }
 
@@ -587,190 +523,190 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_universe(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_universe(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
-        Ok(self.plain_is_universe() || self.clone().try_complement()?.try_is_empty()?)
+        Ok(self.plain_is_universe() || self.clone().complement()?.is_empty()?)
     }
 }
 
 macro_rules! set_predicates {
     ($helper:expr, $basic:literal) => {
-        predicate!(is_subset, try_is_subset, other: &Self);
-        predicate!(is_strict_subset, try_is_strict_subset, other: &Self);
-        predicate!(is_equal, try_is_equal, other: &Self);
-        predicate!(is_disjoint_from, try_is_disjoint_from, other: &Self);
-
         /// Test semantic inclusion.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn is_subset(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
             let other = other.borrow();
             self.ctx().assert_same(other.ctx());
-            $helper(self.clone()).try_is_subset(&$helper(other.clone()))
+            $helper(self.clone()).is_subset(&$helper(other.clone()))
         }
 
         /// Test proper semantic inclusion.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn is_strict_subset(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
             let other = other.borrow();
             self.ctx().assert_same(other.ctx());
-            $helper(self.clone()).try_is_strict_subset(&$helper(other.clone()))
+            $helper(self.clone()).is_strict_subset(&$helper(other.clone()))
         }
 
         /// Test equality as relations.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
             let other = other.borrow();
             self.ctx().assert_same(other.ctx());
-            $helper(self.clone()).try_is_equal(&$helper(other.clone()))
+            $helper(self.clone()).is_equal(&$helper(other.clone()))
         }
 
         /// Test whether the two relations have empty intersection.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn is_disjoint_from(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
             let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             if $basic {
                 self.ctx().check_tick()?;
                 if self.space() != other.space() {
-                    return Err(IslError::Invalid("disjointness spaces differ".into()));
+                    panic!("disjointness spaces differ");
                 }
             }
-            $helper(self.clone()).try_is_disjoint_from(&$helper(other.clone()))
+            $helper(self.clone()).is_disjoint_from(&$helper(other.clone()))
         }
     };
 }
 
 impl Set {
     set_predicates!(Self::into_map, false);
-    operation!(subtract, try_subtract, Self, other: impl std::borrow::Borrow<Self>);
-    operation!(complement, try_complement, Self);
-    operation!(make_disjoint, try_make_disjoint, Self);
-    predicate!(is_universe, try_is_universe);
 
     /// Compute the set difference.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_subtract(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn subtract(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
-        Ok(self.into_map().try_subtract(other.into_map())?.into_set())
+        Ok(self.into_map().subtract(other.into_map())?.into_set())
     }
 
     /// Complement the set in its space.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_complement(self) -> IslResult<Self> {
-        Ok(self.into_map().try_complement()?.into_set())
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn complement(self) -> LimitResult<Self> {
+        Ok(self.into_map().complement()?.into_set())
     }
 
     /// Rewrite the set as a union of pairwise disjoint basic sets.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_make_disjoint(self) -> IslResult<Self> {
-        Ok(self.into_map().try_make_disjoint()?.into_set())
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn make_disjoint(self) -> LimitResult<Self> {
+        Ok(self.into_map().make_disjoint()?.into_set())
     }
 
     /// Test whether the set covers its entire space.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_universe(&self) -> IslResult<bool> {
-        self.clone().into_map().try_is_universe()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_universe(&self) -> LimitResult<bool> {
+        self.clone().into_map().is_universe()
     }
 }
 
 macro_rules! basic_difference {
     ($into_map:expr, $union:ty, $result:expr) => {
         set_predicates!($into_map, true);
-        predicate!(is_disjoint, try_is_disjoint, other: &Self);
-        operation!(subtract, try_subtract, $union, other: impl std::borrow::Borrow<Self>);
-        operation!(complement, try_complement, $union);
-        predicate!(is_universe, try_is_universe);
 
         /// Test whether the two basic relations have empty intersection.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
             let other = other.borrow();
-            self.try_is_disjoint_from(other)
+            self.is_disjoint_from(other)
         }
 
         /// Compute the set difference.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_subtract(self, other: impl std::borrow::Borrow<Self>) -> IslResult<$union> {
+        #[track_caller]
+        pub fn subtract(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<$union> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
-            Ok($result($into_map(self).try_subtract($into_map(other))?))
+            Ok($result($into_map(self).subtract($into_map(other))?))
         }
 
         /// Complement the basic relation in its space.
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails or is interrupted.
-        pub fn try_complement(self) -> IslResult<$union> {
-            Ok($result($into_map(self).try_complement()?))
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn complement(self) -> LimitResult<$union> {
+            Ok($result($into_map(self).complement()?))
         }
 
         /// Test whether the basic relation covers its entire space.
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails or is interrupted.
-        pub fn try_is_universe(&self) -> IslResult<bool> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn is_universe(&self) -> LimitResult<bool> {
             let ctx = self.ctx();
             ctx.check_tick()?;
             if self.plain_is_universe() {
@@ -787,7 +723,7 @@ macro_rules! basic_difference {
                     }
                 }
             }
-            universe_map(self.space().clone()).try_is_subset(&$into_map(self.clone()))
+            universe_map(self.space().clone()).is_subset(&$into_map(self.clone()))
         }
     };
 }
@@ -804,7 +740,7 @@ impl BasicSet {
     );
 }
 
-fn contains(data: &BasicRelationData, point: &Point, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn contains(data: &BasicRelationData, point: &Point, tick: &mut Tick<'_>) -> LimitResult<bool> {
     let Some((denominator, numerators)) = point.rational_coordinates() else {
         return Ok(false);
     };
@@ -826,7 +762,7 @@ fn contains(data: &BasicRelationData, point: &Point, tick: &mut Tick<'_>) -> Isl
     Ok(true)
 }
 
-fn is_box(data: &BasicRelationData, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn is_box(data: &BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<bool> {
     if data.div.rows() != 0 {
         return Ok(false);
     }
@@ -865,36 +801,25 @@ fn is_box(data: &BasicRelationData, tick: &mut Tick<'_>) -> IslResult<bool> {
     Ok(true)
 }
 
-macro_rules! set_tests {
-    () => {
-        predicate!(contains_point, try_contains_point, point: &Point);
-        predicate!(is_singleton, try_is_singleton);
-        predicate!(is_box, try_is_box);
-    };
-}
-
 impl BasicSet {
-    set_tests!();
-
     /// Test whether the point satisfies all constraints including local divisions.
     ///
     /// # Errors
     ///
-    /// Returns an error for an incompatible point or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_contains_point(&self, point: &Point) -> IslResult<bool> {
+    #[track_caller]
+    pub fn contains_point(&self, point: &Point) -> LimitResult<bool> {
         self.ctx().assert_same(point.ctx());
         let tick = &mut || self.ctx().check_tick();
         tick()?;
         if point.is_void() {
             return Ok(false);
         }
-        if self.space() != point.space() {
-            return Err(IslError::Invalid("point and set spaces differ".into()));
-        }
+        assert!(self.space() == point.space(), "point and set spaces differ");
         contains(self.clone().into_core().data(), point, tick)
     }
 
@@ -902,17 +827,19 @@ impl BasicSet {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_singleton(&self) -> IslResult<bool> {
-        Set::from_basic_set(self.clone()).try_is_singleton()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_singleton(&self) -> LimitResult<bool> {
+        Set::from_basic_set(self.clone()).is_singleton()
     }
 
     /// Test whether the coordinates are independently bounded or fixed.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_box(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_box(&self) -> LimitResult<bool> {
         let tick = &mut || self.ctx().check_tick();
         tick()?;
         is_box(self.clone().into_core().data(), tick)
@@ -920,25 +847,24 @@ impl BasicSet {
 }
 
 impl Set {
-    set_tests!();
-
     /// Test whether the point belongs to any disjunct.
     ///
     /// # Errors
     ///
-    /// Returns an error for an incompatible point or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_contains_point(&self, point: &Point) -> IslResult<bool> {
+    #[track_caller]
+    pub fn contains_point(&self, point: &Point) -> LimitResult<bool> {
         self.ctx().assert_same(point.ctx());
         self.ctx().check_tick()?;
         if point.is_void() {
             return Ok(false);
         }
-        for part in self.clone().try_compute_divs()?.basic_sets() {
-            if part.try_contains_point(point)? {
+        for part in self.clone().compute_divs()?.basic_sets() {
+            if part.contains_point(point)? {
                 return Ok(true);
             }
         }
@@ -949,8 +875,11 @@ impl Set {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_singleton(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the resulting set space is invalid.
+    pub fn is_singleton(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         if self.space().is_params() {
             return Ok(true);
@@ -959,7 +888,7 @@ impl Set {
             .space()
             .clone()
             .try_into_set()
-            .map_err(|_| IslError::Internal("invalid set space".into()))?;
+            .expect("invalid set space");
         let domain = SetSpace::set_from_params(self.space().clone().params());
         let space = MapSpace::from_domain_and_range(domain, range).into_space();
         let mut map = empty_map(space.clone());
@@ -969,111 +898,111 @@ impl Set {
             RelationCore::replace_space(&mut core, space.clone());
             map = map.add_basic_map(BasicMap::from_core(core));
         }
-        map.try_is_single_valued()
+        map.is_single_valued()
     }
 
     /// Test whether the set consists of a single basic box.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_box(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_box(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         if self.n_basic_set() != 1 {
             return Ok(false);
         }
         self.basic_sets()
             .next()
-            .map_or(Ok(false), |part| part.try_is_box())
+            .map_or(Ok(false), |part| part.is_box())
     }
 }
 
 macro_rules! map_tests {
     ($into_map:expr) => {
-        predicate!(is_single_valued, try_is_single_valued);
-        predicate!(is_injective, try_is_injective);
-        predicate!(is_bijective, try_is_bijective);
-        predicate!(is_translation, try_is_translation);
-        predicate!(is_identity, try_is_identity);
-
         /// Test whether each output originates at at most one input.
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails or is interrupted.
-        pub fn try_is_injective(&self) -> IslResult<bool> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn is_injective(&self) -> LimitResult<bool> {
             self.ctx().check_tick()?;
             $into_map(self.clone())
                 .try_reverse_for_predicate()?
-                .try_is_single_valued()
+                .is_single_valued()
         }
 
         /// Test whether the relation is both single-valued and injective.
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails or is interrupted.
-        pub fn try_is_bijective(&self) -> IslResult<bool> {
-            Ok(self.try_is_single_valued()? && self.try_is_injective()?)
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn is_bijective(&self) -> LimitResult<bool> {
+            Ok(self.is_single_valued()? && self.is_injective()?)
         }
     };
 }
 
 impl BasicMap {
     map_tests!(Map::from_basic_map);
-    operation!(deltas, try_deltas, BasicSet);
-    operation!(deltas_map, try_deltas_map, Self);
 
     /// Test whether each input has at most one output.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_single_valued(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_single_valued(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         if self.plain_is_single_valued() {
             return Ok(true);
         }
-        Map::from_basic_map(self.clone()).try_is_single_valued()
+        Map::from_basic_map(self.clone()).is_single_valued()
     }
 
     /// Test whether all pairs have the same displacement.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_translation(&self) -> IslResult<bool> {
-        self.clone().try_deltas()?.try_is_singleton()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_translation(&self) -> LimitResult<bool> {
+        self.clone().deltas()?.is_singleton()
     }
 
     /// Test whether every pair is on the diagonal of its input and output tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_identity(&self) -> IslResult<bool> {
-        Map::from_basic_map(self.clone()).try_is_identity()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_identity(&self) -> LimitResult<bool> {
+        Map::from_basic_map(self.clone()).is_identity()
     }
 
     /// Compute the differences of corresponding range and domain coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_deltas(self) -> IslResult<BasicSet> {
-        self.try_deltas_map()?.try_range()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn deltas(self) -> LimitResult<BasicSet> {
+        self.deltas_map()?.range()
     }
 
     /// Construct the map from a wrapped pair to its displacement.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_deltas_map(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn deltas_map(self) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        let space = delta_space(self.space())?;
+        let space = delta_space(self.space());
         let core = self.into_core();
         let mut data = core.data().clone();
         let inputs = data.layout().inputs;
@@ -1106,28 +1035,25 @@ fn same_tuple(space: &Space) -> bool {
     space.is_map() && space.tuple_is_equal(SpaceTuple::In, space, SpaceTuple::Out)
 }
 
-fn delta_space(space: &Space) -> IslResult<Space> {
-    if !same_tuple(space) {
-        return Err(IslError::Invalid("domain and range do not match".into()));
-    }
-    Ok(space
+fn delta_space(space: &Space) -> Space {
+    assert!(same_tuple(space), "domain and range do not match");
+    space
         .clone()
         .wrap()
         .into_domain_map_raw()
-        .join_raw(&space.clone().domain_raw().into_range_map_raw()))
+        .join_raw(&space.clone().domain_raw().into_range_map_raw())
 }
 
 impl Map {
     map_tests!(core::convert::identity);
-    operation!(deltas, try_deltas, Set);
-    operation!(deltas_map, try_deltas_map, Self);
 
     /// Test whether each input has at most one output.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_single_valued(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_single_valued(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         if self.plain_is_single_valued() {
             return Ok(true);
@@ -1135,16 +1061,17 @@ impl Map {
         let compared = self
             .clone()
             .try_reverse_for_predicate()?
-            .try_apply_range(self.clone())?;
-        compared.try_is_identity()
+            .apply_range(self.clone())?;
+        compared.is_identity()
     }
 
     /// Test whether every pair is on the diagonal of its input and output tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_identity(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_identity(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         if !same_tuple(self.space()) {
             return Ok(false);
@@ -1160,7 +1087,7 @@ impl Map {
             row[1 + layout.parameters + layout.inputs + i] = Int::one();
             data.eq.prepend_row(row);
         }
-        self.try_is_subset(Self::from_basic_map(BasicMap::from_core(
+        self.is_subset(Self::from_basic_map(BasicMap::from_core(
             RelationCore::from_data(space.clone(), data),
         )))
     }
@@ -1169,29 +1096,33 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_is_translation(&self) -> IslResult<bool> {
-        self.clone().try_deltas()?.try_is_singleton()
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_translation(&self) -> LimitResult<bool> {
+        self.clone().deltas()?.is_singleton()
     }
 
     /// Compute the differences of corresponding range and domain coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_deltas(self) -> IslResult<Set> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the resulting set space is invalid.
+    pub fn deltas(self) -> LimitResult<Set> {
         self.ctx().check_tick()?;
-        delta_space(self.space())?;
+        delta_space(self.space());
         let space = self
             .space()
             .clone()
             .domain_raw()
             .try_into_set()
-            .map_err(|_| IslError::Internal("invalid deltas space".into()))?;
+            .expect("invalid deltas space");
         let mut result = Set::empty(space);
         for part in self.basic_maps() {
             self.ctx().check_tick()?;
-            result = result.add_basic_set(part.try_deltas()?);
+            result = result.add_basic_set(part.deltas()?);
         }
         Ok(result)
     }
@@ -1200,13 +1131,14 @@ impl Map {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_deltas_map(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn deltas_map(self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        let mut result = empty_map(delta_space(self.space())?);
+        let mut result = empty_map(delta_space(self.space()));
         for part in self.basic_maps() {
             self.ctx().check_tick()?;
-            result = result.add_basic_map(part.try_deltas_map()?);
+            result = result.add_basic_map(part.deltas_map()?);
         }
         Ok(if self.is_disjoint() {
             result.mark_disjoint()
@@ -1216,11 +1148,9 @@ impl Map {
     }
 }
 
-pub(super) fn graph(value: MultiAff, rational: bool, tick: &mut Tick<'_>) -> IslResult<BasicMap> {
+pub(super) fn graph(value: MultiAff, rational: bool, tick: &mut Tick<'_>) -> LimitResult<BasicMap> {
     tick()?;
-    if value.involves_nan() {
-        return Err(IslError::Invalid("cannot convert NaN to a relation".into()));
-    }
+    assert!(!value.involves_nan(), "cannot convert NaN to a relation");
     let (space, elements) = value.into_elements();
     let locals = elements.iter().map(|aff| aff.local_space().n_div()).sum();
     let layout = layout_for_space(&space, locals);
@@ -1268,7 +1198,7 @@ pub(super) fn graph_on_domain(
     domain: &Set,
     rational_domain: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<Map> {
+) -> LimitResult<Map> {
     let rational = rational_domain && domain.basic_sets().all(|part| part.is_rational());
     let basic = graph(value, rational, tick)?.into_core();
     let side = basic.space().is_map().then_some(SpaceTuple::In);
@@ -1285,7 +1215,7 @@ pub(super) fn graph_on_domain(
     })
 }
 
-pub(crate) fn pw_multi_graph(value: PwMultiAff, tick: &mut Tick<'_>) -> IslResult<Map> {
+pub(crate) fn pw_multi_graph(value: PwMultiAff, tick: &mut Tick<'_>) -> LimitResult<Map> {
     let mut result = empty_map(value.space().clone());
     for (domain, item) in value.into_pieces() {
         tick()?;
@@ -1294,7 +1224,7 @@ pub(crate) fn pw_multi_graph(value: PwMultiAff, tick: &mut Tick<'_>) -> IslResul
     Ok(result.mark_disjoint())
 }
 
-pub(crate) fn pw_aff_graph(value: PwAff, tick: &mut Tick<'_>) -> IslResult<Map> {
+pub(crate) fn pw_aff_graph(value: PwAff, tick: &mut Tick<'_>) -> LimitResult<Map> {
     let mut result = empty_map(value.space().clone());
     let space = value.space().clone();
     for (domain, item) in value.into_pieces() {
@@ -1305,45 +1235,25 @@ pub(crate) fn pw_aff_graph(value: PwAff, tick: &mut Tick<'_>) -> IslResult<Map> 
     Ok(result.mark_disjoint())
 }
 
-fn check_shape(space: &Space, is_set: bool) -> IslResult<()> {
+fn check_shape(space: &Space, is_set: bool) {
     if space.is_set() == is_set {
-        Ok(())
     } else {
-        Err(IslError::Invalid(
-            "affine expression has an incompatible space".into(),
-        ))
+        panic!("affine expression has an incompatible space")
     }
 }
 
-macro_rules! from_affine {
-    ($name:ident, $fallible:ident, $ty:ty) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(value: $ty) -> Self {
-            Self::$fallible(value).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
-
 impl BasicMap {
-    from_affine!(from_multi_aff, try_from_multi_aff, MultiAff);
-    from_affine!(from_aff, try_from_aff, Aff);
-
     /// Convert a multi-affine function to its graph.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid affine expression or interruption.
-    pub fn try_from_multi_aff(value: MultiAff) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_multi_aff(value: MultiAff) -> LimitResult<Self> {
         let ctx = value.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        check_shape(value.space(), false)?;
+        check_shape(value.space(), false);
         graph(value, false, tick)
     }
 
@@ -1351,8 +1261,9 @@ impl BasicMap {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid affine expression or interruption.
-    pub fn try_from_aff(value: Aff) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_aff(value: Aff) -> LimitResult<Self> {
         let ctx = value.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -1362,37 +1273,34 @@ impl BasicMap {
 }
 
 impl BasicSet {
-    from_affine!(from_multi_aff, try_from_multi_aff, MultiAff);
-
     /// Convert a multi-affine function of the parameters into a basic set.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid affine expression or interruption.
-    pub fn try_from_multi_aff(value: MultiAff) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_multi_aff(value: MultiAff) -> LimitResult<Self> {
         let ctx = value.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        check_shape(value.space(), true)?;
+        check_shape(value.space(), true);
         Ok(graph(value, false, tick)?.into_basic_set())
     }
 }
 
 macro_rules! pw_conversions {
     ($is_set:literal, $result:expr) => {
-        from_affine!(from_pw_aff, try_from_pw_aff, PwAff);
-        from_affine!(from_pw_multi_aff, try_from_pw_multi_aff, PwMultiAff);
-
         /// Convert a scalar piecewise affine function to its graph.
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid affine expression or interruption.
-        pub fn try_from_pw_aff(value: PwAff) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn from_pw_aff(value: PwAff) -> LimitResult<Self> {
             let ctx = value.ctx().clone();
             let tick = &mut || ctx.check_tick();
             tick()?;
-            check_shape(value.space(), $is_set)?;
+            check_shape(value.space(), $is_set);
             Ok($result(pw_aff_graph(value, tick)?))
         }
 
@@ -1400,52 +1308,55 @@ macro_rules! pw_conversions {
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid affine expression or interruption.
-        pub fn try_from_pw_multi_aff(value: PwMultiAff) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        /// # Panics
+        /// Panics if the expression has no result tuple.
+        pub fn from_pw_multi_aff(value: PwMultiAff) -> LimitResult<Self> {
             let ctx = value.ctx().clone();
             let tick = &mut || ctx.check_tick();
             tick()?;
-            check_shape(value.space(), $is_set)?;
+            check_shape(value.space(), $is_set);
             Ok($result(pw_multi_graph(value, tick)?))
         }
     };
 }
 
 impl Map {
-    from_affine!(from_multi_aff, try_from_multi_aff, MultiAff);
-    from_affine!(from_aff, try_from_aff, Aff);
     pw_conversions!(false, core::convert::identity);
 
     /// Convert a multi-affine function to its graph.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid affine expression or interruption.
-    pub fn try_from_multi_aff(value: MultiAff) -> IslResult<Self> {
-        Ok(Self::from_basic_map(BasicMap::try_from_multi_aff(value)?))
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_multi_aff(value: MultiAff) -> LimitResult<Self> {
+        Ok(Self::from_basic_map(BasicMap::from_multi_aff(value)?))
     }
 
     /// Convert a scalar affine function to its graph.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid affine expression or interruption.
-    pub fn try_from_aff(value: Aff) -> IslResult<Self> {
-        Ok(Self::from_basic_map(BasicMap::try_from_aff(value)?))
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_aff(value: Aff) -> LimitResult<Self> {
+        Ok(Self::from_basic_map(BasicMap::from_aff(value)?))
     }
 }
 
 impl Set {
-    from_affine!(from_multi_aff, try_from_multi_aff, MultiAff);
     pw_conversions!(true, Map::into_set);
 
     /// Convert a multi-affine function of the parameters to a set.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid affine expression or interruption.
-    pub fn try_from_multi_aff(value: MultiAff) -> IslResult<Self> {
-        Ok(Self::from_basic_set(BasicSet::try_from_multi_aff(value)?))
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_multi_aff(value: MultiAff) -> LimitResult<Self> {
+        Ok(Self::from_basic_set(BasicSet::from_multi_aff(value)?))
     }
 }
 
@@ -1473,10 +1384,10 @@ mod tests {
         };
         let base = interval(-10, 10);
         let hole = interval(-2, 2);
-        let outside = ctx.with_max_operations(24, |_| base.clone().try_subtract(hole.clone()));
+        let outside = ctx.with_max_operations(24, |_| base.clone().subtract(hole.clone()));
         assert!(matches!(
             outside,
-            Err(IslError::QuotaExceeded { max_operations: 24 })
+            Err(crate::LimitError::QuotaExceeded { max_operations: 24 })
         ));
 
         let excluded = [hole.into_core()];
@@ -1497,7 +1408,7 @@ mod tests {
                 ctx.check_tick()
             },
         );
-        assert!(matches!(result, Err(IslError::Aborted)));
+        assert!(matches!(result, Err(crate::LimitError::Aborted)));
         assert_eq!(leaves, 1);
         assert!(calls > 1);
     }

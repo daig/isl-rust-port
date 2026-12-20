@@ -49,10 +49,7 @@ macro_rules! readers {
             /// Returns an error for invalid input, unsupported syntax, I/O failure or interruption.
             pub fn $try(&mut self) -> IslResult<$ty> {
                 let result = $parser(self);
-                result.map_err(|err| match err {
-                    IslError::Unsupported(_) => err,
-                    _ => parse_context(err, self.offset),
-                })
+                result.map_err(|err| parse_context(err, self.offset))
             }
 
             #[doc = concat!("Read one ", stringify!($ty), " from the stream.")]
@@ -481,7 +478,7 @@ impl Stream<'_> {
             if !can_be_set(map.space()) {
                 return Err(self.error("expected a set matrix"));
             }
-            return map.try_range();
+            return map.range().map_err(Into::into);
         }
         let tokens = self.braced()?;
         self.read_set_members(relations(&self.ctx, &tokens)?)
@@ -492,11 +489,11 @@ impl Stream<'_> {
         for member in members {
             let set = match member {
                 Relation::Set(set) => set,
-                Relation::Map(map) if can_be_set(map.space()) => map.try_range()?,
+                Relation::Map(map) if can_be_set(map.space()) => map.range()?,
                 Relation::Map(_) => return Err(self.error("expected a set")),
             };
             result = Some(match result {
-                Some(old) if old.space() == set.space() => old.try_union(set)?,
+                Some(old) if old.space() == set.space() => old.union(set)?,
                 Some(_) => return Err(self.error("incompatible set spaces")),
                 None => set,
             });
@@ -517,7 +514,7 @@ impl Stream<'_> {
         for member in members {
             let map = member.into_map();
             result = Some(match result {
-                Some(old) if old.space() == map.space() => old.try_union(map)?,
+                Some(old) if old.space() == map.space() => old.union(map)?,
                 Some(_) => return Err(self.error("incompatible map spaces")),
                 None => map,
             });
@@ -557,7 +554,7 @@ impl Stream<'_> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let (set, map) = relation_body(&params, &names, body)?;
-        if !map.is_empty() {
+        if !map.plain_is_empty() {
             return Err(self.error("expected union set"));
         }
         Ok(set)
@@ -574,7 +571,7 @@ impl Stream<'_> {
         let tokens = self.braced()?;
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let (set, map) = relation_body(&params, &names, body)?;
-        if !set.is_empty() {
+        if !set.plain_is_empty() {
             return Err(self.error("expected union map"));
         }
         Ok(map)
@@ -643,7 +640,9 @@ impl Stream<'_> {
                 Constraint::new(ls.clone(), kind, IntVec::from_ints(&self.ctx, coefficients))
             })
             .collect();
-        BasicMap::from_constraints(ls, constraints).try_simplify_parsed()
+        BasicMap::from_constraints(ls, constraints)
+            .try_simplify_parsed()
+            .map_err(Into::into)
     }
 
     fn polylib(&mut self) -> IslResult<Map> {
@@ -663,7 +662,7 @@ impl Stream<'_> {
             if basic.space() != result.space() {
                 return Err(self.error("incompatible component matrix dimensions"));
             }
-            result = result.try_union(Map::from_basic_map(basic))?;
+            result = result.union(Map::from_basic_map(basic))?;
         }
         Ok(result)
     }
@@ -746,9 +745,9 @@ impl Stream<'_> {
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let mut result: Option<PwMultiAff> = None;
         for part in pieces(body) {
-            let member = PwMultiAff::try_from_multi_pw_aff(multi_piece(&params, &names, part)?)?;
+            let member = PwMultiAff::from_multi_pw_aff(multi_piece(&params, &names, part)?)?;
             result = Some(match result {
-                Some(old) if old.space() == member.space() => old.try_union_add(member)?,
+                Some(old) if old.space() == member.space() => old.union_add(member)?,
                 Some(_) => return Err(part.error("incompatible piece spaces")),
                 None => member,
             });
@@ -765,7 +764,7 @@ impl Stream<'_> {
         if n != 1 {
             return Err(self.error("expected one affine expression"));
         }
-        pw.try_pw_aff_at(0)
+        pw.pw_aff_at(0).map_err(Into::into)
     }
 
     fn parse_union_pw_multi_aff(&mut self) -> IslResult<UnionPwMultiAff> {
@@ -773,8 +772,17 @@ impl Stream<'_> {
         let (params, names, body) = header(&self.ctx, &tokens, true)?;
         let mut result = UnionPwMultiAff::empty(params.clone());
         for part in pieces(body) {
-            let member = PwMultiAff::try_from_multi_pw_aff(multi_piece(&params, &names, part)?)?;
-            result = result.try_union_add(UnionPwMultiAff::try_from_pw_multi_aff(member)?)?;
+            let member = PwMultiAff::from_multi_pw_aff(multi_piece(&params, &names, part)?)?;
+            for previous in result.entries() {
+                if previous.space() != member.space()
+                    && crate::aff::expression_domain_space(previous.space())
+                        == crate::aff::expression_domain_space(member.space())
+                    && !previous.domain()?.is_disjoint_from(member.domain()?)?
+                {
+                    return Err(part.error("overlapping domains with different output tuples"));
+                }
+            }
+            result = result.union_add(UnionPwMultiAff::from_pw_multi_aff(member)?)?;
         }
         Ok(result)
     }
@@ -823,7 +831,7 @@ impl Stream<'_> {
                 relation_body(&params, &names, body)?
             };
             let body = domain_input;
-            if !maps.is_empty() {
+            if !maps.plain_is_empty() {
                 return Err(body.error("expected union set"));
             }
             Some(domain)
@@ -850,7 +858,7 @@ impl Stream<'_> {
         }
         let multi = MultiUnionPwAff::new(space, members, None);
         if let Some(domain) = explicit {
-            multi.try_intersect_domain(domain)
+            multi.intersect_domain(domain).map_err(Into::into)
         } else {
             Ok(multi)
         }
@@ -873,10 +881,8 @@ impl Stream<'_> {
     /// Returns an error for invalid input, unsupported syntax, I/O failure or interruption.
     #[cfg(feature = "stream")]
     pub fn try_read_obj(&mut self) -> IslResult<StreamObj> {
-        self.parse_obj().map_err(|err| match err {
-            IslError::Unsupported(_) => err,
-            _ => parse_context(err, self.offset),
-        })
+        self.parse_obj()
+            .map_err(|err| parse_context(err, self.offset))
     }
 
     /// Read an object and infer its type from the input.
@@ -916,7 +922,7 @@ impl Stream<'_> {
             if matrix {
                 let map = self.polylib()?;
                 return if map.space().dim(SpaceDim::In).unwrap_or(0) == 0 {
-                    map.try_range().map(StreamObj::Set)
+                    map.range().map(StreamObj::Set).map_err(Into::into)
                 } else {
                     Ok(StreamObj::Map(map))
                 };
@@ -932,9 +938,9 @@ impl Stream<'_> {
             #[cfg(feature = "polynomial")]
             return super::polynomial::read_object(&params, &names, body);
             #[cfg(not(feature = "polynomial"))]
-            return Err(IslError::Unsupported(
-                "polynomial support is disabled".into(),
-            ));
+            return Err(IslError::Parse(crate::ParseError::DisabledFeature(
+                "polynomial",
+            )));
         }
         let members = relation_members(&params, &names, body)?;
         let Some(first) = members.first() else {
@@ -1278,7 +1284,7 @@ fn relation_members(
         }
         let domain = eval_domain(checked_set(space), &names, rest, rational)?;
         if is_map {
-            result.push(Relation::Map(domain.try_unwrap()?));
+            result.push(Relation::Map(domain.unwrap()));
         } else {
             result.push(Relation::Set(domain));
         }
@@ -1301,7 +1307,7 @@ fn polynomial_expected(input: Input<'_>) -> IslError {
                 | TokenKind::Infty
         )
     ) {
-        IslError::Unsupported("polynomial support is disabled".into())
+        IslError::Parse(crate::ParseError::DisabledFeature("polynomial"))
     } else {
         input.error("expected a relation tuple")
     }
@@ -1332,8 +1338,8 @@ pub(super) fn eval_domain(
     for (index, binding) in bindings.iter().enumerate() {
         if let Some(expr) = binding.value {
             let scope = Env::new(env.space.clone(), &names[..binding.previous], rational);
-            let var = env.variable(index)?;
-            set = set.try_intersect(binding_constraint(&scope, expr, var)?)?;
+            let var = env.variable(index);
+            set = set.intersect(binding_constraint(&scope, expr, var)?)?;
         }
     }
     condition(&env, rest, set)
@@ -1375,7 +1381,7 @@ fn binding_constraint(env: &Env<'_>, input: Input<'_>, variable: PwAff) -> IslRe
             result = env.compare(Ge, variable.clone(), env.piecewise(low)?)?;
         }
         if !high.is_empty() {
-            result = result.try_intersect(env.compare(Le, variable, env.piecewise(high)?)?)?;
+            result = result.intersect(env.compare(Le, variable, env.piecewise(high)?)?)?;
         }
         Ok(result)
     } else {
@@ -1429,7 +1435,7 @@ fn multi_piece(
         let (_, expression) = definition(entry)?;
         elements.push(
             env.piecewise(expression.unwrap_or(entry))?
-                .try_intersect_domain(guard.clone())?,
+                .intersect_domain(guard.clone())?,
         );
     }
     let explicit = elements.is_empty().then_some(guard);
@@ -1454,7 +1460,7 @@ fn union_scalar(
         if multi.len() != 1 {
             return Err(part.error("expected one affine expression per piece"));
         }
-        result = result.try_union_add(UnionPwAff::try_from_pw_aff(multi.at(0))?)?;
+        result = result.union_add(UnionPwAff::from_pw_aff(multi.at(0))?)?;
     }
     Ok(result)
 }

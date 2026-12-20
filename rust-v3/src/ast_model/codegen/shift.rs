@@ -21,11 +21,11 @@ impl Shift {
             graft.guard = graft
                 .guard
                 .clone()
-                .try_preimage_multi_aff(self.insert_zero.clone())?;
+                .preimage_multi_aff(self.insert_zero.clone())?;
             graft.enforced = graft
                 .enforced
                 .clone()
-                .try_preimage_multi_aff(self.insert_zero.clone())?;
+                .preimage_multi_aff(self.insert_zero.clone())?;
         }
         Ok(grafts)
     }
@@ -40,7 +40,7 @@ impl AstBuild {
         let mut domains = Vec::new();
         for map in executed.entries() {
             self.ctx().check_tick()?;
-            let domain = map.clone().try_domain()?;
+            let domain = map.clone().domain()?;
             let fixed = !domain.plain_val_if_fixed(SetDim::Set, depth).is_nan();
             let domain = if fixed {
                 domain
@@ -63,8 +63,8 @@ impl AstBuild {
         let mut modulus = Int::zero();
         for (_, domain, _) in &domains {
             self.ctx().check_tick()?;
-            let deltas = self.join_prefix(reference, domain)?.try_deltas()?;
-            let (factor, residue) = deltas.try_dim_residue_class(depth)?;
+            let deltas = self.join_prefix(reference, domain)?.deltas()?;
+            let (factor, residue) = deltas.dim_residue_class(depth)?;
             modulus = modulus.gcd(&factor.into_integer());
             if modulus == Int::one() {
                 return Ok(None);
@@ -123,11 +123,11 @@ impl AstBuild {
         let mut best: Option<(usize, Map)> = None;
         for (index, domain) in domains.into_iter().enumerate() {
             self.ctx().check_tick()?;
-            let minimum = iterator_map(domain.clone(), self.0.depth)?.try_lexmin()?;
+            let minimum = iterator_map(domain.clone(), self.0.depth)?.lexmin()?;
             if let Some((_, previous)) = &best {
-                let pairs = minimum.clone().try_apply_domain(previous.clone())?;
-                let below = pairs.try_order_gt(MapDim::In, 0, MapDim::Out, 0)?;
-                if below.try_is_empty()? {
+                let pairs = minimum.clone().apply_domain(previous.clone())?;
+                let below = pairs.order_gt(MapDim::In, 0, MapDim::Out, 0)?;
+                if below.is_empty()? {
                     continue;
                 }
             }
@@ -152,41 +152,30 @@ impl AstBuild {
             self.ctx().check_tick()?;
             let offset_val = Val::from_integer(self.ctx(), offset);
             let mut coords: Vec<_> = project.iter().cloned().collect();
-            coords[depth] = coords[depth]
-                .clone()
-                .try_add_constant_val(offset_val.clone())?;
+            coords[depth] = coords[depth].clone().add_constant_val(offset_val.clone());
             let transform = MultiAff::new(map_space(&space, original)?, coords);
-            let translation = Map::try_from_multi_aff(transform)?.reverse().try_fix_val(
+            let translation = Map::from_multi_aff(transform)?.reverse().fix_val(
                 MapDim::Out,
                 position,
                 offset_val,
             )?;
-            let map = map.try_apply_domain(translation)?;
+            let map = map.apply_domain(translation)?;
             shifted = shifted.add_map(map);
         }
         let insert_zero = insertion_projection(original, &space, position, true)?;
         let mut build = self.clone();
         let state = Rc::make_mut(&mut build.0);
-        state.context = state
-            .context
-            .clone()
-            .try_preimage_multi_aff(project.clone())?;
+        state.context = state.context.clone().preimage_multi_aff(project.clone())?;
         state.generated = state
             .generated
             .clone()
-            .try_preimage_multi_aff(project.clone())?;
-        state.pending = state
-            .pending
-            .clone()
-            .try_preimage_multi_aff(project.clone())?;
+            .preimage_multi_aff(project.clone())?;
+        state.pending = state.pending.clone().preimage_multi_aff(project.clone())?;
         if let Some(values) = state.values.take() {
-            let values = values.try_pullback_multi_aff(project.clone())?;
+            let values = values.pullback_multi_aff(project.clone());
             let local = LocalSpace::from(space.clone());
             let mut coords: Vec<_> = values.iter().cloned().collect();
-            coords.insert(
-                position,
-                Aff::try_var_on_domain(local, SetDim::Set, position)?,
-            );
+            coords.insert(position, Aff::var_on_domain(local, SetDim::Set, position));
             state.values = Some(MultiAff::new(map_space(&space, &space)?, coords));
         }
         state.iterators.insert(position, self.ctx().id(""));
@@ -227,7 +216,7 @@ fn insertion_projection(
             } else {
                 i + usize::from(i >= position)
             };
-            coordinates.push(Aff::try_var_on_domain(local.clone(), SetDim::Set, source)?);
+            coordinates.push(Aff::var_on_domain(local.clone(), SetDim::Set, source));
         }
     }
     Ok(MultiAff::new(map_space(domain, range)?, coordinates))
@@ -241,7 +230,7 @@ fn insert_option_dimension(
     let ctx = options.ctx();
     let options = options
         .clone()
-        .try_preimage_domain_multi_aff(projection.clone())?;
+        .preimage_domain_multi_aff(projection.clone())?;
     let mut result = UnionMap::empty(options.parameter_space().clone());
     for option in options.entries() {
         ctx.check_tick()?;
@@ -250,17 +239,17 @@ fn insert_option_dimension(
             continue;
         }
         let local = LocalSpace::from(range.clone());
-        let index = Aff::try_var_on_domain(local.clone(), SetDim::Set, 0)?;
+        let index = Aff::var_on_domain(local.clone(), SetDim::Set, 0);
         let boundary = Aff::val_on_domain(local, ctx.val(position));
-        let lower = index.clone().try_lt_set(boundary.clone())?;
-        let upper = index.try_ge_set(boundary)?;
+        let lower = index.clone().lt_set(boundary.clone())?;
+        let upper = index.ge_set(boundary)?;
         let identity = super::coordinate_mapping(&range, &range, 0)?;
         let mut elements: Vec<_> = identity.iter().cloned().collect();
-        elements[0] = elements[0].clone().try_add_constant_val(1)?;
-        let inc = Map::try_from_multi_aff(MultiAff::new(map_space(&range, &range)?, elements))?;
-        let before = option.clone().try_intersect_range(lower)?;
-        let after = option.try_intersect_range(upper)?.try_apply_range(inc)?;
-        result = result.add_map(before.try_union(after)?);
+        elements[0] = elements[0].clone().add_constant_val(1);
+        let inc = Map::from_multi_aff(MultiAff::new(map_space(&range, &range)?, elements))?;
+        let before = option.clone().intersect_range(lower)?;
+        let after = option.intersect_range(upper)?.apply_range(inc)?;
+        result = result.add_map(before.union(after)?);
     }
     Ok(result)
 }

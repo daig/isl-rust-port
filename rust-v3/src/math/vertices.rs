@@ -6,7 +6,7 @@ use crate::math::morph::Morph;
 use crate::math::raw_mat::RawMat;
 use crate::math::tab::{IneqType, Tab, TabSnap};
 use crate::math::{Tick, seq, simplify};
-use crate::{BasicSet, Cell, IslError, IslResult, Space, SpaceDim, Vertices};
+use crate::{BasicSet, Cell, LimitResult, Space, SpaceDim, Vertices};
 
 type Chamber = (BasicSet, Vec<usize>);
 
@@ -29,22 +29,11 @@ impl Geometry {
 impl BasicSet {
     /// Compute parametric vertices and chamber domains.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn compute_vertices(&self) -> Vertices {
-        self.try_compute_vertices()
-            .expect("parametric vertex computation failed")
-    }
-
-    /// Compute parametric vertices and chamber domains.
-    ///
     /// # Errors
     ///
-    /// Returns an error for local divisions or interruption.
-    pub fn try_compute_vertices(&self) -> IslResult<Vertices> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn compute_vertices(&self) -> LimitResult<Vertices> {
         let tick = &mut || self.ctx().check_tick();
         let Geometry {
             vertices,
@@ -55,17 +44,17 @@ impl BasicSet {
             .into_iter()
             .map(|vertex| {
                 tick()?;
-                let activity = vertex.clone().try_params()?.set_rational(false);
+                let activity = vertex.clone().params()?.set_rational(false);
                 Ok((vertex.set_rational(true), Some(activity)))
             })
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         let chambers = chambers
             .into_iter()
             .map(|(domain, ids)| {
                 tick()?;
                 Ok((domain.set_rational(true), ids))
             })
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Vertices::from_parts_with_dimension(
             self.clone().set_rational(true),
             vertices,
@@ -75,23 +64,22 @@ impl BasicSet {
     }
 }
 
-fn compute(set: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Geometry> {
+fn compute(set: &BasicSet, tick: &mut Tick<'_>) -> LimitResult<Geometry> {
     tick()?;
     let dimension = set.space().dim(SpaceDim::Set).unwrap_or(0);
     if set.plain_is_empty() {
         return Ok(Geometry::empty(dimension));
     }
-    if set.local_space().n_div() != 0 {
-        return Err(IslError::Invalid(
-            "parametric vertices require no local divisions".into(),
-        ));
-    }
+    assert!(
+        set.local_space().n_div() == 0,
+        "parametric vertices require no local divisions"
+    );
     if set.n_equality() != 0 {
         return lower_dimensional(set, tick);
     }
     if dimension == 0 {
         // Preserve integer constraints until any inverse compression is applied.
-        let domain = set.clone().try_params()?;
+        let domain = set.clone().params()?;
         return Ok(Geometry {
             vertices: vec![set.clone()],
             chambers: vec![(domain, vec![0])],
@@ -120,7 +108,7 @@ fn compute(set: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Geometry> {
     })
 }
 
-fn lower_dimensional(set: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Geometry> {
+fn lower_dimensional(set: &BasicSet, tick: &mut Tick<'_>) -> LimitResult<Geometry> {
     let morph = Morph::full_compression(set.core.clone(), set.ctx().gbr(), tick)?;
     let compressed = BasicSet::from_core(morph.apply_basic_set(set.core.clone(), tick)?);
     let mut geometry = compute(&compressed, tick)?;
@@ -152,7 +140,7 @@ struct Facets<'a> {
 }
 
 impl Facets<'_> {
-    fn try_select(&mut self, level: usize, tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn try_select(&mut self, level: usize, tab: &mut Tab, tick: &mut Tick<'_>) -> LimitResult<()> {
         if tab.is_redundant(level) {
             return Ok(());
         }
@@ -200,7 +188,7 @@ fn enumerate_vertices(
     dimension: usize,
     tab: &mut Tab,
     tick: &mut Tick<'_>,
-) -> IslResult<(Vec<BasicSet>, Vec<BasicSet>)> {
+) -> LimitResult<(Vec<BasicSet>, Vec<BasicSet>)> {
     let count = set.n_inequality();
     let mut facets = Facets {
         set,
@@ -236,7 +224,7 @@ fn enumerate_vertices(
             if tab.n_dead == dimension {
                 tab.detect_implicit_equalities(tick)?;
                 let vertex = extract_set(set.space(), set.core.data().clone(), tab, tick)?;
-                let domain = vertex.clone().try_params()?;
+                let domain = vertex.clone().params()?;
                 if domain.n_equality() == 0 {
                     vertices.push(vertex);
                     domains.push(domain);
@@ -258,7 +246,7 @@ fn extract_set(
     data: BasicRelationData,
     tab: &Tab,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     let mut core = RelationCore::from_data(space.clone(), data);
     let data = RelationCore::make_mut(&mut core).data_mut();
     tab.update_basic_map(data, tick)?;
@@ -267,7 +255,7 @@ fn extract_set(
     Ok(BasicSet::from_core(core))
 }
 
-fn covers_sample(domain: &BasicSet, sample: &[Int], tick: &mut Tick<'_>) -> IslResult<bool> {
+fn covers_sample(domain: &BasicSet, sample: &[Int], tick: &mut Tick<'_>) -> LimitResult<bool> {
     let rows = &domain.core.data().ineq;
     for i in 0..rows.rows() {
         tick()?;
@@ -278,7 +266,7 @@ fn covers_sample(domain: &BasicSet, sample: &[Int], tick: &mut Tick<'_>) -> IslR
     Ok(true)
 }
 
-fn covers_facet(domain: &BasicSet, tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn covers_facet(domain: &BasicSet, tab: &mut Tab, tick: &mut Tick<'_>) -> LimitResult<bool> {
     let rows = &domain.core.data().ineq;
     for i in 0..rows.rows() {
         tick()?;
@@ -289,7 +277,7 @@ fn covers_facet(domain: &BasicSet, tab: &mut Tab, tick: &mut Tick<'_>) -> IslRes
     Ok(true)
 }
 
-fn intersect_interior(tab: &mut Tab, domain: &BasicSet, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn intersect_interior(tab: &mut Tab, domain: &BasicSet, tick: &mut Tick<'_>) -> LimitResult<bool> {
     let rows = &domain.core.data().ineq;
     let snapshot = tab.snap();
     tab.extend_cons(rows.rows());
@@ -311,7 +299,7 @@ fn intersect_interior(tab: &mut Tab, domain: &BasicSet, tick: &mut Tick<'_>) -> 
     Ok(true)
 }
 
-fn chamber_set(tab: &Tab, space: &Space, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn chamber_set(tab: &Tab, space: &Space, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     extract_set(
         space,
         tab.bmap.clone().expect("tracked chamber tableau"),
@@ -351,7 +339,7 @@ fn collect_facets(
     space: &Space,
     initial: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let snapshot = tab.snap();
     for i in 0..tab.con.len() {
         tick()?;
@@ -393,13 +381,12 @@ fn compute_chambers(
     set: &BasicSet,
     domains: &[BasicSet],
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Chamber>> {
-    let parameters = set.clone().try_params()?;
-    if parameters.n_equality() != 0 {
-        return Err(IslError::Internal(
-            "expected full-dimensional chamber parameters".into(),
-        ));
-    }
+) -> LimitResult<Vec<Chamber>> {
+    let parameters = set.clone().params()?;
+    assert!(
+        parameters.n_equality() == 0,
+        "expected full-dimensional chamber parameters"
+    );
     let space = parameters.space();
     let mut tab = Tab::from_basic_map(parameters.core.data(), true, tick)?;
     for i in 0..parameters.n_inequality() {
@@ -447,7 +434,7 @@ fn compute_chambers(
     Ok(chambers)
 }
 
-pub(crate) fn interior_point(domain: &BasicSet, tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+pub(crate) fn interior_point(domain: &BasicSet, tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     let data = domain.core.data();
     let dim = data.layout().variable_width() + 1;
     let mut tab = Tab::alloc(data.eq.rows() + data.ineq.rows() + 1, dim, false);
@@ -467,9 +454,7 @@ pub(crate) fn interior_point(domain: &BasicSet, tick: &mut Tick<'_>) -> IslResul
     seq::clr(&mut row);
     row[1] = Int::one();
     tab.add_ineq(&row, tick)?;
-    if tab.empty {
-        return Err(IslError::Internal("cannot find chamber interior".into()));
-    }
+    assert!(!tab.empty, "cannot find chamber interior");
     Ok(tab.get_sample_value().into_iter().skip(1).collect())
 }
 
@@ -477,7 +462,7 @@ pub(crate) fn tighten_outward(
     domain: BasicSet,
     interior: &[Int],
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     let mut domain = domain.set_rational(false);
     let data = RelationCore::make_mut(&mut domain.core).data_mut();
     for i in 0..data.ineq.rows() {
@@ -499,7 +484,7 @@ pub(crate) fn tighten_outward(
     Ok(domain)
 }
 
-fn vertex_on_facet(vertex: &BasicSet, facet: &[Int], tick: &mut Tick<'_>) -> IslResult<bool> {
+fn vertex_on_facet(vertex: &BasicSet, facet: &[Int], tick: &mut Tick<'_>) -> LimitResult<bool> {
     let mut row = facet.to_vec();
     let equalities = &vertex.core.data().eq;
     for i in 0..equalities.rows() {
@@ -516,9 +501,9 @@ pub(crate) fn triangulate(
     cell: &Cell,
     vertices: &Vertices,
     dimension: usize,
-    f: &mut dyn FnMut(Cell) -> IslResult<()>,
+    f: &mut dyn FnMut(Cell) -> LimitResult<()>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let ids = cell.vertex_ids();
     if ids.len() == dimension + 1 {
         tick()?;
@@ -541,7 +526,7 @@ pub(crate) fn triangulate(
                 tick()?;
                 vertex_on_facet(vertices.vertex(id).set(), row, tick)
             })
-            .collect::<IslResult<Vec<_>>>()?;
+            .collect::<LimitResult<Vec<_>>>()?;
         if incident.iter().any(|&on_facet| !on_facet) {
             facets.push(incident);
         }
@@ -563,7 +548,7 @@ struct Triangulation<'a> {
     vertices: &'a Vertices,
     dimension: usize,
     facets: &'a [Vec<bool>],
-    f: &'a mut dyn FnMut(Cell) -> IslResult<()>,
+    f: &'a mut dyn FnMut(Cell) -> LimitResult<()>,
 }
 
 impl Triangulation<'_> {
@@ -572,7 +557,7 @@ impl Triangulation<'_> {
         picked: &mut Vec<usize>,
         remaining: &[usize],
         tick: &mut Tick<'_>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         tick()?;
         let total = picked.len() + remaining.len();
         if total == self.dimension + 1 {

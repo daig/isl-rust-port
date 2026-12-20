@@ -8,8 +8,8 @@ use crate::local_space::layout_for_space;
 use crate::math::{seq, simplify};
 use crate::storage::DenseRows;
 use crate::{
-    BasicMap, BasicSet, ClosureAlgorithm, IntVec, IntoVal, IslError, IslResult, LpResult, Map,
-    MapDim, MapSpace, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap,
+    BasicMap, BasicSet, ClosureAlgorithm, IntVec, IntoVal, LimitResult, LpResult, Map, MapDim,
+    MapSpace, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionMap,
 };
 
 macro_rules! relation_powers {
@@ -17,57 +17,33 @@ macro_rules! relation_powers {
         impl $relation {
             /// Test whether composition with itself adds any pairs to this relation.
             ///
-            /// # Panics
-            ///
-            /// Panics if the relation cannot be composed with itself or computation fails.
-            #[must_use]
-            #[track_caller]
-            pub fn is_transitively_closed(&self) -> bool {
-                self.try_is_transitively_closed()
-                    .expect("cannot test transitive closure")
-            }
-
-            /// Test whether composition with itself adds any pairs to this relation.
-            ///
             /// # Errors
             ///
-            /// Returns an error for incompatible tuples or if computation fails.
-            pub fn try_is_transitively_closed(&self) -> IslResult<bool> {
-                let composed = self.clone().try_apply_range(self.clone())?;
-                composed.try_is_subset(self)
-            }
-
-            /// Compute a nonzero integer power, using the reverse relation for negative powers.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the exponent belongs to another context or computation fails.
-            #[must_use]
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             #[track_caller]
-            pub fn fixed_power(self, exp: impl IntoVal) -> Self {
-                let exp = exp.into_val(self.ctx());
-                self.try_fixed_power(exp)
-                    .expect("cannot compute fixed power")
+            pub fn is_transitively_closed(&self) -> LimitResult<bool> {
+                let composed = self.clone().apply_range(self.clone())?;
+                composed.is_subset(self)
             }
 
             /// Compute a nonzero integer power, using the reverse relation for negative powers.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid exponent, incompatible tuples, or interruption.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the exponent belongs to another context.
-            pub fn try_fixed_power(self, exp: impl IntoVal) -> IslResult<Self> {
+            #[track_caller]
+            pub fn fixed_power(self, exp: impl IntoVal) -> LimitResult<Self> {
                 let exp = exp.into_val(self.ctx());
                 let ctx = self.ctx().clone();
+                assert!(
+                    exp.is_integer() && !exp.is_zero(),
+                    "expecting non-zero integer exponent"
+                );
                 ctx.check_tick()?;
-                if !exp.is_integer() || exp.is_zero() {
-                    return Err(IslError::Invalid(
-                        "expecting non-zero integer exponent".into(),
-                    ));
-                }
                 let mut k = exp.into_integer();
                 let mut base = self;
                 if k < 0 {
@@ -92,27 +68,22 @@ macro_rules! relation_powers {
                 }
             }
 
-            fn fixed_power_apply(self, right: Self) -> IslResult<Self> {
-                self.try_apply_range(right)?
-                    .try_detect_equalities()?
-                    .try_coalesce()
+            fn fixed_power_apply(self, right: Self) -> LimitResult<Self> {
+                self.apply_range(right)?.detect_equalities()?.coalesce()
             }
         }
     };
 }
 
 relation_powers!(Map, try_reverse_for_predicate);
-relation_powers!(UnionMap, try_reverse);
+relation_powers!(UnionMap, reverse);
 
 fn is_transformation(space: &Space) -> bool {
     space.is_map() && space.tuple_is_equal(SpaceTuple::In, space, SpaceTuple::Out)
 }
 
-fn check_transformation(space: &Space) -> IslResult<()> {
-    if !is_transformation(space) {
-        return Err(IslError::Invalid("domain and range don't match".into()));
-    }
-    Ok(())
+fn check_transformation(space: &Space) {
+    assert!(is_transformation(space), "domain and range don't match");
 }
 
 fn map_space(space: &Space) -> MapSpace {
@@ -123,7 +94,7 @@ fn empty_map(space: &Space) -> Map {
     Map::empty(map_space(space))
 }
 
-fn anonymize(map: Map) -> IslResult<Map> {
+fn anonymize(map: Map) -> LimitResult<Map> {
     let space = map
         .space()
         .clone()
@@ -134,7 +105,7 @@ fn anonymize(map: Map) -> IslResult<Map> {
     map.try_reset_space(space)
 }
 
-fn relation_data(space: &Space, locals: usize) -> IslResult<BasicRelationData> {
+fn relation_data(space: &Space, locals: usize) -> LimitResult<BasicRelationData> {
     let layout = layout_for_space(space, locals);
     let mut div = DenseRows::empty(layout.constraint_width() + 1);
     for _ in 0..locals {
@@ -144,12 +115,12 @@ fn relation_data(space: &Space, locals: usize) -> IslResult<BasicRelationData> {
     Ok(BasicRelationData::new(layout, div))
 }
 
-fn basic_map(space: Space, mut data: BasicRelationData) -> IslResult<BasicMap> {
+fn basic_map(space: Space, mut data: BasicRelationData) -> LimitResult<BasicMap> {
     simplify::finalize(&mut data, || space.ctx().check_tick())?;
     Ok(BasicMap::from_core(RelationCore::from_data(space, data)))
 }
 
-fn identity(space: &Space) -> IslResult<BasicMap> {
+fn identity(space: &Space) -> LimitResult<BasicMap> {
     let mut data = relation_data(space, 0)?;
     let layout = data.layout();
     for i in 0..layout.inputs {
@@ -171,7 +142,7 @@ fn length_row(space: &Space) -> Vec<Int> {
     row
 }
 
-fn set_path_length(map: Map, exactly: bool, length: i64) -> IslResult<Map> {
+fn set_path_length(map: Map, exactly: bool, length: i64) -> LimitResult<Map> {
     let space = map.space().clone();
     let mut data = relation_data(&space, 0)?;
     let mut row = length_row(&space);
@@ -181,10 +152,10 @@ fn set_path_length(map: Map, exactly: bool, length: i64) -> IslResult<Map> {
     } else {
         data.ineq.push(row);
     }
-    map.try_intersect(Map::from_basic_map(basic_map(space, data)?))
+    map.intersect(Map::from_basic_map(basic_map(space, data)?))
 }
 
-fn equate_parameter_to_length(space: Space, param: usize) -> IslResult<Map> {
+fn equate_parameter_to_length(space: Space, param: usize) -> LimitResult<Map> {
     let mut data = relation_data(&space, 0)?;
     let mut row = length_row(&space);
     row[1 + param] = Int::from(-1);
@@ -200,45 +171,42 @@ fn extend_path_space(map: Map) -> Map {
     map.add_domain_dims(1).add_range_dims(1)
 }
 
-fn project_length(map: Map, d: usize) -> IslResult<Map> {
-    map.try_project_out(MapDim::In, d, 1)?
-        .try_project_out(MapDim::Out, d, 1)
+fn project_length(map: Map, d: usize) -> LimitResult<Map> {
+    map.project_out(MapDim::In, d, 1)?
+        .project_out(MapDim::Out, d, 1)
 }
 
-fn check_power_exactness(map: &Map, app: &Map) -> IslResult<bool> {
+fn check_power_exactness(map: &Map, app: &Map) -> LimitResult<bool> {
     let map1 = set_path_length(extend_path_space(map.clone()), true, 1)?;
-    if !set_path_length(app.clone(), true, 1)?.try_is_subset(&map1)? {
+    if !set_path_length(app.clone(), true, 1)?.is_subset(&map1)? {
         return Ok(false);
     }
     let app1 = set_path_length(app.clone(), false, 1)?;
     let app2 = set_path_length(app.clone(), false, 2)?;
-    app2.try_is_subset(&map1.try_apply_range(app1)?)
+    app2.is_subset(&map1.apply_range(app1)?)
 }
 
-fn check_exactness(map: &Map, app: &Map, project: bool) -> IslResult<bool> {
+fn check_exactness(map: &Map, app: &Map, project: bool) -> LimitResult<bool> {
     if !project {
         return check_power_exactness(map, app);
     }
     let d = map.space().dim(SpaceDim::In).expect("map input");
     let app = project_length(set_path_length(app.clone(), false, 1)?, d)?;
     let app = app.try_reset_space(map.space().clone())?;
-    let test = map
-        .clone()
-        .try_apply_range(app.clone())?
-        .try_union(map.clone())?;
-    app.try_is_subset(&test)
+    let test = map.clone().apply_range(app.clone())?.union(map.clone())?;
+    app.is_subset(&test)
 }
 
-fn is_acyclic(path: &Map) -> IslResult<bool> {
+fn is_acyclic(path: &Map) -> LimitResult<bool> {
     let d = path.space().dim(SpaceDim::In).expect("path input") - 1;
-    let mut delta = path.clone().try_deltas()?;
+    let mut delta = path.clone().deltas()?;
     for i in 0..d {
-        delta = delta.try_fix_si(SetDim::Set, i, 0)?;
+        delta = delta.fix_si(SetDim::Set, i, 0)?;
     }
-    delta.try_lower_bound_si(SetDim::Set, d, 1)?.try_is_empty()
+    delta.lower_bound_si(SetDim::Set, d, 1)?.is_empty()
 }
 
-fn path_along_steps(space: &Space, steps: &[Vec<Int>]) -> IslResult<Map> {
+fn path_along_steps(space: &Space, steps: &[Vec<Int>]) -> LimitResult<Map> {
     let ctx = space.ctx();
     let mut data = relation_data(space, steps.len())?;
     let layout = data.layout();
@@ -278,7 +246,7 @@ enum Purity {
     Impure,
 }
 
-fn get_div_purity(delta: &BasicSet) -> IslResult<Vec<Purity>> {
+fn get_div_purity(delta: &BasicSet) -> LimitResult<Vec<Purity>> {
     let data = delta.core.data();
     let params = 2 + data.layout().parameters;
     let locals = params + data.layout().outputs;
@@ -312,7 +280,7 @@ fn parametric_constant_never_positive(
     delta: &BasicSet,
     row: &[Int],
     div_purity: &[Purity],
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let mut data = delta.core.data().clone();
     let first = 1 + data.layout().parameters;
     let locals = first + data.layout().outputs;
@@ -328,7 +296,7 @@ fn parametric_constant_never_positive(
     data.ineq.push(test);
     data.clear_flags(super::BasicMapFlags::CONSTRAINT_FACTS | super::BasicMapFlags::FINAL);
     *data.sample.get_mut() = None;
-    BasicSet::from_core(RelationCore::from_data(delta.space().clone(), data)).try_is_empty()
+    BasicSet::from_core(RelationCore::from_data(delta.space().clone(), data)).is_empty()
 }
 
 // The equality may have to be negated to expose a nonpositive parametric term.
@@ -337,7 +305,7 @@ fn purity(
     row: &mut [Int],
     div_purity: &[Purity],
     equality: bool,
-) -> IslResult<Purity> {
+) -> LimitResult<Purity> {
     let first = 1 + delta.space().n_param();
     let locals = first + delta.core.data().layout().outputs;
     let mut param = seq::any_non_zero(&row[1..first]);
@@ -376,7 +344,7 @@ fn add_delta_constraints(
     delta: &BasicSet,
     offset: usize,
     div_purity: Option<&[Purity]>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let data = delta.core.data();
     let first = 1 + data.layout().parameters;
     let d = data.layout().outputs;
@@ -417,16 +385,16 @@ fn empty_path_is_identity(
     space: &Space,
     path: &BasicRelationData,
     length: usize,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let mut test = path.clone();
     let mut row = vec![Int::zero(); test.eq.columns()];
     row[length] = Int::one();
     test.eq.push(row);
     simplify::simplify(&mut test, &mut || space.ctx().check_tick())?;
-    basic_map(space.clone(), test)?.try_is_equal(&identity(space)?)
+    basic_map(space.clone(), test)?.is_equal(&identity(space)?)
 }
 
-fn path_along_delta(space: &Space, delta: BasicSet) -> IslResult<Map> {
+fn path_along_delta(space: &Space, delta: BasicSet) -> LimitResult<Map> {
     let ctx = space.ctx();
     let d = delta.core.data().layout().outputs;
     let nparam = space.n_param();
@@ -446,7 +414,7 @@ fn path_along_delta(space: &Space, delta: BasicSet) -> IslResult<Map> {
     if add_delta_constraints(&mut path, &delta, offset, Some(&div_purity))? {
         let delta_space = delta.space().clone();
         let mut projected = delta
-            .try_project_out(SetDim::Param, 0, nparam)?
+            .project_out(SetDim::Param, 0, nparam)?
             .add_params(nparam);
         RelationCore::replace_space(&mut projected.core, delta_space);
         // Allocate fresh existential locals so projected constraints do not
@@ -475,11 +443,15 @@ fn path_along_delta(space: &Space, delta: BasicSet) -> IslResult<Map> {
     if is_identity {
         Ok(path)
     } else {
-        path.try_union(Map::from_basic_map(identity(space)?))
+        path.union(Map::from_basic_map(identity(space)?))
     }
 }
 
-fn construct_extended_path(space: &Space, map: &Map, project: Option<&mut bool>) -> IslResult<Map> {
+fn construct_extended_path(
+    space: &Space,
+    map: &Map,
+    project: Option<&mut bool>,
+) -> LimitResult<Map> {
     let ctx = map.ctx();
     let d = map.space().dim(SpaceDim::In).expect("map input");
     let first = 1 + map.space().n_param();
@@ -487,7 +459,7 @@ fn construct_extended_path(space: &Space, map: &Map, project: Option<&mut bool>)
     let mut steps = Vec::new();
     for part in map.basic_maps() {
         ctx.check_tick()?;
-        let delta = part.try_deltas()?;
+        let delta = part.deltas()?;
         let mut step = Vec::with_capacity(d);
         for i in 0..d {
             ctx.check_tick()?;
@@ -500,12 +472,12 @@ fn construct_extended_path(space: &Space, map: &Map, project: Option<&mut bool>)
             steps.push(step);
         } else {
             path = path
-                .try_apply_range(path_along_delta(space, delta)?)?
-                .try_coalesce()?;
+                .apply_range(path_along_delta(space, delta)?)?
+                .coalesce()?;
         }
     }
     if !steps.is_empty() {
-        path = path.try_apply_range(path_along_steps(space, &steps)?)?;
+        path = path.apply_range(path_along_steps(space, &steps)?)?;
     }
     if let Some(project) = project
         && *project
@@ -515,12 +487,12 @@ fn construct_extended_path(space: &Space, map: &Map, project: Option<&mut bool>)
     Ok(path)
 }
 
-fn overlaps(left: &Set, right: &Set) -> IslResult<bool> {
+fn overlaps(left: &Set, right: &Set) -> LimitResult<bool> {
     left.ctx().check_tick()?;
     Ok(left
         .space()
         .tuple_is_equal(SpaceTuple::Set, right.space(), SpaceTuple::Set)
-        && !left.try_is_disjoint_from(right)?)
+        && !left.is_disjoint_from(right)?)
 }
 
 fn construct_component(
@@ -528,16 +500,16 @@ fn construct_component(
     map: &Map,
     exact: &mut bool,
     project: bool,
-) -> IslResult<Map> {
-    let domain = map.clone().try_domain()?.try_coalesce()?;
-    let range = map.clone().try_range()?.try_coalesce()?;
+) -> LimitResult<Map> {
+    let domain = map.clone().domain()?.coalesce()?;
+    let range = map.clone().range()?.coalesce()?;
     if !overlaps(&domain, &range)? {
         return set_path_length(extend_path_space(map.clone()), true, 1);
     }
     let mut project = project;
-    let app = extend_path_space(Map::try_from_domain_and_range(domain, range)?);
+    let app = extend_path_space(Map::from_domain_and_range(domain, range)?);
     let path = construct_extended_path(space, map, exact.then_some(&mut project))?;
-    let app = app.try_intersect(path)?;
+    let app = app.intersect(path)?;
     if *exact {
         *exact = check_exactness(map, &app, project)?;
     }
@@ -549,7 +521,7 @@ fn construct_projected_component(
     map: &Map,
     exact: &mut bool,
     project: bool,
-) -> IslResult<Map> {
+) -> LimitResult<Map> {
     let app = construct_component(space, map, exact, project)?;
     if project {
         project_length(app, space.dim(SpaceDim::In).expect("path input") - 1)
@@ -558,24 +530,21 @@ fn construct_projected_component(
     }
 }
 
-fn q_closure(space: &Space, domain: Set, part: &BasicMap) -> IslResult<(Map, bool)> {
+fn q_closure(space: &Space, domain: Set, part: &BasicMap) -> LimitResult<(Map, bool)> {
     let domain = domain.add_set_dims(1);
-    let app = Map::try_from_domain_and_range(domain.clone(), domain)?;
+    let app = Map::from_domain_and_range(domain.clone(), domain)?;
     let map = Map::from_basic_map(part.clone());
     let mut project = true;
     let path = construct_extended_path(space, &map, Some(&mut project))?;
-    let app = app.try_intersect(path)?;
+    let app = app.intersect(path)?;
     let exact = check_exactness(&map, &app, project)?;
     Ok((app, exact))
 }
 
-fn has_spurious_elements(qc: &Map, domain: &Set, range: &Set) -> IslResult<bool> {
+fn has_spurious_elements(qc: &Map, domain: &Set, range: &Set) -> LimitResult<bool> {
     let d = qc.space().dim(SpaceDim::In).expect("path input") - 1;
     let qc = project_length(set_path_length(qc.clone(), false, 1)?, d)?;
-    Ok(
-        !qc.clone().try_domain()?.try_is_subset(domain)?
-            || !qc.try_range()?.try_is_subset(range)?,
-    )
+    Ok(!qc.clone().domain()?.is_subset(domain)? || !qc.range()?.is_subset(range)?)
 }
 
 #[derive(Default)]
@@ -585,16 +554,16 @@ struct Endpoints {
 }
 
 impl Endpoints {
-    fn domain(&mut self, part: &BasicMap) -> IslResult<&Set> {
+    fn domain(&mut self, part: &BasicMap) -> LimitResult<&Set> {
         if self.domain.is_none() {
-            self.domain = Some(Set::from_basic_set(part.clone().try_domain()?));
+            self.domain = Some(Set::from_basic_set(part.clone().domain()?));
         }
         Ok(self.domain.as_ref().expect("cached domain"))
     }
 
-    fn range(&mut self, part: &BasicMap) -> IslResult<&Set> {
+    fn range(&mut self, part: &BasicMap) -> LimitResult<&Set> {
         if self.range.is_none() {
-            self.range = Some(Set::from_basic_set(part.clone().try_range()?));
+            self.range = Some(Set::from_basic_set(part.clone().range()?));
         }
         Ok(self.range.as_ref().expect("cached range"))
     }
@@ -611,7 +580,7 @@ fn composability(
     i: usize,
     list: &[BasicMap],
     endpoints: &mut [Endpoints],
-) -> IslResult<Composability> {
+) -> LimitResult<Composability> {
     let domain = endpoints[i].domain(&list[i])?.clone();
     let range = endpoints[i].range(&list[i])?.clone();
     let mut left = Some(vec![false; list.len()]);
@@ -627,7 +596,7 @@ fn composability(
         if let Some(eligible) = &mut right {
             let target = endpoints[j].domain(part)?;
             if overlaps(&range, target)? {
-                eligible[j] = target.try_is_subset(hull)?;
+                eligible[j] = target.is_subset(hull)?;
                 if !eligible[j] {
                     right = None;
                 }
@@ -636,7 +605,7 @@ fn composability(
         if let Some(eligible) = &mut left {
             let source = endpoints[j].range(part)?;
             if overlaps(&domain, source)? {
-                eligible[j] = source.try_is_subset(hull)?;
+                eligible[j] = source.is_subset(hull)?;
                 if !eligible[j] {
                     left = None;
                 }
@@ -646,7 +615,7 @@ fn composability(
     Ok(Composability { left, right })
 }
 
-fn compose(map: &Map, i: usize, qc: &Map, sides: &Composability) -> IslResult<Map> {
+fn compose(map: &Map, i: usize, qc: &Map, sides: &Composability) -> LimitResult<Map> {
     let mut result = anonymize(empty_map(map.space()))?;
     for (j, part) in map.basic_maps().enumerate() {
         map.ctx().check_tick()?;
@@ -655,14 +624,14 @@ fn compose(map: &Map, i: usize, qc: &Map, sides: &Composability) -> IslResult<Ma
         }
         let mut part = anonymize(Map::from_basic_map(part))?;
         if sides.left.as_ref().is_some_and(|left| left[j]) {
-            part = part.try_apply_range(qc.clone())?;
+            part = part.apply_range(qc.clone())?;
         }
         if sides.right.as_ref().is_some_and(|right| right[j]) {
-            part = qc.clone().try_apply_range(part)?;
+            part = qc.clone().apply_range(part)?;
         }
-        result = result.try_union(part)?;
+        result = result.union(part)?;
     }
-    result.try_compute_divs()?.try_coalesce()
+    result.compute_divs()?.coalesce()
 }
 
 fn compute_incremental(
@@ -670,7 +639,7 @@ fn compute_incremental(
     part: &BasicMap,
     mut rest: Map,
     sides: &Composability,
-) -> IslResult<Option<Map>> {
+) -> LimitResult<Option<Map>> {
     let mut exact = true;
     let map = Map::from_basic_map(part.clone());
     let tc = construct_projected_component(space, &map, &mut exact, true)?;
@@ -684,14 +653,14 @@ fn compute_incremental(
     if sides.left.is_none() || sides.right.is_none() {
         let rtc = tc
             .clone()
-            .try_union(Map::from_basic_map(identity(tc.space())?))?;
+            .union(Map::from_basic_map(identity(tc.space())?))?;
         if sides.right.is_none() {
-            rest = rtc.try_apply_range(rest)?;
+            rest = rtc.apply_range(rest)?;
         } else {
-            rest = rest.try_apply_range(rtc)?;
+            rest = rest.apply_range(rtc)?;
         }
     }
-    Ok(Some(tc.try_union(rest)?))
+    Ok(Some(tc.union(rest)?))
 }
 
 fn try_incremental_candidate(
@@ -702,7 +671,7 @@ fn try_incremental_candidate(
     hull: Set,
     endpoints: &mut Endpoints,
     sides: &Composability,
-) -> IslResult<Option<Map>> {
+) -> LimitResult<Option<Map>> {
     let (qc, exact) = q_closure(space, hull, part)?;
     if !exact {
         return Ok(None);
@@ -712,7 +681,7 @@ fn try_incremental_candidate(
         return Ok(None);
     }
     let d = map.space().dim(SpaceDim::In).expect("map input");
-    let qc = project_length(qc, d)?.try_compute_divs()?;
+    let qc = project_length(qc, d)?.compute_divs()?;
     let rest = compose(map, i, &qc, sides)?;
     if rest.n_basic_map() >= map.n_basic_map() {
         return Ok(None);
@@ -720,10 +689,8 @@ fn try_incremental_candidate(
     compute_incremental(space, part, rest, sides)
 }
 
-fn domain_range_hull(domain: Set, range: Set) -> IslResult<Set> {
-    Ok(Set::from_basic_set(
-        domain.try_union(range)?.try_simple_hull()?,
-    ))
+fn domain_range_hull(domain: Set, range: Set) -> LimitResult<Set> {
+    Ok(Set::from_basic_set(domain.union(range)?.simple_hull()?))
 }
 
 fn incremental_on_entire_domain(
@@ -731,8 +698,8 @@ fn incremental_on_entire_domain(
     map: &Map,
     list: &[BasicMap],
     endpoints: &mut [Endpoints],
-) -> IslResult<Option<Map>> {
-    let hull = domain_range_hull(map.clone().try_domain()?, map.clone().try_range()?)?;
+) -> LimitResult<Option<Map>> {
+    let hull = domain_range_hull(map.clone().domain()?, map.clone().range()?)?;
     if hull.n_basic_set() != 1 {
         return Ok(None);
     }
@@ -756,7 +723,7 @@ fn incremental_closure(
     map: &Map,
     exact: &mut bool,
     project: bool,
-) -> IslResult<Map> {
+) -> LimitResult<Map> {
     if project && map.n_basic_map() > 1 {
         let list = map.basic_maps().collect::<Vec<_>>();
         let mut endpoints = (0..list.len())
@@ -788,7 +755,7 @@ fn incremental_closure(
 }
 
 // Each group is rooted at the earliest endpoint that overlaps the group.
-fn merge(sets: &mut Vec<Option<Set>>, groups: &mut Vec<usize>, endpoint: &Set) -> IslResult<()> {
+fn merge(sets: &mut Vec<Option<Set>>, groups: &mut Vec<usize>, endpoint: &Set) -> LimitResult<()> {
     let pos = sets.len();
     groups.push(pos);
     sets.push(Some(endpoint.clone()));
@@ -799,12 +766,7 @@ fn merge(sets: &mut Vec<Option<Set>>, groups: &mut Vec<usize>, endpoint: &Set) -
         {
             let root = groups[pos];
             let current = sets[root].take().expect("group root");
-            sets[i] = Some(
-                sets[i]
-                    .take()
-                    .expect("earlier group root")
-                    .try_union(current)?,
-            );
+            sets[i] = Some(sets[i].take().expect("earlier group root").union(current)?);
             groups[root] = i;
             groups[pos] = i;
         }
@@ -812,7 +774,7 @@ fn merge(sets: &mut Vec<Option<Set>>, groups: &mut Vec<usize>, endpoint: &Set) -
     Ok(())
 }
 
-fn setup_groups(list: &[BasicMap]) -> IslResult<(Vec<usize>, Vec<Set>)> {
+fn setup_groups(list: &[BasicMap]) -> LimitResult<(Vec<usize>, Vec<Set>)> {
     let mut sets = Vec::with_capacity(2 * list.len());
     let mut groups = Vec::with_capacity(2 * list.len());
     for part in list {
@@ -820,12 +782,12 @@ fn setup_groups(list: &[BasicMap]) -> IslResult<(Vec<usize>, Vec<Set>)> {
         merge(
             &mut sets,
             &mut groups,
-            &Set::from_basic_set(part.clone().try_domain()?),
+            &Set::from_basic_set(part.clone().domain()?),
         )?;
         merge(
             &mut sets,
             &mut groups,
-            &Set::from_basic_set(part.clone().try_range()?),
+            &Set::from_basic_set(part.clone().range()?),
         )?;
     }
     let ctx = list.first().expect("nonempty edge list").ctx();
@@ -842,22 +804,22 @@ fn setup_groups(list: &[BasicMap]) -> IslResult<(Vec<usize>, Vec<Set>)> {
     Ok((groups, roots))
 }
 
-fn increment(params: &Space) -> IslResult<Map> {
+fn increment(params: &Space) -> LimitResult<Map> {
     let set = SetSpace::set_from_params(params.clone()).insert_set_dims(0, 1);
     set_path_length(Map::universe(MapSpace::from_set(set)), true, 1)
 }
 
-fn add_length(grid: &mut [Vec<Map>], step: &Map) -> IslResult<()> {
+fn add_length(grid: &mut [Vec<Map>], step: &Map) -> LimitResult<()> {
     for row in grid {
         for map in row {
             step.ctx().check_tick()?;
-            *map = map.clone().try_product(step.clone())?;
+            *map = map.clone().product(step.clone())?;
         }
     }
     Ok(())
 }
 
-fn floyd_warshall_iterate(grid: &mut [Vec<Map>], exact: &mut bool) -> IslResult<()> {
+fn floyd_warshall_iterate(grid: &mut [Vec<Map>], exact: &mut bool) -> LimitResult<()> {
     let n = grid.len();
     let ctx = grid[0][0].ctx().clone();
     for r in 0..n {
@@ -870,22 +832,22 @@ fn floyd_warshall_iterate(grid: &mut [Vec<Map>], exact: &mut bool) -> IslResult<
                 if p == r && q == r {
                     continue;
                 }
-                let direct = grid[p][r].clone().try_apply_range(grid[r][q].clone())?;
-                grid[p][q] = grid[p][q].clone().try_union(direct)?;
-                let through_loop = grid[r][r].clone().try_apply_range(grid[r][q].clone())?;
-                let through_loop = grid[p][r].clone().try_apply_range(through_loop)?;
-                grid[p][q] = grid[p][q].clone().try_union(through_loop)?.try_coalesce()?;
+                let direct = grid[p][r].clone().apply_range(grid[r][q].clone())?;
+                grid[p][q] = grid[p][q].clone().union(direct)?;
+                let through_loop = grid[r][r].clone().apply_range(grid[r][q].clone())?;
+                let through_loop = grid[p][r].clone().apply_range(through_loop)?;
+                grid[p][q] = grid[p][q].clone().union(through_loop)?.coalesce()?;
             }
         }
     }
     Ok(())
 }
 
-fn populate_grid(grid: &mut [Vec<Map>], list: &[BasicMap], groups: &[usize]) -> IslResult<()> {
+fn populate_grid(grid: &mut [Vec<Map>], list: &[BasicMap], groups: &[usize]) -> LimitResult<()> {
     for (part, &[domain, range]) in list.iter().zip(groups.as_chunks::<2>().0) {
         part.ctx().check_tick()?;
         let entry = &mut grid[domain][range];
-        *entry = entry.clone().try_union(Map::from_basic_map(part.clone()))?;
+        *entry = entry.clone().union(Map::from_basic_map(part.clone()))?;
     }
     Ok(())
 }
@@ -898,7 +860,7 @@ fn floyd_warshall_with_groups(
     project: bool,
     groups: &[usize],
     n: usize,
-) -> IslResult<Map> {
+) -> LimitResult<Map> {
     if n == 1 {
         return incremental_closure(space, map, exact, project);
     }
@@ -921,12 +883,12 @@ fn floyd_warshall_with_groups(
     let mut result = empty_map(grid[0][0].space());
     for entry in grid.into_iter().flatten() {
         ctx.check_tick()?;
-        result = result.try_union(entry)?;
+        result = result.union(entry)?;
     }
     Ok(result)
 }
 
-fn floyd_warshall(space: &Space, map: &Map, exact: &mut bool, project: bool) -> IslResult<Map> {
+fn floyd_warshall(space: &Space, map: &Map, exact: &mut bool, project: bool) -> LimitResult<Map> {
     if map.n_basic_map() <= 1 {
         return incremental_closure(space, map, exact, project);
     }
@@ -939,7 +901,7 @@ fn basic_map_follows(
     after: &BasicMap,
     before: &BasicMap,
     check_closed: &mut bool,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     after.ctx().check_tick()?;
     if !before
         .space()
@@ -947,20 +909,20 @@ fn basic_map_follows(
     {
         return Ok(false);
     }
-    let forward = Map::from_basic_map(before.clone().try_apply_range(after.clone())?);
-    if forward.try_is_empty()? {
+    let forward = Map::from_basic_map(before.clone().apply_range(after.clone())?);
+    if forward.is_empty()? {
         return Ok(false);
     }
     if !is_transformation(after.space()) || !is_transformation(before.space()) {
         return Ok(true);
     }
-    let reverse = Map::from_basic_map(after.clone().try_apply_range(before.clone())?);
-    let subset = forward.try_is_subset(&reverse)?;
+    let reverse = Map::from_basic_map(after.clone().apply_range(before.clone())?);
+    let subset = forward.is_subset(&reverse)?;
     *check_closed |= subset;
     Ok(!subset)
 }
 
-fn closure_components(list: &[BasicMap]) -> IslResult<(Vec<Vec<usize>>, bool)> {
+fn closure_components(list: &[BasicMap]) -> LimitResult<(Vec<Vec<usize>>, bool)> {
     let mut check_closed = false;
     let sccs = try_sccs_by(0..list.len(), |&i, &j| {
         basic_map_follows(&list[i], &list[j], &mut check_closed)
@@ -973,7 +935,7 @@ fn construct_power_components(
     map: &Map,
     exact: &mut bool,
     project: bool,
-) -> IslResult<Map> {
+) -> LimitResult<Map> {
     if map.n_basic_map() <= 1 {
         return floyd_warshall(space, map, exact, project);
     }
@@ -990,18 +952,18 @@ fn construct_power_components(
             comp = comp.add_basic_map(list[i].clone());
         }
         let part = anonymize(floyd_warshall(space, &comp, &mut component_exact, project)?)?;
-        let combined = path.clone().try_apply_range(part.clone())?;
-        path = path.try_union(part)?.try_union(combined)?;
+        let combined = path.clone().apply_range(part.clone())?;
+        path = path.union(part)?.union(combined)?;
     }
     *exact &= component_exact;
-    if sccs.len() > 1 && check_closed && !component_exact && !path.try_is_transitively_closed()? {
+    if sccs.len() > 1 && check_closed && !component_exact && !path.is_transitively_closed()? {
         return anonymize(floyd_warshall(space, map, exact, project)?);
     }
     Ok(path)
 }
 
-fn map_power(map: &Map, exact: &mut bool, project: bool) -> IslResult<Map> {
-    check_transformation(map.space())?;
+fn map_power(map: &Map, exact: &mut bool, project: bool) -> LimitResult<Map> {
+    check_transformation(map.space());
     let space = map
         .space()
         .clone()
@@ -1010,10 +972,10 @@ fn map_power(map: &Map, exact: &mut bool, project: bool) -> IslResult<Map> {
     construct_power_components(&space, map, exact, project)
 }
 
-fn power_with_length(map: &Map, param: usize, exact: &mut bool) -> IslResult<Map> {
+fn power_with_length(map: &Map, param: usize, exact: &mut bool) -> LimitResult<Map> {
     let path = map_power(map, exact, false)?.add_params(1);
     let length = equate_parameter_to_length(path.space().clone(), param)?;
-    path.try_intersect(length)
+    path.intersect(length)
 }
 
 impl Map {
@@ -1021,27 +983,18 @@ impl Map {
     ///
     /// The boolean indicates whether the resulting relation is exact.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails.
-    #[must_use]
-    #[track_caller]
-    pub fn power(self) -> (Self, bool) {
-        self.try_power().expect("cannot compute positive powers")
-    }
-
-    /// Compute the relation from each positive path length to the pairs it connects.
-    ///
-    /// The boolean indicates whether the resulting relation is exact.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible tuples or if computation fails.
-    pub fn try_power(self) -> IslResult<(Self, bool)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the domain and range tuples differ.
+    pub fn power(self) -> LimitResult<(Self, bool)> {
+        check_transformation(self.space());
         let Some(d) = self.space().dim(SpaceDim::In) else {
-            return Err(IslError::Invalid("expected map space".into()));
+            panic!("expected map space");
         };
-        let map = self.try_compute_divs()?.try_coalesce()?;
+        let map = self.compute_divs()?.coalesce()?;
         let target = MapSpace::from_range(map.map_space().wrap())
             .into_space()
             .add_dims(SpaceDim::In, 1)
@@ -1054,7 +1007,7 @@ impl Map {
         let param = map.space().n_param();
         let mut exact = true;
         let path = project_length(power_with_length(&map, param, &mut exact)?, d)?;
-        let result = Self::try_from_range(path.try_wrap()?)?.move_dims(
+        let result = Self::checked_from_range(path.wrap())?.move_dims(
             (MapDim::In, 0),
             (MapDim::Param, param),
             1,
@@ -1066,32 +1019,19 @@ impl Map {
     ///
     /// The boolean indicates whether the resulting relation is exact.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails.
-    #[must_use]
-    #[track_caller]
-    pub fn reaching_path_lengths(self) -> (Self, bool) {
-        self.try_reaching_path_lengths()
-            .expect("cannot compute reaching path lengths")
-    }
-
-    /// Map each reachable point to the positive lengths of paths reaching it.
-    ///
-    /// The boolean indicates whether the resulting relation is exact.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible tuples or if computation fails.
-    pub fn try_reaching_path_lengths(self) -> IslResult<(Self, bool)> {
-        if !self.space().is_map() {
-            return Err(IslError::Invalid("expected map space".into()));
-        }
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the map space is invalid.
+    pub fn reaching_path_lengths(self) -> LimitResult<(Self, bool)> {
+        assert!(self.space().is_map(), "expected map space");
         let layout = layout_for_space(self.space(), 0);
-        let map = self.try_compute_divs()?.try_coalesce()?;
+        let map = self.compute_divs()?.coalesce()?;
         if map.plain_is_empty() {
             let map = map
-                .try_project_out(MapDim::Out, 0, layout.outputs)?
+                .project_out(MapDim::Out, 0, layout.outputs)?
                 .add_range_dims(1);
             map.ctx().check_tick()?;
             return Ok((map, true));
@@ -1101,8 +1041,8 @@ impl Map {
         let param = map.space().n_param();
         let mut exact = true;
         let path = power_with_length(&map, param, &mut exact)?
-            .try_project_out(MapDim::In, 0, d + 1)?
-            .try_project_out(MapDim::Out, d, 1)?
+            .project_out(MapDim::In, 0, d + 1)?
+            .project_out(MapDim::Out, d, 1)?
             .try_reverse_for_predicate()?
             .move_dims((MapDim::Out, 0), (MapDim::Param, param), 1);
         path.ctx().check_tick()?;
@@ -1113,37 +1053,24 @@ impl Map {
     ///
     /// The boolean indicates whether the resulting relation is exact.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails.
-    #[must_use]
-    #[track_caller]
-    pub fn transitive_closure(self) -> (Self, bool) {
-        self.try_transitive_closure()
-            .expect("cannot compute transitive closure")
-    }
-
-    /// Compute the positive transitive closure using the current context algorithm.
-    ///
-    /// The boolean indicates whether the resulting relation is exact.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible tuples or if computation fails.
-    pub fn try_transitive_closure(self) -> IslResult<(Self, bool)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn transitive_closure(self) -> LimitResult<(Self, bool)> {
         let mut exact = true;
         let result = self.try_transitive_closure_impl(&mut exact)?;
         Ok((result, exact))
     }
 
-    fn try_transitive_closure_impl(self, exact: &mut bool) -> IslResult<Self> {
+    fn try_transitive_closure_impl(self, exact: &mut bool) -> LimitResult<Self> {
         self.ctx().check_tick()?;
-        check_transformation(self.space())?;
+        check_transformation(self.space());
         if self.ctx().closure() == ClosureAlgorithm::Box {
             return transitive_closure_omega(&self, exact);
         }
-        let map = self.try_compute_divs()?.try_coalesce()?;
-        if map.try_is_transitively_closed()? {
+        let map = self.compute_divs()?.coalesce()?;
+        if map.is_transitively_closed()? {
             return Ok(map);
         }
         let result = map_power(&map, exact, true)?;
@@ -1156,7 +1083,7 @@ fn add_box_strides(
     space: &Space,
     data: &mut BasicRelationData,
     affine: &BasicSet,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let aff = affine.core.data();
     let layout = data.layout();
     let d = layout.inputs;
@@ -1188,11 +1115,11 @@ fn add_box_strides(
     Ok(())
 }
 
-fn box_closure_on_domain(map: &Map, domain: Set, range: Set, with_id: bool) -> IslResult<Map> {
+fn box_closure_on_domain(map: &Map, domain: Set, range: Set, with_id: bool) -> LimitResult<Map> {
     let space = map.space();
     let ctx = map.ctx();
-    let delta = map.clone().try_deltas()?;
-    let affine = delta.clone().try_affine_hull()?;
+    let delta = map.clone().deltas()?;
+    let affine = delta.clone().affine_hull()?;
     let mut data = relation_data(space, affine.core.data().div.rows() + 1)?;
     add_box_strides(space, &mut data, &affine)?;
     let layout = data.layout();
@@ -1207,7 +1134,7 @@ fn box_closure_on_domain(map: &Map, domain: Set, range: Set, with_id: bool) -> I
         for maximize in [false, true] {
             ctx.check_tick()?;
             if let LpResult::Optimal { value, .. } =
-                delta.try_solve_lp_rounded(maximize, &objective, 1)?
+                delta.solve_lp_rounded(maximize, &objective, 1)?
             {
                 let mut row = vec![Int::zero(); layout.constraint_width()];
                 let sign = if maximize { 1 } else { -1 };
@@ -1223,40 +1150,37 @@ fn box_closure_on_domain(map: &Map, domain: Set, range: Set, with_id: bool) -> I
     row[length] = Int::one();
     data.ineq.push(row);
     let app = Map::from_basic_map(basic_map(space.clone(), data)?);
-    app.try_intersect(Map::try_from_domain_and_range(domain, range)?)
+    app.intersect(Map::from_domain_and_range(domain, range)?)
 }
 
-fn box_closure(map: &Map) -> IslResult<Map> {
-    let domain = map.clone().try_domain()?.try_coalesce()?;
-    let range = map.clone().try_range()?.try_coalesce()?;
+fn box_closure(map: &Map) -> LimitResult<Map> {
+    let domain = map.clone().domain()?.coalesce()?;
+    let range = map.clone().range()?.coalesce()?;
     box_closure_on_domain(map, domain, range, false)
 }
 
-fn check_exactness_omega(map: &Map, app: &Map) -> IslResult<bool> {
-    let mut delta = app.clone().try_deltas()?;
+fn check_exactness_omega(map: &Map, app: &Map) -> LimitResult<bool> {
+    let mut delta = app.clone().deltas()?;
     let d = delta
         .space()
         .dim(SpaceDim::Set)
         .expect("displacement dimension");
     for i in 0..d {
-        delta = delta.try_fix_si(SetDim::Set, i, 0)?;
+        delta = delta.fix_si(SetDim::Set, i, 0)?;
     }
-    if !delta.try_is_empty()? {
+    if !delta.is_empty()? {
         return Ok(false);
     }
-    let test = app
-        .clone()
-        .try_apply_range(map.clone())?
-        .try_union(map.clone())?;
-    app.try_is_subset(&test)
+    let test = app.clone().apply_range(map.clone())?.union(map.clone())?;
+    app.is_subset(&test)
 }
 
-fn can_be_split_off(map: &Map, i: usize, part: BasicMap) -> IslResult<Option<(Map, Map)>> {
-    let hull = domain_range_hull(map.clone().try_domain()?, map.clone().try_range()?)?;
+fn can_be_split_off(map: &Map, i: usize, part: BasicMap) -> LimitResult<Option<(Map, Map)>> {
+    let hull = domain_range_hull(map.clone().domain()?, map.clone().range()?)?;
     let part = Map::from_basic_map(part);
     let tc = box_closure(&part)?;
     let qc = box_closure_on_domain(&part, hull.clone(), hull, true)?;
-    let id = qc.clone().try_subtract(tc.clone())?;
+    let id = qc.clone().subtract(tc.clone())?;
     if id.n_basic_map() != 1 || qc.n_basic_map() != 1 {
         return Ok(None);
     }
@@ -1266,9 +1190,9 @@ fn can_be_split_off(map: &Map, i: usize, part: BasicMap) -> IslResult<Option<(Ma
             let other = Map::from_basic_map(other);
             let test = id
                 .clone()
-                .try_apply_range(other.clone())?
-                .try_apply_range(id.clone())?;
-            if !test.try_is_equal(&other)? {
+                .apply_range(other.clone())?
+                .apply_range(id.clone())?;
+            if !test.is_equal(&other)? {
                 return Ok(None);
             }
         }
@@ -1276,7 +1200,7 @@ fn can_be_split_off(map: &Map, i: usize, part: BasicMap) -> IslResult<Option<(Ma
     Ok(Some((tc, qc)))
 }
 
-fn box_closure_with_check(map: &Map, exact: &mut bool) -> IslResult<Map> {
+fn box_closure_with_check(map: &Map, exact: &mut bool) -> LimitResult<Map> {
     let app = box_closure(map)?;
     if *exact {
         *exact = check_exactness_omega(map, &app)?;
@@ -1284,7 +1208,7 @@ fn box_closure_with_check(map: &Map, exact: &mut bool) -> IslResult<Map> {
     Ok(app)
 }
 
-fn transitive_closure_omega(map: &Map, exact: &mut bool) -> IslResult<Map> {
+fn transitive_closure_omega(map: &Map, exact: &mut bool) -> LimitResult<Map> {
     if map.n_basic_map() == 1 {
         return box_closure_with_check(map, exact);
     }
@@ -1300,8 +1224,8 @@ fn transitive_closure_omega(map: &Map, exact: &mut bool) -> IslResult<Map> {
                 rest = rest.add_basic_map(other);
             }
         }
-        let rest = qc.clone().try_apply_range(rest)?.try_apply_range(qc)?;
-        let app = tc.try_union(transitive_closure_omega(&rest, &mut false)?)?;
+        let rest = qc.clone().apply_range(rest)?.apply_range(qc)?;
+        let app = tc.union(transitive_closure_omega(&rest, &mut false)?)?;
         if check_exactness_omega(map, &app)? {
             return Ok(app);
         }
@@ -1313,7 +1237,7 @@ fn union_floyd_warshall_on_list(
     list: &[BasicMap],
     params: &Space,
     exact: &mut bool,
-) -> IslResult<UnionMap> {
+) -> LimitResult<UnionMap> {
     let (groups, sets) = setup_groups(list)?;
     let mut grid = Vec::with_capacity(sets.len());
     for domain in &sets {
@@ -1339,7 +1263,7 @@ fn union_floyd_warshall_on_list(
     Ok(result)
 }
 
-fn union_components(map: UnionMap, exact: &mut bool) -> IslResult<UnionMap> {
+fn union_components(map: UnionMap, exact: &mut bool) -> LimitResult<UnionMap> {
     let mut list = Vec::new();
     for member in map.entries() {
         map.ctx().check_tick()?;
@@ -1364,19 +1288,19 @@ fn union_components(map: UnionMap, exact: &mut bool) -> IslResult<UnionMap> {
             parts.push(list[i].clone());
         }
         let part = union_floyd_warshall_on_list(&parts, params, exact)?;
-        let combined = path.clone().try_apply_range(part.clone())?;
-        path = path.try_union(part)?.try_union(combined)?;
+        let combined = path.clone().apply_range(part.clone())?;
+        path = path.union(part)?.union(combined)?;
     }
-    if sccs.len() > 1 && check_closed && !*exact && !path.try_is_transitively_closed()? {
+    if sccs.len() > 1 && check_closed && !*exact && !path.is_transitively_closed()? {
         return union_floyd_warshall_on_list(&list, params, exact);
     }
     Ok(path)
 }
 
-fn deltas_map(params: &Space) -> IslResult<UnionMap> {
+fn deltas_map(params: &Space) -> LimitResult<UnionMap> {
     let set = SetSpace::set_from_params(params.clone()).insert_set_dims(0, 1);
     let space = MapSpace::from_set(set);
-    let delta = Map::from_basic_map(BasicMap::universe(space).try_deltas_map()?);
+    let delta = Map::from_basic_map(BasicMap::universe(space).deltas_map()?);
     Ok(UnionMap::empty(params.clone()).add_map(delta))
 }
 
@@ -1385,26 +1309,13 @@ impl UnionMap {
     ///
     /// The boolean indicates whether the resulting relation is exact.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails.
-    #[must_use]
-    #[track_caller]
-    pub fn transitive_closure(self) -> (Self, bool) {
-        self.try_transitive_closure()
-            .expect("cannot compute union transitive closure")
-    }
-
-    /// Compute the positive transitive closure across all member tuple spaces.
-    ///
-    /// The boolean indicates whether the resulting relation is exact.
-    ///
     /// # Errors
     ///
-    /// Returns an error if computation fails or is interrupted.
-    pub fn try_transitive_closure(self) -> IslResult<(Self, bool)> {
-        let map = self.try_compute_divs()?.try_coalesce()?;
-        if map.try_is_transitively_closed()? {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn transitive_closure(self) -> LimitResult<(Self, bool)> {
+        let map = self.compute_divs()?.coalesce()?;
+        if map.is_transitively_closed()? {
             return Ok((map, true));
         }
         let mut exact = true;
@@ -1416,37 +1327,26 @@ impl UnionMap {
     ///
     /// The boolean indicates whether the resulting relation is exact.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails.
-    #[must_use]
-    #[track_caller]
-    pub fn power(self) -> (Self, bool) {
-        self.try_power()
-            .expect("cannot compute union positive powers")
-    }
-
-    /// Compute the relation from each positive path length to the pairs it connects.
-    ///
-    /// The boolean indicates whether the resulting relation is exact.
-    ///
     /// # Errors
     ///
-    /// Returns an error if computation fails or is interrupted.
-    pub fn try_power(self) -> IslResult<(Self, bool)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the domain and range tuples differ.
+    pub fn power(self) -> LimitResult<(Self, bool)> {
         self.ctx().check_tick()?;
         let params = self.parameter_space().clone();
         let empty = Self::empty(params.clone());
         match self.n_map() {
             0 => Ok((self, true)),
             1 => {
-                let (power, exact) = self.try_as_map()?.try_power()?;
+                let (power, exact) = self.as_map()?.power()?;
                 Ok((empty.add_map(power), exact))
             }
             _ => {
                 let step = empty.add_map(increment(&params)?);
-                let (closure, exact) = step.try_product(self)?.try_transitive_closure()?;
-                let power = closure.try_zip()?.try_apply_domain(deltas_map(&params)?)?;
+                let (closure, exact) = step.product(self)?.transitive_closure()?;
+                let power = closure.zip()?.apply_domain(deltas_map(&params)?)?;
                 Ok((power, exact))
             }
         }
@@ -1470,26 +1370,35 @@ mod tests {
             ctx.val_infty(),
             ctx.val_neg_infty(),
         ] {
-            let error = IslError::Invalid("expecting non-zero integer exponent".into());
-            assert_eq!(map.clone().try_fixed_power(exp.clone()).unwrap_err(), error);
-            assert_eq!(union.clone().try_fixed_power(exp).unwrap_err(), error);
+            for power in [
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    map.clone().fixed_power(exp.clone()).map(drop)
+                })),
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    union.clone().fixed_power(exp.clone()).map(drop)
+                })),
+            ] {
+                assert!(power.is_err());
+            }
         }
         assert!(
             map.clone()
                 .fixed_power(-3)
-                .is_equal(map.clone().reverse().fixed_power(3))
+                .unwrap()
+                .is_equal(map.clone().reverse().fixed_power(3).unwrap())
+                .unwrap()
         );
 
         let mut bytes = [0; 17];
         bytes[16] = 1;
         let exp = ctx.val_from_chunks(1, &bytes);
-        let power = map.try_fixed_power(exp.clone()).unwrap();
+        let power = map.fixed_power(exp.clone()).unwrap();
         let mut coeffs = ctx.int_vec([0, 1, -1]);
         coeffs = coeffs.set_element(0, exp);
         let local = LocalSpace::from(power.space().clone());
         let expected =
             BasicMap::from_constraints(local.clone(), vec![Constraint::equality(local, coeffs)]);
-        assert!(power.is_equal(Map::from_basic_map(expected)));
+        assert!(power.is_equal(Map::from_basic_map(expected)).unwrap());
     }
 
     #[test]
@@ -1506,10 +1415,10 @@ mod tests {
                 Constraint::inequality(ls1, ctx.int_vec([-2, 1, 0, 0, 0])),
             ],
         ));
-        let (tc1, _) = m1.clone().transitive_closure();
-        assert!(m1.clone().is_subset(&tc1));
-        assert!(m1.clone().fixed_power(2).is_subset(&tc1));
-        assert!(m1.fixed_power(3).is_subset(&tc1));
+        let (tc1, _) = m1.clone().transitive_closure().unwrap();
+        assert!(m1.clone().is_subset(&tc1).unwrap());
+        assert!(m1.clone().fixed_power(2).unwrap().is_subset(&tc1).unwrap());
+        assert!(m1.fixed_power(3).unwrap().is_subset(&tc1).unwrap());
 
         // [n, m] -> { [x] -> [y] : y - x = 4n + 6m and 1 <= n, m <= 5 }
         let ls2 = LocalSpace::from(ctx.map_space(2, 1, 1));
@@ -1523,8 +1432,8 @@ mod tests {
                 Constraint::inequality(ls2, ctx.int_vec([5, 0, -1, 0, 0])),
             ],
         ));
-        let (tc2, _) = m2.clone().transitive_closure();
-        assert!(m2.clone().is_subset(&tc2));
-        assert!(m2.fixed_power(2).is_subset(&tc2));
+        let (tc2, _) = m2.clone().transitive_closure().unwrap();
+        assert!(m2.clone().is_subset(&tc2).unwrap());
+        assert!(m2.fixed_power(2).unwrap().is_subset(&tc2).unwrap());
     }
 }

@@ -2,7 +2,7 @@ use crate::{IslError, IslResult, SetDim, SetSpace, Space, SpaceDim};
 use core::ops::RangeBounds;
 
 fn invalid(reason: &str) -> IslError {
-    IslError::Invalid(reason.into())
+    IslError::__Bridge(reason.into())
 }
 
 fn space_dim(dim: SetDim) -> SpaceDim {
@@ -54,6 +54,36 @@ mod pw;
 mod range;
 
 pub use fold::{FoldKind, PwQPolynomialFold, QPolynomialFold, UnionPwQPolynomialFold};
+macro_rules! operation {
+    ($name:ident, $fallible:ident, $result:ty, $pos:ident : usize, $other:ident : $ty:ty; $assert:ident) => {
+        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
+        ///
+        /// # Panics
+        ///
+        /// Panics if the operation fails or is interrupted.
+        #[must_use]
+        #[track_caller]
+        pub fn $name(self, $pos: usize, $other: $ty) -> $result {
+            self.ctx().assert_same($assert.ctx());
+            self.$fallible($pos, $other).expect(concat!(stringify!($name), " failed"))
+        }
+    };
+    ($name:ident, $fallible:ident, $result:ty $(, $other:ident : $ty:ty)?) => {
+        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
+        ///
+        /// # Panics
+        ///
+        /// Panics if the operation fails or is interrupted.
+        #[must_use]
+        #[track_caller]
+        #[allow(clippy::should_implement_trait)]
+        pub fn $name(self $(, $other: $ty)?) -> $result {
+            $(self.ctx().assert_same(std::borrow::Borrow::borrow(&$other).ctx());)?
+            self.$fallible($($other)?).expect(concat!(stringify!($name), " failed"))
+        }
+    };
+}
+pub(crate) use operation;
 #[cfg(test)]
 use poly::QPolynomialNodeKind;
 pub use poly::{QPolynomial, Term};
@@ -318,14 +348,14 @@ mod tests {
             let piecewise =
                 PwQPolynomial::empty(set_space(&ctx, 1)).add_piece(domain.clone(), value);
             assert_eq!(piecewise.len(), 1);
-            assert!(piecewise.is_disjoint());
+            assert!(piecewise.is_disjoint().unwrap());
             assert_eq!(piecewise.pieces().count(), 1);
             assert!(piecewise.clone().plain_is_equal(&piecewise));
 
             let piecewise_fold =
                 PwQPolynomialFold::empty(FoldKind::Max, set_space(&ctx, 1)).add_piece(domain, fold);
             assert_eq!(piecewise_fold.kind(), FoldKind::Max);
-            assert!(piecewise_fold.is_disjoint());
+            assert!(piecewise_fold.is_disjoint().unwrap());
             assert!(piecewise_fold.clone().plain_is_equal(&piecewise_fold));
 
             assert_panics(|| {
@@ -369,7 +399,7 @@ mod tests {
                 Set::universe(space.clone()),
                 QPolynomial::constant(local, ctx.val(0)),
             );
-            assert!(split.is_disjoint());
+            assert!(split.is_disjoint().unwrap());
             assert_eq!(split.len(), 2);
             assert_eq!(combined.len(), 1);
             assert_eq!(
@@ -398,7 +428,7 @@ mod tests {
                 Set::universe(space.clone()),
                 QPolynomialFold::empty(FoldKind::Max, space),
             );
-            assert!(split.is_disjoint());
+            assert!(split.is_disjoint().unwrap());
             assert_eq!(
                 format!(
                     "FOLD|{},{},{},{}",

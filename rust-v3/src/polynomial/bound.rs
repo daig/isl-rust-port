@@ -1,6 +1,7 @@
+use super::operation;
 use super::{bernstein, dim_size, invalid, range, set_space};
 use crate::aff::scalar_expression_space;
-use crate::math::{morph::Morph, subtract::operation};
+use crate::math::morph::Morph;
 use crate::relation::RelationCore;
 use crate::{
     BasicMap, BasicSet, BoundAlgorithm, FoldKind, IslResult, PwQPolynomial, PwQPolynomialFold,
@@ -81,7 +82,7 @@ pub(super) fn constant_bound(
 ) -> IslResult<PwQPolynomialFold> {
     domain.ctx().assert_same(qp.ctx());
     domain.ctx().check_tick()?;
-    let domain = domain.try_params()?;
+    let domain = domain.params()?;
     let qp = qp.try_project_domain_on_params()?;
     PwQPolynomialFold::try_from_piece(
         Set::from_basic_set(domain),
@@ -99,19 +100,19 @@ fn affine_bound(domain: BasicSet, qp: QPolynomial, kind: FoldKind) -> IslResult<
     let denominator = affine
         .denominator()
         .ok_or_else(|| invalid("non-finite affine bound"))?;
-    let affine = affine.try_scale_val(&denominator)?;
+    let affine = affine.scale_val(&denominator);
     let range = Set::from_basic_set(
-        BasicMap::try_from_aff(affine)?
-            .try_intersect_domain(domain)?
-            .try_range()?,
+        BasicMap::from_aff(affine)?
+            .intersect_domain(domain)?
+            .range()?,
     );
     let optimum = if kind == FoldKind::Min {
-        range.try_lexmin_pw_multi_aff()?
+        range.lexmin_pw_multi_aff()?
     } else {
-        range.try_lexmax_pw_multi_aff()?
+        range.lexmax_pw_multi_aff()?
     };
-    let value = optimum.try_pw_aff_at(0)?.try_scale_down_val(denominator)?;
-    PwQPolynomialFold::try_from_pw_qpolynomial(kind, PwQPolynomial::try_from_pw_aff(value)?)
+    let value = optimum.pw_aff_at(0)?.scale_down_val(denominator)?;
+    PwQPolynomialFold::try_from_pw_qpolynomial(kind, PwQPolynomial::from_pw_aff(value))
 }
 
 fn compressed_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> IslResult<()> {
@@ -120,7 +121,7 @@ fn compressed_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> I
     if qp.try_degree()? <= 0 {
         return bounds.add_guarded(domain, qp, true);
     }
-    if domain.ctx().bound_algorithm() == BoundAlgorithm::Range || !domain.try_is_bounded()? {
+    if domain.ctx().bound_algorithm() == BoundAlgorithm::Range || !domain.is_bounded()? {
         return range::bound_on_domain(domain, qp, bounds);
     }
     let (result, tight) = bernstein::bound_on_domain(domain, qp, bounds.kind())?;
@@ -132,7 +133,7 @@ fn guarded_bound(domain: BasicSet, qp: QPolynomial, bounds: &mut Bounds) -> IslR
     let ctx = domain.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
-    let domain = domain.try_detect_equalities()?;
+    let domain = domain.detect_equalities()?;
     if domain.n_equality() == 0 {
         return compressed_bound(domain, qp, bounds);
     }
@@ -205,10 +206,10 @@ impl PwQPolynomialFold {
         }
         let mut bounds = Bounds::new(self.kind(), target.clone());
         self.try_foreach_lifted_piece(|domain, fold| {
-            for basic in domain.try_make_disjoint()?.basic_sets() {
+            for basic in domain.make_disjoint()?.basic_sets() {
                 self.ctx().check_tick()?;
                 fold.try_foreach_qpolynomial(|qp| {
-                    if qp.try_isa_aff()? && basic.try_is_bounded()? {
+                    if qp.try_isa_aff()? && basic.is_bounded()? {
                         return unwrap_bound(
                             basic.clone(),
                             qp,

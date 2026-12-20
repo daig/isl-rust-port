@@ -14,18 +14,18 @@ use super::{
 };
 use crate::int::Int;
 use crate::math::raw_mat::RawMat;
-use crate::math::subtract::operation;
+
 use crate::math::tab::Tab;
 use crate::math::{Tick, equalities, lp, seq, simplify};
 use crate::storage::{DenseRows, RowLayout};
 use crate::{
-    ConvexHullAlgorithm, IslError, IslResult, LocalSpace, MapDim, SetDim, Space, SpaceDim,
-    UnionMap, UnionSet,
+    ConvexHullAlgorithm, LimitResult, LocalSpace, MapDim, SetDim, Space, SpaceDim, UnionMap,
+    UnionSet,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-fn bounded(data: &Data, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn bounded(data: &Data, tick: &mut Tick<'_>) -> LimitResult<bool> {
     tick()?;
     if simplify::plain_is_empty(data) {
         return Ok(true);
@@ -33,11 +33,10 @@ fn bounded(data: &Data, tick: &mut Tick<'_>) -> IslResult<bool> {
     Tab::from_recession_cone(data, true, tick)?.cone_is_bounded(tick)
 }
 
-fn check_position(space: &Space, dim: SpaceDim, pos: usize) -> IslResult<()> {
+fn check_position(space: &Space, dim: SpaceDim, pos: usize) {
     if space.dim(dim).is_some_and(|width| pos < width) {
-        Ok(())
     } else {
-        Err(IslError::Invalid("dimension position out of bounds".into()))
+        panic!("dimension position out of bounds")
     }
 }
 
@@ -48,7 +47,7 @@ fn dimension_bounds(
     mut lower: bool,
     mut upper: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<bool> {
+) -> LimitResult<bool> {
     let column = relation_column(data.layout(), dim, pos);
     for (rows, offset) in [(&data.div, 1), (&data.eq, 0)] {
         for i in 0..rows.rows() {
@@ -70,7 +69,7 @@ fn dimension_bounds(
     Ok(lower && upper)
 }
 
-fn lineality(core: &RelationCore, tick: &mut Tick<'_>) -> IslResult<Rc<RelationCore>> {
+fn lineality(core: &RelationCore, tick: &mut Tick<'_>) -> LimitResult<Rc<RelationCore>> {
     tick()?;
     let source = core.data();
     let mut divs = DenseRows::empty(source.div.columns());
@@ -100,33 +99,17 @@ fn lineality(core: &RelationCore, tick: &mut Tick<'_>) -> IslResult<Rc<RelationC
     Ok(RelationCore::from_data(core.space().clone(), data))
 }
 
-macro_rules! predicate {
-    ($name:ident, $try_name:ident, $doc:literal $(, $arg:ident : $ty:ty)*) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the computation fails or the context interrupts it.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self $(, $arg: $ty)*) -> bool {
-            self.$try_name($($arg),*).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
-
 macro_rules! basic_bound {
-    ($name:ident, $try_name:ident, $doc:literal, $dim:ty, $convert:ident, $lower:expr, $upper:expr) => {
-        predicate!($name, $try_name, $doc, dim: $dim, pos: usize);
-
+    ($name:ident, $doc:literal, $dim:ty, $convert:ident, $lower:expr, $upper:expr) => {
         #[doc = $doc]
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid position or an interrupted computation.
-        pub fn $try_name(&self, dim: $dim, pos: usize) -> IslResult<bool> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn $name(&self, dim: $dim, pos: usize) -> LimitResult<bool> {
             let dim = $convert(dim);
-            check_position(self.space(), dim, pos)?;
+            check_position(self.space(), dim, pos);
             let tick = &mut || self.ctx().check_tick();
             tick()?;
             dimension_bounds(self.core.data(), dim, pos, $lower, $upper, tick)
@@ -139,7 +122,6 @@ macro_rules! basic_operations {
         impl $basic {
             basic_bound!(
                 dim_is_bounded,
-                try_dim_is_bounded,
                 "Test whether the dimension has both a lower and an upper bound.",
                 $dim,
                 $convert,
@@ -148,7 +130,6 @@ macro_rules! basic_operations {
             );
             basic_bound!(
                 dim_has_lower_bound,
-                try_dim_has_lower_bound,
                 "Test whether the dimension has a lower bound.",
                 $dim,
                 $convert,
@@ -157,7 +138,6 @@ macro_rules! basic_operations {
             );
             basic_bound!(
                 dim_has_upper_bound,
-                try_dim_has_upper_bound,
                 "Test whether the dimension has an upper bound.",
                 $dim,
                 $convert,
@@ -165,14 +145,13 @@ macro_rules! basic_operations {
                 false
             );
 
-            operation!(lineality_space, try_lineality_space, Self);
-
             /// Return the space of directions along which the relation is invariant.
             ///
             /// # Errors
             ///
-            /// Returns an error if the computation is interrupted.
-            pub fn try_lineality_space(self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn lineality_space(self) -> LimitResult<Self> {
                 lineality(&self.core, &mut || self.ctx().check_tick()).map(Self::from_core)
             }
         }
@@ -185,16 +164,15 @@ basic_operations!(BasicSet, SetDim, set_dimension);
 macro_rules! relation_operations {
     ($relation:ident, $basic:ident, $dim:ty, $convert:ident) => {
         impl $relation {
-            predicate!(dim_is_bounded, try_dim_is_bounded, "Test whether the dimension is bounded in every disjunct.", dim: $dim, pos: usize);
-
             /// Test whether the dimension is bounded in every disjunct.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid position or an interrupted computation.
-            pub fn try_dim_is_bounded(&self, dim: $dim, pos: usize) -> IslResult<bool> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn dim_is_bounded(&self, dim: $dim, pos: usize) -> LimitResult<bool> {
                 let dim = $convert(dim);
-                check_position(self.space(), dim, pos)?;
+                check_position(self.space(), dim, pos);
                 let tick = &mut || self.ctx().check_tick();
                 tick()?;
                 for part in &self.core.disjuncts {
@@ -206,14 +184,13 @@ macro_rules! relation_operations {
                 Ok(true)
             }
 
-            operation!(combined_lineality_space, try_combined_lineality_space, $basic);
-
             /// Return the linear hull of the disjuncts' lineality spaces.
             ///
             /// # Errors
             ///
-            /// Returns an error if the computation fails or is interrupted.
-            pub fn try_combined_lineality_space(self) -> IslResult<$basic> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn combined_lineality_space(self) -> LimitResult<$basic> {
                 let mut result = UnionCore::empty(self.space().clone());
                 let tick = &mut || self.ctx().check_tick();
                 tick()?;
@@ -221,18 +198,17 @@ macro_rules! relation_operations {
                     result.disjuncts.push(lineality(part, tick)?);
                 }
                 result.invalidate_after_disjunct_change();
-                Self::from_core(crate::cow::new(result)).try_affine_hull()
+                Self::from_core(crate::cow::new(result)).affine_hull()
             }
-
-            operation!(polyhedral_hull, try_polyhedral_hull, $basic);
 
             /// Compute the convex hull and eliminate its local divisions.
             ///
             /// # Errors
             ///
-            /// Returns an error if the computation fails or is interrupted.
-            pub fn try_polyhedral_hull(self) -> IslResult<$basic> {
-                let mut hull = self.try_convex_hull()?;
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn polyhedral_hull(self) -> LimitResult<$basic> {
+                let mut hull = self.convex_hull()?;
                 let ctx = hull.ctx().clone();
                 RelationCore::run_pass(&mut hull.core, &ctx, simplify::remove_divs)?;
                 Ok(hull)
@@ -245,35 +221,25 @@ relation_operations!(Map, BasicMap, MapDim, map_dimension);
 relation_operations!(Set, BasicSet, SetDim, set_dimension);
 
 impl BasicSet {
-    predicate!(
-        is_bounded,
-        try_is_bounded,
-        "Test whether the set is bounded for fixed parameter values."
-    );
-
     /// Test whether the set is bounded for fixed parameter values.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted.
-    pub fn try_is_bounded(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_bounded(&self) -> LimitResult<bool> {
         bounded(self.core.data(), &mut || self.ctx().check_tick())
     }
 }
 
 impl BasicMap {
-    predicate!(
-        image_is_bounded,
-        try_image_is_bounded,
-        "Test whether each image is bounded for fixed parameters and inputs."
-    );
-
     /// Test whether each image is bounded for fixed parameters and inputs.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted.
-    pub fn try_image_is_bounded(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn image_is_bounded(&self) -> LimitResult<bool> {
         let tick = &mut || self.ctx().check_tick();
         tick()?;
         let inputs = self.core.data().layout().inputs;
@@ -290,36 +256,30 @@ impl BasicMap {
 }
 
 impl Map {
-    predicate!(
-        image_is_bounded,
-        try_image_is_bounded,
-        "Test whether every disjunct has bounded images."
-    );
-
     /// Test whether every disjunct has bounded images.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted.
-    pub fn try_image_is_bounded(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn image_is_bounded(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         for part in self.basic_maps() {
-            if !part.try_image_is_bounded()? {
+            if !part.image_is_bounded()? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    operation!(convex_hull, try_convex_hull, BasicMap);
-
     /// Compute the convex hull in the common space of the disjuncts.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_convex_hull(self) -> IslResult<BasicMap> {
-        let map = self.try_detect_equalities()?.try_align_divs()?;
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn convex_hull(self) -> LimitResult<BasicMap> {
+        let map = self.detect_equalities()?.align_divs()?;
         let Some(model) = map.core.disjuncts.first().cloned() else {
             return Ok(BasicMap::from_core(crate::cow::new(RelationCore::empty(
                 LocalSpace::from(map.space().clone()),
@@ -328,7 +288,7 @@ impl Map {
         let ctx = map.ctx().clone();
         let tick = &mut || ctx.check_tick();
         let set = map.underlying_set();
-        let affine = set.clone().try_affine_hull()?;
+        let affine = set.clone().affine_hull()?;
         let hull = if affine.n_equality() == 0 {
             uset_convex_hull(set, tick)?
         } else {
@@ -345,52 +305,43 @@ impl Map {
 }
 
 impl Set {
-    predicate!(
-        is_bounded,
-        try_is_bounded,
-        "Test whether the set is bounded for fixed parameter values."
-    );
-
     /// Test whether the set is bounded for fixed parameter values.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted.
-    pub fn try_is_bounded(&self) -> IslResult<bool> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn is_bounded(&self) -> LimitResult<bool> {
         self.ctx().check_tick()?;
         for part in self.basic_sets() {
-            if !part.try_is_bounded()? {
+            if !part.is_bounded()? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    operation!(convex_hull, try_convex_hull, BasicSet);
-
     /// Compute the convex hull in the common space of the disjuncts.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_convex_hull(self) -> IslResult<BasicSet> {
-        self.into_map()
-            .try_convex_hull()
-            .map(BasicMap::into_basic_set)
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn convex_hull(self) -> LimitResult<BasicSet> {
+        self.into_map().convex_hull().map(BasicMap::into_basic_set)
     }
-
-    operation!(bounded_simple_hull, try_bounded_simple_hull, BasicSet);
 
     /// Compute a simple hull augmented with bounds on individual set dimensions.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_bounded_simple_hull(self) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn bounded_simple_hull(self) -> LimitResult<BasicSet> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        let mut hull = self.clone().try_simple_hull()?;
+        let mut hull = self.clone().simple_hull()?;
         let layout = hull.core.data().layout();
         let mut without_divs = None;
         for i in 0..layout.outputs {
@@ -406,9 +357,9 @@ impl Set {
             };
             let bounds = division_free
                 .clone()
-                .try_eliminate(SetDim::Set, i + 1, layout.outputs - i - 1)?
-                .try_eliminate(SetDim::Set, 0, i)?
-                .try_convex_hull()?;
+                .eliminate(SetDim::Set, i + 1, layout.outputs - i - 1)?
+                .eliminate(SetDim::Set, 0, i)?
+                .convex_hull()?;
             hull = BasicSet::from_core(algebra::intersect(
                 hull.into_core(),
                 bounds.into_core(),
@@ -420,7 +371,7 @@ impl Set {
     }
 }
 
-fn has_parametric_bounds(data: &Data, pos: usize, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn has_parametric_bounds(data: &Data, pos: usize, tick: &mut Tick<'_>) -> LimitResult<bool> {
     let first = 1 + data.layout().parameters;
     let col = first + pos;
     for i in 0..data.eq.rows() {
@@ -446,37 +397,34 @@ fn has_parametric_bounds(data: &Data, pos: usize, tick: &mut Tick<'_>) -> IslRes
 }
 
 impl UnionMap {
-    operation!(polyhedral_hull, try_polyhedral_hull, Self);
-
     /// Compute a polyhedral hull for each tuple space.
     ///
     /// # Errors
     ///
-    /// Returns an error if a hull computation fails or is interrupted.
-    pub fn try_polyhedral_hull(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn polyhedral_hull(self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let mut result = Self::empty(self.parameter_space().clone());
         for member in self.entries() {
-            result = result.add_map(Map::from_basic_map(member.try_polyhedral_hull()?));
+            result = result.add_map(Map::from_basic_map(member.polyhedral_hull()?));
         }
         Ok(result)
     }
 }
 
 impl UnionSet {
-    operation!(polyhedral_hull, try_polyhedral_hull, Self);
-    operation!(combined_lineality_space, try_combined_lineality_space, Self);
-
     /// Compute a polyhedral hull for each tuple space.
     ///
     /// # Errors
     ///
-    /// Returns an error if a hull computation fails or is interrupted.
-    pub fn try_polyhedral_hull(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn polyhedral_hull(self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let mut result = Self::empty(self.parameter_space().clone());
         for member in self.entries() {
-            result = result.add_set(Set::from_basic_set(member.try_polyhedral_hull()?));
+            result = result.add_set(Set::from_basic_set(member.polyhedral_hull()?));
         }
         Ok(result)
     }
@@ -485,12 +433,13 @@ impl UnionSet {
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation fails or is interrupted.
-    pub fn try_combined_lineality_space(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn combined_lineality_space(self) -> LimitResult<Self> {
         self.ctx().check_tick()?;
         let mut result = Self::empty(self.parameter_space().clone());
         for member in self.entries() {
-            result = result.add_set(Set::from_basic_set(member.try_combined_lineality_space()?));
+            result = result.add_set(Set::from_basic_set(member.combined_lineality_space()?));
         }
         Ok(result)
     }
@@ -502,7 +451,7 @@ fn pure_data(dim: usize) -> Data {
     data
 }
 
-fn rationalize(mut set: Set, tick: &mut Tick<'_>) -> IslResult<Set> {
+fn rationalize(mut set: Set, tick: &mut Tick<'_>) -> LimitResult<Set> {
     UnionCore::for_each_basic(&mut set.core, |part| {
         tick()?;
         if !part.is_rational() {
@@ -519,7 +468,7 @@ fn basic_preimage(
     mut set: BasicSet,
     transform: &RawMat,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     equalities::basic_set_preimage_mat(
         RelationCore::make_mut(&mut set.core).data_mut(),
         transform,
@@ -530,7 +479,7 @@ fn basic_preimage(
     Ok(set)
 }
 
-fn set_preimage(set: &Set, transform: &RawMat, tick: &mut Tick<'_>) -> IslResult<Set> {
+fn set_preimage(set: &Set, transform: &RawMat, tick: &mut Tick<'_>) -> LimitResult<Set> {
     let mut result = Set::empty(set.ctx().set_space(0, transform.columns() - 1));
     for part in set.basic_sets() {
         tick()?;
@@ -539,21 +488,21 @@ fn set_preimage(set: &Set, transform: &RawMat, tick: &mut Tick<'_>) -> IslResult
     Ok(result)
 }
 
-fn convex_hull_0d(set: &Set) -> IslResult<BasicSet> {
+fn convex_hull_0d(set: &Set) -> LimitResult<BasicSet> {
     let space = set.set_space();
-    Ok(if set.try_is_empty()? {
+    Ok(if set.is_empty()? {
         BasicSet::empty(space)
     } else {
         BasicSet::universe(space)
     })
 }
 
-fn convex_hull_1d(set: &Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn convex_hull_1d(set: &Set, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let mut bounds: Option<[Option<Vec<Int>>; 2]> = None;
     for part in set.basic_sets() {
         tick()?;
-        let part = part.try_simplify()?;
-        if part.try_is_empty()? {
+        let part = part.simplify()?;
+        if part.is_empty()? {
             continue;
         }
         let mut local: [Option<Vec<Int>>; 2] = [None, None];
@@ -605,7 +554,7 @@ fn convex_hull_1d(set: &Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
     )))
 }
 
-fn uset_is_bound(set: &mut Set, row: &mut [Int], tick: &mut Tick<'_>) -> IslResult<bool> {
+fn uset_is_bound(set: &mut Set, row: &mut [Int], tick: &mut Tick<'_>) -> LimitResult<bool> {
     let mut first = true;
     let mut index = 0;
     let options = lp::SolveOptions {
@@ -641,15 +590,14 @@ fn uset_is_bound(set: &mut Set, row: &mut [Int], tick: &mut Tick<'_>) -> IslResu
     Ok(true)
 }
 
-fn initial_facet_constraint(set: &mut Set, tick: &mut Tick<'_>) -> IslResult<Vec<Int>> {
+fn initial_facet_constraint(set: &mut Set, tick: &mut Tick<'_>) -> LimitResult<Vec<Int>> {
     let dim = set.space().total_dim();
     let mut bounds = vec![Int::zero(); 1 + dim];
     bounds[dim] = Int::one();
-    if !uset_is_bound(set, &mut bounds, tick)? {
-        return Err(IslError::Internal(
-            "expected a bounded set for facet wrapping".into(),
-        ));
-    }
+    assert!(
+        uset_is_bound(set, &mut bounds, tick)?,
+        "expected a bounded set for facet wrapping"
+    );
     seq::normalize(&mut bounds);
     loop {
         tick()?;
@@ -663,7 +611,7 @@ fn initial_facet_constraint(set: &mut Set, tick: &mut Tick<'_>) -> IslResult<Vec
             simplify::gauss(data, &mut *tick)
         })?;
         UnionCore::make_mut(&mut slice.core).invalidate_after_disjunct_change();
-        let face = slice.try_affine_hull()?;
+        let face = slice.affine_hull()?;
         let eq = &face.core.data().eq;
         if eq.rows() == 1 {
             return Ok(bounds);
@@ -672,7 +620,7 @@ fn initial_facet_constraint(set: &mut Set, tick: &mut Tick<'_>) -> IslResult<Vec
         let ridge = (0..eq.rows())
             .map(|i| eq.row(i))
             .find(|&row| row != bounds && row != opposite)
-            .ok_or_else(|| IslError::Internal("missing equality for initial facet".into()))?;
+            .expect("missing equality for initial facet");
         coalesce::wrap_facet(set, &mut bounds, ridge, tick)?;
         seq::normalize(&mut bounds);
     }
@@ -683,7 +631,7 @@ struct CommonConstraint {
     is_facet: bool,
 }
 
-fn common_constraints(set: &Set, hull: &mut Data, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn common_constraints(set: &Set, hull: &mut Data, tick: &mut Tick<'_>) -> LimitResult<bool> {
     let parts = &set.core.disjuncts;
     let mut best: Option<usize> = None;
     for (i, part) in parts.iter().enumerate() {
@@ -778,15 +726,18 @@ fn common_constraints(set: &Set, hull: &mut Data, tick: &mut Tick<'_>) -> IslRes
     Ok(false)
 }
 
-fn compute_facet(set: &Set, constraint: &[Int], tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn compute_facet(set: &Set, constraint: &[Int], tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let width = constraint.len();
     let mut matrix = RawMat::zero(2, width);
     matrix.row_mut(0)[0] = Int::one();
     matrix.row_mut(1).clone_from_slice(constraint);
-    let mut forward = matrix.hermite_right_inverse::<IslError>(&mut *tick)?;
+    let mut forward = matrix
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let mut inverse = forward
         .clone()
-        .hermite_right_inverse::<IslError>(&mut *tick)?;
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     // Fix the facet coordinate to zero by removing column 1 and its inverse row.
     for i in 1..width - 1 {
         tick()?;
@@ -798,21 +749,20 @@ fn compute_facet(set: &Set, constraint: &[Int], tick: &mut Tick<'_>) -> IslResul
     let slice = set_preimage(set, &forward, tick)?;
     let facet = uset_convex_hull_wrap_bounded(slice, tick)?;
     let facet = basic_preimage(facet, &inverse, tick)?;
-    if facet.n_equality() != 0 {
-        return Err(IslError::Internal(
-            "unexpected equality in convex hull facet".into(),
-        ));
-    }
+    assert!(
+        facet.n_equality() == 0,
+        "unexpected equality in convex hull facet"
+    );
     Ok(facet)
 }
 
-fn normalize_facet(data: &mut Data, row: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+fn normalize_facet(data: &mut Data, row: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
     data.eq.prepend_row(row.to_vec());
     simplify::gauss(data, &mut *tick)?;
     simplify::normalize_constraints(data, tick)
 }
 
-fn extend(hull: &mut Data, set: &Set, tick: &mut Tick<'_>) -> IslResult<()> {
+fn extend(hull: &mut Data, set: &Set, tick: &mut Tick<'_>) -> LimitResult<()> {
     let mut i = 0;
     while i < hull.ineq.rows() {
         tick()?;
@@ -842,7 +792,7 @@ fn extend(hull: &mut Data, set: &Set, tick: &mut Tick<'_>) -> IslResult<()> {
     simplify::finalize(hull, tick)
 }
 
-fn uset_convex_hull_wrap(mut set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn uset_convex_hull_wrap(mut set: Set, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let mut hull = pure_data(set.space().total_dim());
     if !common_constraints(&set, &mut hull, tick)? {
         if hull.ineq.rows() == 0 {
@@ -856,15 +806,15 @@ fn uset_convex_hull_wrap(mut set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSe
     )))
 }
 
-fn uset_convex_hull_wrap_bounded(set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn uset_convex_hull_wrap_bounded(set: Set, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let dim = set.space().total_dim();
     if dim == 0 {
         return Ok(BasicSet::universe(set.set_space()).set_rational(true));
     }
-    let set = rationalize(set, tick)?.try_coalesce()?;
+    let set = rationalize(set, tick)?.coalesce()?;
     match (set.core.disjuncts.as_slice(), dim) {
         ([], _) => Ok(BasicSet::empty(set.set_space())),
-        ([part], _) => BasicSet::from_core(part.clone()).try_remove_redundancies(),
+        ([part], _) => BasicSet::from_core(part.clone()).remove_redundancies(),
         (_, 1) => convex_hull_1d(&set, tick),
         _ => uset_convex_hull_wrap(set, tick),
     }
@@ -874,7 +824,7 @@ fn convex_hull_pair_elim(
     first: BasicSet,
     second: BasicSet,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     let dim = first.space().total_dim();
     let ctx = first.ctx().clone();
     let width = 1 + dim;
@@ -904,15 +854,15 @@ fn convex_hull_pair_elim(
         ctx.set_space(0, 3 * width - 1).into_space(),
         hull,
     ))
-    .try_remove_dims(SetDim::Set, dim, 2 * width)?
-    .try_remove_redundancies()
+    .remove_dims(SetDim::Set, dim, 2 * width)?
+    .remove_redundancies()
 }
 
 fn induced_lineality_space(
     first: &BasicSet,
     second: &BasicSet,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     let mut lin = pure_data(first.space().total_dim());
     for (part, negate) in [(first, false), (second, true)] {
         let data = part.core.data();
@@ -935,10 +885,10 @@ fn induced_lineality_space(
             }
         }
     }
-    BasicSet::from_core(RelationCore::from_data(first.space().clone(), lin)).try_affine_hull()
+    BasicSet::from_core(RelationCore::from_data(first.space().clone(), lin)).affine_hull()
 }
 
-fn modulo_lineality(set: &Set, lin: &BasicSet, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn modulo_lineality(set: &Set, lin: &BasicSet, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let dim = lin.space().total_dim();
     let rank = lin.n_equality();
     let mut matrix = RawMat::zero(rank, dim);
@@ -953,14 +903,13 @@ fn modulo_lineality(set: &Set, lin: &BasicSet, tick: &mut Tick<'_>) -> IslResult
     inverse.resize(rank, dim);
     let forward = forward.linear_to_affine(&mut *tick)?;
     let inverse = inverse.linear_to_affine(&mut *tick)?;
-    let reduced =
-        set_preimage(set, &forward, tick)?.try_remove_dims(SetDim::Set, rank, dim - rank)?;
+    let reduced = set_preimage(set, &forward, tick)?.remove_dims(SetDim::Set, rank, dim - rank)?;
     let hull = uset_convex_hull(reduced, tick)?;
     basic_preimage(hull, &inverse, tick)
 }
 
 // Each row is a homogeneous inequality. Equalities appear with both signs.
-fn homogeneous_constraints(data: &Data, tick: &mut Tick<'_>) -> IslResult<Vec<Vec<Int>>> {
+fn homogeneous_constraints(data: &Data, tick: &mut Tick<'_>) -> LimitResult<Vec<Vec<Int>>> {
     let mut constraints = Vec::with_capacity(1 + 2 * data.eq.rows() + data.ineq.rows());
     let mut positivity = vec![Int::zero(); data.eq.columns()];
     positivity[0] = Int::one();
@@ -982,7 +931,7 @@ fn valid_direction_lp(
     first: &[Vec<Int>],
     second: &[Vec<Int>],
     tick: &mut Tick<'_>,
-) -> IslResult<Data> {
+) -> LimitResult<Data> {
     let variables = first.len() + second.len();
     let mut lp = pure_data(variables);
     for i in 0..variables {
@@ -1008,16 +957,15 @@ fn valid_direction(
     first: &BasicSet,
     second: &BasicSet,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     let first = homogeneous_constraints(first.core.data(), tick)?;
     let second = homogeneous_constraints(second.core.data(), tick)?;
     let lp = valid_direction_lp(&first, &second, tick)?;
     let sample = Tab::from_basic_map(&lp, false, tick)?.get_sample_value();
-    if sample.len() != 1 + first.len() + second.len() {
-        return Err(IslError::Internal(
-            "missing sample for pointed hull direction".into(),
-        ));
-    }
+    assert!(
+        sample.len() == 1 + first.len() + second.len(),
+        "missing sample for pointed hull direction"
+    );
     let mut dir = vec![Int::zero(); first[0].len()];
     for (row, alpha) in first.iter().zip(&sample[1..]) {
         tick()?;
@@ -1031,7 +979,7 @@ fn homogeneous_map(
     mut set: BasicSet,
     transform: &RawMat,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     let data = RelationCore::make_mut(&mut set.core).data_mut();
     data.ineq.push_zero_row();
     data.ineq.row_mut(data.ineq.rows() - 1)[0] = Int::one();
@@ -1042,32 +990,39 @@ fn convex_hull_pair_pointed(
     first: BasicSet,
     second: BasicSet,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     // The new homogeneous direction turns unbounded rays into vertices.
     let dir = valid_direction(&first, &second, tick)?;
     let mut transform = RawMat::zero(dir.len(), dir.len());
     transform.row_mut(0).clone_from_slice(&dir);
-    let transform = transform.try_unimodular_complete::<IslError>(1, &mut *tick)?;
+    let transform = transform
+        .try_unimodular_complete(1, || tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let inverse = transform
         .clone()
-        .hermite_right_inverse::<IslError>(&mut *tick)?;
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let first = homogeneous_map(first, &inverse, tick)?;
     let second = homogeneous_map(second, &inverse, tick)?;
     let hull = uset_convex_hull(Set::from_basic_set(first).add_basic_set(second), tick)?;
     basic_preimage(hull, &transform, tick)
 }
 
-fn convex_hull_pair(first: BasicSet, second: BasicSet, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn convex_hull_pair(
+    first: BasicSet,
+    second: BasicSet,
+    tick: &mut Tick<'_>,
+) -> LimitResult<BasicSet> {
     if first.ctx().convex_hull() == ConvexHullAlgorithm::FourierMotzkin {
         return convex_hull_pair_elim(first, second, tick);
     }
     let set = Set::from_basic_set(first.clone()).add_basic_set(second.clone());
-    let affine = set.clone().try_affine_hull()?;
+    let affine = set.clone().affine_hull()?;
     if affine.n_equality() != 0 {
         return modulo_affine_hull(&set, affine, tick);
     }
-    let first_bounded = first.try_is_bounded()?;
-    let second_bounded = second.try_is_bounded()?;
+    let first_bounded = first.is_bounded()?;
+    let second_bounded = second.is_bounded()?;
     if first_bounded && second_bounded {
         return uset_convex_hull_wrap(set, tick);
     }
@@ -1083,7 +1038,7 @@ fn convex_hull_pair(first: BasicSet, second: BasicSet, tick: &mut Tick<'_>) -> I
     convex_hull_pair_pointed(first, second, tick)
 }
 
-fn uset_convex_hull_unbounded(set: &Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn uset_convex_hull_unbounded(set: &Set, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let dim = set.space().total_dim();
     let mut parts = Vec::with_capacity(set.n_basic_set());
     for part in set.basic_sets() {
@@ -1093,16 +1048,14 @@ fn uset_convex_hull_unbounded(set: &Set, tick: &mut Tick<'_>) -> IslResult<Basic
     loop {
         tick()?;
         let (Some(first), Some(second)) = (parts.pop(), parts.pop()) else {
-            return Err(IslError::Internal(
-                "expected at least two hull disjuncts".into(),
-            ));
+            panic!("expected at least two hull disjuncts");
         };
         let hull = convex_hull_pair(first, second, tick)?;
         if parts.is_empty() {
             return Ok(hull);
         }
         let hull = hull.underlying_set();
-        let lin = hull.clone().try_lineality_space()?;
+        let lin = hull.clone().lineality_space()?;
         if lin.plain_is_universe() {
             return Ok(lin);
         }
@@ -1118,22 +1071,22 @@ fn uset_convex_hull_unbounded(set: &Set, tick: &mut Tick<'_>) -> IslResult<Basic
     }
 }
 
-fn uset_convex_hull(set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn uset_convex_hull(set: Set, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let dim = set.space().total_dim();
     if dim == 0 {
         return convex_hull_0d(&set);
     }
-    let set = rationalize(set.try_coalesce()?, tick)?;
+    let set = rationalize(set.coalesce()?, tick)?;
     match (set.core.disjuncts.as_slice(), dim) {
         ([], _) => return Ok(BasicSet::empty(set.set_space())),
         ([part], _) => return Ok(BasicSet::from_core(part.clone())),
         (_, 1) => return convex_hull_1d(&set, tick),
         _ => {}
     }
-    if set.try_is_bounded()? && set.ctx().convex_hull() == ConvexHullAlgorithm::Wrap {
+    if set.is_bounded()? && set.ctx().convex_hull() == ConvexHullAlgorithm::Wrap {
         return uset_convex_hull_wrap(set, tick);
     }
-    let lin = set.clone().try_combined_lineality_space()?;
+    let lin = set.clone().combined_lineality_space()?;
     if lin.plain_is_universe() {
         return Ok(lin);
     }
@@ -1143,7 +1096,7 @@ fn uset_convex_hull(set: Set, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
     uset_convex_hull_unbounded(&set, tick)
 }
 
-fn modulo_affine_hull(set: &Set, affine: BasicSet, tick: &mut Tick<'_>) -> IslResult<BasicSet> {
+fn modulo_affine_hull(set: &Set, affine: BasicSet, tick: &mut Tick<'_>) -> LimitResult<BasicSet> {
     let mut data = affine.core.data().clone();
     let (forward, inverse) = equalities::basic_set_remove_equalities(&mut data, tick)?;
     let reduced = set_preimage(set, &forward, tick)?;
@@ -1207,8 +1160,11 @@ mod tests {
             let fm = set.clone().convex_hull();
             ctx.set_convex_hull(ConvexHullAlgorithm::Wrap);
             let wrap = set.convex_hull();
-            assert!(fm.is_equal(&wrap), "{parts:?}");
-            assert!(ctx.same_context(wrap.ctx()));
+            assert!(
+                fm.unwrap().is_equal(wrap.clone().unwrap()).unwrap(),
+                "{parts:?}"
+            );
+            assert!(ctx.same_context(wrap.unwrap().ctx()));
             assert_eq!(other.convex_hull(), ConvexHullAlgorithm::Wrap);
         }
     }
@@ -1219,37 +1175,39 @@ mod tests {
         let other = Context::new();
         let set = set_with_rows(&ctx, &[&[[0, 1, 0], [0, 0, 1]], &[[0, -1, 1]]]);
         assert!(matches!(
-            ctx.with_max_operations(6, |_| set.clone().try_convex_hull()),
-            Err(IslError::QuotaExceeded { .. })
+            ctx.with_max_operations(6, |_| set.clone().convex_hull()),
+            Err(crate::LimitError::QuotaExceeded { .. })
         ));
         let token = ctx.cancel_token();
         token.cancel();
         assert_eq!(
-            set.clone().try_convex_hull().unwrap_err(),
-            IslError::Aborted
+            set.clone().convex_hull().unwrap_err(),
+            crate::LimitError::Aborted
         );
-        assert!(
-            set_with_rows(&other, &[&[[0, 1, 0]]])
-                .try_convex_hull()
-                .is_ok()
-        );
+        assert!(set_with_rows(&other, &[&[[0, 1, 0]]]).convex_hull().is_ok());
         ctx.resume();
-        assert!(set.try_convex_hull().is_ok());
+        assert!(set.convex_hull().is_ok());
 
         let empty = Set::empty(ctx.set_space(0, 1));
         let basic = BasicSet::universe(empty.set_space());
         let map = Map::empty(crate::MapSpace::anonymous(&ctx, 0, 1, 1));
-        assert!(matches!(
-            empty.try_dim_is_bounded(SetDim::Set, 1),
-            Err(IslError::Invalid(_))
-        ));
-        assert!(matches!(
-            basic.try_dim_is_bounded(SetDim::Param, 0),
-            Err(IslError::Invalid(_))
-        ));
-        assert!(matches!(
-            map.try_dim_is_bounded(MapDim::Out, usize::MAX),
-            Err(IslError::Invalid(_))
-        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || empty.dim_is_bounded(SetDim::Set, 1)
+            ))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || basic.dim_is_bounded(SetDim::Param, 0)
+            ))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || map.dim_is_bounded(MapDim::Out, usize::MAX)
+            ))
+            .is_err()
+        );
     }
 }

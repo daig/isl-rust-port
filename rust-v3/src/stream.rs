@@ -146,15 +146,16 @@ impl Token {
 }
 
 fn parse_error(message: impl Into<String>, offset: usize) -> IslError {
-    IslError::Parse {
+    IslError::Parse(crate::ParseError::Syntax {
         message: message.into(),
         offset: Some(offset),
-    }
+    })
 }
 
 fn parse_context(error: IslError, offset: usize) -> IslError {
     match error {
-        IslError::Aborted | IslError::QuotaExceeded { .. } | IslError::Parse { .. } => error,
+        IslError::Limit(crate::LimitError::Aborted | crate::LimitError::QuotaExceeded { .. })
+        | IslError::Parse(_) => error,
         _ => parse_error(error.to_string(), offset),
     }
 }

@@ -40,16 +40,16 @@ fn sequence_of_bands() {
         (
             first_filter,
             Spec::band_with_options(
-                &i,
+                i.clone().unwrap().unwrap(),
                 BandSpec {
                     permutable: true,
                     coincident: vec![true],
                     ..BandSpec::default()
                 },
-                Spec::band(&j, Spec::leaf()),
+                Spec::band(j.unwrap().unwrap(), Spec::leaf()),
             ),
         ),
-        (second_filter, Spec::band(&k, Spec::leaf())),
+        (second_filter, Spec::band(k.unwrap().unwrap(), Spec::leaf())),
     ]);
     let schedule = Schedule::from_spec(&domain, spec);
     let second = schedule.at([0, 1, 0]);
@@ -85,7 +85,7 @@ fn sequence_of_bands() {
         Schedule::try_from_spec(
             &domain,
             Spec::band_with_options(
-                i,
+                i.unwrap().unwrap(),
                 BandSpec {
                     coincident: vec![true, false],
                     ..BandSpec::default()
@@ -121,22 +121,26 @@ fn shared_iterators_and_borrowed_algebra() {
     let ctx = Context::new();
     let left = ctx.read_set("{ [i]:0<=i<=3 }");
     let right = ctx.read_set("{ [i]:2<=i<=5 }");
-    let shared = left.intersect(&right);
+    let shared = left.intersect(&right).unwrap();
     let basic = (&shared).into_iter().next().unwrap();
     assert_eq!(
         basic
             .points()
-            .collect::<isl::IslResult<Vec<_>>>()
+            .unwrap()
+            .collect::<isl::LimitResult<Vec<_>>>()
             .unwrap()
             .len(),
         2
     );
     let vertices = basic.compute_vertices();
-    assert_eq!(vertices.vertices().count(), 2);
-    assert_eq!(vertices.cells().count(), vertices.n_cell());
-    assert!(right.is_equal(isl::Set::from(&right)));
+    assert_eq!(vertices.clone().unwrap().vertices().count(), 2);
+    assert_eq!(
+        vertices.clone().unwrap().cells().count(),
+        vertices.unwrap().n_cell()
+    );
+    assert!(right.is_equal(isl::Set::from(&right)).unwrap());
     let unbounded = ctx.read_set("{ [i]:i>=100 or i=0 }");
-    assert!(unbounded.try_points().is_err());
+    assert!(unbounded.points().is_err());
     let expr = AstExpr::operation(
         isl::AstOp::Min,
         vec![AstExpr::integer(ctx.val(2)), AstExpr::integer(ctx.val(3))],

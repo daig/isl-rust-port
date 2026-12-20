@@ -79,31 +79,32 @@ struct Grouping {
 impl Grouping {
     fn new(node: &ScheduleNode, id: Id) -> IslResult<Self> {
         let depth = node.try_schedule_depth()?;
-        let domain = node.try_domain()?;
-        let universe = domain.clone().try_universe()?;
+        let domain = node.domain();
+        let universe = domain.clone().universe()?;
         let (space, contraction, expansion) = if depth == 0 {
             let space =
                 SetSpace::set_from_params(domain.parameter_space().clone()).set_tuple_id(id);
             let target = UnionSet::from_set(Set::universe(space.clone()));
-            let graph = UnionMap::try_from_domain_and_range(domain.clone(), target)?;
-            let contraction = UnionPwMultiAff::try_from_union_map(graph.clone().try_universe()?)?;
-            (space, contraction, graph.try_reverse()?)
+            let graph = UnionMap::from_domain_and_range(domain.clone(), target)?;
+            let contraction = UnionPwMultiAff::from_union_map(graph.clone().universe()?)?
+                .expect("single-valued mapping");
+            (space, contraction, graph.reverse()?)
         } else {
             let prefix = node
                 .try_prefix_schedule_multi_union_pw_aff()?
                 .set_tuple_id(SpaceTuple::Set, id);
             let space = prefix.set_space();
-            let contraction = UnionPwMultiAff::try_from_multi_union_pw_aff(prefix)?
-                .try_intersect_domain(universe.clone())?;
-            let expansion = UnionMap::try_from_union_pw_multi_aff(contraction.clone())?
-                .try_reverse()?
-                .try_intersect_range(domain.clone())?;
+            let contraction = UnionPwMultiAff::from_multi_union_pw_aff(prefix)?
+                .intersect_domain(universe.clone())?;
+            let expansion = UnionMap::from_union_pw_multi_aff(contraction.clone())?
+                .reverse()?
+                .intersect_range(domain.clone())?;
             (space, contraction, expansion)
         };
-        let group = expansion.clone().try_domain()?.try_coalesce()?;
-        let group_universe = group.clone().try_universe()?;
-        if !group_universe.try_is_disjoint(&universe)? {
-            return Err(IslError::Invalid(
+        let group = expansion.clone().domain()?.coalesce()?;
+        let group_universe = group.clone().universe()?;
+        if !group_universe.is_disjoint(&universe)? {
+            return Err(IslError::__Bridge(
                 "group instances already reach node".into(),
             ));
         }
@@ -115,7 +116,7 @@ impl Grouping {
             contraction,
             expansion,
             depth,
-            identity: MultiAff::try_identity_on_domain(space)?,
+            identity: MultiAff::identity_on_domain(space),
             finished: false,
         })
     }
@@ -127,20 +128,20 @@ impl Grouping {
             }
             Tree::Filter { filter, .. } => {
                 if self.covers(node)? {
-                    *filter = filter.clone().try_subtract(self.universe.clone())?;
+                    *filter = filter.clone().subtract(self.universe.clone())?;
                 }
-                *filter = filter.clone().try_union(self.group_universe.clone())?;
+                *filter = filter.clone().union(self.group_universe.clone())?;
             }
             Tree::Domain { domain: outer, .. } => {
-                if !self.domain.try_is_subset(&*outer)? {
-                    return Err(IslError::Internal(
+                if !self.domain.is_subset(&*outer)? {
+                    return Err(IslError::__Bridge(
                         "grouped domain should be part of outer domain".into(),
                     ));
                 }
                 *outer = outer
                     .clone()
-                    .try_subtract(self.domain.clone())?
-                    .try_union(self.group.clone())?;
+                    .subtract(self.domain.clone())?
+                    .union(self.group.clone())?;
                 self.finished = true;
             }
             Tree::Context { .. } if node.depth() > 1 => {
@@ -156,7 +157,7 @@ impl Grouping {
                 self.finished = true;
             }
             Tree::Extension { .. } => {
-                return Err(IslError::Unsupported(
+                return Err(IslError::__Bridge(
                     "grouping not allowed in extended tree".into(),
                 ));
             }
@@ -166,9 +167,10 @@ impl Grouping {
     }
 
     fn covers(&self, node: &ScheduleNode) -> IslResult<bool> {
-        node.try_domain()?
-            .try_intersect(self.universe.clone())?
-            .try_is_subset(&self.domain)
+        node.domain()
+            .intersect(self.universe.clone())?
+            .is_subset(&self.domain)
+            .map_err(Into::into)
     }
 
     fn update_band(
@@ -177,11 +179,8 @@ impl Grouping {
         mut partial: MultiUnionPwAff,
     ) -> IslResult<MultiUnionPwAff> {
         if self.covers(node)? {
-            let keep = node
-                .try_domain()?
-                .try_universe()?
-                .try_subtract(self.universe.clone())?;
-            partial = partial.try_intersect_domain(keep)?;
+            let keep = node.domain().universe()?.subtract(self.universe.clone())?;
+            partial = partial.intersect_domain(keep)?;
         }
         let start = node.try_schedule_depth()?;
         let schedule = self
@@ -190,13 +189,13 @@ impl Grouping {
             .drop_range_dims(start + partial.len()..self.depth)
             .drop_range_dims(0..start)
             .reset_tuple_id(SpaceTuple::Out);
-        let extra = MultiUnionPwAff::try_from_multi_pw_aff(MultiPwAff::from_multi_aff(schedule))?;
+        let extra = MultiUnionPwAff::from_multi_pw_aff(MultiPwAff::from_multi_aff(schedule))?;
         let extra = if let Some(id) = partial.space().tuple_id(SpaceTuple::Set) {
             extra.set_tuple_id(SpaceTuple::Set, id)
         } else {
             extra
         };
-        partial.try_union_add(extra)
+        partial.union_add(extra).map_err(Into::into)
     }
 
     fn update_expansion(
@@ -204,31 +203,33 @@ impl Grouping {
         contraction: &mut UnionPwMultiAff,
         expansion: &mut UnionMap,
     ) -> IslResult<()> {
-        if !self.domain.try_is_subset(&expansion.clone().try_range()?)? {
-            return Err(IslError::Internal(
+        if !self.domain.is_subset(&expansion.clone().range()?)? {
+            return Err(IslError::__Bridge(
                 "grouped domain should be part of outer expansion domain".into(),
             ));
         }
-        let graph = UnionMap::try_from_union_pw_multi_aff(self.contraction.clone())?;
-        let transformed = expansion.clone().try_apply_range(graph)?;
+        let graph = UnionMap::from_union_pw_multi_aff(self.contraction.clone())?;
+        let transformed = expansion.clone().apply_range(graph)?;
         *expansion = expansion
             .clone()
-            .try_subtract_range(self.domain.clone())?
-            .try_union(transformed)?;
-        let range = expansion.clone().try_universe()?.try_range()?;
-        let old_graph = UnionMap::try_from_union_pw_multi_aff(contraction.clone())?;
-        let new_graph = self.expansion.clone().try_apply_range(old_graph)?;
-        let new_domain = new_graph.clone().try_domain()?;
-        let transformed = UnionPwMultiAff::try_from_union_map(new_graph)?.try_gist(new_domain)?;
+            .subtract_range(self.domain.clone())?
+            .union(transformed)?;
+        let range = expansion.clone().universe()?.range()?;
+        let old_graph = UnionMap::from_union_pw_multi_aff(contraction.clone())?;
+        let new_graph = self.expansion.clone().apply_range(old_graph)?;
+        let new_domain = new_graph.clone().domain()?;
+        let transformed = UnionPwMultiAff::from_union_map(new_graph)?
+            .expect("single-valued mapping")
+            .gist(new_domain)?;
         *contraction = contraction
             .clone()
-            .try_intersect_domain(range)?
-            .try_union_add(transformed)?;
+            .intersect_domain(range)?
+            .union_add(transformed)?;
         Ok(())
     }
 
     fn drop_local_parameters(&mut self, model: &Space) -> IslResult<()> {
-        check_named_alignment(self.expansion.parameter_space(), model)?;
+        check_named_alignment(self.expansion.parameter_space(), model);
         let aligned = self.expansion.clone().align_params(model);
         let first = model.n_param();
         let count = aligned.parameter_space().n_param() - first;
@@ -237,9 +238,10 @@ impl Grouping {
         }
         self.expansion = drop_mapping_parameters(&aligned, model)?;
         let contraction =
-            UnionMap::try_from_union_pw_multi_aff(self.contraction.clone())?.align_params(model);
+            UnionMap::from_union_pw_multi_aff(self.contraction.clone())?.align_params(model);
         self.contraction =
-            UnionPwMultiAff::try_from_union_map(drop_mapping_parameters(&contraction, model)?)?;
+            UnionPwMultiAff::from_union_map(drop_mapping_parameters(&contraction, model)?)?
+                .expect("expected a unique result");
         for set in [
             &mut self.domain,
             &mut self.universe,
@@ -252,8 +254,7 @@ impl Grouping {
             for member in aligned.entries() {
                 model.ctx().check_tick()?;
                 let count = member.space().n_param() - first;
-                projected =
-                    projected.add_set(member.try_project_out(SetDim::Param, first, count)?);
+                projected = projected.add_set(member.project_out(SetDim::Param, first, count)?);
             }
             *set = projected;
         }
@@ -267,7 +268,7 @@ impl Grouping {
         let count = space.n_param() - first;
         let domain = SetSpace::try_from_space(space.drop_dims(SpaceDim::Param, first, count))
             .expect("group domain");
-        self.identity = MultiAff::try_identity_on_domain(domain)?;
+        self.identity = MultiAff::identity_on_domain(domain);
         Ok(())
     }
 }
@@ -289,14 +290,14 @@ fn drop_mapping_parameters(mapping: &UnionMap, model: &Space) -> IslResult<Union
                         .iter()
                         .any(|v| !v.is_zero())
                     {
-                        return Err(IslError::Invalid(
+                        return Err(IslError::__Bridge(
                             "grouping above context uses a local parameter".into(),
                         ));
                     }
                 }
             }
         }
-        result = result.add_map(map.try_project_out(MapDim::Param, first, end - first)?);
+        result = result.add_map(map.project_out(MapDim::Param, first, end - first)?);
     }
     Ok(result)
 }

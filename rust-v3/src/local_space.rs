@@ -5,8 +5,7 @@ use crate::relation::BasicMap;
 use crate::space::{MapSpace, Reordering, SetSpace};
 use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout};
 use crate::{
-    Context, Id, IntoIdArg, IntoName, IntoVal, IslError, IslResult, Space, SpaceDim, SpaceTuple,
-    Val,
+    Context, Id, IntoIdArg, IntoName, IntoVal, LimitResult, Space, SpaceDim, SpaceTuple, Val,
 };
 use core::cmp::Ordering;
 use core::fmt;
@@ -339,18 +338,17 @@ impl LocalSpace {
 
     /// Append the values of the explicit local divisions to a homogeneous point.
     ///
-    /// # Errors
-    ///
-    /// Returns an error for unknown divisions, a malformed point, or context cancellation.
-    ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_extend_point_vec(&self, v: IntVec) -> IslResult<IntVec> {
+    #[track_caller]
+    #[must_use]
+    pub fn extend_point_vec(&self, v: IntVec) -> IntVec {
         self.ctx().assert_same(v.ctx());
-        self.ctx().check_tick()?;
-        let values = local_extend_point_vec(self.divisions(), v.into_values())?;
-        Ok(IntVec::from_ints(self.ctx(), values))
+        self.ctx().record_op();
+        let values = local_extend_point_vec(self.divisions(), v.into_values())
+            .expect("uninterrupted extension");
+        IntVec::from_ints(self.ctx(), values)
     }
 
     fn dimension_is_named_or_nested(&self, dimension: LocalSpaceDim) -> bool {
@@ -1104,7 +1102,7 @@ pub(crate) fn local_involves_vars(div: &DenseRows, first: usize, n: usize) -> bo
     })
 }
 
-pub(crate) fn local_extend_point_vec(div: &DenseRows, v: Vec<Int>) -> IslResult<Vec<Int>> {
+pub(crate) fn local_extend_point_vec(div: &DenseRows, v: Vec<Int>) -> LimitResult<Vec<Int>> {
     local_extend_point_vec_with_tick(div, v, &mut || Ok(()))
 }
 
@@ -1112,19 +1110,13 @@ pub(crate) fn local_extend_point_vec_with_tick(
     div: &DenseRows,
     mut v: Vec<Int>,
     tick: &mut crate::math::Tick<'_>,
-) -> IslResult<Vec<Int>> {
-    if v.len() != div.columns() - 1 - div.rows() {
-        return Err(IslError::Invalid("incorrect size".into()));
-    }
+) -> LimitResult<Vec<Int>> {
+    assert!(v.len() == div.columns() - 1 - div.rows(), "incorrect size");
     for i in 0..div.rows() {
         tick()?;
-        if div.row(i)[0].is_zero() {
-            return Err(IslError::Invalid("unknown local variables".into()));
-        }
+        assert!(!div.row(i)[0].is_zero(), "unknown local variables");
     }
-    if div.rows() > 0 && v[0] != 1 {
-        return Err(IslError::Invalid("expecting integer point".into()));
-    }
+    assert!(!(div.rows() > 0 && v[0] != 1), "expecting integer point");
     for i in 0..div.rows() {
         tick()?;
         let row = div.row(i);
@@ -1200,7 +1192,7 @@ pub(crate) fn merge_divisions_with_tick(
     left: &DenseRows,
     right: &DenseRows,
     tick: &mut crate::math::Tick<'_>,
-) -> IslResult<(DenseRows, Vec<usize>, Vec<usize>)> {
+) -> LimitResult<(DenseRows, Vec<usize>, Vec<usize>)> {
     let left_count = left.rows();
     let right_count = right.rows();
     let non_local = left
@@ -1444,24 +1436,24 @@ mod tests {
         let other = Context::new();
         let base = LocalSpace::from(ctx.set_space(0, 1));
         let fractional = ctx.int_vec(vec![2, 1]);
-        assert_eq!(
-            base.try_extend_point_vec(fractional.clone()).unwrap().len(),
-            2
-        );
+        assert_eq!(base.extend_point_vec(fractional.clone()).len(), 2);
         let with_div = base.clone().add_division(2, ctx.int_vec(vec![0, 1]));
-        assert!(matches!(
-            with_div.try_extend_point_vec(fractional),
-            Err(IslError::Invalid(_))
-        ));
-        assert!(matches!(
-            base.clone()
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || with_div.extend_point_vec(fractional)
+            ))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| base
+                .clone()
                 .add_unknown()
-                .try_extend_point_vec(ctx.int_vec(vec![1, 4])),
-            Err(IslError::Invalid(_))
-        ));
+                .extend_point_vec(ctx.int_vec(vec![1, 4]))))
+            .is_err()
+        );
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                base.try_extend_point_vec(other.int_vec(vec![1, 4]))
+                base.extend_point_vec(other.int_vec(vec![1, 4]))
             }))
             .is_err()
         );

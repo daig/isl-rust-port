@@ -1,3 +1,4 @@
+use super::operation;
 use super::poly::dimension_convenience;
 use super::pw::{
     coalesce_pieces, coalesce_union_pieces, partition_binary, piecewise_operations,
@@ -9,7 +10,6 @@ use crate::aff::{
     expression_domain_space, multi_result_tuple, parameters_match, scalar_expression_space,
 };
 use crate::int::Int;
-use crate::math::subtract::operation;
 use crate::relation::check_named_alignment;
 use crate::storage::IntVec;
 use crate::template::pw::{
@@ -403,24 +403,21 @@ fn qpolynomial_sign(domain: &Set, qp: &QPolynomial) -> IslResult<i32> {
         let aff = qp.clone().try_as_aff()?;
         let row = aff.coefficients().expect("finite affine polynomial");
         let denominator = aff.denominator().expect("finite affine polynomial");
-        match domain.try_solve_lp_rounded(false, &row, &denominator)? {
+        match domain.solve_lp_rounded(false, &row, &denominator)? {
             LpResult::Empty => return Ok(1),
             LpResult::Optimal { value, .. } if value.is_non_negative() => return Ok(1),
             _ => {}
         }
-        return Ok(
-            match domain.try_solve_lp_rounded(true, &row, denominator)? {
-                LpResult::Optimal { value, .. } if value.is_non_positive() => -1,
-                _ => 0,
-            },
-        );
+        return Ok(match domain.solve_lp_rounded(true, &row, denominator)? {
+            LpResult::Optimal { value, .. } if value.is_non_positive() => -1,
+            _ => 0,
+        });
     }
     let position = qp.variable_position().expect("nonconstant polynomial");
     let mut row = vec![Int::zero(); 1 + qp.domain_space().total_dim()];
     row[1 + position] = Int::one();
     let row = IntVec::from_ints(qp.ctx(), row);
-    let LpResult::Optimal { value: lower, .. } = domain.try_solve_lp_rounded(false, &row, 1)?
-    else {
+    let LpResult::Optimal { value: lower, .. } = domain.solve_lp_rounded(false, &row, 1)? else {
         return Ok(0);
     };
     let base = QPolynomial::variable(qp.local_space().clone(), position);
@@ -765,7 +762,7 @@ impl QPolynomialFold {
     pub fn try_align_params(self, model: &Space) -> IslResult<Self> {
         self.ctx().assert_same(model.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.domain_space(), model)?;
+        check_named_alignment(self.domain_space(), model);
         if parameters_match(self.domain_space(), model) {
             return Ok(self);
         }
@@ -970,7 +967,7 @@ impl QPolynomialFold {
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         let context =
-            Set::universe(set_space(self.domain_space().clone())).try_intersect_params(context)?;
+            Set::universe(set_space(self.domain_space().clone())).intersect_params(context)?;
         self.try_align_params(context.space())?.try_gist(context)
     }
 
@@ -1348,7 +1345,7 @@ impl PwQPolynomialFold {
     ) -> IslResult<Self> {
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.space(), other.space())?;
+        check_named_alignment(self.space(), other.space());
         let left = self.try_align_params(other.space())?;
         let right = other.try_align_params(left.space())?;
         if left.space() != right.space() || left.domain_space() != right.domain_space() {
@@ -1446,7 +1443,7 @@ impl PwQPolynomialFold {
         if parameters_match(self.domain_space(), point.space()) {
             return eval_aligned_pw_qpolynomial_fold(self, point);
         }
-        check_named_alignment(self.domain_space(), point.space())?;
+        check_named_alignment(self.domain_space(), point.space());
         let aligned = self.clone().try_align_params(point.space())?;
         if point.space().n_param() != aligned.domain_space().n_param() {
             return Err(invalid("no value specified for some parameters"));
@@ -1517,14 +1514,14 @@ impl PwQPolynomialFold {
         if other.is_empty() {
             return Ok(true);
         }
-        if self.is_empty() || !other.domain().try_is_subset(self.domain())? {
+        if self.is_empty() || !other.domain().is_subset(self.domain())? {
             return Ok(false);
         }
         for (domain, fold) in self.pieces() {
             for (other_domain, other_fold) in other.pieces() {
                 self.ctx().check_tick()?;
-                let common = domain.clone().try_intersect(other_domain)?;
-                if !common.try_is_empty()? && !fold.covers_on_domain(&common, &other_fold)? {
+                let common = domain.clone().intersect(other_domain)?;
+                if !common.is_empty()? && !fold.covers_on_domain(&common, &other_fold)? {
                     return Ok(false);
                 }
             }
@@ -1601,7 +1598,7 @@ impl UnionPwQPolynomialFold {
         let value = value.try_align_params(result.parameter_space())?;
         let core = result.core.insert_with(value, |entry, other| {
             *entry = entry.clone().try_fold(other)?;
-            Ok(())
+            IslResult::Ok(())
         })?;
         Ok(Self { core })
     }
@@ -1649,7 +1646,7 @@ impl UnionPwQPolynomialFold {
         if self.kind() != other.kind() {
             return Err(invalid("union polynomial fold kinds differ"));
         }
-        check_named_alignment(self.parameter_space(), other.parameter_space())?;
+        check_named_alignment(self.parameter_space(), other.parameter_space());
         let mut result = self.try_align_params(other.parameter_space())?;
         for entry in other.core.into_entries() {
             result = result.try_fold_pw_qpolynomial_fold(entry)?;
@@ -1669,7 +1666,7 @@ impl UnionPwQPolynomialFold {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.parameter_space(), other.parameter_space())?;
+        check_named_alignment(self.parameter_space(), other.parameter_space());
         let mut result = self.try_align_params(other.parameter_space())?;
         let other = other.try_align_params(result.parameter_space())?;
         for entry in other.entries() {
@@ -1677,7 +1674,7 @@ impl UnionPwQPolynomialFold {
             let fold = PwQPolynomialFold::try_from_pw_qpolynomial(result.kind(), entry)?;
             result.core = result.core.insert_with(fold, |entry, other| {
                 *entry = entry.clone().try_add(other)?;
-                Ok(())
+                IslResult::Ok(())
             })?;
         }
         Ok(result)
@@ -1755,7 +1752,7 @@ impl Map {
         let fold = fold.borrow().clone();
         self.ctx().assert_same(fold.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.space(), fold.space())?;
+        check_named_alignment(self.space(), fold.space());
         let map = self.align_params(fold.space().clone());
         let fold = fold.try_align_params(map.space())?;
         let space = map.map_space();
@@ -1763,7 +1760,7 @@ impl Map {
             return Err(invalid("map range and polynomial fold domain differ"));
         }
         let inputs = space.as_space().dim(SpaceDim::In).unwrap_or(0);
-        let wrapped = map.try_wrap()?;
+        let wrapped = map.wrap();
         fold.try_insert_dims(SetDim::Set, 0, inputs)?
             .try_reset_domain_space(wrapped.space().clone())?
             .try_intersect_domain(wrapped)?
@@ -1808,7 +1805,7 @@ impl UnionMap {
         self.ctx().assert_same(fold.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        check_named_alignment(self.parameter_space(), fold.parameter_space())?;
+        check_named_alignment(self.parameter_space(), fold.parameter_space());
         let fold = fold.try_align_params(self.parameter_space())?;
         let map = self.align_params(fold.parameter_space());
         let mut result = UnionPwQPolynomialFold::empty(fold.kind(), fold.parameter_space().clone());
@@ -1846,7 +1843,7 @@ impl UnionSet {
         self.ctx().assert_same(fold.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        check_named_alignment(self.parameter_space(), fold.parameter_space())?;
+        check_named_alignment(self.parameter_space(), fold.parameter_space());
         let fold = fold.try_align_params(self.parameter_space())?;
         let set = self.align_params(fold.parameter_space());
         let mut result = UnionPwQPolynomialFold::empty(fold.kind(), fold.parameter_space().clone());
@@ -1873,7 +1870,7 @@ fn eval_aligned_pw_qpolynomial_fold(pw: &PwQPolynomialFold, point: &Point) -> Is
     }
     for (domain, fold) in pw.pieces() {
         pw.ctx().check_tick()?;
-        if domain.try_contains_point(point)? {
+        if domain.contains_point(point)? {
             return fold.try_eval(point);
         }
     }

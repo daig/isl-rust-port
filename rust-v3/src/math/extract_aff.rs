@@ -14,16 +14,12 @@
 use super::{BasicRelationData as Data, Map, RelationCore, Set, UnionCore};
 use crate::aff::{expression_domain_space, scalar_expression_space};
 use crate::int::Int;
-use crate::math::{Tick, seq, simplify, subtract::operation};
+use crate::math::{Tick, seq, simplify};
 use crate::storage::IntVec;
 use crate::{
-    Aff, BasicSet, IslError, IslResult, LocalSpace, MapDim, MapSpace, MultiAff, PwMultiAff, SetDim,
+    Aff, BasicSet, LimitResult, LocalSpace, MapDim, MapSpace, MultiAff, PwMultiAff, SetDim,
     SetSpace, Space, Val,
 };
-
-fn invalid(message: &str) -> IslError {
-    IslError::Invalid(message.into())
-}
 
 fn output_range(data: &Data) -> std::ops::Range<usize> {
     let layout = data.layout();
@@ -39,7 +35,7 @@ fn input_aff(
     row: &[Int],
     denominator: Int,
     tick: &mut Tick<'_>,
-) -> IslResult<Aff> {
+) -> LimitResult<Aff> {
     let output = output_range(data);
     let domain = expression_domain_space(space);
     let mut divs = data.div.clone();
@@ -58,9 +54,7 @@ fn input_aff(
     while let Some(i) = stack.pop() {
         tick()?;
         let div_row = divs.row(i);
-        if div_row[0].is_zero() {
-            return Err(invalid("unable to find suitable equality"));
-        }
+        assert!(!div_row[0].is_zero(), "unable to find suitable equality");
         for (j, mark) in active.iter_mut().enumerate() {
             if !*mark && !div_row[1 + output.start + j].is_zero() {
                 *mark = true;
@@ -78,9 +72,7 @@ fn input_aff(
         }
     }
     let local = LocalSpace::from_parts(domain, divs);
-    if !local.divs_known() {
-        return Err(invalid("unable to find suitable equality"));
-    }
+    assert!(local.divs_known(), "unable to find suitable equality");
     Ok(Aff::from_coefficients(
         local,
         Val::from_integer(space.ctx(), denominator),
@@ -104,28 +96,26 @@ fn subtract_initial(
     coefficients: &[Int],
     divisor: &Int,
     tick: &mut Tick<'_>,
-) -> IslResult<Aff> {
+) -> LimitResult<Aff> {
     for (value, coefficient) in previous.iter().zip(coefficients) {
         tick()?;
         if !coefficient.is_zero() {
             let scale = Val::from_integers(value.ctx(), coefficient.clone(), divisor.clone());
-            aff = aff.try_sub(value.clone().try_scale_val(scale)?)?;
+            aff = aff.sub(value.clone().scale_val(scale));
         }
     }
     Ok(aff)
 }
 
-fn extract_multi_aff(space: &Space, data: &Data, tick: &mut Tick<'_>) -> IslResult<MultiAff> {
-    if space.is_params() {
-        return Err(invalid("expected a proper set or map space"));
-    }
+fn extract_multi_aff(space: &Space, data: &Data, tick: &mut Tick<'_>) -> LimitResult<MultiAff> {
+    assert!(!space.is_params(), "expected a proper set or map space");
     let output = output_range(data);
     let depends = simplify::output_div_dependencies(data, tick)?;
     let mut expressions = Vec::with_capacity(output.len());
     for (pos, col) in output.clone().enumerate() {
         tick()?;
         let (equality, modulo) = simplify::output_defining_equality(data, pos, &depends, tick)?
-            .ok_or_else(|| invalid("unable to find suitable equality"))?;
+            .expect("unable to find suitable equality");
         let equality = data.eq.row(equality);
         let mut coeffs = equality.to_vec();
         if equality[col] > 0 {
@@ -153,10 +143,7 @@ fn extract_multi_aff(space: &Space, data: &Data, tick: &mut Tick<'_>) -> IslResu
                 tick,
             )?;
             let modulus = Val::from_integer(space.ctx(), equality[output.end + div].abs());
-            aff = aff
-                .try_add(shift.clone())?
-                .try_mod_val(modulus)?
-                .try_sub(shift)?;
+            aff = aff.add(shift.clone()).mod_val(modulus).sub(shift);
         }
         expressions.push(aff);
     }
@@ -164,48 +151,51 @@ fn extract_multi_aff(space: &Space, data: &Data, tick: &mut Tick<'_>) -> IslResu
 }
 
 impl MultiAff {
-    /// Extract a parametric expression for each set dimension from its defining equality.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a suitable equality is missing or the computation is interrupted.
-    #[must_use]
-    pub fn from_basic_set_equalities(set: BasicSet) -> Self {
-        Self::try_from_basic_set_equalities(set).expect("unable to extract multi-affine expression")
+    /// Extract outputs defined by equalities, if all outputs have definitions.
+    /// # Errors
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_basic_map(
+        map: impl std::borrow::Borrow<crate::BasicMap>,
+    ) -> crate::LimitResult<Option<Self>> {
+        let map = map.borrow();
+        let tick = &mut || map.ctx().check_tick();
+        tick()?;
+        if !simplify::try_plain_is_single_valued(map.core.data(), tick)? {
+            return Ok(None);
+        }
+        extract_multi_aff(map.space(), map.core.data(), tick).map(Some)
     }
 
     /// Extract a parametric expression for each set dimension from its defining equality.
     ///
     /// # Errors
     ///
-    /// Returns an error if a suitable equality is missing or the computation is interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "conversion consumes the public handle"
     )]
-    pub fn try_from_basic_set_equalities(set: BasicSet) -> IslResult<Self> {
+    #[track_caller]
+    /// # Errors
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    pub fn from_basic_set_equalities(set: BasicSet) -> LimitResult<Self> {
         let tick = &mut || set.ctx().check_tick();
         tick()?;
         extract_multi_aff(set.space(), set.core.data(), tick)
     }
 }
 
-fn plain_extract(map: Map, mut hull: Data, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
+fn plain_extract(map: Map, mut hull: Data, tick: &mut Tick<'_>) -> LimitResult<PwMultiAff> {
     simplify::drop_constraints_involving_unknown_divs(&mut hull, &mut *tick)?;
     let (space, coordinates) = extract_multi_aff(map.space(), &hull, tick)?.into_elements();
-    let value = MultiAff::new_in_space(
-        space,
-        coordinates
-            .into_iter()
-            .map(Aff::try_floor)
-            .collect::<IslResult<_>>()?,
-    );
+    let value = MultiAff::new_in_space(space, coordinates.into_iter().map(Aff::floor).collect());
     let domain = if map.space().is_map() {
-        map.try_domain()?
+        map.domain()?
     } else {
-        map.into_set().try_params()?
+        map.into_set().params()?
     };
-    PwMultiAff::try_from_piece(domain, value)
+    PwMultiAff::from_piece(domain, value)
 }
 
 /// Replace a strided coordinate by its quotient, solve for that quotient,
@@ -217,12 +207,12 @@ fn remove_stride(
     eq: &[Int],
     gcd: Int,
     tick: &mut Tick<'_>,
-) -> IslResult<PwMultiAff> {
+) -> LimitResult<PwMultiAff> {
     let target = map.space().clone();
     let output = output_range(hull);
     let inputs = hull.layout().inputs;
     let set = if target.is_map() {
-        map.try_wrap()?
+        map.wrap()
     } else {
         map.into_set()
     };
@@ -242,11 +232,11 @@ fn remove_stride(
         transform.push(if k == inputs + pos {
             replace.clone()
         } else {
-            Aff::try_var_on_domain(local.clone(), SetDim::Set, k)?
+            Aff::var_on_domain(local.clone(), SetDim::Set, k)
         });
     }
     let domain_transform = MultiAff::new(MapSpace::from_set(set_space.clone()), transform.clone());
-    let set = set.try_preimage_multi_aff(domain_transform)?;
+    let set = set.preimage_multi_aff(domain_transform)?;
     let range = if target.is_map() {
         target.clone().range_raw()
     } else {
@@ -260,20 +250,20 @@ fn remove_stride(
         transform.split_off(inputs),
     );
     let mut solved = if target.is_map() {
-        extract_map(set.try_unwrap()?, tick)?
+        extract_map(set.unwrap(), tick)?
     } else {
         extract_map(set.into_map(), tick)?
     };
     if target.is_map() {
-        let identity = MultiAff::try_identity_on_domain(
+        let identity = MultiAff::identity_on_domain(
             SetSpace::try_from_space(target.domain_raw()).expect("domain"),
-        )?;
-        solved = PwMultiAff::from_multi_aff(identity).try_range_product(solved)?;
+        );
+        solved = PwMultiAff::from_multi_aff(identity).range_product(solved)?;
     }
-    PwMultiAff::from_multi_aff(range_transform).try_pullback_pw_multi_aff(solved)
+    PwMultiAff::from_multi_aff(range_transform).pullback_pw_multi_aff(solved)
 }
 
-fn stride(data: &Data, tick: &mut Tick<'_>) -> IslResult<Option<(usize, usize, Int)>> {
+fn stride(data: &Data, tick: &mut Tick<'_>) -> LimitResult<Option<(usize, usize, Int)>> {
     if data.div.rows() == 0 {
         return Ok(None);
     }
@@ -311,7 +301,7 @@ fn opposite_bound(
     positions: impl Iterator<Item = usize>,
     bound: &Int,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<usize>> {
+) -> LimitResult<Option<usize>> {
     let leading = seq::last_non_zero(row).expect("bound has a variable coefficient");
     for index in positions {
         tick()?;
@@ -334,7 +324,7 @@ fn div_bound(
     col: usize,
     depends: &[bool],
     tick: &mut Tick<'_>,
-) -> IslResult<Option<Aff>> {
+) -> LimitResult<Option<Aff>> {
     let output = output_range(data);
     for k in 0..data.ineq.rows() {
         tick()?;
@@ -351,9 +341,7 @@ fn div_bound(
         }
         if let Some(j) = opposite_bound(data, row, k + 1..data.ineq.rows(), &modulus, tick)? {
             let upper = if row[col] < 0 { row } else { data.ineq.row(j) };
-            return Ok(Some(
-                input_aff(space, data, upper, modulus, tick)?.try_floor()?,
-            ));
+            return Ok(Some(input_aff(space, data, upper, modulus, tick)?.floor()));
         }
     }
     Ok(None)
@@ -364,7 +352,7 @@ fn mod_lower(
     col: usize,
     modulus: &Int,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<usize>> {
+) -> LimitResult<Option<usize>> {
     let output = output_range(data);
     for i in (0..data.ineq.rows()).rev() {
         tick()?;
@@ -382,7 +370,7 @@ fn mod_lower(
     Ok(None)
 }
 
-fn modulo(space: &Space, data: &Data, base: Aff, lower: usize, modulus: Int) -> IslResult<Aff> {
+fn modulo(space: &Space, data: &Data, base: Aff, lower: usize, modulus: Int) -> Aff {
     let output = output_range(data);
     let low = data.ineq.row(lower);
     let shift = input_linear(
@@ -391,9 +379,7 @@ fn modulo(space: &Space, data: &Data, base: Aff, lower: usize, modulus: Int) -> 
         low[..output.start].iter().map(|v| -v).collect(),
     );
     let modulus = Val::from_integer(space.ctx(), modulus);
-    base.try_sub(shift.clone())?
-        .try_mod_val(modulus)?
-        .try_add(shift)
+    base.sub(shift.clone()).mod_val(modulus).add(shift)
 }
 
 fn mod_equality(
@@ -401,7 +387,7 @@ fn mod_equality(
     data: &Data,
     col: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<Aff>> {
+) -> LimitResult<Option<Aff>> {
     let output = output_range(data);
     if data.ineq.rows() < 2 || output.len() == 1 {
         return Ok(None);
@@ -420,7 +406,7 @@ fn mod_equality(
         let n = gcd.div_exact(&a);
         if let Some(lower) = mod_lower(data, col, &n, tick)? {
             let base = input_linear(space, -&row[col], row[..output.start].to_vec());
-            return Ok(Some(modulo(space, data, base, lower, n)?));
+            return Ok(Some(modulo(space, data, base, lower, n)));
         }
     }
     Ok(None)
@@ -431,7 +417,7 @@ fn mod_inequality(
     data: &Data,
     col: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<Aff>> {
+) -> LimitResult<Option<Aff>> {
     let output = output_range(data);
     if data.div.rows() == 0 || data.ineq.rows() < 4 {
         return Ok(None);
@@ -462,26 +448,25 @@ fn mod_inequality(
             return Ok(None);
         }
         if let Some(lower) = mod_lower(data, col, &n, tick)? {
-            let mut base = input_linear(space, m, div[1..=output.start].to_vec()).try_floor()?;
+            let mut base = input_linear(space, m, div[1..=output.start].to_vec()).floor();
             if row[col] > 0 {
                 base = base.neg();
             }
             let offset = if row[col] > 0 { offset } else { -offset };
-            let base = base.try_add_constant_val(Val::from_integer(space.ctx(), offset))?;
-            return Ok(Some(modulo(space, data, base, lower, n)?));
+            let base = base.add_constant_val(Val::from_integer(space.ctx(), offset));
+            return Ok(Some(modulo(space, data, base, lower, n)));
         }
         return Ok(None);
     }
     Ok(None)
 }
 
-fn plug_output(map: Map, pos: usize, affine: Aff, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
+fn plug_output(map: Map, pos: usize, affine: Aff, tick: &mut Tick<'_>) -> LimitResult<PwMultiAff> {
     let domain = affine.local_space().space().clone();
     let arity = domain.dim(crate::SpaceDim::Set).unwrap_or(0);
     let extension = if map.space().is_map() {
-        let identity = MultiAff::try_identity_on_domain(
-            SetSpace::try_from_space(domain.clone()).expect("domain"),
-        )?;
+        let identity =
+            MultiAff::identity_on_domain(SetSpace::try_from_space(domain.clone()).expect("domain"));
         let scalar = scalar_expression_space(domain);
         let product = MapSpace::from_known_shape(identity.space().clone())
             .range_product(MapSpace::try_from_space(scalar).expect("scalar map"));
@@ -492,20 +477,20 @@ fn plug_output(map: Map, pos: usize, affine: Aff, tick: &mut Tick<'_>) -> IslRes
         MultiAff::from_aff(affine)
     };
     let map = if map.space().is_map() {
-        map.try_apply_domain(Map::try_from_multi_aff(extension.clone())?)?
+        map.apply_domain(Map::from_multi_aff(extension.clone())?)?
     } else {
-        Map::try_from_domain_and_range(Set::try_from_multi_aff(extension.clone())?, map.into_set())?
+        Map::from_domain_and_range(Set::from_multi_aff(extension.clone())?, map.into_set())?
     };
-    let map = map.try_equate(MapDim::In, arity, MapDim::Out, pos)?;
-    extract_map(map, tick)?.try_pullback_multi_aff(extension)
+    let map = map.equate(MapDim::In, arity, MapDim::Out, pos)?;
+    extract_map(map, tick)?.pullback_multi_aff(extension)
 }
 
-fn is_single_valued(map: &Map, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn is_single_valued(map: &Map, tick: &mut Tick<'_>) -> LimitResult<bool> {
     if map.space().is_map() || map.space().is_params() {
         return if map.space().is_params() {
             Ok(true)
         } else {
-            map.try_is_single_valued()
+            map.is_single_valued()
         };
     }
     let space = map.space().clone().into_range_map_raw();
@@ -516,20 +501,18 @@ fn is_single_valued(map: &Map, tick: &mut Tick<'_>) -> IslResult<bool> {
             .disjuncts
             .push(RelationCore::from_data(space.clone(), part.data().clone()));
     }
-    Map::from_core(crate::cow::new(relation)).try_is_single_valued()
+    Map::from_core(crate::cow::new(relation)).is_single_valued()
 }
 
-fn extract_map(map: Map, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
+fn extract_map(map: Map, tick: &mut Tick<'_>) -> LimitResult<PwMultiAff> {
     tick()?;
     let space = map.space().clone();
-    if space.is_params() {
-        return Err(invalid("expected a proper set or map space"));
-    }
+    assert!(!space.is_params(), "expected a proper set or map space");
     if map.n_basic_map() == 0 {
         return Ok(PwMultiAff::empty_in_space(space, None));
     }
     if map.n_basic_map() == 1 {
-        let hull = map.clone().try_unshifted_simple_hull()?;
+        let hull = map.clone().unshifted_simple_hull()?;
         let mut data = hull.core.data().clone();
         simplify::plain_affine_hull(&mut data, &mut *tick)?;
         if simplify::try_plain_is_single_valued(&data, tick)? {
@@ -537,8 +520,8 @@ fn extract_map(map: Map, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
         }
     }
 
-    let map = map.try_detect_equalities()?;
-    let hull = map.clone().try_unshifted_simple_hull()?;
+    let map = map.detect_equalities()?;
+    let hull = map.clone().unshifted_simple_hull()?;
     let mut data = hull.core.data().clone();
     if simplify::try_plain_is_single_valued(&data, tick)? {
         return plain_extract(map, data, tick);
@@ -562,14 +545,15 @@ fn extract_map(map: Map, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
         }
     }
 
-    if !is_single_valued(&map, tick)? {
-        return Err(invalid("map is not single-valued"));
-    }
-    let map = map.try_make_disjoint()?;
+    assert!(is_single_valued(&map, tick)?, "map is not single-valued");
+    let map = map.make_disjoint()?;
     let mut result = PwMultiAff::empty_in_space(space, None);
     for part in map.basic_maps() {
         tick()?;
-        result = result.try_add_disjoint(part.try_lexmin_pw_multi_aff()?)?;
+        result = result.add_disjoint(
+            part.lexmin_pw_multi_aff()
+                .map_err(crate::LexOptError::bounded)?,
+        )?;
     }
     Ok(result)
 }
@@ -577,66 +561,51 @@ fn extract_map(map: Map, tick: &mut Tick<'_>) -> IslResult<PwMultiAff> {
 impl PwMultiAff {
     /// Extract the piecewise multi-affine representation of a single-valued map.
     ///
-    /// # Panics
-    ///
-    /// Panics if the relation is not single-valued or the computation is interrupted.
-    #[must_use]
-    pub fn from_map(map: Map) -> Self {
-        Self::try_from_map(map).expect("cannot extract piecewise multi-affine expression")
-    }
-
-    /// Extract the piecewise multi-affine representation of a single-valued map.
-    ///
     /// # Errors
     ///
-    /// Returns an error if the relation is not single-valued or the computation is interrupted.
-    pub fn try_from_map(map: Map) -> IslResult<Self> {
+    /// Returns an error if interrupted. A non-single-valued relation yields `Ok(None)`.
+    #[track_caller]
+    pub fn from_map(map: impl std::borrow::Borrow<Map>) -> LimitResult<Option<Self>> {
+        let map = map.borrow().clone();
+        if map.space().is_params() || !is_single_valued(&map, &mut || map.ctx().check_tick())? {
+            return Ok(None);
+        }
         let ctx = map.ctx().clone();
-        extract_map(map, &mut || ctx.check_tick())
-    }
-
-    /// Extract the coordinates of a set with at most one point per parameter value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if extraction fails or is interrupted.
-    #[must_use]
-    pub fn from_set(set: Set) -> Self {
-        Self::try_from_set(set).expect("cannot extract parametric coordinates")
+        extract_map(map, &mut || ctx.check_tick()).map(Some)
     }
 
     /// Extract the coordinates of a set with at most one point per parameter value.
     ///
     /// # Errors
     ///
-    /// Returns an error if a parameter value has multiple points or computation is interrupted.
-    pub fn try_from_set(set: Set) -> IslResult<Self> {
-        Self::try_from_map(set.into_map())
+    /// Returns an error if interrupted. Multiple points for a parameter value yield `Ok(None)`.
+    #[track_caller]
+    pub fn from_set(set: impl std::borrow::Borrow<Set>) -> LimitResult<Option<Self>> {
+        let set = set.borrow().clone();
+        Self::from_map(set.into_map())
     }
 }
 
 impl Map {
-    operation!(as_pw_multi_aff, try_as_pw_multi_aff, PwMultiAff);
-
     /// Extract the piecewise multi-affine representation of the map.
     ///
     /// # Errors
     ///
-    /// Returns an error if the map is not single-valued or computation is interrupted.
-    pub fn try_as_pw_multi_aff(self) -> IslResult<PwMultiAff> {
-        PwMultiAff::try_from_map(self)
+    /// Returns an error if interrupted. A non-single-valued map yields `Ok(None)`.
+    #[track_caller]
+    pub fn as_pw_multi_aff(self) -> LimitResult<Option<PwMultiAff>> {
+        PwMultiAff::from_map(self)
     }
 }
 
 impl Set {
-    operation!(as_pw_multi_aff, try_as_pw_multi_aff, PwMultiAff);
-
     /// Extract the coordinates of a set with at most one point per parameter value.
     ///
     /// # Errors
     ///
-    /// Returns an error if a parameter value has multiple points or computation is interrupted.
-    pub fn try_as_pw_multi_aff(self) -> IslResult<PwMultiAff> {
-        PwMultiAff::try_from_set(self)
+    /// Returns an error if interrupted. Multiple points for a parameter value yield `Ok(None)`.
+    #[track_caller]
+    pub fn as_pw_multi_aff(self) -> LimitResult<Option<PwMultiAff>> {
+        PwMultiAff::from_set(self)
     }
 }

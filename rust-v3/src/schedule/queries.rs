@@ -97,7 +97,7 @@ impl ScheduleNode {
     pub fn try_prefix_schedule_multi_union_pw_aff(&self) -> IslResult<MultiUnionPwAff> {
         let (prefix, filter) = self.try_collect_prefix(true)?;
         if let Some(filter) = filter {
-            prefix.try_intersect_domain(filter)
+            prefix.intersect_domain(filter).map_err(Into::into)
         } else {
             Ok(prefix)
         }
@@ -123,9 +123,11 @@ impl ScheduleNode {
             ));
         };
         if prefix.is_empty() {
-            UnionPwMultiAff::try_from_domain(filter)
+            UnionPwMultiAff::from_domain(filter).map_err(Into::into)
         } else {
-            UnionPwMultiAff::try_from_multi_union_pw_aff(prefix)?.try_intersect_domain(filter)
+            UnionPwMultiAff::from_multi_union_pw_aff(prefix)?
+                .intersect_domain(filter)
+                .map_err(Into::into)
         }
     }
 
@@ -142,7 +144,8 @@ impl ScheduleNode {
     ///
     /// Returns an error for a reaching extension or interruption.
     pub fn try_prefix_schedule_union_map(&self) -> IslResult<UnionMap> {
-        UnionMap::try_from_union_pw_multi_aff(self.try_prefix_schedule_union_pw_multi_aff()?)
+        UnionMap::from_union_pw_multi_aff(self.try_prefix_schedule_union_pw_multi_aff()?)
+            .map_err(Into::into)
     }
 
     query!(
@@ -163,9 +166,11 @@ impl ScheduleNode {
             return Ok(UnionMap::empty(self.schedule().parameter_space().clone()));
         };
         if prefix.is_empty() {
-            UnionMap::try_from_domain(filter)
+            UnionMap::from_domain(filter).map_err(Into::into)
         } else {
-            UnionMap::try_from_multi_union_pw_aff(prefix)?.try_intersect_domain(filter)
+            UnionMap::from_multi_union_pw_aff(prefix)?
+                .intersect_domain(filter)
+                .map_err(Into::into)
         }
     }
 
@@ -234,7 +239,7 @@ impl ScheduleNode {
         if matches!(schedule.0.root.kind, ScheduleTreeKind::Domain { .. }) {
             Ok(schedule.parameter_space())
         } else {
-            Err(IslError::Internal("root node not a domain node".into()))
+            Err(IslError::__Bridge("root node not a domain node".into()))
         }
     }
 }
@@ -252,7 +257,7 @@ struct FilterPrefix {
 impl FilterPrefix {
     fn intersect(&mut self, filter: UnionSet) -> IslResult<()> {
         self.filter = Some(if let Some(inner) = self.filter.take() {
-            inner.try_intersect(filter)?
+            inner.intersect(filter)?
         } else {
             filter
         });
@@ -274,22 +279,22 @@ impl FilterPrefix {
                     self.intersect(domain.clone())?;
                 }
                 ScheduleTreeKind::Domain { domain, .. } if self.filter.is_none() => {
-                    self.intersect(domain.clone().try_universe()?)?;
+                    self.intersect(domain.clone().universe()?)?;
                 }
                 ScheduleTreeKind::Filter { filter, .. } => self.intersect(if universe_filter {
-                    filter.clone().try_universe()?
+                    filter.clone().universe()?
                 } else {
                     filter.clone()
                 })?,
                 ScheduleTreeKind::Band { state, .. } if !state.partial_schedule.is_empty() => {
                     let band = &state.partial_schedule;
                     if self.filter.is_none() {
-                        self.filter = Some(band.try_domain()?.try_universe()?);
+                        self.filter = Some(band.domain()?.universe()?);
                         if self.prefix.is_some() {
                             self.prefix = Some(band.clone().reset_tuple_id(SpaceTuple::Set));
                         }
                     } else if let Some(prefix) = self.prefix.take() {
-                        self.prefix = Some(band.clone().try_flat_range_product(prefix)?);
+                        self.prefix = Some(band.clone().flat_range_product(prefix)?);
                     }
                 }
                 ScheduleTreeKind::Expansion {
@@ -298,7 +303,7 @@ impl FilterPrefix {
                     ..
                 } => {
                     let mut outer = Self {
-                        filter: Some(expansion.clone().try_universe()?.try_domain()?),
+                        filter: Some(expansion.clone().universe()?.domain()?),
                         prefix: self
                             .prefix
                             .as_ref()
@@ -309,14 +314,14 @@ impl FilterPrefix {
                         let outer = outer
                             .prefix
                             .expect("requested prefix")
-                            .try_pullback_union_pw_multi_aff(contraction.clone())?;
-                        self.prefix = Some(outer.try_flat_range_product(prefix)?);
+                            .pullback_union_pw_multi_aff(contraction.clone())?;
+                        self.prefix = Some(outer.flat_range_product(prefix)?);
                     }
                     let outer = outer.filter.expect("initialized outer filter");
                     self.intersect(if universe_domain {
-                        outer.try_preimage_union_pw_multi_aff(contraction.clone())?
+                        outer.preimage_union_pw_multi_aff(contraction.clone())?
                     } else {
-                        outer.try_apply(expansion.clone())?
+                        outer.apply(expansion.clone())?
                     })?;
                     return Ok(());
                 }
@@ -325,22 +330,22 @@ impl FilterPrefix {
                 {
                     let mut outer = Self::default();
                     outer.collect(ctx, path, universe_domain, universe_filter)?;
-                    let mut domain = extension.clone().try_universe()?.try_range()?;
+                    let mut domain = extension.clone().universe()?.range()?;
                     if let Some(filter) = outer.filter {
-                        domain = domain.try_union(filter)?;
+                        domain = domain.union(filter)?;
                     }
                     return self.intersect(domain);
                 }
                 ScheduleTreeKind::Extension { extension, .. } => {
                     let Some(filter) = &self.filter else {
-                        return Err(IslError::Invalid("cannot handle extension nodes".into()));
+                        return Err(IslError::__Bridge("cannot handle extension nodes".into()));
                     };
                     if !extension
                         .clone()
-                        .try_intersect_range(filter.clone())?
-                        .try_is_empty()?
+                        .intersect_range(filter.clone())?
+                        .is_empty()?
                     {
-                        return Err(IslError::Invalid("cannot handle extension nodes".into()));
+                        return Err(IslError::__Bridge("cannot handle extension nodes".into()));
                     }
                 }
                 _ => {}

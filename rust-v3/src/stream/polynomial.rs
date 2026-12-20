@@ -277,11 +277,11 @@ fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inpu
                 (SetDim::Set, index - n)
             };
             (
-                PwQPolynomial::from_qpolynomial(QPolynomial::try_var_on_domain(
+                PwQPolynomial::from_qpolynomial(QPolynomial::var_on_domain(
                     env.space.clone(),
                     dim,
                     pos,
-                )?),
+                )),
                 input.tail(1),
             )
         }
@@ -303,7 +303,7 @@ fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inpu
                 input.tail(1).group('(')?.1
             };
             let part = input.head(input.tokens.len() - rest.tokens.len());
-            (PwQPolynomial::try_from_pw_aff(env.piecewise(part)?)?, rest)
+            (PwQPolynomial::from_pw_aff(env.piecewise(part)?), rest)
         }
         _ => return Err(input.error("expected polynomial factor")),
     };
@@ -330,7 +330,7 @@ fn factor<'a>(env: &Env<'_>, input: Input<'a>) -> IslResult<(PwQPolynomial, Inpu
         if denominator.is_zero() {
             return Err(rest.error("zero denominator"));
         }
-        value = value.try_scale_down_val(Val::from_integer(env.ctx(), denominator))?;
+        value = value.scale_down_val(Val::from_integer(env.ctx(), denominator));
         rest = next;
     }
     Ok((value, rest))

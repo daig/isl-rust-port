@@ -50,20 +50,21 @@ pub(super) fn hoist(build: &AstBuild, grafts: &[Graft]) -> IslResult<Set> {
             let effective = graft
                 .guard
                 .clone()
-                .try_intersect(Set::from_basic_set(graft.enforced.clone()))?;
-            union = union.try_union(intersect_domain(effective, build.context().clone())?)?;
+                .intersect(Set::from_basic_set(graft.enforced.clone()))?;
+            union = union.union(intersect_domain(effective, build.context().clone())?)?;
         }
         Set::from_basic_set(
             union
-                .try_unshifted_simple_hull_from_set_list(&guards)?
-                .try_simplify()?,
+                .unshifted_simple_hull_from_set_list(&guards)?
+                .simplify()?,
         )
     };
     if build.0.depth < guard.space().tuple_dim(SpaceTuple::Set).unwrap_or(0) {
         guard
-            .try_remove_divs_involving_dims(SetDim::Set, build.0.depth, 1)?
-            .try_eliminate(SetDim::Set, build.0.depth, 1)?
-            .try_compute_divs()
+            .remove_divs_involving_dims(SetDim::Set, build.0.depth, 1)?
+            .eliminate(SetDim::Set, build.0.depth, 1)?
+            .compute_divs()
+            .map_err(Into::into)
     } else {
         Ok(guard)
     }
@@ -77,7 +78,7 @@ fn equal_independent_guards(build: &AstBuild, grafts: &[Graft]) -> IslResult<boo
         for basic in guard.basic_sets() {
             build.ctx().check_tick()?;
             for constraint in basic.constraints() {
-                if constraint.involves_column(column)? {
+                if constraint.involves_column(column) {
                     return Ok(false);
                 }
             }
@@ -85,7 +86,7 @@ fn equal_independent_guards(build: &AstBuild, grafts: &[Graft]) -> IslResult<boo
     }
     for graft in &grafts[1..] {
         build.ctx().check_tick()?;
-        if !graft.guard.try_is_equal(&grafts[0].guard)? {
+        if !graft.guard.is_equal(&grafts[0].guard)? {
             return Ok(false);
         }
     }
@@ -103,19 +104,23 @@ pub(super) fn shared_enforced(build: &AstBuild, children: &[Graft]) -> IslResult
 fn update_enforced(build: &AstBuild, prior: BasicSet, next: &BasicSet) -> IslResult<BasicSet> {
     let mut next = next.clone();
     if build.0.depth < next.space().tuple_dim(SpaceTuple::Set).unwrap_or(0) {
-        next = next.try_eliminate(SetDim::Set, build.0.depth, 1)?;
+        next = next.eliminate(SetDim::Set, build.0.depth, 1)?;
     }
-    let next = next.try_remove_unknown_divs()?;
+    let next = next.remove_unknown_divs()?;
     Set::from_basic_set(prior)
-        .try_union(Set::from_basic_set(next))?
-        .try_simple_hull()
+        .union(Set::from_basic_set(next))?
+        .simple_hull()
+        .map_err(Into::into)
 }
 
 pub(super) fn store_guard(build: &AstBuild, guard: Set) -> IslResult<Set> {
     if guard.plain_is_universe() {
         return Ok(guard);
     }
-    guard.try_gist(build.0.generated.clone())?.try_coalesce()
+    guard
+        .gist(build.0.generated.clone())?
+        .coalesce()
+        .map_err(Into::into)
 }
 
 pub(super) fn from_children(
@@ -157,7 +162,7 @@ pub(super) fn under_guard(
 
 pub(super) fn gist_guards(children: &mut [Graft], guard: &Set) -> IslResult<()> {
     for child in children {
-        child.guard = child.guard.clone().try_gist(guard.clone())?;
+        child.guard = child.guard.clone().gist(guard.clone())?;
     }
     Ok(())
 }
@@ -173,7 +178,7 @@ pub(super) fn group_on_guard(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<
         let hash = guard_hash(&graft.guard)?;
         for (key, group) in &mut groups {
             build.ctx().check_tick()?;
-            if *key == hash && group[0].guard.try_plain_is_equal(&graft.guard)? {
+            if *key == hash && group[0].guard.plain_is_equal(&graft.guard) {
                 group.push(graft);
                 continue 'grafts;
             }
@@ -189,8 +194,8 @@ pub(super) fn group_on_guard(build: &AstBuild, grafts: Vec<Graft>) -> IslResult<
 fn guard_hash(guard: &Set) -> IslResult<u32> {
     let mut basics = guard
         .basic_sets()
-        .map(BasicSet::try_normalize)
-        .collect::<IslResult<Vec<_>>>()?;
+        .map(BasicSet::normalize)
+        .collect::<crate::LimitResult<Vec<_>>>()?;
     basics.retain(|basic| !basic.plain_is_empty());
     basics.sort_by(BasicSet::plain_cmp);
     basics.dedup_by(|a, b| a.plain_cmp(b).is_eq());
@@ -253,11 +258,11 @@ pub(super) fn insert_pending_guards(build: &AstBuild, grafts: Vec<Graft>) -> Isl
         if !open.is_empty() {
             let test = intersect_domain(original.clone(), build.context().clone())?;
             for (j, entry) in open.iter().enumerate().rev() {
-                if test.try_is_subset(&entry.guard)? {
+                if test.is_subset(&entry.guard)? {
                     branch = Some((j, false));
                     break;
                 }
-                if build.ctx().ast_build_allow_else() && test.try_is_subset(&entry.complement)? {
+                if build.ctx().ast_build_allow_else() && test.is_subset(&entry.complement)? {
                     branch = Some((j, true));
                     break;
                 }
@@ -270,7 +275,7 @@ pub(super) fn insert_pending_guards(build: &AstBuild, grafts: Vec<Graft>) -> Isl
             _ => build.context(),
         };
         if branch.is_some() {
-            graft.guard = graft.guard.try_gist(parent.clone())?;
+            graft.guard = graft.guard.gist(parent.clone())?;
         }
         let wrapped = !graft.guard.plain_is_universe();
         let single_if =
@@ -284,7 +289,7 @@ pub(super) fn insert_pending_guards(build: &AstBuild, grafts: Vec<Graft>) -> Isl
         let complement = if single_if && i + 1 < n {
             Some(
                 intersect_domain(Set::universe(original.set_space()), parent.clone())?
-                    .try_subtract(original.clone())?,
+                    .subtract(original.clone())?,
             )
         } else {
             None
@@ -381,7 +386,7 @@ fn extend_branch(parent: &mut AstNode, is_else: bool, node: AstNode) -> Option<u
 
 fn split_guard(build: &AstBuild, node: &AstNode, guard: Set) -> IslResult<AstNode> {
     let mut nodes = Vec::new();
-    for basic in guard.try_make_disjoint()?.basic_sets() {
+    for basic in guard.make_disjoint()?.basic_sets() {
         build.ctx().check_tick()?;
         nodes.push(AstNode::if_node(
             build.lower_set(&Set::from_basic_set(basic))?,
@@ -414,7 +419,7 @@ pub(super) fn merge(build: &AstBuild, first: &mut Vec<Graft>, second: Vec<Graft>
                     index -= 1;
                     break;
                 }
-                Ordering::Greater if graft.guard.try_is_disjoint_from(&preceding.guard)? => {
+                Ordering::Greater if graft.guard.is_disjoint_from(&preceding.guard)? => {
                     index -= 1;
                 }
                 _ => break,

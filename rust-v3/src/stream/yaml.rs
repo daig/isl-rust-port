@@ -217,13 +217,10 @@ impl Stream<'_> {
             let token = self.required()?;
             let start = token.offset() + 1;
             parse_text(&self.ctx, token.as_str().unwrap_or_default()).map_err(|err| {
-                if let IslError::Parse { message, offset } = err {
+                if let IslError::Parse(crate::ParseError::Syntax { message, offset }) = err {
                     parse_error(message, start + offset.unwrap_or(0))
                 } else {
-                    match err {
-                        IslError::Unsupported(_) => err,
-                        _ => parse_context(err, start),
-                    }
+                    parse_context(err, start)
                 }
             })
         } else {

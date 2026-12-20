@@ -338,7 +338,7 @@ rejects_foreign! {
         let a = universe(left, 1);
         let b = universe(right, 1);
         left.cancel_token().cancel();
-        let _ = a.try_intersect(b);
+        let _ = a.intersect(b);
     }
 
     fn integer_composition_checks_context_before_quota(left, right) {
@@ -346,7 +346,7 @@ rejects_foreign! {
         let b = Map::universe(map_space(right));
         let _ = left.with_max_operations(1, |ctx| {
             ctx.check()?;
-            a.try_apply_range(b)
+            a.apply_range(b)
         });
     }
 
@@ -355,7 +355,7 @@ rejects_foreign! {
         let objective = Aff::zero_on_domain(local_space(right));
         let _ = left.with_max_operations(1, |ctx| {
             ctx.check()?;
-            set.try_min_val(&objective)
+            set.min_val(&objective)
         });
     }
 
@@ -364,7 +364,7 @@ rejects_foreign! {
         let affine = MultiAff::new(map_space(right), vec![Aff::zero_on_domain(local_space(right))]);
         let affine = PwMultiAff::from_multi_aff(affine);
         left.cancel_token().cancel();
-        let _ = map.try_preimage_domain_pw_multi_aff(affine);
+        let _ = map.preimage_domain_pw_multi_aff(affine);
     }
 }
 
@@ -373,7 +373,7 @@ rejects_foreign! {
         let a = universe(left, 1);
         let b = universe(right, 1);
         left.cancel_token().cancel();
-        let _ = a.try_subtract(b);
+        let _ = a.subtract(b);
     }
 
     fn stage2d_partial_lexopt_asserts_context_before_quota(left, right) {
@@ -381,14 +381,14 @@ rejects_foreign! {
         let b = BasicSet::universe(set_space(right, 1));
         left.set_max_operations(1);
         let _ = left.check();
-        let _ = a.try_partial_lexmin(b);
+        let _ = a.partial_lexmin(b);
     }
 
     fn stage2d_subset_asserts_context_before_cancellation(left, right) {
         let a = universe(left, 1);
         let b = universe(right, 1);
         left.cancel_token().cancel();
-        let _ = a.try_is_subset(&b);
+        let _ = a.is_subset(&b);
     }
 
     fn stage2d_equality_asserts_context_before_quota(left, right) {
@@ -396,21 +396,21 @@ rejects_foreign! {
         let b = Map::universe(map_space(right));
         left.set_max_operations(1);
         let _ = left.check();
-        let _ = a.try_is_equal(&b);
+        let _ = a.is_equal(&b);
     }
 
     fn stage2d_disjoint_asserts_context_before_cancellation(left, right) {
         let a = universe(left, 1);
         let b = universe(right, 1);
         left.cancel_token().cancel();
-        let _ = a.try_is_disjoint_from(&b);
+        let _ = a.is_disjoint_from(&b);
     }
 
     fn stage2d_basic_is_disjoint_asserts_context_before_cancellation(left, right) {
         let a = BasicSet::universe(set_space(left, 1));
         let b = BasicSet::universe(set_space(right, 1));
         left.cancel_token().cancel();
-        let _ = a.try_is_disjoint(&b);
+        let _ = a.is_disjoint(&b);
     }
 
     fn stage2d_pw_equality_asserts_context_before_cancellation(left, right) {
@@ -419,7 +419,7 @@ rejects_foreign! {
         let a = make(left);
         let b = make(right);
         left.cancel_token().cancel();
-        let _ = a.try_is_equal(&b);
+        let _ = a.is_equal(&b);
     }
 }
 
@@ -441,84 +441,84 @@ rejects_foreign! {
         let a = BasicSet::universe(set_space(left, 1));
         let b = BasicSet::universe(set_space(right, 1));
         exhaust_quota(left);
-        let _ = a.try_plain_unshifted_simple_hull(b);
+        let _ = a.plain_unshifted_simple_hull(b);
     }
 
     fn stage2e_list_hull_checks_all_contexts_before_cancellation(left, right) {
         let a = universe(left, 1);
         let b = universe(right, 1);
         left.cancel_token().cancel();
-        let _ = a.clone().try_unshifted_simple_hull_from_set_list(&[a, b]);
+        let _ = a.clone().unshifted_simple_hull_from_set_list(&[a, b]);
     }
 
     fn stage2e_affine_add_checks_context_before_quota(left, right) {
         let a = Aff::zero_on_domain(local_space(left));
         let b = Aff::zero_on_domain(local_space(right));
         exhaust_quota(left);
-        let _ = a.try_add(b);
+        let _ = a.add(b);
     }
 
     fn stage2e_affine_gist_checks_context_before_cancellation(left, right) {
         let a = Aff::zero_on_domain(local_space(left));
         let b = universe(right, 1);
         left.cancel_token().cancel();
-        let _ = a.try_gist(b);
+        let _ = a.gist(b);
     }
 
     fn stage2e_piecewise_union_add_checks_context_before_quota(left, right) {
         let a = PwAff::from_aff(Aff::zero_on_domain(local_space(left)));
         let b = PwAff::from_aff(Aff::zero_on_domain(local_space(right)));
         exhaust_quota(left);
-        let _ = a.try_union_add(b);
+        let _ = a.union_add(b);
     }
 
     fn stage2e_union_gist_checks_context_before_quota(left, right) {
         let a = union_set(left);
         let b = union_set(right);
         exhaust_quota(left);
-        let _ = a.try_gist(b);
+        let _ = a.gist(b);
     }
 
     fn stage2e_union_apply_checks_context_before_cancellation(left, right) {
         let a = union_map(left);
         let b = union_map(right);
         left.cancel_token().cancel();
-        let _ = a.try_apply_range(b);
+        let _ = a.apply_range(b);
     }
 
     fn stage2e_union_subset_checks_context_before_quota(left, right) {
         let a = union_map(left);
         let b = union_map(right);
         exhaust_quota(left);
-        let _ = a.try_is_subset(&b);
+        let _ = a.is_subset(&b);
     }
 
     fn stage2e_union_min_checks_context_before_cancellation(left, right) {
         let a = union_set(left);
         let b = MultiUnionPwAff::zero(set_space(right, 0));
         left.cancel_token().cancel();
-        let _ = a.try_min_multi_union_pw_aff(&b);
+        let _ = a.min_multi_union_pw_aff(&b);
     }
 
     fn stage2e_multi_piecewise_preimage_checks_context_before_quota(left, right) {
         let a = universe(left, 1);
         let b = MultiPwAff::identity(map_space(right));
         exhaust_quota(left);
-        let _ = a.try_preimage_multi_pw_aff(b);
+        let _ = a.preimage_multi_pw_aff(b);
     }
 
     fn stage2e_add_pw_aff_checks_context_before_cancellation(left, right) {
         let a = UnionPwAff::empty(left.params_space(0));
         let b = PwAff::from_aff(Aff::zero_on_domain(local_space(right)));
         left.cancel_token().cancel();
-        let _ = a.try_add_pw_aff(b);
+        let _ = a.add_pw_aff(b);
     }
 
     fn stage2e_add_pw_multi_aff_checks_context_before_quota(left, right) {
         let a = UnionPwMultiAff::empty(left.params_space(0));
         let b = PwMultiAff::identity(map_space(right));
         exhaust_quota(left);
-        let _ = a.try_add_pw_multi_aff(b);
+        let _ = a.add_pw_multi_aff(b);
     }
 }
 
@@ -546,28 +546,28 @@ foreign_stage3a_lifting!(
     stage3a_pw_aff_checks_context_before_cancellation,
     stage3a_pw_aff_checks_context_before_quota,
     |ctx: &Context| PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(ctx.params_space(0)))),
-    UnionPwAff::try_pw_aff_on_domain
+    UnionPwAff::pw_aff_on_domain
 );
 
 foreign_stage3a_lifting!(
     stage3a_multi_val_checks_context_before_cancellation,
     stage3a_multi_val_checks_context_before_quota,
     |ctx: &Context| MultiVal::zero(set_space(ctx, 1)),
-    MultiUnionPwAff::try_multi_val_on_domain
+    MultiUnionPwAff::multi_val_on_domain
 );
 
 foreign_stage3a_lifting!(
     stage3a_multi_aff_checks_context_before_cancellation,
     stage3a_multi_aff_checks_context_before_quota,
     |ctx: &Context| MultiAff::zero(ctx.set_space(0, 1).into_space()),
-    MultiUnionPwAff::try_multi_aff_on_domain
+    MultiUnionPwAff::multi_aff_on_domain
 );
 
 foreign_stage3a_lifting!(
     stage3a_pw_multi_aff_checks_context_before_cancellation,
     stage3a_pw_multi_aff_checks_context_before_quota,
     |ctx: &Context| PwMultiAff::from_multi_aff(MultiAff::zero(ctx.set_space(0, 1).into_space())),
-    MultiUnionPwAff::try_pw_multi_aff_on_domain
+    MultiUnionPwAff::pw_multi_aff_on_domain
 );
 
 rejects_foreign! {
@@ -588,7 +588,7 @@ rejects_foreign! {
         let source = Map::universe(map_space(right));
         let _ = left.with_max_operations(1, |ctx| {
             ctx.check()?;
-            Ok(sink.add_source(source, true, ()))
+            isl::LimitResult::Ok(sink.add_source(source, true, ()))
         });
     }
 
@@ -621,11 +621,13 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
         for max_operations in [1, 7] {
             assert_eq!(
                 ctx.with_max_operations(max_operations, |_| run()),
-                Err(IslError::QuotaExceeded { max_operations })
+                Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+                    max_operations
+                }))
             );
         }
         ctx.cancel_token().cancel();
-        assert_eq!(run(), Err(IslError::Aborted));
+        assert_eq!(run(), Err(IslError::Limit(isl::LimitError::Aborted)));
         ctx.resume();
         run().unwrap();
     }
@@ -634,7 +636,7 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
     let zero = ctx.map_space(0, 0, 0);
     let access = Map::universe(zero);
     let accesses = UnionMap::from_map(access.clone());
-    let tree = Schedule::from_domain(accesses.clone().domain());
+    let tree = Schedule::from_domain(accesses.clone().domain().unwrap());
     let sources = accesses.clone();
     let union = UnionAccessInfo::from_sink(accesses.clone())
         .set_must_source(sources.clone())
@@ -670,10 +672,12 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
     ] {
         assert_eq!(
             ctx.with_max_operations(1, |_| query(&leaf)),
-            Err(IslError::QuotaExceeded { max_operations: 1 })
+            Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+                max_operations: 1
+            }))
         );
         ctx.cancel_token().cancel();
-        assert_eq!(query(&leaf), Err(IslError::Aborted));
+        assert_eq!(query(&leaf), Err(IslError::Limit(isl::LimitError::Aborted)));
         ctx.resume();
         query(&leaf).unwrap();
     }
@@ -684,10 +688,10 @@ fn stage4b_flow_and_schedule_operations_honor_limits() {
             token.cancel();
             Ok(true)
         }),
-        Err(IslError::Aborted)
+        Err(IslError::Limit(isl::LimitError::Aborted))
     );
     ctx.resume();
-    let stop = IslError::Invalid("stop traversal".into());
+    let stop = IslError::__Bridge("stop traversal".into());
     assert_eq!(
         root.try_foreach_descendant_top_down(|_| Err(stop.clone())),
         Err(stop)

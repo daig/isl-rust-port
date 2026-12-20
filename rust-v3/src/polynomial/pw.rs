@@ -1,9 +1,10 @@
+use super::operation;
 use super::{dim_offset, dim_size, invalid, normalize_range, set_space, space_dim};
 use crate::aff::{
     expression_domain_space, multi_result_tuple, parameters_match, scalar_expression_space,
 };
 use crate::int::Int;
-use crate::math::{seq, subtract::operation};
+use crate::math::seq;
 use crate::relation::check_named_alignment;
 use crate::storage::IntVec;
 use crate::template::pw::{
@@ -57,13 +58,13 @@ macro_rules! coalesce_pieces {
                     }
                 }
                 if let Some(k) = matched {
-                    groups[k].0 = groups[k].0.clone().try_union(piece.domain)?;
+                    groups[k].0 = groups[k].0.clone().union(piece.domain)?;
                 } else {
                     groups.push((piece.domain, piece.value));
                 }
             }
             for (domain, value) in groups {
-                core = core.add_piece(domain.try_coalesce()?, value);
+                core = core.add_piece(domain.coalesce()?, value);
             }
             Ok(Self { core })
         }
@@ -138,15 +139,15 @@ pub(super) fn partition_binary<V: PwValue, M: PwMeta<V>>(
         let mut remaining = original.clone();
         for other in &mut right {
             ctx.check_tick()?;
-            let common = original.clone().try_intersect(other.domain.clone())?;
+            let common = original.clone().intersect(other.domain.clone())?;
             if common.plain_is_empty() {
                 continue;
             }
             let value = combine(&common, piece.value.clone(), other.value.clone())?;
             result = result.add_piece(common, value);
             if include_remainders {
-                remaining = remaining.try_subtract(other.domain.clone())?;
-                other.domain = other.domain.clone().try_subtract(original.clone())?;
+                remaining = remaining.subtract(other.domain.clone())?;
+                other.domain = other.domain.clone().subtract(original.clone())?;
             }
         }
         if include_remainders {
@@ -178,11 +179,11 @@ pub(super) fn transform_pieces<V: PwValue, M: PwMeta<V>>(
 
 pub(super) fn restrict_wrapped(domain: Set, restriction: Set, range: bool) -> IslResult<Set> {
     domain.ctx().assert_same(restriction.ctx());
-    let map = domain.try_unwrap()?;
+    let map = domain.unwrap();
     if range {
-        map.try_intersect_range(restriction)?.try_wrap()
+        Ok(map.intersect_range(restriction)?.wrap())
     } else {
-        map.try_intersect_domain(restriction)?.try_wrap()
+        Ok(map.intersect_domain(restriction)?.wrap())
     }
 }
 
@@ -291,13 +292,13 @@ macro_rules! piecewise_operations {
                 if domain.basic_sets().all(|basic| basic.local_space().n_div() == 0) {
                     return f(domain, value);
                 }
-                for basic in domain.try_compute_divs()?.basic_sets() {
+                for basic in domain.compute_divs()?.basic_sets() {
                     self.ctx().check_tick()?;
                     if basic.local_space().n_div() == 0 {
                         f(Set::from_basic_set(basic), value.clone())?;
                         continue;
                     }
-                    let basic = basic.try_lift()?;
+                    let basic = basic.lift()?;
                     let space = basic.space().clone();
                     f(Set::from_basic_set(basic), value.lift_with_domain(&space)?)?;
                 }
@@ -316,7 +317,7 @@ macro_rules! piecewise_operations {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.space(), other.space())?;
+            check_named_alignment(self.space(), other.space());
             let mut left = self.try_align_params(other.space())?;
             let right = other.try_align_params(left.space())?;
             if left.domain_space() != right.domain_space() || !PwMeta::<$value>::same_kind(left.core.meta(), right.core.meta()) {
@@ -348,7 +349,7 @@ macro_rules! piecewise_operations {
             if value.domain_space() != domain.space() {
                 return Err(invalid("piecewise polynomial and restriction spaces differ"));
             }
-            value.restrict(|set| set.try_intersect(domain.clone()))
+            value.restrict(|set| set.intersect(domain.clone()).map_err(Into::into))
         }
 
         /// Remove the given domain from the expression.
@@ -363,7 +364,7 @@ macro_rules! piecewise_operations {
             if value.domain_space() != domain.space() {
                 return Err(invalid("piecewise polynomial and restriction spaces differ"));
             }
-            value.restrict(|set| set.try_subtract(domain.clone()))
+            value.restrict(|set| set.subtract(domain.clone()).map_err(Into::into))
         }
 
         /// Restrict the expression to the given parameter constraints.
@@ -375,7 +376,7 @@ macro_rules! piecewise_operations {
             let params = params.borrow().clone();
             self.ctx().assert_same(params.ctx());
             let (value, params) = self.align_set(params)?;
-            value.restrict(|domain| domain.try_intersect_params(params.clone()))
+            value.restrict(|domain| domain.intersect_params(params.clone()).map_err(Into::into))
         }
 
         /// Restrict the input tuple of the wrapped domain.
@@ -419,7 +420,7 @@ macro_rules! piecewise_operations {
             if pos >= self.dim(dim) || !value.is_integer() {
                 return Err(invalid("invalid piecewise polynomial fix dimension or value"));
             }
-            self.restrict(|domain| domain.try_fix_val(dim, pos, &value))
+            self.restrict(|domain| domain.fix_val(dim, pos, &value).map_err(Into::into))
         }
 
         /// Align the parameters to the model by identifier.
@@ -430,7 +431,7 @@ macro_rules! piecewise_operations {
         pub fn try_align_params(self, model: &Space) -> IslResult<Self> {
             self.ctx().assert_same(model.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.space(), model)?;
+            check_named_alignment(self.space(), model);
             if parameters_match(self.space(), model) {
                 return Ok(self);
             }
@@ -448,7 +449,7 @@ macro_rules! piecewise_operations {
         fn align_set(self, mut set: Set) -> IslResult<(Self, Set)> {
             self.ctx().assert_same(set.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.space(), set.space())?;
+            check_named_alignment(self.space(), set.space());
             let value = self.try_align_params(set.space())?;
             set.align_params_to_mut(value.space());
             Ok((value, set))
@@ -461,7 +462,7 @@ macro_rules! piecewise_operations {
                 result.ctx().check_tick()?;
                 let domain = f(piece.domain)?;
                 if !domain.plain_is_empty() {
-                    let value = piece.value.try_substitute_equalities(domain.clone().try_affine_hull()?)?;
+                    let value = piece.value.try_substitute_equalities(domain.clone().affine_hull()?)?;
                     result = result.add_piece(domain, value);
                 }
             }
@@ -512,7 +513,7 @@ macro_rules! piecewise_operations {
                     }
                 }
                 if let Some(i) = found {
-                    groups[i].0 = groups[i].0.clone().try_union(piece.domain)?;
+                    groups[i].0 = groups[i].0.clone().union(piece.domain)?;
                 } else {
                     groups.push((piece.domain, piece.value));
                 }
@@ -525,27 +526,27 @@ macro_rules! piecewise_operations {
                 return Ok(Self { core: result });
             }
             if !params {
-                context = context.try_compute_divs()?;
+                context = context.compute_divs()?;
             }
             for (domain, item) in groups {
                 ctx.check_tick()?;
                 if domain.space() == context.space()
-                    && (domain.plain_is_equal(&context) || domain.try_is_equal(&context)?)
+                    && (domain.plain_is_equal(&context) || domain.is_equal(&context)?)
                 {
                     let item = item.try_gist(context.clone())?;
                     let universe = Set::universe(domain.set_space());
                     return Ok(Self { core: PwCore::empty(result.space().clone(), result.meta().clone()).add_piece(universe, item) });
                 }
                 let intersection = if params {
-                    domain.clone().try_intersect_params(context.clone())?
+                    domain.clone().intersect_params(context.clone())?
                 } else {
-                    domain.clone().try_intersect(context.clone())?
+                    domain.clone().intersect(context.clone())?
                 };
                 if intersection.plain_is_empty() {
                     continue;
                 }
                 let item = item.try_gist(intersection)?;
-                let domain = if params { domain.try_gist_params(context.clone())? } else { domain.try_gist(context.clone())? };
+                let domain = if params { domain.gist_params(context.clone())? } else { domain.gist(context.clone())? };
                 result = result.add_piece(domain, item);
             }
             Ok(Self { core: result })
@@ -628,7 +629,7 @@ macro_rules! piecewise_operations {
             *PwMeta::<$value>::domain_space_mut(&mut meta).expect("polynomial domain") = space.clone();
             let result = PwCore::empty(with_expression_domain(self.space().clone(), &space), meta);
             Ok(Self { core: transform_pieces(self.core, result, |domain, value| {
-                Ok((domain.try_params()?, value.try_project_domain_on_params()?))
+                Ok((domain.params()?, value.try_project_domain_on_params()?))
             })? })
         }
 
@@ -774,7 +775,7 @@ macro_rules! union_polynomial_domain {
         pub fn try_align_params(self, model: &Space) -> IslResult<Self> {
             self.ctx().assert_same(model.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.parameter_space(), model)?;
+            check_named_alignment(self.parameter_space(), model);
             if parameters_match(self.parameter_space(), model) {
                 return Ok(self);
             }
@@ -885,7 +886,7 @@ macro_rules! union_polynomial_domain {
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             if domain.is_params() {
-                return self.try_intersect_params(domain.try_as_set()?);
+                return self.try_intersect_params(domain.as_set()?);
             }
             self.match_domains(domain, false, <$entry>::try_intersect_domain)
         }
@@ -911,7 +912,7 @@ macro_rules! union_polynomial_domain {
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
             if domain.is_params() {
-                return self.try_gist_params(domain.try_as_set()?);
+                return self.try_gist_params(domain.as_set()?);
             }
             self.match_domains(domain, false, <$entry>::try_gist)
         }
@@ -944,7 +945,7 @@ macro_rules! union_polynomial_domain {
             if !space.is_set() {
                 return Err(invalid("expected set space"));
             }
-            check_named_alignment(self.parameter_space(), &space)?;
+            check_named_alignment(self.parameter_space(), &space);
             let value = self.try_align_params(&space)?;
             let (space, _) = space.align_params_to(value.parameter_space());
             value.map_entries(|entry| {
@@ -977,7 +978,7 @@ macro_rules! union_polynomial_domain {
         fn match_wrapped(self, domain: UnionSet, range: bool) -> IslResult<Self> {
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.parameter_space(), domain.parameter_space())?;
+            check_named_alignment(self.parameter_space(), domain.parameter_space());
             let value = self.try_align_params(domain.parameter_space())?;
             let domain = domain.align_params(value.parameter_space());
             value.map_entries(|entry| {
@@ -1003,7 +1004,7 @@ macro_rules! union_polynomial_domain {
         ) -> IslResult<Self> {
             self.ctx().assert_same(domain.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.parameter_space(), domain.parameter_space())?;
+            check_named_alignment(self.parameter_space(), domain.parameter_space());
             let value = self.try_align_params(domain.parameter_space())?;
             let domain = domain.align_params(value.parameter_space());
             value.map_entries(|entry| {
@@ -1040,7 +1041,7 @@ macro_rules! union_polynomial_domain {
         fn with_params(self, mut params: Set, f: impl Fn($entry, Set) -> IslResult<$entry>) -> IslResult<Self> {
             self.ctx().assert_same(params.ctx());
             self.ctx().check_tick()?;
-            check_named_alignment(self.parameter_space(), params.space())?;
+            check_named_alignment(self.parameter_space(), params.space());
             let value = self.try_align_params(params.space())?;
             params.align_params_to_mut(value.parameter_space());
             value.map_entries(|entry| f(entry, params.clone()).map(Some))
@@ -1349,7 +1350,7 @@ impl PwQPolynomial {
             Self::empty_with_domain(value.space().clone(), value.domain_space().clone());
         for (domain, aff) in value.into_pieces() {
             result.ctx().check_tick()?;
-            result = result.add_piece(domain, QPolynomial::try_from_aff(aff)?);
+            result = result.add_piece(domain, QPolynomial::from_aff(aff));
         }
         Ok(result)
     }
@@ -1434,7 +1435,7 @@ impl PwQPolynomial {
     ) -> IslResult<Self> {
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.space(), other.space())?;
+        check_named_alignment(self.space(), other.space());
         let left = self.try_align_params(other.space())?;
         let right = other.try_align_params(left.space())?;
         Ok(Self {
@@ -1559,7 +1560,7 @@ impl PwQPolynomial {
         if parameters_match(self.domain_space(), point.space()) {
             return eval_aligned_pw_qpolynomial(self, point);
         }
-        check_named_alignment(self.domain_space(), point.space())?;
+        check_named_alignment(self.domain_space(), point.space());
         let aligned = self.clone().try_align_params(point.space())?;
         if point.space().n_param() != aligned.domain_space().n_param() {
             return Err(invalid("no value specified for some parameters"));
@@ -1748,7 +1749,7 @@ fn eval_aligned_pw_qpolynomial(pw: &PwQPolynomial, point: &Point) -> IslResult<V
     }
     for (domain, qp) in pw.pieces() {
         pw.ctx().check_tick()?;
-        if domain.try_contains_point(point)? {
+        if domain.contains_point(point)? {
             return qp.try_eval(point);
         }
     }
@@ -1774,13 +1775,11 @@ fn split_periods(
             continue;
         }
         let objective = IntVec::from_ints(ctx, row[1..=width].to_vec());
-        let LpResult::Optimal { value: min, .. } =
-            domain.try_solve_lp_rounded(false, &objective, 1)?
+        let LpResult::Optimal { value: min, .. } = domain.solve_lp_rounded(false, &objective, 1)?
         else {
             continue;
         };
-        let LpResult::Optimal { value: max, .. } =
-            domain.try_solve_lp_rounded(true, &objective, 1)?
+        let LpResult::Optimal { value: max, .. } = domain.solve_lp_rounded(true, &objective, 1)?
         else {
             continue;
         };
@@ -1804,7 +1803,7 @@ fn split_periods(
                     Constraint::inequality(local, IntVec::from_ints(ctx, upper)),
                 ],
             );
-            let slice = domain.clone().try_intersect(Set::from_basic_set(slice))?;
+            let slice = domain.clone().intersect(Set::from_basic_set(slice))?;
             if !slice.plain_is_empty() {
                 result = split_periods(result, slice, qp.clone().fix_div(i, &min)?, max_periods)?;
             }
@@ -1875,7 +1874,7 @@ impl UnionPwQPolynomial {
         let value = value.try_align_params(result.parameter_space())?;
         let core = result.core.insert_with(value, |entry, other| {
             *entry = entry.clone().try_add(other)?;
-            Ok(())
+            IslResult::Ok(())
         })?;
         Ok(Self { core })
     }
@@ -1920,7 +1919,7 @@ impl UnionPwQPolynomial {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.parameter_space(), other.parameter_space())?;
+        check_named_alignment(self.parameter_space(), other.parameter_space());
         let mut result = self.try_align_params(other.parameter_space())?;
         for entry in other.core.into_entries() {
             result = result.try_add_pw_qpolynomial(entry)?;
@@ -1948,7 +1947,7 @@ impl UnionPwQPolynomial {
         let other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.parameter_space(), other.parameter_space())?;
+        check_named_alignment(self.parameter_space(), other.parameter_space());
         let value = self.try_align_params(other.parameter_space())?;
         let other = other.try_align_params(value.parameter_space())?;
         value.map_entries(|entry| {
@@ -2112,13 +2111,13 @@ fn multiplicative(
     }
     let constant = if dim_size(domain.space(), SetDim::Set) == 0 {
         Some(ctx.val(1))
-    } else if !domain.try_is_bounded()? {
+    } else if !domain.is_bounded()? {
         Some(ctx.val_infty())
     } else {
         None
     };
     if let Some(value) = constant {
-        let domain = domain.try_params()?;
+        let domain = domain.params()?;
         let value = QPolynomial::val_on_domain(domain.set_space(), value);
         return PwQPolynomial::try_from_piece(Set::from_basic_set(domain), value);
     }
@@ -2152,7 +2151,7 @@ fn multiplicative_compressed(
             ctx.check_tick()?;
             let factor = multiplicative_base(BasicSet::from_core(factor), f)?;
             result = result.clone().try_mul(factor)?;
-            Ok(true)
+            IslResult::Ok(true)
         },
         tick,
     )?;
@@ -2165,7 +2164,7 @@ fn multiplicative_base(
 ) -> IslResult<PwQPolynomial> {
     let ctx = domain.ctx().clone();
     let count = domain.n_equality() + domain.n_inequality();
-    let domain = domain.try_remove_redundancies()?.try_detect_equalities()?;
+    let domain = domain.remove_redundancies()?.detect_equalities()?;
     if domain.n_equality() != 0 || domain.n_equality() + domain.n_inequality() < count {
         return multiplicative(domain, f);
     }

@@ -10,7 +10,7 @@ use super::{
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
 use crate::storage::{DenseRows, RowLayout};
-use crate::{GbrMode, IslError, IslResult};
+use crate::{GbrMode, LimitResult};
 
 fn construct_column(a: &mut DenseRows, b: &mut DenseRows, row: usize, col: usize) {
     let pivot = a.row(row).to_vec();
@@ -52,7 +52,7 @@ pub(crate) fn affine_hull_pair(
     a: &mut BasicRelationData,
     mut b: BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     debug_assert_eq!(a.eq.columns(), b.eq.columns());
     let mut row = 0;
     for col in (0..a.eq.columns()).rev() {
@@ -81,11 +81,10 @@ pub(crate) fn affine_hull_pair(
             }
         }
     }
-    if row != a.eq.rows() {
-        return Err(IslError::Internal(
-            "affine hull requires echelon equalities".into(),
-        ));
-    }
+    assert!(
+        row == a.eq.rows(),
+        "affine hull requires echelon equalities"
+    );
     simplify::normalize_constraints(a, tick)
 }
 
@@ -101,7 +100,7 @@ fn outside_point(
     up: bool,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     let data = tab.bmap.as_ref().expect("tracked relation");
     let mut point = data
         .sample
@@ -130,7 +129,7 @@ fn add_adjacent_points(
     mut witness: Vec<Int>,
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for i in 1..witness.len() {
         for direction in [Int::from(-1), Int::one()] {
             tick()?;
@@ -154,7 +153,7 @@ fn extend_affine_hull(
     data: Option<&BasicRelationData>,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let dim = tab.var.len();
     tab.extend_cons(2 * dim + 1);
     for _ in 0..dim {
@@ -189,7 +188,7 @@ fn bounded_hull(
     mut data: BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicRelationData> {
+) -> LimitResult<BasicRelationData> {
     if simplify::plain_is_empty(&data) {
         return Ok(data);
     }
@@ -248,7 +247,7 @@ fn affine_hull_with_cone(
     cone: &BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicRelationData> {
+) -> LimitResult<BasicRelationData> {
     let dim = cone.layout().outputs;
     let bounded = cone.eq.rows();
     let eq = simplify::matrix_from_rows(&cone.eq, 0..bounded, 1 + dim);
@@ -280,7 +279,7 @@ fn underlying_hull(
     data: BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicRelationData> {
+) -> LimitResult<BasicRelationData> {
     if simplify::plain_is_empty(&data) {
         return Ok(data);
     }
@@ -301,7 +300,7 @@ fn equalities_in_underlying_set(
     data: &BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicRelationData> {
+) -> LimitResult<BasicRelationData> {
     let mut underlying = data.clone();
     underlying.update_layout(RowLayout::for_set(0, data.layout().variable_width(), 0));
     underlying.div = DenseRows::empty(1 + data.eq.columns());
@@ -320,7 +319,7 @@ pub(crate) fn detect_equalities(
     data: &mut BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if data.ineq.rows() == 0
         || data.flags.get().contains(F::EMPTY)
         || data.flags.get().contains(F::ALL_EQUALITIES)
@@ -352,7 +351,7 @@ pub(crate) fn basic_affine_hull(
     data: &mut BasicRelationData,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     detect_equalities(data, gbr, tick)?;
     simplify::plain_affine_hull(data, tick)
 }
@@ -360,7 +359,7 @@ pub(crate) fn basic_affine_hull(
 pub(crate) fn make_strides_explicit(
     data: &mut BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if (0..data.div.rows()).all(|i| simplify::div_is_known(data, i)) {
         return Ok(());
     }
@@ -383,7 +382,8 @@ pub(crate) fn make_strides_explicit(
         .submatrix(0..count, 0..count)
         .to_owned()
         .linear_to_affine(&mut *tick)?
-        .hermite_right_inverse(&mut *tick)?;
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let mut b = super::raw_mat::RawMat::zero(1 + count, first);
     b.row_mut(0)[0] = Int::one();
     for i in 0..count {
@@ -412,17 +412,15 @@ pub(crate) fn tab_detect_equalities(
     cone: &Tab,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let snapshot = tab.snap();
     tab.basis = None;
     sample::set_initial_basis_with_cone(tab, cone, tick)?;
-    let samples = tab
-        .samples
-        .as_ref()
-        .ok_or_else(|| IslError::Internal("missing tableau samples".into()))?;
-    if tab.n_sample <= tab.n_outside {
-        return Err(IslError::Internal("missing interior tableau sample".into()));
-    }
+    let samples = tab.samples.as_ref().expect("missing tableau samples");
+    assert!(
+        tab.n_sample > tab.n_outside,
+        "missing interior tableau sample"
+    );
     let witness = samples.row(tab.n_outside).to_vec();
     *tab.bmap
         .as_ref()

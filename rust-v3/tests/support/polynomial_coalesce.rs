@@ -13,6 +13,7 @@ fn stage3a_polynomial_coalescing_matches_c() {
     let interval = |lo, hi| {
         Set::universe(space.clone())
             .lower_bound_val(SetDim::Set, 0, lo)
+            .unwrap()
             .upper_bound_val(SetDim::Set, 0, hi)
     };
     let a = interval(0, 2);
@@ -20,10 +21,10 @@ fn stage3a_polynomial_coalescing_matches_c() {
     let full = interval(0, 5);
     let x = QPolynomial::variable(local.clone(), 0);
     let piecewise = PwQPolynomial::empty(space.clone())
-        .add_piece(a.clone(), x.clone())
-        .add_piece(b.clone(), x.clone());
+        .add_piece(a.clone().unwrap(), x.clone())
+        .add_piece(b.clone().unwrap(), x.clone());
     let union = UnionPwQPolynomial::empty(ctx.params_space(0)).add_piece(piecewise.clone());
-    let expected = PwQPolynomial::empty(space.clone()).add_piece(full.clone(), x.clone());
+    let expected = PwQPolynomial::empty(space.clone()).add_piece(full.clone().unwrap(), x.clone());
     for actual in [
         piecewise.coalesce(),
         union.coalesce().entries().next().unwrap(),
@@ -45,11 +46,11 @@ fn stage3a_polynomial_coalescing_matches_c() {
         .add_piece(x)
         .add_piece(QPolynomial::constant(local, ctx.val(4)));
     let piecewise = PwQPolynomialFold::empty(FoldKind::Max, space.clone())
-        .add_piece(a, fold.clone())
-        .add_piece(b, fold.clone());
+        .add_piece(a.unwrap(), fold.clone())
+        .add_piece(b.unwrap(), fold.clone());
     let union = UnionPwQPolynomialFold::empty(FoldKind::Max, ctx.params_space(0))
         .add_piece(piecewise.clone());
-    let expected = PwQPolynomialFold::empty(FoldKind::Max, space).add_piece(full, fold);
+    let expected = PwQPolynomialFold::empty(FoldKind::Max, space).add_piece(full.unwrap(), fold);
     for actual in [
         piecewise.coalesce(),
         union.coalesce().entries().next().unwrap(),

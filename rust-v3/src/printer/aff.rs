@@ -234,8 +234,8 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
                 self.pw_aff_body(pw)?;
                 self.text(" }")
             }
-            OutputFormat::C if !pw.is_empty() => {
-                let build = AstBuild::try_from_context(pw.domain())?;
+            OutputFormat::C if !pw.plain_is_empty() => {
+                let build = AstBuild::try_from_context(pw.domain()?)?;
                 let expr = build.try_expr_from_pw_aff(pw.clone())?;
                 self.write_ast_expr(&expr)
             }
@@ -249,7 +249,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
     }
 
     fn pw_aff_body(&mut self, pw: &PwAff) -> IslResult<()> {
-        if pw.is_empty() {
+        if pw.plain_is_empty() {
             return self.empty_pw_body(pw.space());
         }
         for (i, (domain, aff)) in pw.pieces().enumerate() {
@@ -290,13 +290,13 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
                 self.pw_multi_aff_body(pw)?;
                 self.text(" }")
             }
-            OutputFormat::C if !pw.is_empty() => self.pw_multi_aff_c(pw),
+            OutputFormat::C if !pw.plain_is_empty() => self.pw_multi_aff_c(pw),
             _ => Err(self.unsupported("pw_multi_aff")),
         }
     }
 
     fn pw_multi_aff_body(&mut self, pw: &PwMultiAff) -> IslResult<()> {
-        if pw.is_empty() {
+        if pw.plain_is_empty() {
             return self.empty_pw_body(pw.space());
         }
         let space = expression_domain_space(pw.space());
@@ -392,7 +392,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
                 return p.name(&domain, SpaceDim::Set, i, false);
             }
             let entry = value.at(i);
-            if entry.is_empty() {
+            if entry.plain_is_empty() {
                 return p.text("(0 : false)");
             }
             let wrap = entry.len() != 1

@@ -463,7 +463,7 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
         let equality = Constraint::equality(local.clone(), ctx.int_vec([-1, 1]));
         let universe = BasicSet::from_local_space(local.clone());
         let constrained = universe.clone().add_constraint(equality.clone());
-        assert!(universe.is_universe());
+        assert!(universe.is_universe().unwrap());
         assert_eq!(constrained.n_equality(), 1);
         assert!(constrained.constraints()[0].plain_is_equal(&equality));
         assert!(!universe.plain_is_equal(&constrained));
@@ -474,7 +474,7 @@ fn affine_constraints_and_relations_keep_exact_rows_and_cow_state() {
 
         let explicit_empty = BasicSet::empty(set_space(&ctx, 0, 1));
         assert!(explicit_empty.is_explicit_empty());
-        assert!(!explicit_empty.is_universe());
+        assert!(!explicit_empty.is_universe().unwrap());
         assert!(Set::from_basic_set(explicit_empty.clone()).plain_is_empty());
         assert!(
             Set::empty(set_space(&ctx, 0, 1))
@@ -735,7 +735,7 @@ fn operation_control_cross_thread_cancellation_stops_graph_traversal() {
 
         drop(start_cancel);
         thread.join().expect("cancellation thread");
-        assert_eq!(result, Err(IslError::Aborted));
+        assert_eq!(result, Err(IslError::Limit(isl::LimitError::Aborted)));
         assert!(ctx.is_aborted());
         assert!(token.is_cancelled());
         assert!(peer.is_cancelled());
@@ -752,7 +752,7 @@ fn operation_control_resume_invalidates_tokens_and_preserves_count() {
         ctx.abort();
         assert!(ctx.is_aborted());
         assert!(stale.is_cancelled());
-        assert_eq!(ctx.check(), Err(IslError::Aborted));
+        assert_eq!(ctx.check(), Err(isl::LimitError::Aborted));
         assert_eq!((one + two).to_i64(), Some(3));
         assert_eq!(ctx.val(4).to_i64(), Some(4));
         let operations = ctx.operations();
@@ -771,7 +771,7 @@ fn operation_control_resume_invalidates_tokens_and_preserves_count() {
         .expect("stale token thread");
         assert_eq!(ctx.check(), Ok(()));
         fresh.cancel();
-        assert_eq!(ctx.check(), Err(IslError::Aborted));
+        assert_eq!(ctx.check(), Err(isl::LimitError::Aborted));
         ctx.resume();
         assert_eq!(ctx.check(), Ok(()));
     });
@@ -787,18 +787,18 @@ fn operation_control_quota_allows_exact_limit_and_recovers_on_reset() {
         assert_eq!(ctx.check(), Ok(()));
         assert_eq!(
             ctx.check(),
-            Err(IslError::QuotaExceeded { max_operations: 2 })
+            Err(isl::LimitError::QuotaExceeded { max_operations: 2 })
         );
         assert_eq!(ctx.operations(), 2);
         assert_eq!(ctx.val(3).to_i64(), Some(3));
         assert_eq!(ctx.operations(), 3);
 
         ctx.abort();
-        assert_eq!(ctx.check(), Err(IslError::Aborted));
+        assert_eq!(ctx.check(), Err(isl::LimitError::Aborted));
         ctx.resume();
         assert_eq!(
             ctx.check(),
-            Err(IslError::QuotaExceeded { max_operations: 2 })
+            Err(isl::LimitError::QuotaExceeded { max_operations: 2 })
         );
         ctx.reset_operations();
         assert_eq!(ctx.check(), Ok(()));
@@ -829,7 +829,10 @@ fn operation_control_nested_budgets_restore_limits_and_accumulate_counts() {
             assert_eq!(ctx.operations(), 3);
             ctx.check()
         });
-        assert_eq!(result, Err(IslError::QuotaExceeded { max_operations: 3 }));
+        assert_eq!(
+            result,
+            Err(isl::LimitError::QuotaExceeded { max_operations: 3 })
+        );
         assert_eq!(ctx.max_operations(), 8);
         assert_eq!(ctx.operations(), 4);
         assert_eq!(ctx.check(), Ok(()));
@@ -842,7 +845,7 @@ fn operation_budget_restores_limits_when_the_callback_panics() {
     Context::with(|ctx| {
         ctx.set_max_operations(5);
         let panic = catch_unwind(AssertUnwindSafe(|| {
-            let _ = ctx.with_max_operations::<()>(1, |ctx| {
+            let _ = ctx.with_max_operations::<(), isl::LimitError>(1, |ctx| {
                 ctx.check().expect("one operation fits");
                 panic!("callback failed");
             });
@@ -862,26 +865,26 @@ fn operation_control_right_inverse_checks_quota_inside_reduction() {
         let previous_operations = ctx.operations();
 
         // The entry and first pivot checks fit. The first elimination check exceeds the quota.
-        let limited = ctx.with_max_operations(2, |_| matrix.try_right_inverse());
+        let limited = ctx.with_max_operations(2, |_| matrix.right_inverse());
         assert_eq!(
             limited.expect_err("elimination needs more operations"),
-            IslError::QuotaExceeded { max_operations: 2 }
+            isl::MatrixError::Limit(isl::LimitError::QuotaExceeded { max_operations: 2 })
         );
         assert_eq!(ctx.operations(), previous_operations + 2);
         assert!(matrix.is_equal(&ctx.int_mat(entries)));
 
         ctx.abort();
         assert_eq!(
-            matrix.try_right_inverse().expect_err("aborted context"),
-            IslError::Aborted
+            matrix.right_inverse().expect_err("aborted context"),
+            isl::MatrixError::Limit(isl::LimitError::Aborted)
         );
         ctx.resume();
         let before = ctx.operations();
-        let actual = matrix.try_right_inverse().expect("resumed context");
+        let actual = matrix.right_inverse().expect("resumed context");
         assert!(actual.is_equal(&expected));
         let cost = ctx.operations() - before;
         assert!(
-            ctx.with_max_operations(cost, |_| matrix.try_right_inverse())
+            ctx.with_max_operations(cost, |_| matrix.right_inverse())
                 .expect("exact operation budget")
                 .is_equal(&expected)
         );
@@ -889,9 +892,9 @@ fn operation_control_right_inverse_checks_quota_inside_reduction() {
         let rank_deficient = ctx.int_mat(vec![vec![1, 2], vec![2, 4]]);
         assert_eq!(
             rank_deficient
-                .try_right_inverse()
+                .right_inverse()
                 .expect_err("rank-deficient matrix"),
-            IslError::Matrix(MatrixError::RankDeficient)
+            MatrixError::RankDeficient
         );
     });
 }

@@ -7,7 +7,7 @@ use crate::{
 };
 
 fn invalid(message: &str) -> IslError {
-    IslError::Invalid(message.into())
+    IslError::__Bridge(message.into())
 }
 
 fn from_row(local: &LocalSpace, row: Vec<Int>) -> Aff {
@@ -81,13 +81,13 @@ fn div_parts(local: &LocalSpace, position: usize) -> IslResult<(Aff, Int)> {
     ))
 }
 
-fn shift(aff: Aff, constant: Int) -> IslResult<Aff> {
+fn shift(aff: Aff, constant: Int) -> Aff {
     let value = Val::from_integer(aff.ctx(), constant);
-    aff.try_add_constant_val(value)
+    aff.add_constant_val(value)
 }
 
-fn oppose(aff: Aff, denominator: &Int) -> IslResult<Aff> {
-    shift(aff.try_scale_val(-1)?, denominator - &Int::one())
+fn oppose(aff: Aff, denominator: &Int) -> Aff {
+    shift(aff.scale_val(-1), denominator - &Int::one())
 }
 
 impl AstBuild {
@@ -103,8 +103,10 @@ impl AstBuild {
     }
 
     fn aff_nonnegative(&self, aff: &Aff) -> IslResult<bool> {
-        let negative = Set::from_basic_set(aff.clone().try_neg_basic_set()?);
-        intersect_domain(negative, self.context().clone())?.try_is_empty()
+        let negative = Set::from_basic_set(aff.clone().neg_basic_set()?);
+        intersect_domain(negative, self.context().clone())?
+            .is_empty()
+            .map_err(Into::into)
     }
 
     fn division_term(
@@ -120,7 +122,7 @@ impl AstBuild {
             if self.aff_nonnegative(&numerator)? {
                 operator = AstOp::PositiveDivQ;
             } else {
-                let opposite = oppose(numerator.clone(), &denominator)?;
+                let opposite = oppose(numerator.clone(), &denominator);
                 if self.aff_nonnegative(&opposite)? {
                     *coefficient = -&*coefficient;
                     numerator = opposite;
@@ -129,7 +131,7 @@ impl AstBuild {
                     self.division_shift(&numerator, &denominator, coefficient, constant)?
                 {
                     *constant -= &(&*coefficient * &amount);
-                    numerator = shift(numerator, &denominator * &amount)?;
+                    numerator = shift(numerator, &denominator * &amount);
                     operator = AstOp::PositiveDivQ;
                 }
             }
@@ -149,7 +151,7 @@ impl AstBuild {
         }
         let available = constant.div_floor(coefficient);
         if available.is_zero()
-            || !self.aff_nonnegative(&shift(numerator.clone(), denominator * &available)?)?
+            || !self.aff_nonnegative(&shift(numerator.clone(), denominator * &available))?
         {
             return Ok(None);
         }
@@ -157,7 +159,7 @@ impl AstBuild {
             Set::universe(set_space(numerator.local_space().space())?),
             self.context().clone(),
         )?;
-        let minimum = domain.try_min_val(numerator)?;
+        let minimum = domain.min_val(numerator)?;
         let (value, unit) = minimum
             .finite_parts()
             .ok_or_else(|| invalid("cannot determine minimum of division numerator"))?;
@@ -266,9 +268,9 @@ impl AstBuild {
                 continue;
             };
             if denominator == Int::from_i64(2) && finite(&argument)?.1[0] == Int::from_i64(-1) {
-                term = oppose(term, &denominator)?;
+                term = oppose(term, &denominator);
                 sign = -sign;
-                argument = shift(argument, Int::one())?;
+                argument = shift(argument, Int::one());
             }
             let factor = &(&*coefficient / &denominator) * &Int::from_i64(sign);
             let expr = self.lower_division(AstOp::PositiveDivR, &argument, denominator)?;
@@ -281,14 +283,14 @@ impl AstBuild {
             *target = add(target.clone(), expr);
             *coefficient = Int::zero();
             let factor = Val::from_integer(self.ctx(), factor);
-            let term = term.try_scale_val(factor)?;
+            let term = term.scale_val(factor);
             correction = Some(match correction {
-                Some(previous) => previous.try_add(term)?,
+                Some(previous) => previous.add(term),
                 None => term,
             });
         }
         if let Some(correction) = correction {
-            result.affine = from_row(local, row).try_add(correction)?;
+            result.affine = from_row(local, row).add(correction);
         }
         Ok(())
     }
@@ -300,7 +302,7 @@ impl AstBuild {
     ) -> IslResult<Option<(Aff, Aff, i64)>> {
         if let Some((mut candidate, sign)) = self.modulo_constraint(&numerator, denominator)? {
             let term = if sign < 0 {
-                oppose(numerator, denominator)?
+                oppose(numerator, denominator)
             } else {
                 numerator
             };
@@ -313,13 +315,13 @@ impl AstBuild {
             } else {
                 delta
             };
-            candidate = shift(candidate, delta)?;
+            candidate = shift(candidate, delta);
             return Ok(Some((term, candidate, sign)));
         }
         if self.aff_nonnegative(&numerator)? {
             return Ok(Some((numerator.clone(), numerator, 1)));
         }
-        let opposite = oppose(numerator, denominator)?;
+        let opposite = oppose(numerator, denominator);
         if self.aff_nonnegative(&opposite)? {
             return Ok(Some((opposite.clone(), opposite, -1)));
         }
@@ -341,10 +343,7 @@ impl AstBuild {
             Set::universe(set_space(local.space())?),
             self.context().clone(),
         )?;
-        let hull = domain
-            .try_simple_hull()?
-            .try_remove_divs()?
-            .try_remove_redundancies()?;
+        let hull = domain.simple_hull()?.remove_divs()?.remove_redundancies()?;
         let mut best: Option<(Vec<Int>, i64)> = None;
         let mut partial: Option<Vec<Int>> = None;
         for constraint in hull.constraints() {
@@ -517,7 +516,7 @@ impl AstBuild {
 
     fn lower_basic_set(&self, basic: &BasicSet) -> IslResult<AstExpr> {
         let domain = intersect_domain(Set::from_basic_set(basic.clone()), self.context().clone())?;
-        if domain.try_is_empty()? {
+        if domain.is_empty()? {
             return Ok(self.integer(Int::zero()));
         }
         let constraints = sort_constraints(basic.try_constraints_without_div_definitions()?);
@@ -550,7 +549,7 @@ impl AstBuild {
                 initial = false;
                 basic
             } else {
-                basic.try_gist(domain.clone().try_simple_hull()?)?
+                basic.gist(domain.clone().simple_hull()?)?
             };
             let test = self.lower_basic_set(&basic)?;
             expression = match (zero(&expression), zero(&test)) {
@@ -559,8 +558,8 @@ impl AstBuild {
                 _ => expression.or(test),
             };
             if basics.peek().is_some() {
-                let remaining = domain.clone().try_subtract(original)?.try_simple_hull()?;
-                domain = domain.try_intersect(Set::from_basic_set(remaining))?;
+                let remaining = domain.clone().subtract(original)?.simple_hull()?;
+                domain = domain.intersect(Set::from_basic_set(remaining))?;
             }
         }
         Ok(expression)
@@ -580,20 +579,20 @@ impl AstBuild {
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
         if let Some(projection) = self.schedule_projection()? {
-            set = set.try_preimage_multi_aff(projection)?;
+            set = set.preimage_multi_aff(projection)?;
         }
-        set = set.try_compute_divs()?;
+        set = set.compute_divs()?;
         if !set.space().is_params()
             && let Some(values) = &self.0.values
         {
-            set = set.try_preimage_multi_aff(values.clone())?;
+            set = set.preimage_multi_aff(values.clone())?;
         }
         let set = if self.context().space().is_params() {
-            set.try_gist_params(self.context().clone())?
+            set.gist_params(self.context().clone())?
         } else if set.space().is_params() {
-            set.try_gist(self.context().clone().try_params()?)?
+            set.gist(self.context().clone().params()?)?
         } else {
-            set.try_gist(self.context().clone())?
+            set.gist(self.context().clone())?
         };
         self.lower_set(&set)
     }
@@ -643,11 +642,11 @@ impl Piece {
     fn extend(&mut self, build: &AstBuild, domain: &Set, affine: &Aff) -> IslResult<bool> {
         if self.operator.is_none() {
             let (previous_domain, previous_affine) = &mut self.parts[0];
-            let equal = affine.clone().try_eq_set(previous_affine.clone())?;
-            let same_on_new = domain.try_is_subset(&equal)?;
-            let same_on_old = !same_on_new && previous_domain.try_is_subset(&equal)?;
+            let equal = affine.clone().eq_set(previous_affine.clone())?;
+            let same_on_new = domain.is_subset(&equal)?;
+            let same_on_old = !same_on_new && previous_domain.is_subset(&equal)?;
             if same_on_new || same_on_old {
-                *previous_domain = previous_domain.clone().try_union(domain.clone())?;
+                *previous_domain = previous_domain.clone().union(domain.clone())?;
                 if same_on_old {
                     *previous_affine = affine.clone();
                 }
@@ -682,15 +681,15 @@ impl Piece {
     ) -> IslResult<bool> {
         let domain = intersect_domain(domain.clone(), build.context().clone())?;
         let test = if op == AstOp::Min {
-            Aff::try_ge_set
+            Aff::ge_set
         } else {
-            Aff::try_le_set
+            Aff::le_set
         };
         for (previous_domain, previous) in &self.parts {
             build.ctx().check_tick()?;
             let required = intersect_domain(previous_domain.clone(), build.context().clone())?;
-            if !required.try_is_subset(&test(affine.clone(), previous.clone())?)?
-                || !domain.try_is_subset(&test(previous.clone(), affine.clone())?)?
+            if !required.is_subset(&test(affine.clone(), previous.clone())?)?
+                || !domain.is_subset(&test(previous.clone(), affine.clone())?)?
             {
                 return Ok(false);
             }
@@ -702,10 +701,10 @@ impl Piece {
         let mut domains = Set::empty(set_space(self.parts[0].0.space())?);
         for (domain, _) in &self.parts {
             build.ctx().check_tick()?;
-            domains = domains.try_union(domain.clone())?;
+            domains = domains.union(domain.clone())?;
         }
         if self.operator.is_some() {
-            domains = domains.try_coalesce()?;
+            domains = domains.coalesce()?;
         }
         let restricted = build.clone().restrict_generated(domains.clone())?;
         let mut arguments = Vec::with_capacity(self.parts.len());
@@ -770,7 +769,7 @@ impl AstBuild {
         self.ctx().assert_same(expression.ctx());
         self.ctx().check_tick()?;
         if let Some(projection) = self.schedule_projection()? {
-            expression = expression.try_pullback_multi_aff(projection)?;
+            expression = expression.pullback_multi_aff(projection)?;
         }
         self.lower_pw_aff(expression)
     }
@@ -803,7 +802,7 @@ impl AstBuild {
         if space.tuple_dim(crate::aff::multi_result_tuple(space)) != Some(1) {
             return Err(invalid("expected a single-output mapping"));
         }
-        self.try_expr_from_pw_aff(mapping.try_pw_aff_at(0)?)
+        self.try_expr_from_pw_aff(mapping.pw_aff_at(0)?)
     }
 
     /// Build a scalar expression from a single-output mapping.
@@ -820,18 +819,18 @@ impl AstBuild {
         self.ctx().assert_same(expression.ctx());
         self.ctx().check_tick()?;
         if let Some(values) = &self.0.values {
-            expression = expression.try_pullback_multi_aff(values.clone())?;
+            expression = expression.pullback_multi_aff(values.clone())?;
         }
         let domain = crate::aff::expression_domain_space(expression.space());
         expression = if self.context().space().is_params() && !domain.is_params() {
-            expression.try_gist_params(self.context().clone())?
+            expression.gist_params(self.context().clone())?
         } else if domain.is_params() && !self.context().space().is_params() {
-            expression.try_gist(self.context().clone().try_params()?)?
+            expression.gist(self.context().clone().params()?)?
         } else {
-            expression.try_gist(self.context().clone())?
+            expression.gist(self.context().clone())?
         };
-        let expression = expression.try_coalesce()?;
-        let domain = expression.domain();
+        let expression = expression.coalesce()?;
+        let domain = expression.domain()?;
         let mut pieces: Vec<Piece> = Vec::new();
         for (piece_domain, affine) in expression.pieces() {
             self.ctx().check_tick()?;
@@ -856,7 +855,7 @@ impl AstBuild {
         let mut result = last.1.clone();
         for (condition, expression) in prior.iter().rev() {
             self.ctx().check_tick()?;
-            let guard = self.lower_set(&condition.clone().try_gist(domain.clone())?)?;
+            let guard = self.lower_set(&condition.clone().gist(domain.clone())?)?;
             result = AstExpr::operation(AstOp::Select, vec![guard, expression.clone(), result]);
         }
         Ok(result)
@@ -868,7 +867,7 @@ impl AstBuild {
         PwMultiAff,
         "Builds an array access from a piecewise multi-affine mapping.",
         Access,
-        MultiPwAff::try_from_pw_multi_aff
+        MultiPwAff::from_pw_multi_aff
     );
     lower_multi!(
         try_access_from_multi_pw_aff,
@@ -884,7 +883,7 @@ impl AstBuild {
         PwMultiAff,
         "Builds a call from a piecewise multi-affine mapping.",
         Call,
-        MultiPwAff::try_from_pw_multi_aff
+        MultiPwAff::from_pw_multi_aff
     );
     lower_multi!(
         try_call_from_multi_pw_aff,
@@ -902,7 +901,7 @@ impl AstBuild {
             return Err(invalid("AST mapping and build schedule tuples differ"));
         }
         if let Some(projection) = self.schedule_projection()? {
-            mapping = mapping.try_pullback_multi_aff(projection)?;
+            mapping = mapping.pullback_multi_aff(projection)?;
         }
         self.lower_multi(&mapping, op)
     }

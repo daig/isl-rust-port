@@ -16,9 +16,9 @@
 //! Exact simplex tableau, following the pivot and constraint order in `isl_tab.c`.
 
 use super::{Tick, raw_mat::RawMat, seq, simplify};
+use crate::LimitResult;
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
-use crate::{IslError, IslResult};
 use core::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug)]
@@ -172,10 +172,6 @@ fn sign(value: &Int) -> i32 {
     value.partial_cmp(&0).expect("integer comparison") as i32
 }
 
-fn invariant(message: &str) -> IslError {
-    IslError::Internal(message.into())
-}
-
 impl Tab {
     pub(crate) fn alloc(rows: usize, vars: usize, big_m: bool) -> Self {
         Self {
@@ -277,9 +273,9 @@ impl Tab {
         TabSnap(self.undo.len())
     }
 
-    pub(crate) fn rollback(&mut self, snap: TabSnap, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn rollback(&mut self, snap: TabSnap, tick: &mut Tick<'_>) -> LimitResult<()> {
         if snap.0 > self.undo.len() {
-            return Err(invariant("invalid tableau snapshot"));
+            unreachable!("invalid tableau snapshot");
         }
         self.in_undo = true;
         let result = (|| {
@@ -433,7 +429,7 @@ impl Tab {
         }
     }
 
-    pub(crate) fn pivot(&mut self, row: usize, col: usize, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn pivot(&mut self, row: usize, col: usize, tick: &mut Tick<'_>) -> LimitResult<()> {
         tick()?;
         let width = self.width();
         let column = self.off() + col;
@@ -490,7 +486,7 @@ impl Tab {
         Ok(())
     }
 
-    fn pivot_to_row(&mut self, id: i32, direction: i32, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn pivot_to_row(&mut self, id: i32, direction: i32, tick: &mut Tick<'_>) -> LimitResult<()> {
         let var = self.variable(id);
         if var.is_row {
             return Ok(());
@@ -502,25 +498,21 @@ impl Tab {
         } else {
             self.pivot_row(None, direction, col)
         };
-        self.pivot(
-            row.ok_or_else(|| invariant("no row available for tableau pivot"))?,
-            col,
-            tick,
-        )
+        self.pivot(row.expect("no row available for tableau pivot"), col, tick)
     }
 
-    fn pivot_to_col(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn pivot_to_col(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<()> {
         while self.variable(id).is_row {
             let row = self.variable(id).pos();
             if self.row(row)[1] <= 0 {
                 let col = (self.n_dead..self.col_var.len())
                     .find(|&j| !self.row(row)[self.off() + j].is_zero())
-                    .ok_or_else(|| invariant("no column available for tableau pivot"))?;
+                    .expect("no column available for tableau pivot");
                 return self.pivot(row, col, tick);
             }
             let (r, c) = self
                 .find_pivot(id, None, -1)
-                .ok_or_else(|| invariant("cannot reduce tableau variable to zero"))?;
+                .expect("cannot reduce tableau variable to zero");
             self.pivot(r, c, tick)?;
         }
         Ok(())
@@ -535,7 +527,7 @@ impl Tab {
         }
     }
 
-    fn restore_row(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<i32> {
+    fn restore_row(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<i32> {
         while self.variable(id).is_row {
             let var = self.variable(id);
             if var.index < 0 {
@@ -554,7 +546,7 @@ impl Tab {
         Ok(1)
     }
 
-    fn sign_of_max(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<i32> {
+    fn sign_of_max(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<i32> {
         if self.manifestly_unbounded(id, 1) {
             return Ok(1);
         }
@@ -573,7 +565,7 @@ impl Tab {
         Ok(1)
     }
 
-    fn at_least_one(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<bool> {
+    fn at_least_one(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<bool> {
         if self.manifestly_unbounded(id, 1) {
             return Ok(true);
         }
@@ -593,7 +585,7 @@ impl Tab {
         }
     }
 
-    fn minimum_sign(&mut self, id: i32, integral: bool, tick: &mut Tick<'_>) -> IslResult<i32> {
+    fn minimum_sign(&mut self, id: i32, integral: bool, tick: &mut Tick<'_>) -> LimitResult<i32> {
         if self.manifestly_unbounded(id, -1) {
             return Ok(-1);
         }
@@ -650,7 +642,7 @@ impl Tab {
         }
     }
 
-    fn con_is_redundant(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<bool> {
+    fn con_is_redundant(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<bool> {
         if self.rational {
             self.sign_of_min(id, tick).map(|sign| sign >= 0)
         } else {
@@ -658,7 +650,7 @@ impl Tab {
         }
     }
 
-    pub(crate) fn sign_of_min(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<i32> {
+    pub(crate) fn sign_of_min(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<i32> {
         self.minimum_sign(id, false, tick)
     }
 
@@ -695,9 +687,9 @@ impl Tab {
                 }))
     }
 
-    fn close_row(&mut self, id: i32, temporary: bool) -> IslResult<()> {
+    fn close_row(&mut self, id: i32, temporary: bool) {
         if !self.variable(id).is_nonneg {
-            return Err(invariant("expected a nonnegative tableau variable"));
+            unreachable!("expected a nonnegative tableau variable");
         }
         self.variable_mut(id).is_zero = true;
         if !temporary {
@@ -708,7 +700,7 @@ impl Tab {
         while col < self.col_var.len() {
             let coeff = &self.row(row)[self.off() + col];
             if *coeff > 0 {
-                return Err(invariant("a closed tableau row has a positive coefficient"));
+                unreachable!("a closed tableau row has a positive coefficient");
             }
             if coeff.is_zero() || !self.kill_col(col) {
                 col += 1;
@@ -720,7 +712,6 @@ impl Tab {
         if self.tab_is_manifestly_empty() {
             self.mark_empty();
         }
-        Ok(())
     }
 
     pub(crate) fn allocate_con(&mut self, track: bool) -> i32 {
@@ -783,12 +774,12 @@ impl Tab {
         }
     }
 
-    fn add_eq(&mut self, eq: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    fn add_eq(&mut self, eq: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         let id = self.add_row(eq);
         let row = self.variable(id).pos();
         let col = (self.n_dead..self.col_var.len())
             .find(|&c| !self.row(row)[self.off() + c].is_zero())
-            .ok_or_else(|| invariant("dependent equality in a gaussed tableau"))?;
+            .expect("dependent equality in a gaussed tableau");
         self.pivot(row, col, tick)?;
         self.kill_col(col);
         self.n_eq += 1;
@@ -803,7 +794,7 @@ impl Tab {
         }
     }
 
-    pub(crate) fn add_ineq(&mut self, ineq: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn add_ineq(&mut self, ineq: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         if self.bmap.is_some() {
             self.append_tracked_inequality(ineq.to_vec());
         }
@@ -843,7 +834,7 @@ impl Tab {
         data: &BasicRelationData,
         track: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let vars = data.layout().variable_width();
         let mut tab = Self::alloc(vars + data.ineq.rows() + 1, vars, false);
         tab.preserve = track;
@@ -867,16 +858,15 @@ impl Tab {
         Ok(tab)
     }
 
-    fn cut_to_hyperplane(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn cut_to_hyperplane(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<()> {
         let var = self.variable(id);
         if var.is_zero {
             return Ok(());
         }
-        if var.is_redundant || !var.is_nonneg {
-            return Err(IslError::Invalid(
-                "expected a nonredundant nonnegative variable".into(),
-            ));
-        }
+        assert!(
+            !var.is_redundant && var.is_nonneg,
+            "expected a nonredundant nonnegative variable"
+        );
         let temp = self.allocate_con(false);
         let index = self.variable(temp).pos();
         if var.is_row {
@@ -898,7 +888,7 @@ impl Tab {
             self.mark_empty();
         } else {
             self.variable_mut(temp).is_nonneg = true;
-            self.close_row(temp, true)?;
+            self.close_row(temp, true);
             self.drop_row(self.variable(temp).pos());
         }
         Ok(())
@@ -927,7 +917,7 @@ impl Tab {
         }
     }
 
-    pub(crate) fn detect_implicit_equalities(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn detect_implicit_equalities(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         'restart: while !self.empty && self.n_dead < self.col_var.len() {
             for i in self.n_redundant..self.row_var.len() {
                 let id = self.row_var[i];
@@ -942,13 +932,13 @@ impl Tab {
             while let Some(id) = self.select_marked() {
                 self.variable_mut(id).marked = false;
                 match self.sign_of_max(id, tick)? {
-                    0 => self.close_row(id, false)?,
+                    0 => self.close_row(id, false),
                     1 if !self.rational && !self.at_least_one(id, tick)? => {
                         self.cut_to_hyperplane(id, tick)?;
                         continue 'restart;
                     }
                     1 => {}
-                    _ => return Err(invariant("negative maximum of a nonnegative variable")),
+                    _ => unreachable!("negative maximum of a nonnegative variable"),
                 }
                 for i in self.n_redundant..self.row_var.len() {
                     if !self.may_be_equality(i) {
@@ -961,7 +951,7 @@ impl Tab {
         Ok(())
     }
 
-    pub(crate) fn detect_redundant(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn detect_redundant(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         if self.empty || self.n_redundant == self.row_var.len() {
             return Ok(());
         }
@@ -990,7 +980,7 @@ impl Tab {
         Ok(())
     }
 
-    fn restore_last_redundant(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn restore_last_redundant(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         self.n_redundant -= 1;
         let id = self.row_var[self.n_redundant];
         self.variable_mut(id).is_redundant = false;
@@ -998,11 +988,9 @@ impl Tab {
         Ok(())
     }
 
-    fn restore_redundant(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn restore_redundant(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         if self.need_undo {
-            return Err(invariant(
-                "restoring redundant rows would interfere with undo",
-            ));
+            unreachable!("restoring redundant rows would interfere with undo");
         }
         while self.n_redundant > 0 {
             let id = self.row_var[self.n_redundant - 1];
@@ -1068,7 +1056,7 @@ impl Tab {
         &self,
         data: &mut BasicRelationData,
         tick: &mut Tick<'_>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         if self.empty {
             simplify::set_to_empty(data);
         } else {
@@ -1096,7 +1084,7 @@ impl Tab {
         save_dual: bool,
         want_exact_denom: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<TabLpResult> {
+    ) -> LimitResult<TabLpResult> {
         if self.empty {
             return Ok(TabLpResult::Empty);
         }
@@ -1154,14 +1142,14 @@ impl Tab {
 
 #[allow(dead_code)] // Tableau operations also used by sampling, subtraction and PIP.
 impl Tab {
-    fn perform_undo(&mut self, undo: TabUndo, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn perform_undo(&mut self, undo: TabUndo, tick: &mut Tick<'_>) -> LimitResult<()> {
         match undo {
             TabUndo::Rational => self.rational = false,
             TabUndo::Empty => self.empty = false,
             TabUndo::Nonneg(id) => self.variable_mut(id).is_nonneg = false,
             TabUndo::Redundant(id) => {
                 if self.row_var[self.n_redundant - 1] != id {
-                    return Err(invariant("undo must restore the last redundant row"));
+                    unreachable!("undo must restore the last redundant row");
                 }
                 self.restore_last_redundant(tick)?;
             }
@@ -1198,7 +1186,7 @@ impl Tab {
                     && self.variable(id).is_nonneg
                     && self.restore_row(id, tick)? < 0
                 {
-                    return Err(invariant("unrelaxed row is infeasible"));
+                    unreachable!("unrelaxed row is infeasible");
                 }
             }
             TabUndo::Unrestrict(id) => {
@@ -1264,18 +1252,21 @@ impl Tab {
         }
     }
 
-    pub(crate) fn tab_sign_of_max(&mut self, con: usize, tick: &mut Tick<'_>) -> IslResult<i32> {
+    pub(crate) fn tab_sign_of_max(&mut self, con: usize, tick: &mut Tick<'_>) -> LimitResult<i32> {
         let id = Self::constraint_id(con);
         let var = self.variable(id);
-        if var.is_redundant || var.is_zero {
-            return Err(IslError::Invalid(
-                "expected an active tableau constraint".into(),
-            ));
-        }
+        assert!(
+            !(var.is_redundant || var.is_zero),
+            "expected an active tableau constraint"
+        );
         self.sign_of_max(id, tick)
     }
 
-    pub(crate) fn min_at_most_neg_one(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<bool> {
+    pub(crate) fn min_at_most_neg_one(
+        &mut self,
+        id: i32,
+        tick: &mut Tick<'_>,
+    ) -> LimitResult<bool> {
         self.minimum_sign(id, true, tick).map(|sign| sign < 0)
     }
 
@@ -1288,7 +1279,7 @@ impl Tab {
         self.push(TabUndo::SavedBasis(self.col_var.clone()));
     }
 
-    fn restore_basis(&mut self, columns: &[i32], tick: &mut Tick<'_>) -> IslResult<()> {
+    fn restore_basis(&mut self, columns: &[i32], tick: &mut Tick<'_>) -> LimitResult<()> {
         let mut extra: Vec<_> = (0..self.col_var.len())
             .filter(|&i| !columns.contains(&self.col_var[i]))
             .collect();
@@ -1301,7 +1292,7 @@ impl Tab {
             let pos = extra
                 .iter()
                 .position(|&col| !self.row(row)[self.off() + col].is_zero())
-                .ok_or_else(|| invariant("saved basis cannot be restored"))?;
+                .expect("saved basis cannot be restored");
             self.pivot(row, extra.swap_remove(pos), tick)?;
         }
         Ok(())
@@ -1364,7 +1355,7 @@ impl Tab {
         self.bmap = Some(data);
     }
 
-    pub(crate) fn tab_add_eq(&mut self, eq: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn tab_add_eq(&mut self, eq: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         debug_assert!(!self.big_m);
         let mut line = eq.to_vec();
         if self.cone {
@@ -1403,7 +1394,7 @@ impl Tab {
         Ok(())
     }
 
-    pub(crate) fn add_valid_eq(&mut self, eq: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn add_valid_eq(&mut self, eq: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         let id = self.add_row(eq);
         let row = self.variable(id).pos();
         if self.row_is_manifestly_zero(row) {
@@ -1428,17 +1419,16 @@ impl Tab {
         pos: usize,
         div: &[Int],
         tick: &mut Tick<'_>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         let data = self
             .bmap
             .as_ref()
-            .ok_or_else(|| invariant("division insertion requires a tracked relation"))?;
+            .expect("division insertion requires a tracked relation");
         let start = self.var.len() - data.div.rows();
-        if div.len() != 2 + self.var.len() || !(start..=self.var.len()).contains(&pos) {
-            return Err(IslError::Invalid(
-                "invalid tableau division position or width".into(),
-            ));
-        }
+        assert!(
+            div.len() == 2 + self.var.len() && (start..=self.var.len()).contains(&pos),
+            "invalid tableau division position or width"
+        );
         let nonneg = self.big_m
             || (div[1] >= 0
                 && div[2..]
@@ -1473,7 +1463,7 @@ impl Tab {
         self.add_ineq(&upper, tick)
     }
 
-    pub(crate) fn add_div(&mut self, div: &[Int], tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn add_div(&mut self, div: &[Int], tick: &mut Tick<'_>) -> LimitResult<()> {
         self.insert_div(self.var.len(), div, tick)
     }
 
@@ -1481,7 +1471,7 @@ impl Tab {
         data: &BasicRelationData,
         parametric: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let offset = if parametric {
             data.layout().parameters
         } else {
@@ -1514,7 +1504,7 @@ impl Tab {
         Ok(tab)
     }
 
-    pub(crate) fn cone_is_bounded(&mut self, tick: &mut Tick<'_>) -> IslResult<bool> {
+    pub(crate) fn cone_is_bounded(&mut self, tick: &mut Tick<'_>) -> LimitResult<bool> {
         if self.empty {
             return Ok(true);
         }
@@ -1529,7 +1519,7 @@ impl Tab {
             if self.sign_of_max(id, tick)? != 0 {
                 return Ok(false);
             }
-            self.close_row(id, false)?;
+            self.close_row(id, false);
         }
         Ok(true)
     }
@@ -1569,7 +1559,7 @@ impl Tab {
         self.push(TabUndo::SavedSamples(self.n_sample));
     }
 
-    pub(crate) fn select_facet(&mut self, con: usize, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn select_facet(&mut self, con: usize, tick: &mut Tick<'_>) -> LimitResult<()> {
         self.cut_to_hyperplane(Self::constraint_id(con), tick)
     }
 
@@ -1592,7 +1582,7 @@ impl Tab {
         pos: usize,
         shift: &Int,
         tick: &mut Tick<'_>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         let id = signed_index(pos);
         let direction = -sign(shift);
         if direction == 0 {
@@ -1605,14 +1595,13 @@ impl Tab {
         Ok(())
     }
 
-    pub(crate) fn relax(&mut self, con: usize, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn relax(&mut self, con: usize, tick: &mut Tick<'_>) -> LimitResult<()> {
         let id = Self::constraint_id(con);
         let var = self.variable(id);
-        if var.index < 0 || var.is_zero || var.is_redundant {
-            return Err(IslError::Invalid(
-                "cannot relax an inactive constraint".into(),
-            ));
-        }
+        assert!(
+            !(var.index < 0 || var.is_zero || var.is_redundant),
+            "cannot relax an inactive constraint"
+        );
         for direction in [1, -1] {
             if !self.variable(id).is_row && !self.manifestly_unbounded(id, direction) {
                 self.pivot_to_row(id, direction, tick)?;
@@ -1620,7 +1609,7 @@ impl Tab {
         }
         self.shift(id, &Int::one());
         if self.variable(id).is_row && self.restore_row(id, tick)? < 0 {
-            return Err(invariant("relaxed row is infeasible"));
+            unreachable!("relaxed row is infeasible");
         }
         self.push(TabUndo::Relax(id));
         Ok(())
@@ -1707,7 +1696,7 @@ impl Tab {
         data: &mut BasicRelationData,
         need_shared_gauss: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<()> {
+    ) -> LimitResult<()> {
         if self.empty {
             return Ok(());
         }
@@ -1776,7 +1765,7 @@ impl Tab {
         direction: i32,
         target: &Int,
         tick: &mut Tick<'_>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         if self.manifestly_unbounded(id, direction) {
             return Ok(true);
         }
@@ -1803,7 +1792,7 @@ impl Tab {
         &mut self,
         pos: usize,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Option<Int>> {
+    ) -> LimitResult<Option<Int>> {
         if self.rational {
             return Ok(None);
         }
@@ -1839,14 +1828,14 @@ impl Tab {
         Ok(Some(value))
     }
 
-    pub(crate) fn detect_constants(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    pub(crate) fn detect_constants(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         for i in 0..self.var.len() {
             self.is_constant(i, tick)?;
         }
         Ok(())
     }
 
-    fn at_least_zero(&mut self, id: i32, tick: &mut Tick<'_>) -> IslResult<bool> {
+    fn at_least_zero(&mut self, id: i32, tick: &mut Tick<'_>) -> LimitResult<bool> {
         loop {
             let row = self.variable(id).pos();
             if self.row(row)[1] >= 0 {
@@ -1862,7 +1851,7 @@ impl Tab {
         }
     }
 
-    pub(crate) fn ineq_type(&mut self, ineq: &[Int], tick: &mut Tick<'_>) -> IslResult<IneqType> {
+    pub(crate) fn ineq_type(&mut self, ineq: &[Int], tick: &mut Tick<'_>) -> LimitResult<IneqType> {
         let snap = self.snap();
         let id = self.add_row(ineq);
         let row = self.variable(id).pos();
@@ -1986,7 +1975,7 @@ pub(crate) enum IneqType {
 pub(crate) fn remove_redundancies(
     data: &mut BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     simplify::gauss(data, &mut *tick)?;
     if simplify::plain_is_empty(data)
         || data.flags.get().contains(F::NO_REDUNDANT)
@@ -2009,7 +1998,7 @@ pub(crate) fn remove_redundancies(
 pub(crate) fn implicit_equalities(
     data: &mut BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     simplify::gauss(data, &mut *tick)?;
     if simplify::plain_is_empty(data)
         || data.flags.get().contains(F::NO_IMPLICIT)
@@ -2025,15 +2014,14 @@ pub(crate) fn implicit_equalities(
     Ok(())
 }
 
-pub(crate) fn recession_cone(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> IslResult<()> {
+pub(crate) fn recession_cone(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<()> {
     if simplify::plain_is_empty(data) {
         return Ok(());
     }
-    if data.div.rows() != 0 {
-        return Err(IslError::Invalid(
-            "recession cone requires no local divisions".into(),
-        ));
-    }
+    assert!(
+        data.div.rows() == 0,
+        "recession cone requires no local divisions"
+    );
     for rows in [&mut data.eq, &mut data.ineq] {
         for i in 0..rows.rows() {
             rows.row_mut(i)[0] = Int::zero();
@@ -2073,14 +2061,17 @@ mod tests {
             tab.pivot(0, 0, tick)?;
             tab.pivot(1, 1, tick)
         });
-        assert_eq!(result, Err(IslError::QuotaExceeded { max_operations: 1 }));
+        assert_eq!(
+            result,
+            Err(crate::LimitError::QuotaExceeded { max_operations: 1 })
+        );
         assert_eq!(tab.col_var, [-1, 1]);
         assert_eq!(tab.row(1), ints(&[1, 2, 0, 1]));
         let token = ctx.cancel_token();
         token.cancel();
         assert_eq!(
             tab.pivot(1, 1, &mut || ctx.check_tick()),
-            Err(IslError::Aborted)
+            Err(crate::LimitError::Aborted)
         );
         assert_eq!(tab.col_var, [-1, 1]);
     }
@@ -2119,8 +2110,8 @@ mod tests {
         let snap = tab.snap();
         tab.save_basis();
         tab.pivot(0, 0, &mut || Ok(())).unwrap();
-        let result = tab.rollback(snap, &mut || Err(IslError::Aborted));
-        assert_eq!(result, Err(IslError::Aborted));
+        let result = tab.rollback(snap, &mut || Err(crate::LimitError::Aborted));
+        assert_eq!(result, Err(crate::LimitError::Aborted));
         assert!(!tab.in_undo);
     }
 

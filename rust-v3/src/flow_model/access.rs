@@ -128,10 +128,11 @@ impl<T> Flow<T> {
     ///
     /// Returns an error if interrupted.
     pub fn try_no_source(&self, must: bool) -> IslResult<Map> {
+        self.must_no_source.ctx().check_tick()?;
         if must {
-            self.must_no_source.clone().try_unwrap()
+            Ok(self.must_no_source.clone().unwrap())
         } else {
-            self.may_no_source.clone().try_unwrap()
+            Ok(self.may_no_source.clone().unwrap())
         }
     }
 
@@ -246,9 +247,9 @@ impl<T> AccessInfo<T> {
             source.must = source
                 .must
                 .take()
-                .map(Map::try_range_factor_domain)
+                .map(Map::range_factor_domain)
                 .transpose()?;
-            source.may = source.may.clone().try_range_factor_domain()?;
+            source.may = source.may.clone().range_factor_domain()?;
         }
         Ok(flow)
     }
@@ -271,11 +272,11 @@ impl<T> AccessInfo<T> {
         self.align_access_parameters()?;
         self.sort_must_sources()?;
 
-        let sink = self.sink.clone().try_range_map()?;
+        let sink = self.sink.clone().range_map()?;
         let projection = self
             .restrict
             .as_ref()
-            .map(|_| self.sink.clone().try_domain_map())
+            .map(|_| self.sink.clone().domain_map())
             .transpose()?;
         let mut definite = Vec::with_capacity(self.must.len());
         let mut possible = Vec::with_capacity(self.may.len());
@@ -304,7 +305,7 @@ impl<T> AccessInfo<T> {
             sink,
             projection,
         };
-        let unmatched = search.sink.clone().try_domain()?;
+        let unmatched = search.sink.clone().domain()?;
         let (must_no_source, may_no_source) = if definite.is_empty() {
             search.memory_flow(&mut possible, unmatched)?
         } else {
@@ -339,7 +340,7 @@ impl<T> AccessInfo<T> {
         let mut parameters = self.sink.space().clone().params();
         for source in self.must.iter().chain(&self.may) {
             ctx.check_tick()?;
-            check_named_alignment(&parameters, source.map.space())?;
+            check_named_alignment(&parameters, source.map.space());
             parameters = parameters.align_params(source.map.space());
         }
         self.sink = self.sink.clone().align_params(parameters.clone());
@@ -348,7 +349,7 @@ impl<T> AccessInfo<T> {
             ctx.check_tick()?;
             source.map = source.map.clone().align_params(parameters.clone());
             if range_space(&source.map) != array {
-                return Err(IslError::Invalid(
+                return Err(IslError::__Bridge(
                     "accesses must share an array space".into(),
                 ));
             }
@@ -472,13 +473,13 @@ fn equal_prefix(space: MapSpace, n: usize) -> IslResult<BasicMap> {
     if n > space.as_space().tuple_dim(crate::SpaceTuple::In).unwrap()
         || n > space.as_space().tuple_dim(crate::SpaceTuple::Out).unwrap()
     {
-        return Err(IslError::Invalid(
+        return Err(IslError::__Bridge(
             "shared loop depth exceeds access dimensions".into(),
         ));
     }
     let mut equal = BasicMap::universe(space);
     for i in 0..n {
-        equal = equal.try_equate(MapDim::In, i, MapDim::Out, i)?;
+        equal = equal.equate(MapDim::In, i, MapDim::Out, i)?;
     }
     Ok(equal)
 }
@@ -487,7 +488,7 @@ fn after_at_level(space: MapSpace, level: usize) -> IslResult<Map> {
     let n = (level - 1) / 2;
     let mut relation = equal_prefix(space, n)?;
     if level.is_multiple_of(2) {
-        relation = relation.try_order_gt(MapDim::In, n, MapDim::Out, n)?;
+        relation = relation.order_gt(MapDim::In, n, MapDim::Out, n)?;
     }
     Ok(Map::from_basic_map(relation))
 }
@@ -511,18 +512,18 @@ impl<T> Search<'_, T> {
             let level = self.input.before(source, &self.input.sink_payload)?;
             let space = space(result);
             let before = if level.is_multiple_of(2) {
-                Map::try_lex_lt_first(space, level / 2)?
+                Map::lex_lt_first(space, level / 2)?
             } else {
-                Map::try_lex_le_first(space, level / 2)?
+                Map::lex_le_first(space, level / 2)?
             };
             *result = source
                 .map
                 .clone()
-                .try_apply_range(self.sink.clone().try_reverse_for_predicate()?)?
-                .try_intersect(before)?;
-            must_no_source = must_no_source.try_subtract(result.clone().try_range()?)?;
+                .apply_range(self.sink.clone().try_reverse_for_predicate()?)?
+                .intersect(before)?;
+            must_no_source = must_no_source.subtract(result.clone().range()?)?;
         }
-        let may_no_source = unmatched.try_subtract(must_no_source.clone())?;
+        let may_no_source = unmatched.subtract(must_no_source.clone())?;
         Ok((must_no_source, may_no_source))
     }
 
@@ -531,9 +532,9 @@ impl<T> Search<'_, T> {
         let dep = self
             .sink
             .clone()
-            .try_apply_range(source.map.clone().try_reverse_for_predicate()?)?;
+            .apply_range(source.map.clone().try_reverse_for_predicate()?)?;
         let after = after_at_level(space(&dep), level)?;
-        dep.try_intersect(after)
+        dep.intersect(after).map_err(Into::into)
     }
 
     fn last_source(
@@ -544,18 +545,17 @@ impl<T> Search<'_, T> {
     ) -> IslResult<(Map, Set)> {
         let mut output = None;
         if let (Some(callback), Some(projection)) = (&self.input.restrict, &self.projection) {
-            let map = candidates.clone().try_apply_domain(projection.clone())?;
-            let sink = sinks.clone().try_apply(projection.clone())?;
+            let map = candidates.clone().apply_domain(projection.clone())?;
+            let sink = sinks.clone().apply(projection.clone())?;
             match callback(&map, &sink, &source.payload, true)? {
                 AccessRestriction::Empty => candidates = Map::empty(space(&candidates)),
                 AccessRestriction::None => {}
                 AccessRestriction::Input(source, sink) => {
                     candidates.ctx().assert_same(source.ctx());
                     candidates.ctx().assert_same(sink.ctx());
-                    candidates = candidates.try_intersect_range(source)?;
-                    sinks = sinks.try_intersect(
-                        sink.try_apply(projection.clone().try_reverse_for_predicate()?)?,
-                    )?;
+                    candidates = candidates.intersect_range(source)?;
+                    sinks = sinks
+                        .intersect(sink.apply(projection.clone().try_reverse_for_predicate()?)?)?;
                 }
                 AccessRestriction::Output(source) => {
                     candidates.ctx().assert_same(source.ctx());
@@ -563,9 +563,9 @@ impl<T> Search<'_, T> {
                 }
             }
         }
-        let (mut best, rest) = candidates.try_partial_lexmax(sinks)?;
+        let (mut best, rest) = candidates.partial_lexmax(sinks)?;
         if let Some(output) = output {
-            best = best.try_intersect_range(output)?;
+            best = best.intersect_range(output)?;
         }
         Ok((best.try_reverse_for_predicate()?, rest))
     }
@@ -582,9 +582,9 @@ impl<T> Search<'_, T> {
         let dep = self.candidates(source, before)?;
         let order = MapSpace::from_domain_and_range(domain_space(&source.map), domain_space(old));
         let later = after_at_level(order, after)?
-            .try_apply_range(old.clone())?
+            .apply_range(old.clone())?
             .try_reverse_for_predicate()?;
-        dep.try_intersect(later)
+        dep.intersect(later).map_err(Into::into)
     }
 
     fn intermediate_sources(
@@ -614,12 +614,11 @@ impl<T> Search<'_, T> {
                 }
                 let old = &relations[current];
                 let candidates = self.later_candidates(old, other, sink_level, level)?;
-                let (latest, rest) =
-                    self.last_source(candidates, old.clone().try_range()?, other)?;
+                let (latest, rest) = self.last_source(candidates, old.clone().range()?, other)?;
                 if latest.plain_is_empty() {
                     continue;
                 }
-                relations[current] = old.clone().try_intersect_range(rest)?;
+                relations[current] = old.clone().intersect_range(rest)?;
                 relations[earlier] = relations[earlier].clone().union_disjoint(latest);
             }
         }
@@ -653,14 +652,14 @@ impl<T> Search<'_, T> {
                 let later_must = self
                     .later_candidates(must, source, sink_level, level)?
                     .try_reverse_for_predicate()?;
-                let sinks = later_must.clone().try_range()?;
-                *result = result.clone().try_union(later_may)?.try_union(later_must)?;
+                let sinks = later_must.clone().range()?;
+                *result = result.clone().union(later_may)?.union(later_must)?;
                 *may = may
                     .clone()
-                    .union_disjoint(must.clone().try_intersect_range(sinks.clone())?);
+                    .union_disjoint(must.clone().intersect_range(sinks.clone())?);
                 let overridden =
-                    Map::try_from_domain_and_range(Set::universe(domain_space(must)), sinks)?;
-                *must = must.clone().try_subtract(overridden)?;
+                    Map::from_domain_and_range(Set::universe(domain_space(must)), sinks)?;
+                *must = must.clone().subtract(overridden)?;
             }
         }
         Ok(())
@@ -672,12 +671,13 @@ impl<T> Search<'_, T> {
         let writes = source
             .map
             .clone()
-            .try_apply_range(self.sink.clone().try_reverse_for_predicate()?)?;
-        let joint = equal.try_range_product(old.clone())?;
+            .apply_range(self.sink.clone().try_reverse_for_predicate()?)?;
+        let joint = equal.range_product(old.clone())?;
         let uncurried = space(&joint).uncurry().into_space();
         joint
             .try_reset_space(uncurried)?
-            .try_intersect_domain_factor_range(writes)
+            .intersect_domain_factor_range(writes)
+            .map_err(Into::into)
     }
 
     fn handle_coscheduled(
@@ -710,11 +710,11 @@ impl<T> Search<'_, T> {
                 let joint = self.coscheduled_source(&must[i], other, depth)?;
                 *destination = destination
                     .clone()
-                    .try_union(joint.clone().try_domain_factor_range()?)?;
-                moved = moved.try_union(joint.try_domain_factor_domain()?)?;
+                    .union(joint.clone().domain_factor_range()?)?;
+                moved = moved.union(joint.domain_factor_domain()?)?;
             }
-            must[i] = must[i].clone().try_subtract(moved.clone())?;
-            may[i] = may[i].clone().try_union(moved)?;
+            must[i] = must[i].clone().subtract(moved.clone())?;
+            may[i] = may[i].clone().union(moved)?;
         }
         Ok(())
     }
@@ -776,14 +776,14 @@ impl<T> Search<'_, T> {
                 let candidates = self.candidates(source, level)?;
                 let may_dep = candidates
                     .clone()
-                    .try_intersect_domain(may_do.clone())?
+                    .intersect_domain(may_do.clone())?
                     .try_reverse_for_predicate()?;
                 let must_dep = candidates
-                    .try_intersect_domain(must_do.clone())?
+                    .intersect_domain(must_do.clone())?
                     .try_reverse_for_predicate()?;
-                let found = must_dep.clone().try_range()?;
-                *result = result.clone().try_union(may_dep)?.try_union(must_dep)?;
-                must_do = must_do.try_subtract(found.clone())?;
+                let found = must_dep.clone().range()?;
+                *result = result.clone().union(may_dep)?.union(must_dep)?;
+                must_do = must_do.subtract(found.clone())?;
                 may_do = may_do.union_disjoint(found);
                 self.all_intermediate_sources(&mut must, &mut may, source, level, result)?;
             }

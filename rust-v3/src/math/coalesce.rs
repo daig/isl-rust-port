@@ -13,11 +13,11 @@
 use super::{BasicMapFlags as F, BasicRelationData as Data, Map, RelationCore, Set, UnionCore};
 use crate::int::Int;
 use crate::math::raw_mat::RawMat;
-use crate::math::subtract::operation;
+
 use crate::math::tab::{IneqType, Tab};
 use crate::math::{Tick, equalities, lp, seq, simplify};
 use crate::storage::{DenseRows, RowLayout};
-use crate::{BasicSet, Context, IslError, IslResult, LocalSpace, Space};
+use crate::{BasicSet, Context, LimitResult, LocalSpace, Space};
 
 /// Find the other supporting facet through the ridge by optimizing over the
 /// sum of the homogenized disjuncts in facet/ridge coordinates.
@@ -26,7 +26,7 @@ pub(crate) fn wrap_facet(
     facet: &mut [Int],
     ridge: &[Int],
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     debug_assert_eq!(set.space().n_param(), 0);
     let width = 1 + set.space().total_dim();
@@ -35,7 +35,9 @@ pub(crate) fn wrap_facet(
     transform.row_mut(1).clone_from_slice(facet);
     transform.row_mut(2).clone_from_slice(ridge);
     // The inverse retains all null-space columns, so preimage preserves width.
-    let inverse = transform.hermite_right_inverse::<IslError>(&mut *tick)?;
+    let inverse = transform
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let variables = width * set.n_basic_set();
     let mut cone = Data::new(
         RowLayout::for_set(0, variables, 0),
@@ -82,7 +84,7 @@ pub(crate) fn wrap_facet(
             Ok(())
         }
         lp::RawLpResult::Unbounded => Ok(()),
-        lp::RawLpResult::Empty => Err(IslError::Internal("empty facet wrapping LP".into())),
+        lp::RawLpResult::Empty => panic!("empty facet wrapping LP"),
     }
 }
 
@@ -97,7 +99,7 @@ enum Status {
 }
 use Status::{AdjEq, AdjIneq, Cut, Redundant, Separate, Valid};
 
-fn status(tab: &mut Tab, row: &[Int], tick: &mut Tick<'_>) -> IslResult<Status> {
+fn status(tab: &mut Tab, row: &[Int], tick: &mut Tick<'_>) -> LimitResult<Status> {
     tick()?;
     Ok(match tab.ineq_type(row, tick)? {
         IneqType::Redundant => Valid,
@@ -192,7 +194,7 @@ impl Info {
             .collect()
     }
 
-    fn underlying(&self, ctx: &Context, tick: &mut Tick<'_>) -> IslResult<Set> {
+    fn underlying(&self, ctx: &Context, tick: &mut Tick<'_>) -> LimitResult<Set> {
         let mut data = self.data.clone();
         let total = data.eq.columns() - 1;
         data.div = DenseRows::empty(2 + total);
@@ -212,7 +214,7 @@ fn inequalities(
     own: Option<&Tab>,
     other: &mut Tab,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Status>> {
+) -> LimitResult<Vec<Status>> {
     let mut result = Vec::with_capacity(data.ineq.rows());
     for k in 0..data.ineq.rows() {
         let s = if own.is_some_and(|tab| tab.is_redundant(data.eq.rows() + k)) {
@@ -228,13 +230,13 @@ fn inequalities(
     Ok(result)
 }
 
-fn equality_halves(data: &Data, other: &mut Tab, tick: &mut Tick<'_>) -> IslResult<Vec<Status>> {
+fn equality_halves(data: &Data, other: &mut Tab, tick: &mut Tick<'_>) -> LimitResult<Vec<Status>> {
     (0..2 * data.eq.rows())
         .map(|k| status(other, &eq_half(data, k), tick))
         .collect()
 }
 
-fn contains(info: &Info, tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<bool> {
+fn contains(info: &Info, tab: &mut Tab, tick: &mut Tick<'_>) -> LimitResult<bool> {
     for k in 0..2 * info.data.eq.rows() {
         if status(tab, &eq_half(&info.data, k), tick)? != Valid {
             return Ok(false);
@@ -283,7 +285,7 @@ fn fuse(
     detect_equalities: bool,
     check_number: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<Change> {
+) -> LimitResult<Change> {
     let mut data = Data::new(i.data.layout(), i.data.div.clone());
     let needs_simplify = differing_divs(&mut data, &j.data);
     i.add_valid(&mut data);
@@ -352,7 +354,7 @@ impl Pair<'_> {
         equalities: bool,
         check_number: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Change> {
+    ) -> LimitResult<Change> {
         let (i, j) = if self.reversed {
             (&*self.j, &*self.i)
         } else {
@@ -361,7 +363,7 @@ impl Pair<'_> {
         fuse(i, j, extra, equalities, check_number, tick)
     }
 
-    fn check_facets(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn check_facets(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let snap = self.i.tab.snap();
         self.i.tab.mark_rational();
         let rational = self.i.tab.snap();
@@ -379,7 +381,7 @@ impl Pair<'_> {
         self.fuse(Vec::new(), false, false, tick)
     }
 
-    fn local(&mut self, precomputed: Option<Statuses>, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn local(&mut self, precomputed: Option<Statuses>, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let (i, j) = (&mut *self.i, &mut *self.j);
         i.status = Statuses::default();
         j.status = Statuses::default();
@@ -454,7 +456,7 @@ impl Pair<'_> {
         }
     }
 
-    fn separating_equality(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn separating_equality(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         if self.i.status.eq.iter().all(|&s| s == Valid)
             && self.i.status.inequalities(AdjIneq).count() == 1
             && self
@@ -475,7 +477,7 @@ struct Wraps {
 }
 
 impl Wraps {
-    fn new(pair: &Pair<'_>, tick: &mut Tick<'_>) -> IslResult<Self> {
+    fn new(pair: &Pair<'_>, tick: &mut Tick<'_>) -> LimitResult<Self> {
         let max = if pair.ctx.coalesce_bounded_wrapping() {
             let mut max = Int::zero();
             for info in [&*pair.i, &*pair.j] {
@@ -508,7 +510,7 @@ impl Wraps {
         ridge: &[Int],
         set: &Set,
         tick: &mut Tick<'_>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         let mut row = bound.to_vec();
         wrap_facet(set, &mut row, ridge, tick)?;
         if row == bound
@@ -530,7 +532,7 @@ impl Wraps {
         set: &Set,
         add_valid: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         let start = self.rows.len();
         for (k, &s) in info.status.ineq.iter().enumerate() {
             tick()?;
@@ -569,7 +571,7 @@ impl Wraps {
         set: &Set,
         add_valid: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<bool> {
+    ) -> LimitResult<bool> {
         let snap = info.tab.snap();
         info.tab.select_facet(info.data.eq.rows() + k, tick)?;
         info.tab.detect_redundant(tick)?;
@@ -601,7 +603,7 @@ impl Wraps {
 }
 
 impl Pair<'_> {
-    fn adjacent_equalities(&self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn adjacent_equalities(&self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let mut halves = self
             .i
             .status
@@ -628,7 +630,7 @@ impl Pair<'_> {
         self.fuse(wraps.rows, detect_equalities, false, tick)
     }
 
-    fn adjacent_extension(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn adjacent_extension(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let k = self
             .i
             .status
@@ -661,7 +663,7 @@ impl Pair<'_> {
         }
     }
 
-    fn inequality_adjacent_to_equality(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn inequality_adjacent_to_equality(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let mut adjacent = self.i.status.inequalities(AdjEq);
         let k = adjacent.next().expect("adjacent inequality");
         let multiple = adjacent.next().is_some();
@@ -672,7 +674,7 @@ impl Pair<'_> {
         self.wrap_in_facet(k, false, tick)
     }
 
-    fn adjacent_equality(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn adjacent_equality(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         if self.i.status.eq.contains(&AdjIneq) {
             return Ok(Change::None);
         }
@@ -722,7 +724,7 @@ impl Pair<'_> {
         k: usize,
         wrap_other_facet: bool,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Change> {
+    ) -> LimitResult<Change> {
         let mut wraps = Wraps::new(self, tick)?;
         let set_i = self.i.underlying(self.ctx, tick)?;
         let mut bound = self.i.data.ineq.row(k).to_vec();
@@ -741,7 +743,7 @@ impl Pair<'_> {
         self.fuse(wraps.rows, false, false, tick)
     }
 
-    fn wrap_in_set(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn wrap_in_set(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         if [&*self.i, &*self.j]
             .iter()
             .any(|info| info.data.flags.get().contains(F::RATIONAL))
@@ -780,7 +782,7 @@ impl Pair<'_> {
         self.fuse(wraps.rows, false, true, tick)
     }
 
-    fn relaxed_extension(&mut self, relaxed: &[usize], tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn relaxed_extension(&mut self, relaxed: &[usize], tick: &mut Tick<'_>) -> LimitResult<Change> {
         let eq = self.i.data.eq.rows();
         if relaxed.iter().any(|&k| self.i.tab.is_equality(eq + k)) {
             return Ok(Change::None);
@@ -825,7 +827,7 @@ fn tighten_on_relaxed_facet(
     relaxed: &[usize],
     k: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let mut equality = info.data.ineq.row(k).to_vec();
     equality[0] += &Int::one();
     let matrix = RawMat::from_packed(1, equality.len(), equality);
@@ -878,13 +880,13 @@ fn all_divs_known(data: &Data) -> bool {
     (0..data.div.rows()).all(|k| simplify::div_is_known(data, k))
 }
 
-fn shift_div(info: &mut Info, k: usize, shift: &Int, tick: &mut Tick<'_>) -> IslResult<()> {
+fn shift_div(info: &mut Info, k: usize, shift: &Int, tick: &mut Tick<'_>) -> LimitResult<()> {
     simplify::shift_div(&mut info.data, k, 0, shift);
     let pos = info.data.eq.columns() - 1 - info.data.div.rows() + k;
     info.tab.shift_var(pos, shift, tick)
 }
 
-fn normalize_stride_div(info: &mut Info, k: usize, tick: &mut Tick<'_>) -> IslResult<()> {
+fn normalize_stride_div(info: &mut Info, k: usize, tick: &mut Tick<'_>) -> LimitResult<()> {
     let col = info.data.eq.columns() - info.data.div.rows() + k;
     for i in 0..info.data.eq.rows() {
         tick()?;
@@ -904,7 +906,7 @@ fn normalize_stride_div(info: &mut Info, k: usize, tick: &mut Tick<'_>) -> IslRe
     Ok(())
 }
 
-fn affine_hull(data: &Data, tick: &mut Tick<'_>) -> IslResult<Data> {
+fn affine_hull(data: &Data, tick: &mut Tick<'_>) -> LimitResult<Data> {
     let mut hull = data.clone();
     simplify::plain_affine_hull(&mut hull, &mut *tick)?;
     Ok(hull)
@@ -923,7 +925,7 @@ fn harmonize_divs(
     right: &mut Info,
     space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let n = left.data.div.rows();
     if n == 0 || n != right.data.div.rows() {
         return Ok(());
@@ -960,7 +962,7 @@ fn harmonize_divs(
         }
         let a = local_i.div(k).substitute_nonlocal_equalities(&hull_j.eq)?;
         let b = local_j.div(k).substitute_nonlocal_equalities(&hull_i.eq)?;
-        let difference = b.try_sub(a)?;
+        let difference = b.sub(a);
         if let Some((den, num)) = difference.finite_parts()
             && !seq::any_non_zero(&num[1..])
             && !num[0].is_zero()
@@ -977,7 +979,7 @@ fn copy_inequalities(
     data: &Data,
     first: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for k in first..data.ineq.rows() {
         tick()?;
         tab.add_ineq(data.ineq.row(k), tick)?;
@@ -991,7 +993,7 @@ fn expand_tab(
     exp: &[usize],
     statuses: &mut Option<Statuses>,
     tick: &mut Tick<'_>,
-) -> IslResult<Info> {
+) -> LimitResult<Info> {
     let mut tab = info.tab.clone();
     let nonlocal = data.eq.columns() - 1 - data.div.rows();
     let inserted: Vec<_> = (0..data.div.rows())
@@ -1008,7 +1010,7 @@ fn expand_tab(
     let constants: Vec<_> = inserted
         .iter()
         .map(|k| tab.is_constant(nonlocal + k, tick))
-        .collect::<IslResult<_>>()?;
+        .collect::<LimitResult<_>>()?;
     if constants.iter().any(Option::is_some) {
         tab.rollback(snap, tick)?;
         data.ineq.drop_rows(old, data.ineq.rows() - old);
@@ -1049,7 +1051,7 @@ fn aligned_data(
     left: &Data,
     right: &Data,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<(Data, Vec<usize>)>> {
+) -> LimitResult<Option<(Data, Vec<usize>)>> {
     if !all_divs_known(left) {
         return Ok(None);
     }
@@ -1063,7 +1065,11 @@ fn aligned_data(
     Ok(Some((data, exp)))
 }
 
-fn aligned_status(data: &Data, tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<Option<Statuses>> {
+fn aligned_status(
+    data: &Data,
+    tab: &mut Tab,
+    tick: &mut Tick<'_>,
+) -> LimitResult<Option<Statuses>> {
     let eq = equality_halves(data, tab, tick)?;
     if eq.contains(&Separate) {
         return Ok(None);
@@ -1072,13 +1078,18 @@ fn aligned_status(data: &Data, tab: &mut Tab, tick: &mut Tick<'_>) -> IslResult<
     Ok((!ineq.contains(&Separate)).then_some(Statuses { eq, ineq }))
 }
 
-fn intersect_data(i: Data, j: Data, space: &Space, tick: &mut Tick<'_>) -> IslResult<Data> {
+fn intersect_data(i: Data, j: Data, space: &Space, tick: &mut Tick<'_>) -> LimitResult<Data> {
     let a = RelationCore::from_data(space.clone(), i);
     let b = RelationCore::from_data(space.clone(), j);
     Ok(super::algebra::intersect(a, b, None, tick)?.data().clone())
 }
 
-fn common_hull(i: &Info, j: &Info, space: &Space, tick: &mut Tick<'_>) -> IslResult<Option<Data>> {
+fn common_hull(
+    i: &Info,
+    j: &Info,
+    space: &Space,
+    tick: &mut Tick<'_>,
+) -> LimitResult<Option<Data>> {
     let left = affine_hull(&i.data, tick)?;
     let right = affine_hull(&j.data, tick)?;
     let common = intersect_data(right, left.clone(), space, tick)?;
@@ -1095,7 +1106,7 @@ fn independent_divs(data: &Data) -> bool {
 }
 
 impl Pair<'_> {
-    fn align_divisions(&mut self, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn align_divisions(&mut self, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let Some((data, exp)) = aligned_data(&self.i.data, &self.j.data, tick)? else {
             return Ok(Change::None);
         };
@@ -1120,7 +1131,11 @@ impl Pair<'_> {
         .local(statuses, tick)
     }
 
-    fn subset_with_equalities(&mut self, space: &Space, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn subset_with_equalities(
+        &mut self,
+        space: &Space,
+        tick: &mut Tick<'_>,
+    ) -> LimitResult<Change> {
         if self.j.data.eq.rows() == 0 || self.i.data.div.rows() == 0 {
             return Ok(Change::None);
         }
@@ -1138,7 +1153,7 @@ impl Pair<'_> {
         Ok(Change::None)
     }
 
-    fn substitute_divisions(&mut self, space: &Space, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn substitute_divisions(&mut self, space: &Space, tick: &mut Tick<'_>) -> LimitResult<Change> {
         let n = self.i.data.div.rows();
         let m = self.j.data.div.rows();
         if n <= m || self.j.data.eq.rows() == 0 {
@@ -1166,7 +1181,7 @@ impl Pair<'_> {
             let aff = local
                 .div(k)
                 .substitute_nonlocal_equalities(&hull.eq)?
-                .try_floor()?;
+                .floor();
             if aff.local_space().n_div() != 0 {
                 return Ok(Change::None);
             }
@@ -1210,7 +1225,7 @@ impl Pair<'_> {
         .local(None, tick)
     }
 
-    fn coalesce(&mut self, space: &Space, tick: &mut Tick<'_>) -> IslResult<Change> {
+    fn coalesce(&mut self, space: &Space, tick: &mut Tick<'_>) -> LimitResult<Change> {
         harmonize_divs(self.i, self.j, space, tick)?;
         let n = self.i.data.div.rows();
         let m = self.j.data.div.rows();
@@ -1286,7 +1301,7 @@ fn compare_data(a: &Data, b: &Data) -> std::cmp::Ordering {
         })
 }
 
-fn hull_hash(data: &Data, tick: &mut Tick<'_>) -> IslResult<u64> {
+fn hull_hash(data: &Data, tick: &mut Tick<'_>) -> LimitResult<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hull = affine_hull(data, tick)?;
     let offset = hull.eq.columns() - hull.div.rows();
@@ -1309,7 +1324,7 @@ fn coalesce_range(
     first: std::ops::Range<usize>,
     second: std::ops::Range<usize>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for i in first.rev() {
         let mut j = (i + 1).max(second.start);
         while j < second.end && infos[i].is_some() {
@@ -1344,14 +1359,13 @@ fn coalesce_range(
 }
 
 impl Map {
-    operation!(coalesce, try_coalesce, Self);
-
     /// Coalesce disjuncts that can be represented as one basic relation.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted or a tableau invariant fails.
-    pub fn try_coalesce(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn coalesce(self) -> LimitResult<Self> {
         let space = self.space().clone();
         let tick = &mut || space.ctx().check_tick();
         tick()?;
@@ -1453,14 +1467,13 @@ impl Map {
 }
 
 impl Set {
-    operation!(coalesce, try_coalesce, Self);
-
     /// Coalesce disjuncts that can be represented as one basic set.
     ///
     /// # Errors
     ///
-    /// Returns an error if the computation is interrupted or a tableau invariant fails.
-    pub fn try_coalesce(self) -> IslResult<Self> {
-        self.into_map().try_coalesce().map(Map::into_set)
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn coalesce(self) -> LimitResult<Self> {
+        self.into_map().coalesce().map(Map::into_set)
     }
 }

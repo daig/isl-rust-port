@@ -1,7 +1,7 @@
 use crate::SpaceTuple;
 use crate::aff::{multi_result_tuple, parameters_match, tuples_match};
 use crate::relation::{interior_point, tighten_outward, triangulate};
-use crate::{Aff, BasicSet, Context, IslResult, MultiAff, MultiVal, Space, SpaceDim, Val};
+use crate::{Aff, BasicSet, Context, LimitResult, MultiAff, MultiVal, Space, SpaceDim, Val};
 use core::fmt;
 use std::rc::Rc;
 
@@ -207,24 +207,6 @@ impl Clone for Vertices {
     }
 }
 
-macro_rules! visit {
-    ($name:ident, $try_name:ident, $item:ty, $doc:literal) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if computation is interrupted or fails.
-        #[track_caller]
-        pub fn $name(&self, mut f: impl FnMut($item)) {
-            self.$try_name(|item| {
-                f(item);
-                Ok(())
-            })
-            .expect(concat!(stringify!($name), " failed"));
-        }
-    };
-}
-
 impl Vertices {
     #[must_use]
     #[track_caller]
@@ -333,19 +315,13 @@ impl Vertices {
         Cell::from_parts(self, chamber.domain.clone(), chamber.vertex_ids.clone())
     }
 
-    visit!(
-        foreach_vertex,
-        try_foreach_vertex,
-        Vertex,
-        "Visit each parametric vertex."
-    );
-
     /// Visit each parametric vertex.
     ///
     /// # Errors
     ///
-    /// Returns an error on interruption or callback failure.
-    pub fn try_foreach_vertex(&self, mut f: impl FnMut(Vertex) -> IslResult<()>) -> IslResult<()> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn foreach_vertex(&self, mut f: impl FnMut(Vertex) -> LimitResult<()>) -> LimitResult<()> {
         self.ctx().check_tick()?;
         for id in 0..self.n_vertex() {
             self.ctx().check_tick()?;
@@ -354,19 +330,13 @@ impl Vertices {
         Ok(())
     }
 
-    visit!(
-        foreach_cell,
-        try_foreach_cell,
-        Cell,
-        "Visit each rational chamber."
-    );
-
     /// Visit each rational chamber.
     ///
     /// # Errors
     ///
-    /// Returns an error on interruption or callback failure.
-    pub fn try_foreach_cell(&self, mut f: impl FnMut(Cell) -> IslResult<()>) -> IslResult<()> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn foreach_cell(&self, mut f: impl FnMut(Cell) -> LimitResult<()>) -> LimitResult<()> {
         self.ctx().check_tick()?;
         for position in 0..self.n_cell() {
             self.ctx().check_tick()?;
@@ -375,22 +345,16 @@ impl Vertices {
         Ok(())
     }
 
-    visit!(
-        foreach_disjoint_cell,
-        try_foreach_disjoint_cell,
-        Cell,
-        "Visit the integer chambers with shared boundaries assigned to one chamber."
-    );
-
     /// Visit the integer chambers with shared boundaries assigned to one chamber.
     ///
     /// # Errors
     ///
-    /// Returns an error on interruption or callback failure.
-    pub fn try_foreach_disjoint_cell(
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn foreach_disjoint_cell(
         &self,
-        mut f: impl FnMut(Cell) -> IslResult<()>,
-    ) -> IslResult<()> {
+        mut f: impl FnMut(Cell) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         let tick = &mut || self.ctx().check_tick();
         tick()?;
         let Some((first, rest)) = self.0.chambers.split_first() else {
@@ -467,52 +431,33 @@ impl Vertex {
 
     /// Return the integer parameter domain where this vertex is active.
     ///
-    /// # Panics
-    ///
-    /// Panics if computation fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn domain(&self) -> BasicSet {
-        self.try_domain().expect("vertex domain computation failed")
-    }
-
-    /// Return the integer parameter domain where this vertex is active.
-    ///
     /// # Errors
     ///
-    /// Returns an error on interruption.
-    pub fn try_domain(&self) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the expression lacks a required domain.
+    pub fn domain(&self) -> LimitResult<BasicSet> {
         self.ctx().check_tick()?;
         if let Some(domain) = self.activity_domain() {
             return Ok(domain.clone());
         }
-        Ok(self.set().clone().try_params()?.set_rational(false))
-    }
-
-    /// Return the vertex coordinates as affine expressions in the parameters.
-    ///
-    /// # Panics
-    ///
-    /// Panics if computation fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn expr(&self) -> MultiAff {
-        self.try_expr()
-            .expect("vertex expression computation failed")
+        Ok(self.set().clone().params()?.set_rational(false))
     }
 
     /// Return the vertex coordinates as affine expressions in the parameters.
     ///
     /// # Errors
     ///
-    /// Returns an error if the coordinates cannot be extracted or on interruption.
-    pub fn try_expr(&self) -> IslResult<MultiAff> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn expr(&self) -> LimitResult<MultiAff> {
         let set = self.set();
         if set.space().is_params() {
             self.ctx().check_tick()?;
             return Ok(MultiAff::zero(set.space().clone()));
         }
-        MultiAff::try_from_basic_set_equalities(set.clone())
+        MultiAff::from_basic_set_equalities(set.clone())
     }
 }
 
@@ -569,6 +514,8 @@ impl Cell {
     }
 
     #[must_use]
+    /// # Panics
+    /// Panics if the expression lacks a required domain.
     pub fn domain(&self) -> &BasicSet {
         &self.domain
     }
@@ -594,19 +541,13 @@ impl Cell {
         }
     }
 
-    visit!(
-        foreach_vertex,
-        try_foreach_vertex,
-        Vertex,
-        "Visit the vertices active in this chamber."
-    );
-
     /// Visit the vertices active in this chamber.
     ///
     /// # Errors
     ///
-    /// Returns an error on interruption or callback failure.
-    pub fn try_foreach_vertex(&self, mut f: impl FnMut(Vertex) -> IslResult<()>) -> IslResult<()> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn foreach_vertex(&self, mut f: impl FnMut(Vertex) -> LimitResult<()>) -> LimitResult<()> {
         self.ctx().check_tick()?;
         for position in 0..self.vertex_ids.len() {
             self.ctx().check_tick()?;
@@ -615,19 +556,13 @@ impl Cell {
         Ok(())
     }
 
-    visit!(
-        foreach_simplex,
-        try_foreach_simplex,
-        Cell,
-        "Triangulate the chamber and visit each simplex."
-    );
-
     /// Triangulate the chamber and visit each simplex.
     ///
     /// # Errors
     ///
-    /// Returns an error on interruption or callback failure.
-    pub fn try_foreach_simplex(&self, mut f: impl FnMut(Cell) -> IslResult<()>) -> IslResult<()> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn foreach_simplex(&self, mut f: impl FnMut(Cell) -> LimitResult<()>) -> LimitResult<()> {
         triangulate(
             self,
             &Vertices(Rc::clone(&self.vertices)),

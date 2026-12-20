@@ -1,7 +1,7 @@
 use super::{
     Aff, BasicMap, BasicMapFlags, BasicRelationData, BasicSet, Context, DenseRows, Int, IntVec,
-    IntoVal, IslError, IslResult, LocalSpace, Map, MapDim, MapSpace, MultiVal, OnceCell, Rc,
-    RelationCore, Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionCore, UnionMapFlags,
+    IntoVal, LimitResult, LocalSpace, Map, MapDim, MapSpace, MultiVal, OnceCell, Rc, RelationCore,
+    Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, UnionCore, UnionMapFlags,
     check_named_alignment, equalities, layout_for_space, map_dimension, relation_column, seq,
     set_dimension, simplify, tab,
 };
@@ -11,35 +11,21 @@ use core::cmp::Ordering;
 
 type F = BasicMapFlags;
 
-macro_rules! operation {
-    ($doc:literal, $name:ident, $try_name:ident, $result:ty $(, $arg:ident : $ty:ty)* $(; $assert:ident)?) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operation fails or the context interrupts it.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self $(, $arg: $ty)*) -> $result {
-            $(self.ctx().assert_same(std::borrow::Borrow::borrow(&$assert).ctx());)?
-            self.$try_name($($arg),*).expect(concat!(stringify!($name), " failed"))
-        }
-    };
-}
-
-fn dim_range(space: &Space, dim: SpaceDim, first: usize, count: usize) -> IslResult<usize> {
+#[track_caller]
+fn dim_range(space: &Space, dim: SpaceDim, first: usize, count: usize) -> usize {
     space
         .dim(dim)
         .filter(|&width| first <= width && count <= width - first)
-        .ok_or_else(|| IslError::Invalid("dimension range out of bounds".into()))
+        .expect("dimension range out of bounds")
 }
 
-fn get_column(core: &RelationCore, dim: SpaceDim, first: usize, count: usize) -> IslResult<usize> {
-    dim_range(&core.space, dim, first, count)?;
-    Ok(relation_column(core.data.layout(), dim, first))
+#[track_caller]
+fn get_column(core: &RelationCore, dim: SpaceDim, first: usize, count: usize) -> usize {
+    dim_range(&core.space, dim, first, count);
+    relation_column(core.data.layout(), dim, first)
 }
 
-fn finish(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> IslResult<()> {
+fn finish(data: &mut BasicRelationData, tick: &mut Tick<'_>) -> LimitResult<()> {
     simplify::simplify(data, tick)?;
     simplify::finalize(data, tick)
 }
@@ -80,7 +66,7 @@ fn append_constraints(
     mapping: &[usize],
     local: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for (dst, src) in [
         (&mut target.eq, &source.eq),
         (&mut target.ineq, &source.ineq),
@@ -116,12 +102,11 @@ pub(crate) fn intersect(
     right: Rc<RelationCore>,
     side: Option<SpaceTuple>,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
-    if !left.space.has_equal_params(&right.space) {
-        return Err(IslError::Invalid(
-            "intersection requires equal parameters".into(),
-        ));
-    }
+) -> LimitResult<Rc<RelationCore>> {
+    assert!(
+        left.space.has_equal_params(&right.space),
+        "intersection requires equal parameters"
+    );
     let l = left.data.layout();
     let r = right.data.layout();
     let pure_left = l.inputs + l.outputs == 0;
@@ -137,9 +122,7 @@ pub(crate) fn intersect(
                     .tuple_is_equal(tuple, &right.space, SpaceTuple::Set)
             },
         );
-        if !compatible {
-            return Err(IslError::Invalid("intersection spaces differ".into()));
-        }
+        assert!(compatible, "intersection spaces differ");
     }
     if side.is_none() {
         if left.is_explicit_empty() {
@@ -183,7 +166,7 @@ pub(crate) fn intersect(
     Ok(left)
 }
 
-fn reverse_basic(core: &mut Rc<RelationCore>, tick: &mut Tick<'_>) -> IslResult<()> {
+fn reverse_basic(core: &mut Rc<RelationCore>, tick: &mut Tick<'_>) -> LimitResult<()> {
     let space = core.space.clone().reverse();
     let layout = core.data.layout();
     if layout.inputs != 0 && layout.outputs != 0 {
@@ -206,7 +189,7 @@ fn apply_range(
     left: &RelationCore,
     right: &RelationCore,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let l = left.data.layout();
     let r = right.data.layout();
     if !left.space.has_equal_params(&right.space)
@@ -214,7 +197,7 @@ fn apply_range(
             .space
             .tuple_is_equal(SpaceTuple::Out, &right.space, SpaceTuple::In)
     {
-        return Err(IslError::Invalid("composition spaces differ".into()));
+        panic!("composition spaces differ");
     }
     let space = left.space.join_raw(&right.space);
     let visible = space.total_dim();
@@ -241,10 +224,8 @@ fn sum(
     left: &RelationCore,
     right: &RelationCore,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
-    if left.space != right.space {
-        return Err(IslError::Invalid("sum requires equal spaces".into()));
-    }
+) -> LimitResult<Rc<RelationCore>> {
+    assert!(left.space == right.space, "sum requires equal spaces");
     let l = left.data.layout();
     let r = right.data.layout();
     let visible = left.space.total_dim();
@@ -276,7 +257,7 @@ fn floordiv(
     core: &RelationCore,
     denominator: &Int,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let layout = core.data.layout();
     let first = layout.parameters + layout.inputs;
     let last = layout.variable_width();
@@ -307,14 +288,14 @@ fn project(
     first: usize,
     count: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if count == 0 {
         if core.space.is_named_or_nested(dimension) {
             RelationCore::make_mut(core).drop_dims(dimension, 0, 0);
         }
         return Ok(());
     }
-    let col = get_column(core, dimension, first, count)?;
+    let col = get_column(core, dimension, first, count);
     let rational = core.is_rational();
     let core = RelationCore::make_mut(core);
     let last_visible = 1 + core.space.total_dim();
@@ -352,8 +333,8 @@ fn remove_dims(
     first: usize,
     count: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
-    let col = get_column(core, dimension, first, count)?;
+) -> LimitResult<()> {
+    let col = get_column(core, dimension, first, count);
     if count != 0 || core.space.is_named_or_nested(dimension) {
         let core = RelationCore::make_mut(core);
         simplify::eliminate_vars(core.data_mut(), col - 1, count, tick)?;
@@ -369,11 +350,11 @@ fn eliminate(
     first: usize,
     count: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if count == 0 {
         return Ok(());
     }
-    let col = get_column(core, dimension, first, count)?;
+    let col = get_column(core, dimension, first, count);
     if core.is_rational() {
         let data = RelationCore::make_mut(core).data_mut();
         simplify::eliminate_vars(data, col - 1, count, tick)?;
@@ -386,12 +367,10 @@ fn eliminate(
     simplify::finalize(RelationCore::make_mut(core).data_mut(), tick)
 }
 
-fn integer_value(value: impl IntoVal, ctx: &Context) -> IslResult<Int> {
+fn integer_value(value: impl IntoVal, ctx: &Context) -> Int {
     let value = value.into_val(ctx);
-    if !value.is_integer() {
-        return Err(IslError::Invalid("expected an integer value".into()));
-    }
-    Ok(value.into_integer())
+    assert!(value.is_integer(), "expected an integer value");
+    value.into_integer()
 }
 
 #[derive(Clone, Copy)]
@@ -408,8 +387,8 @@ fn impose_bound(
     value: &Int,
     bound: Bound,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
-    let col = get_column(core, dim, pos, 1)?;
+) -> LimitResult<()> {
+    let col = get_column(core, dim, pos, 1);
     let data = RelationCore::make_mut(core).data_mut();
     let mut row = vec![Int::zero(); data.eq.columns()];
     if matches!(bound, Bound::Lower) {
@@ -436,12 +415,12 @@ fn impose_comparison(
     right: (SpaceDim, usize),
     comparison: Comparison,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if left == right && matches!(comparison, Comparison::GreaterEqual) {
         return Ok(());
     }
-    let a = get_column(core, left.0, left.1, 1)?;
-    let b = get_column(core, right.0, right.1, 1)?;
+    let a = get_column(core, left.0, left.1, 1);
+    let b = get_column(core, right.0, right.1, 1);
     if core.is_explicit_empty() {
         return Ok(());
     }
@@ -467,15 +446,13 @@ pub(super) fn overlying(
     mut core: Rc<RelationCore>,
     like: Rc<RelationCore>,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let data = &core.data;
     if data.layout().parameters != 0
         || data.div.rows() != 0
         || data.layout().outputs != like.data.layout().variable_width()
     {
-        return Err(IslError::Invalid(
-            "underlying set has incompatible dimensions".into(),
-        ));
+        panic!("underlying set has incompatible dimensions");
     }
     let like = Rc::unwrap_or_clone(like);
     RelationCore::replace_space(&mut core, like.space);
@@ -506,20 +483,13 @@ fn update_matrix_preimage_space(core: &mut Rc<RelationCore>, columns: usize) {
 }
 
 impl BasicSet {
-    operation!(
-        "Remove explicit equalities by integer lattice compression.",
-        remove_equalities,
-        try_remove_equalities,
-        (Self, IntMat, IntMat)
-    );
-
     /// Remove equalities and return the embedding and projection matrices.
     ///
     /// # Errors
     ///
-    /// Returns an error for a parameterized input, a nonempty input with local divisions,
-    /// or when the context interrupts the computation.
-    pub fn try_remove_equalities(mut self) -> IslResult<(Self, IntMat, IntMat)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn remove_equalities(mut self) -> LimitResult<(Self, IntMat, IntMat)> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -533,21 +503,20 @@ impl BasicSet {
         ))
     }
 
-    operation!("Take the preimage under a homogeneous affine matrix.", preimage_mat, try_preimage_mat, Self, transform: impl std::borrow::Borrow<IntMat>; transform);
-
     /// Take the preimage under a homogeneous affine matrix.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible dimensions or an interrupted computation.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_preimage_mat(
+    #[track_caller]
+    pub fn preimage_mat(
         mut self,
         transform: impl std::borrow::Borrow<IntMat>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let transform = transform.borrow().clone();
         self.ctx().assert_same(transform.ctx());
         let ctx = self.ctx().clone();
@@ -563,73 +532,104 @@ impl BasicSet {
 macro_rules! dimensional_basic {
     ($ty:ident, $dim:ty, $convert:ident) => {
         impl $ty {
-            operation!("Project out a range of dimensions.", project_out, try_project_out, Self, dim: $dim, first: usize, count: usize);
-
             /// Project out a range of dimensions.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_project_out(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            /// # Panics
+            /// Panics if the dimension type or range is invalid.
+            pub fn project_out(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
-                project(&mut self.core, $convert(dim), first, count, &mut || ctx.check_tick())?;
+                project(&mut self.core, $convert(dim), first, count, &mut || {
+                    ctx.check_tick()
+                })?;
                 Ok(self)
             }
-
-            operation!("Eliminate dimensions from the constraints while retaining the space.", eliminate, try_eliminate, Self, dim: $dim, first: usize, count: usize);
 
             /// Eliminate dimensions from the constraints while retaining the space.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_eliminate(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn eliminate(mut self, dim: $dim, first: usize, count: usize) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
-                eliminate(&mut self.core, $convert(dim), first, count, &mut || ctx.check_tick())?;
+                eliminate(&mut self.core, $convert(dim), first, count, &mut || {
+                    ctx.check_tick()
+                })?;
                 Ok(self)
             }
-
-            operation!("Remove dimensions using Fourier–Motzkin elimination.", remove_dims, try_remove_dims, Self, dim: $dim, first: usize, count: usize);
 
             /// Remove dimensions using Fourier–Motzkin elimination.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_remove_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn remove_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
-                remove_dims(&mut self.core, $convert(dim), first, count, &mut || ctx.check_tick())?;
+                remove_dims(&mut self.core, $convert(dim), first, count, &mut || {
+                    ctx.check_tick()
+                })?;
                 Ok(self)
             }
-
-            operation!("Drop constraints involving the specified dimensions.", drop_constraints_involving_dims, try_drop_constraints_involving_dims, Self, dim: $dim, first: usize, count: usize);
 
             /// Drop constraints involving the specified dimensions.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_drop_constraints_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn drop_constraints_involving_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
-                drop_dim_constraints(&mut self.core, $convert(dim), first, count, &mut || ctx.check_tick())?;
+                drop_dim_constraints(&mut self.core, $convert(dim), first, count, &mut || {
+                    ctx.check_tick()
+                })?;
                 Ok(self)
             }
-
-            operation!("Eliminate divisions defined in terms of the specified dimensions.", remove_divs_involving_dims, try_remove_divs_involving_dims, Self, dim: $dim, first: usize, count: usize);
 
             /// Eliminate divisions defined in terms of the specified dimensions.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_remove_divs_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn remove_divs_involving_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
-                remove_divs_involving_dims(&mut self.core, $convert(dim), first, count, &mut || ctx.check_tick())?;
+                remove_divs_involving_dims(
+                    &mut self.core,
+                    $convert(dim),
+                    first,
+                    count,
+                    &mut || ctx.check_tick(),
+                )?;
                 Ok(self)
             }
         }
@@ -644,9 +644,9 @@ fn drop_dim_constraints(
     first: usize,
     count: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if count != 0 {
-        let col = get_column(core, dim, first, count)?;
+        let col = get_column(core, dim, first, count);
         remove_divs_involving_dims(core, dim, first, count, tick)?;
         let data = RelationCore::make_mut(core).data_mut();
         simplify::drop_constraints_involving(data, col..col + count);
@@ -656,19 +656,18 @@ fn drop_dim_constraints(
 }
 
 macro_rules! basic_pair {
-    ($doc:literal, $name:ident, $try_name:ident, $other:ty, $impl:expr) => {
-        operation!($doc, $name, $try_name, Self, other: impl std::borrow::Borrow<$other>; other);
-
+    ($doc:literal, $name:ident, $other:ty, $impl:expr) => {
         #[doc = $doc]
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or when interrupted.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands have different contexts.
-        pub fn $try_name(mut self, other: impl std::borrow::Borrow<$other>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(mut self, other: impl std::borrow::Borrow<$other>) -> LimitResult<Self> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let ctx = self.ctx().clone();
@@ -685,21 +684,18 @@ macro_rules! common_basic {
             basic_pair!(
                 "Intersect two basic relations.",
                 intersect,
-                try_intersect,
                 Self,
                 |left, right, tick: &mut Tick<'_>| intersect(left, right, None, tick)
             );
             basic_pair!(
                 "Intersect with a parameter domain.",
                 intersect_params,
-                try_intersect_params,
                 BasicSet,
                 |left, right, tick: &mut Tick<'_>| intersect(left, right, None, tick)
             );
             basic_pair!(
                 "Add output coordinates over the common domain.",
                 sum,
-                try_sum,
                 Self,
                 |left: Rc<RelationCore>, right: Rc<RelationCore>, tick: &mut Tick<'_>| sum(
                     &left, &right, tick
@@ -715,21 +711,18 @@ impl BasicMap {
     basic_pair!(
         "Intersect the input tuple with a basic set.",
         intersect_domain,
-        try_intersect_domain,
         BasicSet,
         |left, right, tick: &mut Tick<'_>| intersect(left, right, Some(SpaceTuple::In), tick)
     );
     basic_pair!(
         "Intersect the output tuple with a basic set.",
         intersect_range,
-        try_intersect_range,
         BasicSet,
         |left, right, tick: &mut Tick<'_>| intersect(left, right, Some(SpaceTuple::Out), tick)
     );
     basic_pair!(
         "Compose this basic map with a map on its range.",
         apply_range,
-        try_apply_range,
         Self,
         |left: Rc<RelationCore>, right: Rc<RelationCore>, tick: &mut Tick<'_>| apply_range(
             &left, &right, tick
@@ -738,7 +731,6 @@ impl BasicMap {
     basic_pair!(
         "Apply another basic map to this map's domain.",
         apply_domain,
-        try_apply_domain,
         Self,
         |mut left: Rc<RelationCore>, right: Rc<RelationCore>, tick: &mut Tick<'_>| {
             if !left.space.has_equal_params(&right.space)
@@ -746,7 +738,7 @@ impl BasicMap {
                     .space
                     .tuple_is_equal(SpaceTuple::In, &right.space, SpaceTuple::In)
             {
-                return Err(IslError::Invalid("composition spaces differ".into()));
+                panic!("composition spaces differ");
             }
             reverse_basic(&mut left, tick)?;
             let mut result = apply_range(&left, &right, tick)?;
@@ -757,88 +749,59 @@ impl BasicMap {
 
     /// Combine a basic domain and basic range with no constraints linking their coordinates.
     ///
-    /// # Panics
-    ///
-    /// Panics on incompatible spaces or when interrupted.
-    #[must_use]
-    pub fn from_domain_and_range(
-        domain: impl std::borrow::Borrow<BasicSet>,
-        range: impl std::borrow::Borrow<BasicSet>,
-    ) -> Self {
-        let domain = domain.borrow().clone();
-        let range = range.borrow().clone();
-        domain.ctx().assert_same(range.ctx());
-        Self::try_from_domain_and_range(domain, range)
-            .expect("domain and range construction failed")
-    }
-
-    /// Combine a basic domain and basic range with no constraints linking their coordinates.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or when interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_from_domain_and_range(
+    #[track_caller]
+    pub fn from_domain_and_range(
         domain: impl std::borrow::Borrow<BasicSet>,
         range: impl std::borrow::Borrow<BasicSet>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let mut domain = domain.borrow().clone();
         let mut range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         domain.ctx().check_tick()?;
-        if !domain.space().is_proper_set() || !range.space().is_proper_set() {
-            return Err(IslError::Invalid("expected proper set spaces".into()));
-        }
-        check_named_alignment(domain.space(), range.space())?;
+        assert!(
+            domain.space().is_proper_set() && range.space().is_proper_set(),
+            "expected proper set spaces"
+        );
+        check_named_alignment(domain.space(), range.space());
         let model = range.space().clone();
         RelationCore::try_align_params(&mut domain.core, &model)?;
         RelationCore::try_align_params(&mut range.core, domain.space())?;
-        Self::from_domain(domain).try_apply_range(Self::from_range(range))
-    }
-
-    /// Restore the space and division definitions of a basic map.
-    ///
-    /// # Panics
-    ///
-    /// Panics on incompatible operands or when interrupted.
-    #[must_use]
-    pub fn overlying_set(set: BasicSet, like: Self) -> Self {
-        set.ctx().assert_same(like.ctx());
-        Self::try_overlying_set(set, like).expect("overlying set construction failed")
+        Self::from_domain(domain).apply_range(Self::from_range(range))
     }
 
     /// Restore the space and division definitions of a basic map.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible operands or when interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_overlying_set(set: BasicSet, like: Self) -> IslResult<Self> {
+    #[track_caller]
+    pub fn overlying_set(set: BasicSet, like: Self) -> LimitResult<Self> {
         set.ctx().assert_same(like.ctx());
         let ctx = set.ctx().clone();
         ctx.check_tick()?;
         overlying(set.core, like.core, &mut || ctx.check_tick()).map(|core| Self { core })
     }
 
-    operation!(
-        "Project onto the domain tuple.",
-        domain,
-        try_domain,
-        BasicSet
-    );
-
     /// Project onto the domain tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_domain(mut self) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the expression lacks a required domain.
+    pub fn domain(mut self) -> LimitResult<BasicSet> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         let tick = &mut || ctx.check_tick();
@@ -850,53 +813,40 @@ impl BasicMap {
         Ok(BasicSet { core: self.core })
     }
 
-    operation!("Project onto the range tuple.", range, try_range, BasicSet);
-
     /// Project onto the range tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_range(mut self) -> IslResult<BasicSet> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn range(mut self) -> LimitResult<BasicSet> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         reverse_basic(&mut self.core, &mut || ctx.check_tick())?;
-        self.try_domain()
+        self.domain()
     }
-
-    operation!(
-        "Map each wrapped pair to its domain coordinates.",
-        domain_map,
-        try_domain_map,
-        Self
-    );
 
     /// Map each wrapped pair to its domain coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_domain_map(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn domain_map(self) -> LimitResult<Self> {
         self.try_tuple_map(false)
     }
-
-    operation!(
-        "Map each wrapped pair to its range coordinates.",
-        range_map,
-        try_range_map,
-        Self
-    );
 
     /// Map each wrapped pair to its range coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_range_map(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn range_map(self) -> LimitResult<Self> {
         self.try_tuple_map(true)
     }
 
-    fn try_tuple_map(mut self, range: bool) -> IslResult<Self> {
+    fn try_tuple_map(mut self, range: bool) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         let layout = self.core.data.layout();
@@ -909,7 +859,7 @@ impl BasicMap {
         let space = space.wrap().into_space().into_domain_map_raw();
         RelationCore::replace_space(&mut self.core, space);
         let universe = Self::universe(MapSpace::from_range(result));
-        self = self.try_apply_range(universe)?;
+        self = self.apply_range(universe)?;
         let (offset, count) = if range {
             (layout.inputs, layout.outputs)
         } else {
@@ -925,23 +875,22 @@ impl BasicMap {
                 tick,
             )?;
         }
-        self.try_gauss()?.try_finalize()
+        self.gauss()?.finalize()
     }
-
-    operation!("Replace every output by its floor quotient with the given integer.", floordiv_val, try_floordiv_val, Self, denominator: impl IntoVal);
 
     /// Replace every output by its floor quotient with the given integer.
     ///
     /// # Errors
     ///
-    /// Returns an error for a noninteger denominator or when interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the denominator belongs to a different context.
-    pub fn try_floordiv_val(mut self, denominator: impl IntoVal) -> IslResult<Self> {
+    #[track_caller]
+    pub fn floordiv_val(mut self, denominator: impl IntoVal) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
-        let denominator = integer_value(denominator, &ctx)?;
+        let denominator = integer_value(denominator, &ctx);
         ctx.check_tick()?;
         self.core = floordiv(&self.core, &denominator, &mut || ctx.check_tick())?;
         Ok(self)
@@ -949,46 +898,43 @@ impl BasicMap {
 }
 
 impl BasicSet {
-    operation!("Apply a basic map to this set.", apply, try_apply, Self, map: impl std::borrow::Borrow<BasicMap>; map);
-
     /// Apply a basic map to this set.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or when interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_apply(self, map: impl std::borrow::Borrow<BasicMap>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn apply(self, map: impl std::borrow::Borrow<BasicMap>) -> LimitResult<Self> {
         let map = map.borrow().clone();
         self.ctx().assert_same(map.ctx());
-        if !self.space().is_proper_set() {
-            return Err(IslError::Invalid(
-                "application requires a proper set space".into(),
-            ));
-        }
-        let mut result = BasicMap::from_range(self).try_apply_range(map)?;
+        assert!(
+            self.space().is_proper_set(),
+            "application requires a proper set space"
+        );
+        let mut result = BasicMap::from_range(self).apply_range(map)?;
         let space = result.space().clone().range_raw();
         RelationCore::replace_space(&mut result.core, space);
         Ok(Self { core: result.core })
     }
 
-    operation!("Restore the space and division definitions of a basic set.", from_underlying_set, try_from_underlying_set, Self, like: impl std::borrow::Borrow<Self>; like);
-
     /// Restore the space and division definitions of a basic set.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible operands or when interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands have different contexts.
-    pub fn try_from_underlying_set(
+    #[track_caller]
+    pub fn from_underlying_set(
         mut self,
         like: impl std::borrow::Borrow<Self>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let like = like.borrow().clone();
         self.ctx().assert_same(like.ctx());
         let ctx = self.ctx().clone();
@@ -997,57 +943,61 @@ impl BasicSet {
         Ok(self)
     }
 
-    operation!(
-        "Project onto the parameter space.",
-        params,
-        try_params,
-        Self
-    );
-
     /// Project onto the parameter space.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_params(mut self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn params(mut self) -> LimitResult<Self> {
         if self.space().is_params() {
             return Ok(self);
         }
         let count = self.core.data.layout().outputs;
-        self = self.try_project_out(SetDim::Set, 0, count)?;
+        self = self.project_out(SetDim::Set, 0, count)?;
         let space = self.space().clone().params();
         RelationCore::replace_space(&mut self.core, space);
-        self.try_finalize()
+        self.finalize()
     }
 }
 
 macro_rules! bound_methods {
     ($ty:ident, $dim:ty, $convert:ident, $apply:ident,
-     $si:ident, $try_si:ident, $val:ident, $try_val:ident, $kind:ident, $doc:literal) => {
+     $si:ident, $val:ident, $kind:ident, $doc:literal) => {
         impl $ty {
-            operation!($doc, $si, $try_si, Self, dim: $dim, position: usize, value: i64);
-            operation!($doc, $val, $try_val, Self, dim: $dim, position: usize, value: impl IntoVal);
-
             #[doc = $doc]
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid dimension or when interrupted.
-            pub fn $try_si(self, dim: $dim, position: usize, value: i64) -> IslResult<Self> {
-                self.$apply($convert(dim), position, &Int::from(value), Bound::$kind, true)
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn $si(self, dim: $dim, position: usize, value: i64) -> LimitResult<Self> {
+                self.$apply(
+                    $convert(dim),
+                    position,
+                    &Int::from(value),
+                    Bound::$kind,
+                    true,
+                )
             }
 
             #[doc = $doc]
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid dimension or noninteger value, or when interrupted.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the value belongs to a different context.
-            pub fn $try_val(self, dim: $dim, position: usize, value: impl IntoVal) -> IslResult<Self> {
-                let value = integer_value(value, self.ctx())?;
+            #[track_caller]
+            pub fn $val(
+                self,
+                dim: $dim,
+                position: usize,
+                value: impl IntoVal,
+            ) -> LimitResult<Self> {
+                let value = integer_value(value, self.ctx());
                 self.$apply($convert(dim), position, &value, Bound::$kind, false)
             }
         }
@@ -1062,9 +1012,7 @@ macro_rules! bounds {
             $convert,
             $apply,
             fix_si,
-            try_fix_si,
             fix_val,
-            try_fix_val,
             Fix,
             "Fix the given dimension to an integer."
         );
@@ -1074,9 +1022,7 @@ macro_rules! bounds {
             $convert,
             $apply,
             lower_bound_si,
-            try_lower_bound_si,
             lower_bound_val,
-            try_lower_bound_val,
             Lower,
             "Impose an integer lower bound."
         );
@@ -1086,9 +1032,7 @@ macro_rules! bounds {
             $convert,
             $apply,
             upper_bound_si,
-            try_upper_bound_si,
             upper_bound_val,
-            try_upper_bound_val,
             Upper,
             "Impose an integer upper bound."
         );
@@ -1096,18 +1040,21 @@ macro_rules! bounds {
 }
 
 macro_rules! comparison_method {
-    ($name:ident, $fallible:ident, $dim:ty, $convert:ident, $kind:ident, $swap:expr, $doc:literal) => {
-        operation!($doc, $name, $fallible, Self, left: $dim, a: usize, right: $dim, b: usize);
-
+    ($name:ident, $dim:ty, $convert:ident, $kind:ident, $swap:expr, $doc:literal) => {
         #[doc = $doc]
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid dimension or when interrupted.
-        pub fn $fallible(self, left: $dim, a: usize, right: $dim, b: usize) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        /// # Panics
+        /// Panics if the expression space is incompatible with the target.
+        pub fn $name(self, left: $dim, a: usize, right: $dim, b: usize) -> LimitResult<Self> {
             let mut left = ($convert(left), a);
             let mut right = ($convert(right), b);
-            if $swap { core::mem::swap(&mut left, &mut right); }
+            if $swap {
+                core::mem::swap(&mut left, &mut right);
+            }
             self.apply_comparison(left, right, Comparison::$kind)
         }
     };
@@ -1124,7 +1071,7 @@ macro_rules! basic_ordering {
                 value: &Int,
                 bound: Bound,
                 _: bool,
-            ) -> IslResult<Self> {
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
                 impose_bound(&mut self.core, dim, pos, value, bound, &mut || {
@@ -1138,7 +1085,7 @@ macro_rules! basic_ordering {
                 left: (SpaceDim, usize),
                 right: (SpaceDim, usize),
                 comparison: Comparison,
-            ) -> IslResult<Self> {
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
                 impose_comparison(&mut self.core, left, right, comparison, &mut || {
@@ -1149,7 +1096,6 @@ macro_rules! basic_ordering {
 
             comparison_method!(
                 equate,
-                try_equate,
                 $dim,
                 $convert,
                 Equal,
@@ -1158,7 +1104,6 @@ macro_rules! basic_ordering {
             );
             comparison_method!(
                 order_ge,
-                try_order_ge,
                 $dim,
                 $convert,
                 GreaterEqual,
@@ -1167,7 +1112,6 @@ macro_rules! basic_ordering {
             );
             comparison_method!(
                 order_le,
-                try_order_le,
                 $dim,
                 $convert,
                 GreaterEqual,
@@ -1176,7 +1120,6 @@ macro_rules! basic_ordering {
             );
             comparison_method!(
                 order_gt,
-                try_order_gt,
                 $dim,
                 $convert,
                 Greater,
@@ -1185,7 +1128,6 @@ macro_rules! basic_ordering {
             );
             comparison_method!(
                 order_lt,
-                try_order_lt,
                 $dim,
                 $convert,
                 Greater,
@@ -1198,16 +1140,15 @@ macro_rules! basic_ordering {
 basic_ordering!(BasicMap, MapDim, map_dimension);
 basic_ordering!(BasicSet, SetDim, set_dimension);
 
-fn preimage_space(space: &Space, side: SpaceTuple, affine: &MultiAff) -> IslResult<Space> {
+fn preimage_space(space: &Space, side: SpaceTuple, affine: &MultiAff) -> Space {
     let af_space = affine.space();
     let range = crate::aff::multi_result_tuple(af_space);
-    if !space.has_equal_params(af_space) || !space.tuple_is_equal(side, af_space, range) {
-        return Err(IslError::Invalid(
-            "multi-affine preimage spaces differ".into(),
-        ));
-    }
+    assert!(
+        space.has_equal_params(af_space) && space.tuple_is_equal(side, af_space, range),
+        "multi-affine preimage spaces differ"
+    );
     let domain = crate::aff::expression_domain_space(af_space);
-    Ok(replace_preimage_tuple(space, side, domain))
+    replace_preimage_tuple(space, side, domain)
 }
 
 struct Preimage<'a> {
@@ -1264,15 +1205,15 @@ fn preimage_affine(
     side: SpaceTuple,
     affine: &MultiAff,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let components: Vec<_> = affine
         .iter()
         .map(|component| {
-            component.finite_parts().ok_or_else(|| {
-                IslError::Invalid("preimage requires finite affine expressions".into())
-            })
+            component
+                .finite_parts()
+                .expect("preimage requires finite affine expressions")
         })
-        .collect::<IslResult<_>>()?;
+        .collect::<Vec<_>>();
     let layout = core.data.layout();
     let old_first = 1
         + layout.parameters
@@ -1362,19 +1303,18 @@ fn preimage_affine(
 }
 
 macro_rules! affine_preimage {
-    ($name:ident, $try_name:ident, $side:expr, $apply:ident) => {
-        operation!("Take the preimage under a multi-affine expression.", $name, $try_name, Self, affine: impl std::borrow::Borrow<MultiAff>; affine);
-
+    ($name:ident, $side:expr, $apply:ident) => {
         /// Take the preimage under a multi-affine expression.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or when interrupted.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands have different contexts.
-        pub fn $try_name(self, affine: impl std::borrow::Borrow<MultiAff>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(self, affine: impl std::borrow::Borrow<MultiAff>) -> LimitResult<Self> {
             let affine = affine.borrow().clone();
             self.ctx().assert_same(affine.ctx());
             self.$apply($side, affine)
@@ -1384,10 +1324,14 @@ macro_rules! affine_preimage {
 
 macro_rules! basic_preimage {
     () => {
-        fn apply_affine_preimage(mut self, side: SpaceTuple, affine: MultiAff) -> IslResult<Self> {
+        fn apply_affine_preimage(
+            mut self,
+            side: SpaceTuple,
+            affine: MultiAff,
+        ) -> LimitResult<Self> {
             let ctx = self.ctx().clone();
             ctx.check_tick()?;
-            let space = preimage_space(self.space(), side, &affine)?;
+            let space = preimage_space(self.space(), side, &affine);
             let affine = affine.align_divs();
             self.core =
                 preimage_affine(&self.core, space, side, &affine, &mut || ctx.check_tick())?;
@@ -1397,24 +1341,17 @@ macro_rules! basic_preimage {
 }
 impl BasicSet {
     basic_preimage!();
-    affine_preimage!(
-        preimage_multi_aff,
-        try_preimage_multi_aff,
-        SpaceTuple::Set,
-        apply_affine_preimage
-    );
+    affine_preimage!(preimage_multi_aff, SpaceTuple::Set, apply_affine_preimage);
 }
 impl BasicMap {
     basic_preimage!();
     affine_preimage!(
         preimage_domain_multi_aff,
-        try_preimage_domain_multi_aff,
         SpaceTuple::In,
         apply_affine_preimage
     );
     affine_preimage!(
         preimage_range_multi_aff,
-        try_preimage_range_multi_aff,
         SpaceTuple::Out,
         apply_affine_preimage
     );
@@ -1564,7 +1501,7 @@ fn substitute_modulo(
     column: usize,
     bounds: &ModuloBounds,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let data = &core.data;
     let visible = core.space.total_dim();
     let width = 1 + visible;
@@ -1645,8 +1582,8 @@ fn remove_divs_involving_dims(
     first: usize,
     count: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
-    let col = get_column(core, dim, first, count)?;
+) -> LimitResult<()> {
+    let col = get_column(core, dim, first, count);
     if count == 0 {
         return Ok(());
     }
@@ -1739,7 +1676,7 @@ fn sort_and_dedup(core: &mut UnionCore) {
     });
 }
 
-fn normalize(core: &mut Rc<UnionCore>, obvious_only: bool, tick: &mut Tick<'_>) -> IslResult<()> {
+fn normalize(core: &mut Rc<UnionCore>, obvious_only: bool, tick: &mut Tick<'_>) -> LimitResult<()> {
     let flags = core.flags.get();
     if flags.contains(UnionMapFlags::NORMALIZED)
         || (obvious_only && (core.disjuncts.len() <= 1 || flags.contains(UnionMapFlags::DISJOINT)))
@@ -1764,7 +1701,7 @@ fn normalize(core: &mut Rc<UnionCore>, obvious_only: bool, tick: &mut Tick<'_>) 
     Ok(())
 }
 
-pub(super) fn union_equal(left: &Rc<UnionCore>, right: &Rc<UnionCore>) -> IslResult<bool> {
+pub(super) fn union_equal(left: &Rc<UnionCore>, right: &Rc<UnionCore>) -> LimitResult<bool> {
     if Rc::ptr_eq(left, right) {
         return Ok(true);
     }
@@ -1773,7 +1710,10 @@ pub(super) fn union_equal(left: &Rc<UnionCore>, right: &Rc<UnionCore>) -> IslRes
     }
     let mut a = left.clone();
     let mut b = right.clone();
-    let tick = &mut || left.space.ctx().check_tick();
+    let tick = &mut || {
+        left.space.ctx().record_op();
+        Ok(())
+    };
     normalize(&mut a, false, tick)?;
     normalize(&mut b, false, tick)?;
     Ok(normalized_equal(&a, &b))
@@ -1788,8 +1728,8 @@ fn normalized_equal(left: &UnionCore, right: &UnionCore) -> bool {
             .all(|(a, b)| Rc::ptr_eq(a, b) || basic_cmp(a, b).is_eq())
 }
 
-pub(super) fn align_union(core: &mut Rc<UnionCore>, model: &Space) -> IslResult<()> {
-    check_named_alignment(&core.space, model)?;
+pub(super) fn align_union(core: &mut Rc<UnionCore>, model: &Space) -> LimitResult<()> {
+    check_named_alignment(&core.space, model);
     if core.space.has_equal_params(model) {
         return Ok(());
     }
@@ -1805,8 +1745,8 @@ pub(super) fn align_union(core: &mut Rc<UnionCore>, model: &Space) -> IslResult<
 fn for_each_part(
     core: &mut Rc<UnionCore>,
     remove_empty: bool,
-    mut apply: impl FnMut(&mut Rc<RelationCore>) -> IslResult<()>,
-) -> IslResult<()> {
+    mut apply: impl FnMut(&mut Rc<RelationCore>) -> LimitResult<()>,
+) -> LimitResult<()> {
     let core = UnionCore::make_mut(core);
     for i in (0..core.disjuncts.len()).rev() {
         apply(&mut core.disjuncts[i])?;
@@ -1824,12 +1764,12 @@ fn project_union(
     first: usize,
     count: usize,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if count == 0 && !core.space.is_named_or_nested(dim) {
         return Ok(());
     }
     if count != 0 {
-        dim_range(&core.space, dim, first, count)?;
+        dim_range(&core.space, dim, first, count);
     }
     for_each_part(core, false, |part| project(part, dim, first, count, tick))?;
     let core = UnionCore::make_mut(core);
@@ -1841,7 +1781,11 @@ fn project_union(
     Ok(())
 }
 
-fn reset_union_space(core: &mut Rc<UnionCore>, space: Space, tick: &mut Tick<'_>) -> IslResult<()> {
+fn reset_union_space(
+    core: &mut Rc<UnionCore>,
+    space: Space,
+    tick: &mut Tick<'_>,
+) -> LimitResult<()> {
     if core.space == space && core.space.has_equal_ids(&space) {
         return Ok(());
     }
@@ -1856,15 +1800,14 @@ fn reset_union_space(core: &mut Rc<UnionCore>, space: Space, tick: &mut Tick<'_>
 }
 
 macro_rules! union_pass {
-    ($name:ident, $try_name:ident, $pass:expr, $remove:expr, $doc:literal) => {
-        operation!($doc, $name, $try_name, Self);
-
+    ($name:ident, $pass:expr, $remove:expr, $doc:literal) => {
         #[doc = $doc]
         ///
         /// # Errors
         ///
-        /// Returns an error when the context interrupts the computation.
-        pub fn $try_name(mut self) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn $name(mut self) -> LimitResult<Self> {
             let ctx = self.ctx().clone();
             ctx.check_tick()?;
             for_each_part(&mut self.core, $remove, |part| {
@@ -1878,49 +1821,62 @@ macro_rules! union_pass {
 macro_rules! union_algebra {
     ($ty:ident, $dim:ty, $convert:ident, $params:expr) => {
         impl $ty {
-            union_pass!(remove_redundancies, try_remove_redundancies, tab::remove_redundancies, true,
-                "Remove redundant constraints from each disjunct.");
-            union_pass!(remove_unknown_divs, try_remove_unknown_divs, simplify::remove_unknown_divs, false,
-                "Eliminate unknown local divisions from each disjunct.");
-
-            operation!("Drop constraints involving unknown local divisions.", drop_constraints_involving_unknown_divs, try_drop_constraints_involving_unknown_divs, Self);
+            union_pass!(
+                remove_redundancies,
+                tab::remove_redundancies,
+                true,
+                "Remove redundant constraints from each disjunct."
+            );
+            union_pass!(
+                remove_unknown_divs,
+                simplify::remove_unknown_divs,
+                false,
+                "Eliminate unknown local divisions from each disjunct."
+            );
 
             /// Drop constraints involving unknown local divisions.
             ///
             /// # Errors
             ///
-            /// Returns an error when interrupted.
-            pub fn try_drop_constraints_involving_unknown_divs(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn drop_constraints_involving_unknown_divs(mut self) -> LimitResult<Self> {
                 if self.core.disjuncts.iter().all(|part| {
                     (0..part.data.div.rows()).all(|i| simplify::div_is_known(&part.data, i))
-                }) { return Ok(self); }
+                }) {
+                    return Ok(self);
+                }
                 let ctx = self.ctx().clone();
-                for_each_part(&mut self.core, false, |part| RelationCore::run_pass(part, &ctx, simplify::drop_constraints_involving_unknown_divs))?;
+                for_each_part(&mut self.core, false, |part| {
+                    RelationCore::run_pass(
+                        part,
+                        &ctx,
+                        simplify::drop_constraints_involving_unknown_divs,
+                    )
+                })?;
                 clear_disjoint(&self.core, true);
                 Ok(self)
             }
-
-            operation!("Normalize and deduplicate the disjuncts.", normalize, try_normalize, Self);
 
             /// Normalize and deduplicate the disjuncts.
             ///
             /// # Errors
             ///
-            /// Returns an error when interrupted.
-            pub fn try_normalize(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn normalize(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 normalize(&mut self.core, false, &mut || ctx.check_tick())?;
                 Ok(self)
             }
 
-            operation!("Sort constraints and remove identical disjuncts.", remove_obvious_duplicates, try_remove_obvious_duplicates, Self);
-
             /// Sort constraints and remove identical disjuncts.
             ///
             /// # Errors
             ///
-            /// Returns an error when interrupted.
-            pub fn try_remove_obvious_duplicates(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn remove_obvious_duplicates(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 normalize(&mut self.core, true, &mut || ctx.check_tick())?;
                 Ok(self)
@@ -1935,30 +1891,30 @@ macro_rules! union_algebra {
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
-            pub fn try_plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
-            let other = other.borrow();
+            #[track_caller]
+            pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
+                let other = other.borrow();
                 self.ctx().assert_same(other.ctx());
-                union_equal(&self.core, &other.core)
+                union_equal(&self.core, &other.core).expect("infallible normalization")
             }
-
-            operation!("Combine the two relations into a union.", union, try_union, Self, other: impl std::borrow::Borrow<Self>; other);
 
             /// Combine the two relations into a union.
             ///
             /// # Errors
             ///
-            /// Returns an error for incompatible spaces or an interrupted computation.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
-            pub fn try_union(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
-            let mut other = other.borrow().clone();
+            #[track_caller]
+            pub fn union(mut self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
+                let mut other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 align_union(&mut self.core, other.space())?;
                 align_union(&mut other.core, self.space())?;
                 if self.space() != other.space() {
-                    return Err(IslError::Invalid("union requires equal spaces".into()));
+                    panic!("union requires equal spaces");
                 }
                 if Rc::ptr_eq(&self.core, &other.core) {
                     return Ok(self);
@@ -1977,32 +1933,29 @@ macro_rules! union_algebra {
 
             /// Check whether the relations are plainly disjoint.
             ///
-            /// # Panics
-            ///
-            /// Panics if the operands have different contexts or normalization fails.
-            #[must_use]
-            pub fn plain_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> bool {
-            let other = other.borrow();
-                self.ctx().assert_same(other.ctx());
-                self.try_plain_is_disjoint(other).expect("disjointness test failed")
-            }
-
-            /// Check whether the relations are plainly disjoint.
-            ///
             /// # Errors
             ///
-            /// Returns an error when the context interrupts the computation.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
-            pub fn try_plain_is_disjoint(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
-            let other = other.borrow();
+            #[track_caller]
+            pub fn plain_is_disjoint(
+                &self,
+                other: impl std::borrow::Borrow<Self>,
+            ) -> LimitResult<bool> {
+                let other = other.borrow();
                 self.ctx().assert_same(other.ctx());
-                if self.plain_is_empty() || other.plain_is_empty() || !self.space().has_equal_tuples(other.space()) {
+                if self.plain_is_empty()
+                    || other.plain_is_empty()
+                    || !self.space().has_equal_tuples(other.space())
+                {
                     return Ok(true);
                 }
-                if !self.space().has_equal_params(other.space()) || Rc::ptr_eq(&self.core, &other.core) {
+                if !self.space().has_equal_params(other.space())
+                    || Rc::ptr_eq(&self.core, &other.core)
+                {
                     return Ok(false);
                 }
                 let mut left = self.core.clone();
@@ -2016,98 +1969,124 @@ macro_rules! union_algebra {
                 for a in &left.disjuncts {
                     for b in &right.disjuncts {
                         tick()?;
-                        if !simplify::plain_is_disjoint(&a.data, &b.data) { return Ok(false); }
+                        if !simplify::plain_is_disjoint(&a.data, &b.data) {
+                            return Ok(false);
+                        }
                     }
                 }
                 Ok(true)
             }
 
-            operation!("Project out a range of dimensions in each disjunct.", project_out, try_project_out, Self, dim: $dim, first: usize, count: usize);
-
             /// Project out a range of dimensions in each disjunct.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or an interrupted computation.
-            pub fn try_project_out(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            /// # Panics
+            /// Panics if the dimension type or range is invalid.
+            pub fn project_out(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
-                project_union(&mut self.core, $convert(dim), first, count, &mut || ctx.check_tick())?;
+                project_union(&mut self.core, $convert(dim), first, count, &mut || {
+                    ctx.check_tick()
+                })?;
                 Ok(self)
             }
-
-            operation!("Project out all dimensions of the specified type outside the retained range.", project_onto, try_project_onto, Self, dim: $dim, first: usize, count: usize);
 
             /// Project out all dimensions of the specified type outside the retained range.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or an interrupted computation.
-            pub fn try_project_onto(self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
-                let width = dim_range(self.space(), $convert(dim), first, count)?;
-                self.try_project_out(dim, first + count, width - first - count)?.try_project_out(dim, 0, first)
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn project_onto(self, dim: $dim, first: usize, count: usize) -> LimitResult<Self> {
+                let width = dim_range(self.space(), $convert(dim), first, count);
+                self.project_out(dim, first + count, width - first - count)?
+                    .project_out(dim, 0, first)
             }
-
-            operation!("Project out all parameters.", project_out_all_params, try_project_out_all_params, Self);
 
             /// Project out all parameters.
             ///
             /// # Errors
             ///
-            /// Returns an error when interrupted.
-            pub fn try_project_out_all_params(self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn project_out_all_params(self) -> LimitResult<Self> {
                 let count = self.space().n_param();
-                self.try_project_out($params, 0, count)
+                self.project_out($params, 0, count)
             }
-
-            operation!("Eliminate dimensions from constraints in each disjunct.", eliminate, try_eliminate, Self, dim: $dim, first: usize, count: usize);
 
             /// Eliminate dimensions from constraints in each disjunct.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or an interrupted computation.
-            pub fn try_eliminate(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
-                if count == 0 { return Ok(self); }
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn eliminate(mut self, dim: $dim, first: usize, count: usize) -> LimitResult<Self> {
+                if count == 0 {
+                    return Ok(self);
+                }
                 let dim = $convert(dim);
-                dim_range(self.space(), dim, first, count)?;
+                dim_range(self.space(), dim, first, count);
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
-                UnionCore::for_each_basic(&mut self.core, |part| eliminate(part, dim, first, count, tick))?;
+                UnionCore::for_each_basic(&mut self.core, |part| {
+                    eliminate(part, dim, first, count, tick)
+                })?;
                 Ok(self)
             }
-
-            operation!("Remove dimensions in each disjunct using Fourier–Motzkin elimination.", remove_dims, try_remove_dims, Self, dim: $dim, first: usize, count: usize);
 
             /// Remove dimensions in each disjunct using Fourier–Motzkin elimination.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_remove_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
-                if count == 0 { return Ok(self); }
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn remove_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
+                if count == 0 {
+                    return Ok(self);
+                }
                 let dimension = $convert(dim);
-                dim_range(self.space(), dimension, first, count)?;
+                dim_range(self.space(), dimension, first, count);
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
-                UnionCore::for_each_basic(&mut self.core, |part| remove_dims(part, dimension, first, count, tick))?;
+                UnionCore::for_each_basic(&mut self.core, |part| {
+                    remove_dims(part, dimension, first, count, tick)
+                })?;
                 let core = UnionCore::make_mut(&mut self.core);
                 core.space.drop_dims_mut(dimension, first, count);
                 core.clear_normalized();
                 Ok(self)
             }
 
-            operation!("Eliminate divisions defined in terms of the specified dimensions.", remove_divs_involving_dims, try_remove_divs_involving_dims, Self, dim: $dim, first: usize, count: usize);
-
             /// Eliminate divisions defined in terms of the specified dimensions.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_remove_divs_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
-                if self.plain_is_empty() { return Ok(self); }
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn remove_divs_involving_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
+                if self.plain_is_empty() {
+                    return Ok(self);
+                }
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -2117,55 +2096,99 @@ macro_rules! union_algebra {
                 Ok(self)
             }
 
-            operation!("Drop constraints involving the specified dimensions.", drop_constraints_involving_dims, try_drop_constraints_involving_dims, Self, dim: $dim, first: usize, count: usize);
-
             /// Drop constraints involving the specified dimensions.
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid range or when interrupted.
-            pub fn try_drop_constraints_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
-                if count == 0 { return Ok(self); }
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn drop_constraints_involving_dims(
+                mut self,
+                dim: $dim,
+                first: usize,
+                count: usize,
+            ) -> LimitResult<Self> {
+                if count == 0 {
+                    return Ok(self);
+                }
                 let dim = $convert(dim);
-                dim_range(self.space(), dim, first, count)?;
+                dim_range(self.space(), dim, first, count);
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
-                for_each_part(&mut self.core, false, |part| drop_dim_constraints(part, dim, first, count, tick))?;
+                for_each_part(&mut self.core, false, |part| {
+                    drop_dim_constraints(part, dim, first, count, tick)
+                })?;
                 clear_disjoint(&self.core, true);
                 Ok(self)
             }
 
-            fn apply_bound(mut self, dim: SpaceDim, position: usize, value: &Int, bound: Bound, small: bool) -> IslResult<Self> {
-                dim_range(self.space(), dim, position, 1)?;
+            fn apply_bound(
+                mut self,
+                dim: SpaceDim,
+                position: usize,
+                value: &Int,
+                bound: Bound,
+                small: bool,
+            ) -> LimitResult<Self> {
+                dim_range(self.space(), dim, position, 1);
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
                 let remove_empty = matches!(bound, Bound::Fix) || !small;
-                for_each_part(&mut self.core, remove_empty, |part| impose_bound(part, dim, position, value, bound, tick))?;
+                for_each_part(&mut self.core, remove_empty, |part| {
+                    impose_bound(part, dim, position, value, bound, tick)
+                })?;
                 Ok(self)
             }
 
-            fn apply_comparison(mut self, left: (SpaceDim, usize), right: (SpaceDim, usize), comparison: Comparison) -> IslResult<Self> {
-                if left == right { return Ok(self); }
-                dim_range(self.space(), left.0, left.1, 1)?;
-                dim_range(self.space(), right.0, right.1, 1)?;
+            fn apply_comparison(
+                mut self,
+                left: (SpaceDim, usize),
+                right: (SpaceDim, usize),
+                comparison: Comparison,
+            ) -> LimitResult<Self> {
+                if left == right {
+                    return Ok(self);
+                }
+                dim_range(self.space(), left.0, left.1, 1);
+                dim_range(self.space(), right.0, right.1, 1);
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
-                for_each_part(&mut self.core, true, |part| impose_comparison(part, left, right, comparison, tick))?;
+                for_each_part(&mut self.core, true, |part| {
+                    impose_comparison(part, left, right, comparison, tick)
+                })?;
                 Ok(self)
             }
 
-            comparison_method!(order_ge, try_order_ge, $dim, $convert, GreaterEqual, false, "Require the first dimension to be at least the second.");
-            comparison_method!(order_le, try_order_le, $dim, $convert, GreaterEqual, true, "Require the first dimension to be at most the second.");
+            comparison_method!(
+                order_ge,
+                $dim,
+                $convert,
+                GreaterEqual,
+                false,
+                "Require the first dimension to be at least the second."
+            );
+            comparison_method!(
+                order_le,
+                $dim,
+                $convert,
+                GreaterEqual,
+                true,
+                "Require the first dimension to be at most the second."
+            );
 
-            fn apply_affine_preimage(mut self, side: SpaceTuple, mut affine: MultiAff) -> IslResult<Self> {
+            fn apply_affine_preimage(
+                mut self,
+                side: SpaceTuple,
+                mut affine: MultiAff,
+            ) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
                 align_union(&mut self.core, affine.space())?;
                 affine.align_params_to_mut(self.space());
-                let space = preimage_space(self.space(), side, &affine)?;
+                let space = preimage_space(self.space(), side, &affine);
                 let affine = affine.align_divs();
                 let core = UnionCore::make_mut(&mut self.core);
                 let tick = &mut || ctx.check_tick();
@@ -2188,25 +2211,24 @@ union_algebra!(Map, MapDim, map_dimension, MapDim::Param);
 impl Map {
     affine_preimage!(
         preimage_domain_multi_aff,
-        try_preimage_domain_multi_aff,
         SpaceTuple::In,
         apply_affine_preimage
     );
     affine_preimage!(
         preimage_range_multi_aff,
-        try_preimage_range_multi_aff,
         SpaceTuple::Out,
         apply_affine_preimage
     );
-
-    operation!("Project onto the domain tuple.", domain, try_domain, Set);
 
     /// Project onto the domain tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_domain(mut self) -> IslResult<Set> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the expression lacks a required domain.
+    pub fn domain(mut self) -> LimitResult<Set> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -2217,14 +2239,13 @@ impl Map {
         Ok(Set { core: self.core })
     }
 
-    operation!("Project onto the range tuple.", range, try_range, Set);
-
     /// Project onto the range tuple.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_range(mut self) -> IslResult<Set> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn range(mut self) -> LimitResult<Set> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -2235,14 +2256,13 @@ impl Map {
         Ok(Set { core: self.core })
     }
 
-    operation!("Project onto the parameter space.", params, try_params, Set);
-
     /// Project onto the parameter space.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_params(mut self) -> IslResult<Set> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn params(mut self) -> LimitResult<Set> {
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
@@ -2255,39 +2275,27 @@ impl Map {
         Ok(Set { core: self.core })
     }
 
-    operation!(
-        "Map each wrapped pair to its domain coordinates.",
-        domain_map,
-        try_domain_map,
-        Self
-    );
-
     /// Map each wrapped pair to its domain coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_domain_map(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn domain_map(self) -> LimitResult<Self> {
         self.try_tuple_map(false)
     }
-
-    operation!(
-        "Map each wrapped pair to its range coordinates.",
-        range_map,
-        try_range_map,
-        Self
-    );
 
     /// Map each wrapped pair to its range coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_range_map(self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn range_map(self) -> LimitResult<Self> {
         self.try_tuple_map(true)
     }
 
-    fn try_tuple_map(mut self, range: bool) -> IslResult<Self> {
+    fn try_tuple_map(mut self, range: bool) -> LimitResult<Self> {
         let space = self.map_space();
         for_each_part(&mut self.core, false, |part| {
             *part = BasicMap { core: part.clone() }.try_tuple_map(range)?.core;
@@ -2302,20 +2310,19 @@ impl Map {
         Ok(self)
     }
 
-    operation!("Replace each output by its floor quotient with the given integer.", floordiv_val, try_floordiv_val, Self, denominator: impl IntoVal);
-
     /// Replace each output by its floor quotient with the given integer.
     ///
     /// # Errors
     ///
-    /// Returns an error for a noninteger denominator or when interrupted.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the denominator belongs to a different context.
-    pub fn try_floordiv_val(mut self, denominator: impl IntoVal) -> IslResult<Self> {
+    #[track_caller]
+    pub fn floordiv_val(mut self, denominator: impl IntoVal) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
-        let denominator = integer_value(denominator, &ctx)?;
+        let denominator = integer_value(denominator, &ctx);
         let tick = &mut || ctx.check_tick();
         tick()?;
         for_each_part(&mut self.core, false, |part| {
@@ -2328,25 +2335,15 @@ impl Map {
 }
 
 impl Set {
-    affine_preimage!(
-        preimage_multi_aff,
-        try_preimage_multi_aff,
-        SpaceTuple::Set,
-        apply_affine_preimage
-    );
-    operation!(
-        "Project onto the parameter space.",
-        params,
-        try_params,
-        Self
-    );
+    affine_preimage!(preimage_multi_aff, SpaceTuple::Set, apply_affine_preimage);
 
     /// Project onto the parameter space.
     ///
     /// # Errors
     ///
-    /// Returns an error when interrupted.
-    pub fn try_params(mut self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn params(mut self) -> LimitResult<Self> {
         if self.space().is_params() {
             return Ok(self);
         }
@@ -2360,53 +2357,52 @@ impl Set {
         Ok(self)
     }
 
-    operation!("Bound each set dimension from below.", lower_bound_multi_val, try_lower_bound_multi_val, Self, bounds: impl std::borrow::Borrow<MultiVal>; bounds);
-
     /// Bound each set dimension from below.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible tuples, noninteger values, or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the bounds belong to a different context.
-    pub fn try_lower_bound_multi_val(
+    #[track_caller]
+    pub fn lower_bound_multi_val(
         self,
         bounds: impl std::borrow::Borrow<MultiVal>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let bounds = bounds.borrow().clone();
         self.ctx().assert_same(bounds.ctx());
         self.try_bound_multi(bounds, Bound::Lower)
     }
 
-    operation!("Bound each set dimension from above.", upper_bound_multi_val, try_upper_bound_multi_val, Self, bounds: impl std::borrow::Borrow<MultiVal>; bounds);
-
     /// Bound each set dimension from above.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible tuples, noninteger values, or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the bounds belong to a different context.
-    pub fn try_upper_bound_multi_val(
+    #[track_caller]
+    pub fn upper_bound_multi_val(
         self,
         bounds: impl std::borrow::Borrow<MultiVal>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let bounds = bounds.borrow().clone();
         self.ctx().assert_same(bounds.ctx());
         self.try_bound_multi(bounds, Bound::Upper)
     }
 
-    fn try_bound_multi(mut self, bounds: MultiVal, bound: Bound) -> IslResult<Self> {
+    fn try_bound_multi(mut self, bounds: MultiVal, bound: Bound) -> LimitResult<Self> {
         let (space, values) = bounds.into_values();
-        if !self.space().has_equal_tuples(&space) {
-            return Err(IslError::Invalid("set and bound tuples differ".into()));
-        }
+        assert!(
+            self.space().has_equal_tuples(&space),
+            "set and bound tuples differ"
+        );
         for (position, value) in values.into_iter().enumerate() {
-            let value = integer_value(value, self.ctx())?;
+            let value = integer_value(value, self.ctx());
             self = self.apply_bound(SpaceDim::Set, position, &value, bound, false)?;
         }
         Ok(self)
@@ -2417,12 +2413,11 @@ fn remove_shifted_constraints(
     mut core: Rc<RelationCore>,
     mut context: Rc<RelationCore>,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
-    if core.space != context.space {
-        return Err(IslError::Invalid(
-            "context and relation spaces differ".into(),
-        ));
-    }
+) -> LimitResult<Rc<RelationCore>> {
+    assert!(
+        core.space == context.space,
+        "context and relation spaces differ"
+    );
     if core.data.ineq.rows() == 0 || context.data.ineq.rows() == 0 {
         return Ok(core);
     }
@@ -2452,7 +2447,6 @@ impl BasicSet {
     basic_pair!(
         "Drop inequalities implied by a parallel inequality in the context.",
         remove_shifted_constraints,
-        try_remove_shifted_constraints,
         Self,
         remove_shifted_constraints
     );
@@ -2462,13 +2456,12 @@ impl BasicMap {
     basic_pair!(
         "Drop inequalities implied by a parallel inequality in the context.",
         remove_shifted_constraints,
-        try_remove_shifted_constraints,
         Self,
         remove_shifted_constraints
     );
 }
 
-fn align_pair(left: &mut Rc<UnionCore>, right: &mut Rc<UnionCore>) -> IslResult<()> {
+fn align_pair(left: &mut Rc<UnionCore>, right: &mut Rc<UnionCore>) -> LimitResult<()> {
     align_union(left, &right.space)?;
     align_union(right, &left.space)
 }
@@ -2483,9 +2476,9 @@ fn pair_parts(
         &Rc<RelationCore>,
         &Rc<RelationCore>,
         &mut Tick<'_>,
-    ) -> IslResult<Rc<RelationCore>>,
+    ) -> LimitResult<Rc<RelationCore>>,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<UnionCore>> {
+) -> LimitResult<Rc<UnionCore>> {
     let mut result = UnionCore::empty(space);
     for a in &left.disjuncts {
         for b in &right.disjuncts {
@@ -2509,14 +2502,19 @@ fn pair_parts(
     Ok(crate::cow::new(result))
 }
 
+#[track_caller]
 fn intersect_union(
     mut left: Rc<UnionCore>,
     mut right: Rc<UnionCore>,
     params: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<UnionCore>> {
-    tick()?;
+) -> LimitResult<Rc<UnionCore>> {
     align_pair(&mut left, &mut right)?;
+    assert!(
+        left.space == right.space || (params && right.space.total_dim() == right.space.n_param()),
+        "intersection spaces differ"
+    );
+    tick()?;
     if left.space == right.space {
         if left.disjuncts.is_empty() || right.plain_is_universe() {
             return Ok(left);
@@ -2555,8 +2553,6 @@ fn intersect_union(
         if normalized_equal(&left, &right) {
             return Ok(left);
         }
-    } else if !params || right.space.total_dim() != right.space.n_param() {
-        return Err(IslError::Invalid("intersection spaces differ".into()));
     }
     pair_parts(
         &left,
@@ -2572,63 +2568,73 @@ fn intersect_union(
 macro_rules! union_intersections {
     ($ty:ty) => {
         impl $ty {
-            operation!("Intersect two relations.", intersect, try_intersect, Self, other: impl std::borrow::Borrow<Self>; other);
-
             /// Intersect two relations.
             ///
             /// # Errors
             ///
-            /// Returns an error for incompatible spaces or interruption.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn try_intersect(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
-            let other = other.borrow().clone();
+            #[track_caller]
+            pub fn intersect(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
+                let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 let ctx = self.ctx().clone();
-                intersect_union(self.core, other.core, false, &mut || ctx.check_tick()).map(Self::from_core)
+                intersect_union(self.core, other.core, false, &mut || ctx.check_tick())
+                    .map(Self::from_core)
             }
-
-            operation!("Intersect with a parameter domain.", intersect_params, try_intersect_params, Self, params: impl std::borrow::Borrow<Set>; params);
 
             /// Intersect with a parameter domain.
             ///
             /// # Errors
             ///
-            /// Returns an error for incompatible spaces or interruption.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn try_intersect_params(self, params: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
-            let params = params.borrow().clone();
+            #[track_caller]
+            pub fn intersect_params(
+                self,
+                params: impl std::borrow::Borrow<Set>,
+            ) -> LimitResult<Self> {
+                let params = params.borrow().clone();
                 self.ctx().assert_same(params.ctx());
                 let ctx = self.ctx().clone();
-                intersect_union(self.core, params.core, true, &mut || ctx.check_tick()).map(Self::from_core)
+                intersect_union(self.core, params.core, true, &mut || ctx.check_tick())
+                    .map(Self::from_core)
             }
-
-            operation!("Add outputs over the common domain.", sum, try_sum, Self, other: impl std::borrow::Borrow<Self>; other);
 
             /// Add outputs over the common domain.
             ///
             /// # Errors
             ///
-            /// Returns an error for different spaces or interruption.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the contexts differ.
-            pub fn try_sum(self, other:impl std::borrow::Borrow<Self>) -> IslResult<Self> {
-            let other = other.borrow().clone();
+            #[track_caller]
+            pub fn sum(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
+                let other = other.borrow().clone();
                 self.ctx().assert_same(other.ctx());
                 let tick = &mut || self.ctx().check_tick();
                 tick()?;
                 if self.space() != other.space() {
-                    return Err(IslError::Invalid("sum requires equal spaces".into()));
+                    panic!("sum requires equal spaces");
                 }
-                pair_parts(&self.core, &other.core, self.space().clone(), false, true,
-                    |a, b, tick| sum(a, b, tick), tick).map(Self::from_core)
+                pair_parts(
+                    &self.core,
+                    &other.core,
+                    self.space().clone(),
+                    false,
+                    true,
+                    |a, b, tick| sum(a, b, tick),
+                    tick,
+                )
+                .map(Self::from_core)
             }
         }
     };
@@ -2636,7 +2642,7 @@ macro_rules! union_intersections {
 union_intersections!(Set);
 union_intersections!(Map);
 
-fn intersect_side(mut map: Map, mut set: Set, side: SpaceTuple) -> IslResult<Map> {
+fn intersect_side(mut map: Map, mut set: Set, side: SpaceTuple) -> LimitResult<Map> {
     map.ctx().assert_same(set.ctx());
     let ctx = map.ctx().clone();
     let tick = &mut || ctx.check_tick();
@@ -2646,7 +2652,7 @@ fn intersect_side(mut map: Map, mut set: Set, side: SpaceTuple) -> IslResult<Map
         .space()
         .tuple_is_equal(side, set.space(), SpaceTuple::Set)
     {
-        return Err(IslError::Invalid("incompatible intersection tuple".into()));
+        panic!("incompatible intersection tuple");
     }
     let mut space = map.space().clone();
     if side == SpaceTuple::In {
@@ -2680,19 +2686,18 @@ fn intersect_side(mut map: Map, mut set: Set, side: SpaceTuple) -> IslResult<Map
 }
 
 macro_rules! map_side_intersection {
-    ($name:ident, $fallible:ident, $side:expr) => {
-        operation!("Intersect a map tuple with a set.", $name, $fallible, Self, set: impl std::borrow::Borrow<Set>; set);
-
+    ($name:ident, $side:expr) => {
         /// Intersect a map tuple with a set.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, set: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(self, set: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
             let set = set.borrow().clone();
             self.ctx().assert_same(set.ctx());
             intersect_side(self, set, $side)
@@ -2704,13 +2709,7 @@ fn apply_union(
     left: &UnionCore,
     right: &UnionCore,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<UnionCore>> {
-    if !left
-        .space
-        .tuple_is_equal(SpaceTuple::Out, &right.space, SpaceTuple::In)
-    {
-        return Err(IslError::Invalid("composition spaces differ".into()));
-    }
+) -> LimitResult<Rc<UnionCore>> {
     let space = left.space.join_raw(&right.space);
     let mut result = pair_parts(
         left,
@@ -2729,7 +2728,7 @@ fn apply_union(
     Ok(result)
 }
 
-fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<()> {
+fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> LimitResult<()> {
     let core = UnionCore::make_mut(core);
     for part in &mut core.disjuncts {
         reverse_basic(part, tick)?;
@@ -2742,7 +2741,7 @@ fn reverse_union(core: &mut Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<()>
 impl Map {
     // Match the C flow sort's normalized constraint hash for sources
     // without a textual order. Coefficients use little-endian 64-bit limbs.
-    pub(crate) fn try_flow_order_hash(&self) -> IslResult<u32> {
+    pub(crate) fn try_flow_order_hash(&self) -> LimitResult<u32> {
         const INITIAL: u32 = 2_166_136_261;
 
         fn byte(hash: u32, byte: u8) -> u32 {
@@ -2753,7 +2752,7 @@ impl Map {
             other.to_le_bytes().into_iter().fold(hash, byte)
         }
 
-        fn row_hash(row: &[Int], ctx: &Context) -> IslResult<u32> {
+        fn row_hash(row: &[Int], ctx: &Context) -> LimitResult<u32> {
             let mut hash = INITIAL;
             for (column, coefficient) in row.iter().enumerate() {
                 ctx.check_tick()?;
@@ -2774,7 +2773,7 @@ impl Map {
             Ok(hash)
         }
 
-        let map = self.clone().try_normalize()?;
+        let map = self.clone().normalize()?;
         let ctx = self.ctx();
         let mut hash = INITIAL;
         for part in &map.core.disjuncts {
@@ -2801,67 +2800,75 @@ impl Map {
         Ok(hash)
     }
 
-    pub(crate) fn try_reset_space(mut self, space: Space) -> IslResult<Self> {
+    pub(crate) fn try_reset_space(mut self, space: Space) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         reset_union_space(&mut self.core, space, &mut || ctx.check_tick())?;
         Ok(self)
     }
 
-    pub(super) fn try_from_range(set: Set) -> IslResult<Self> {
+    pub(super) fn checked_from_range(set: Set) -> LimitResult<Self> {
         let space = set.space().clone().into_range_map_raw();
         set.into_map().try_reset_space(space)
     }
 
-    pub(crate) fn try_reverse_for_predicate(mut self) -> IslResult<Self> {
+    pub(crate) fn try_reverse_for_predicate(mut self) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         reverse_union(&mut self.core, &mut || ctx.check_tick())?;
         Ok(self)
     }
 
-    map_side_intersection!(intersect_domain, try_intersect_domain, SpaceTuple::In);
-    map_side_intersection!(intersect_range, try_intersect_range, SpaceTuple::Out);
-
-    operation!("Compose with a map on the range.", apply_range, try_apply_range, Self, other: impl std::borrow::Borrow<Self>; other);
+    map_side_intersection!(intersect_domain, SpaceTuple::In);
+    map_side_intersection!(intersect_range, SpaceTuple::Out);
 
     /// Compose with a map on the range.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_apply_range(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn apply_range(mut self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let mut other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
-        tick()?;
+        assert!(
+            self.space()
+                .tuple_is_equal(SpaceTuple::Out, other.space(), SpaceTuple::In),
+            "composition spaces differ"
+        );
         align_pair(&mut self.core, &mut other.core)?;
+        tick()?;
         apply_union(&self.core, &other.core, tick).map(Self::from_core)
     }
-
-    operation!("Apply a map to the domain.", apply_domain, try_apply_domain, Self, other: impl std::borrow::Borrow<Self>; other);
 
     /// Apply a map to the domain.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_apply_domain(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn apply_domain(mut self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
         let mut other = other.borrow().clone();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
-        tick()?;
+        assert!(
+            self.space()
+                .tuple_is_equal(SpaceTuple::In, other.space(), SpaceTuple::In),
+            "composition spaces differ"
+        );
         align_pair(&mut self.core, &mut other.core)?;
+        tick()?;
         reverse_union(&mut self.core, tick)?;
         self.core = apply_union(&self.core, &other.core, tick)?;
         reverse_union(&mut self.core, tick)?;
@@ -2870,63 +2877,47 @@ impl Map {
 
     /// Combine a domain and range with independent coordinates.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    ///
     /// # Panics
     ///
-    /// Panics for incompatible inputs or interruption.
-    #[must_use]
+    /// Panics if the contexts differ.
     #[track_caller]
     pub fn from_domain_and_range(
         domain: impl std::borrow::Borrow<Set>,
         range: impl std::borrow::Borrow<Set>,
-    ) -> Self {
-        let domain = domain.borrow().clone();
-        let range = range.borrow().clone();
-        domain.ctx().assert_same(range.ctx());
-        Self::try_from_domain_and_range(domain, range).expect("domain and range composition failed")
-    }
-
-    /// Combine a domain and range with independent coordinates.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for incompatible inputs or interruption.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the contexts differ.
-    pub fn try_from_domain_and_range(
-        domain: impl std::borrow::Borrow<Set>,
-        range: impl std::borrow::Borrow<Set>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let domain = domain.borrow().clone();
         let range = range.borrow().clone();
         domain.ctx().assert_same(range.ctx());
         domain.ctx().check_tick()?;
-        if !domain.space().is_proper_set() || !range.space().is_proper_set() {
-            return Err(IslError::Invalid("expected proper set spaces".into()));
-        }
-        Self::try_from_range(domain)?
+        assert!(
+            domain.space().is_proper_set() && range.space().is_proper_set(),
+            "expected proper set spaces"
+        );
+        Self::checked_from_range(domain)?
             .try_reverse_for_predicate()?
-            .try_apply_range(Self::try_from_range(range)?)
+            .apply_range(Self::checked_from_range(range)?)
     }
 }
 
 impl Set {
-    operation!("Apply a map to this set.", apply, try_apply, Self, map: impl std::borrow::Borrow<Map>; map);
-
     /// Apply a map to this set.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the contexts differ.
-    pub fn try_apply(self, map: impl std::borrow::Borrow<Map>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn apply(self, map: impl std::borrow::Borrow<Map>) -> LimitResult<Self> {
         let map = map.borrow().clone();
         self.ctx().assert_same(map.ctx());
-        map.try_intersect_domain(self)?.try_range()
+        map.intersect_domain(self)?.range()
     }
 }
 
@@ -2938,25 +2929,23 @@ enum ProductKind {
 }
 
 impl ProductKind {
-    fn space(self, left: &Space, right: &Space) -> IslResult<Space> {
-        if !left.has_equal_params(right) {
-            return Err(IslError::Invalid(
-                "product requires equal parameters".into(),
-            ));
-        }
+    fn space(self, left: &Space, right: &Space) -> Space {
+        assert!(
+            left.has_equal_params(right),
+            "product requires equal parameters"
+        );
         if left.is_proper_set() && right.is_proper_set() && self == Self::Range {
             let left = left.clone().try_into_set().expect("set space");
             let right = right.clone().try_into_set().expect("set space");
-            return Ok(left.product(right).into_space());
+            return left.product(right).into_space();
         }
-        if !left.is_map() || !right.is_map() {
-            return Err(IslError::Invalid(
-                "product requires proper tuple spaces".into(),
-            ));
-        }
+        assert!(
+            left.is_map() && right.is_map(),
+            "product requires proper tuple spaces"
+        );
         let left_map = left.clone().try_into_map().expect("map space");
         let right_map = right.clone().try_into_map().expect("map space");
-        Ok(match self {
+        match self {
             Self::Both => left_map.product(right_map),
             Self::Domain if left.tuple_is_equal(SpaceTuple::Out, right, SpaceTuple::Out) => {
                 left_map.domain_product(right_map)
@@ -2965,12 +2954,10 @@ impl ProductKind {
                 left_map.range_product(right_map)
             }
             _ => {
-                return Err(IslError::Invalid(
-                    "product requires compatible shared tuples".into(),
-                ));
+                panic!("product requires compatible shared tuples");
             }
         }
-        .into_space())
+        .into_space()
     }
 }
 
@@ -2980,7 +2967,7 @@ fn basic_product(
     space: Space,
     kind: ProductKind,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let l = left.data.layout();
     let r = right.data.layout();
     let visible = space.total_dim();
@@ -3018,27 +3005,29 @@ fn basic_product(
 }
 
 macro_rules! product_method {
-    (basic, $name:ident, $fallible:ident, $kind:ident) => {
-        basic_pair!("Compute a Cartesian product over the specified tuples.", $name, $fallible, Self,
+    (basic, $name:ident, $kind:ident) => {
+        basic_pair!(
+            "Compute a Cartesian product over the specified tuples.",
+            $name,
+            Self,
             |a: Rc<RelationCore>, b: Rc<RelationCore>, tick: &mut Tick<'_>| {
                 let kind = ProductKind::$kind;
-                basic_product(&a, &b, kind.space(&a.space, &b.space)?, kind, tick)
+                basic_product(&a, &b, kind.space(&a.space, &b.space), kind, tick)
             }
         );
     };
-    (union, $name:ident, $fallible:ident, $kind:ident) => {
-        operation!("Compute a Cartesian product over the specified tuples.", $name, $fallible, Self, other: impl std::borrow::Borrow<Self>; other);
-
+    (union, $name:ident, $kind:ident) => {
         /// Compute a Cartesian product over the specified tuples.
         ///
         /// # Errors
         ///
-        /// Returns an error if tuples are incompatible or the context is interrupted.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(mut self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(mut self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
             let mut other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let ctx = self.ctx().clone();
@@ -3046,28 +3035,38 @@ macro_rules! product_method {
             tick()?;
             align_pair(&mut self.core, &mut other.core)?;
             let kind = ProductKind::$kind;
-            let space = kind.space(self.space(), other.space())?;
-            self.core = pair_parts(&self.core, &other.core, space.clone(), self.is_disjoint() && other.is_disjoint(), true,
-                |left, right, tick| basic_product(left, right, space.clone(), kind, tick), tick)?;
-            if kind == ProductKind::Both { Ok(self) } else { self.try_remove_obvious_duplicates() }
+            let space = kind.space(self.space(), other.space());
+            self.core = pair_parts(
+                &self.core,
+                &other.core,
+                space.clone(),
+                self.is_disjoint() && other.is_disjoint(),
+                true,
+                |left, right, tick| basic_product(left, right, space.clone(), kind, tick),
+                tick,
+            )?;
+            if kind == ProductKind::Both {
+                Ok(self)
+            } else {
+                self.remove_obvious_duplicates()
+            }
         }
     };
 }
 
 macro_rules! flat_product_method {
-    ($name:ident, $fallible:ident, $product:ident, $flatten:ident) => {
-        operation!("Compute a Cartesian product and flatten its product tuples.", $name, $fallible, Self, other: impl std::borrow::Borrow<Self>; other);
-
+    ($name:ident, $product:ident, $flatten:ident) => {
         /// Compute a Cartesian product and flatten its product tuples.
         ///
         /// # Errors
         ///
-        /// Returns an error if tuples are incompatible or the context is interrupted.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.$product(other)?.$flatten()
@@ -3096,15 +3095,18 @@ fn flatten_space(space: &Space, side: Option<SpaceTuple>) -> Space {
 }
 
 macro_rules! flatten_method {
-    ($class:ident, $name:ident, $fallible:ident, $side:expr) => {
-        operation!("Remove nested tuple structure.", $name, $fallible, Self);
+    ($class:ident, $name:ident, $side:expr) => {
+
 
         /// Remove nested tuple structure.
         ///
         /// # Errors
         ///
-        /// Returns an error if the context interrupts the operation.
-        pub fn $fallible(mut self) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+#[track_caller]
+/// # Panics
+/// Panics if the expression space is incompatible with the target.
+        pub fn $name(mut self) -> LimitResult<Self> {
             let ctx = self.ctx().clone();
             ctx.check_tick()?;
             let space = flatten_space(self.space(), $side);
@@ -3123,35 +3125,15 @@ macro_rules! flatten_method {
 
 macro_rules! map_product_methods {
     ($class:ident) => {
-        product_method!($class, product, try_product, Both);
-        product_method!($class, domain_product, try_domain_product, Domain);
-        product_method!($class, range_product, try_range_product, Range);
-        flat_product_method!(flat_product, try_flat_product, try_product, try_flatten);
-        flat_product_method!(
-            flat_domain_product,
-            try_flat_domain_product,
-            try_domain_product,
-            try_flatten_domain
-        );
-        flat_product_method!(
-            flat_range_product,
-            try_flat_range_product,
-            try_range_product,
-            try_flatten_range
-        );
-        flatten_method!($class, flatten, try_flatten, None);
-        flatten_method!(
-            $class,
-            flatten_domain,
-            try_flatten_domain,
-            Some(SpaceTuple::In)
-        );
-        flatten_method!(
-            $class,
-            flatten_range,
-            try_flatten_range,
-            Some(SpaceTuple::Out)
-        );
+        product_method!($class, product, Both);
+        product_method!($class, domain_product, Domain);
+        product_method!($class, range_product, Range);
+        flat_product_method!(flat_product, product, flatten);
+        flat_product_method!(flat_domain_product, domain_product, flatten_domain);
+        flat_product_method!(flat_range_product, range_product, flatten_range);
+        flatten_method!($class, flatten, None);
+        flatten_method!($class, flatten_domain, Some(SpaceTuple::In));
+        flatten_method!($class, flatten_range, Some(SpaceTuple::Out));
     };
 }
 
@@ -3162,24 +3144,22 @@ impl Map {
     map_product_methods!(union);
 }
 impl BasicSet {
-    product_method!(basic, product, try_product, Range);
-    flat_product_method!(flat_product, try_flat_product, try_product, try_flatten);
-    flatten_method!(basic, flatten, try_flatten, None);
+    product_method!(basic, product, Range);
+    flat_product_method!(flat_product, product, flatten);
+    flatten_method!(basic, flatten, None);
 }
 impl Set {
-    product_method!(union, product, try_product, Range);
-    flat_product_method!(flat_product, try_flat_product, try_product, try_flatten);
-    flatten_method!(union, flatten, try_flatten, None);
+    product_method!(union, product, Range);
+    flat_product_method!(flat_product, product, flatten);
+    flatten_method!(union, flatten, None);
 }
 
-fn factor_space(space: &Space, side: Option<SpaceTuple>, keep_range: bool) -> IslResult<Space> {
-    let invalid = || IslError::Invalid("factor requires a wrapped tuple".into());
+#[track_caller]
+fn factor_space(space: &Space, side: Option<SpaceTuple>, keep_range: bool) -> Space {
     if space.is_map() {
         let mut map = space.clone().try_into_map().expect("map space");
         if side != Some(SpaceTuple::Out) {
-            if !map.domain_is_wrapping() {
-                return Err(invalid());
-            }
+            assert!(map.domain_is_wrapping(), "factor requires a wrapped tuple");
             map = if keep_range {
                 map.domain_factor_range()
             } else {
@@ -3187,27 +3167,23 @@ fn factor_space(space: &Space, side: Option<SpaceTuple>, keep_range: bool) -> Is
             };
         }
         if side != Some(SpaceTuple::In) {
-            if !map.range_is_wrapping() {
-                return Err(invalid());
-            }
+            assert!(map.range_is_wrapping(), "factor requires a wrapped tuple");
             map = if keep_range {
                 map.range_factor_range()
             } else {
                 map.range_factor_domain()
             };
         }
-        Ok(map.into_space())
+        map.into_space()
     } else {
         let set = space.clone().try_into_set().expect("set space");
-        if !set.is_wrapping() {
-            return Err(invalid());
-        }
-        Ok(if keep_range {
+        assert!(set.is_wrapping(), "factor requires a wrapped tuple");
+        if keep_range {
             set.factor_range()
         } else {
             set.factor_domain()
         }
-        .into_space())
+        .into_space()
     }
 }
 
@@ -3234,19 +3210,22 @@ fn factor_ranges(
 }
 
 macro_rules! factor_method {
-    ($class:ident, $name:ident, $fallible:ident, $side:expr, $range:literal) => {
-        operation!("Project onto a factor of a wrapped tuple.", $name, $fallible, Self);
+    ($class:ident, $name:ident, $side:expr, $range:literal) => {
+
 
         /// Project onto a factor of a wrapped tuple.
         ///
         /// # Errors
         ///
-        /// Returns an error for unwrapped tuples or an interrupted computation.
-        pub fn $fallible(mut self) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+#[track_caller]
+/// # Panics
+/// Panics if the expression space is incompatible with the target.
+        pub fn $name(mut self) -> LimitResult<Self> {
             let ctx = self.ctx().clone();
             let tick = &mut || ctx.check_tick();
             tick()?;
-            let space = factor_space(self.space(), $side, $range)?;
+            let space = factor_space(self.space(), $side, $range);
             let ranges: Vec<_> = factor_ranges(self.space(), &space, $side, $range).collect();
             for (dim, first, count) in ranges {
                 factor_method!(@project $class, self, dim, first, count, tick);
@@ -3272,36 +3251,12 @@ macro_rules! factor_method {
 
 macro_rules! map_factor_methods {
     ($class:ident) => {
-        factor_method!($class, factor_domain, try_factor_domain, None, false);
-        factor_method!($class, factor_range, try_factor_range, None, true);
-        factor_method!(
-            $class,
-            domain_factor_domain,
-            try_domain_factor_domain,
-            Some(SpaceTuple::In),
-            false
-        );
-        factor_method!(
-            $class,
-            domain_factor_range,
-            try_domain_factor_range,
-            Some(SpaceTuple::In),
-            true
-        );
-        factor_method!(
-            $class,
-            range_factor_domain,
-            try_range_factor_domain,
-            Some(SpaceTuple::Out),
-            false
-        );
-        factor_method!(
-            $class,
-            range_factor_range,
-            try_range_factor_range,
-            Some(SpaceTuple::Out),
-            true
-        );
+        factor_method!($class, factor_domain, None, false);
+        factor_method!($class, factor_range, None, true);
+        factor_method!($class, domain_factor_domain, Some(SpaceTuple::In), false);
+        factor_method!($class, domain_factor_range, Some(SpaceTuple::In), true);
+        factor_method!($class, range_factor_domain, Some(SpaceTuple::Out), false);
+        factor_method!($class, range_factor_range, Some(SpaceTuple::Out), true);
     };
 }
 impl BasicMap {
@@ -3311,8 +3266,8 @@ impl Map {
     map_factor_methods!(union);
 }
 impl Set {
-    factor_method!(union, factor_domain, try_factor_domain, None, false);
-    factor_method!(union, factor_range, try_factor_range, None, true);
+    factor_method!(union, factor_domain, None, false);
+    factor_method!(union, factor_range, None, true);
 }
 
 fn copy_tuple_id(space: Space, target: SpaceTuple, model: &Space, source: SpaceTuple) -> Space {
@@ -3328,12 +3283,12 @@ fn intersect_map_factor(
     mut factor: Map,
     side: SpaceTuple,
     keep_range: bool,
-) -> IslResult<Map> {
+) -> LimitResult<Map> {
     let ctx = map.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
     align_pair(&mut map.core, &mut factor.core)?;
-    let other_space = factor_space(map.space(), Some(side), !keep_range)?
+    let other_space = factor_space(map.space(), Some(side), !keep_range)
         .try_into_map()
         .expect("factor space");
     let other = Map::universe(other_space);
@@ -3343,16 +3298,16 @@ fn intersect_map_factor(
         (factor, other)
     };
     let mut product = if side == SpaceTuple::In {
-        left.try_domain_product(right)?
+        left.domain_product(right)?
     } else {
-        left.try_range_product(right)?
+        left.range_product(right)?
     };
     let space = copy_tuple_id(product.space().clone(), side, map.space(), side);
     reset_union_space(&mut product.core, space, tick)?;
-    map.try_intersect(product)
+    map.intersect(product)
 }
 
-fn intersect_wrapped_domain(mut map: Map, mut domain: Set, side: SpaceTuple) -> IslResult<Map> {
+fn intersect_wrapped_domain(mut map: Map, mut domain: Set, side: SpaceTuple) -> LimitResult<Map> {
     let ctx = map.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
@@ -3360,7 +3315,7 @@ fn intersect_wrapped_domain(mut map: Map, mut domain: Set, side: SpaceTuple) -> 
     let nested = map
         .space()
         .nested(side)
-        .ok_or_else(|| IslError::Invalid("intersection requires a wrapped tuple".into()))?;
+        .expect("intersection requires a wrapped tuple");
     let other = Set::universe(
         nested
             .clone()
@@ -3368,25 +3323,25 @@ fn intersect_wrapped_domain(mut map: Map, mut domain: Set, side: SpaceTuple) -> 
             .try_into_set()
             .expect("wrapped range"),
     );
-    let mut product = domain.try_product(other)?;
+    let mut product = domain.product(other)?;
     let space = copy_tuple_id(product.space().clone(), SpaceTuple::Set, map.space(), side);
     reset_union_space(&mut product.core, space, tick)?;
     intersect_side(map, product, side)
 }
 
-fn intersect_set_factor(mut set: Set, mut factor: Set, keep_range: bool) -> IslResult<Set> {
+fn intersect_set_factor(mut set: Set, mut factor: Set, keep_range: bool) -> LimitResult<Set> {
     let ctx = set.ctx().clone();
     let tick = &mut || ctx.check_tick();
     tick()?;
     align_pair(&mut set.core, &mut factor.core)?;
-    let other_space = factor_space(set.space(), None, !keep_range)?
+    let other_space = factor_space(set.space(), None, !keep_range)
         .try_into_set()
         .expect("factor space");
     let other = Set::universe(other_space);
     let mut product = if keep_range {
-        other.try_product(factor)?
+        other.product(factor)?
     } else {
-        factor.try_product(other)?
+        factor.product(other)?
     };
     let space = copy_tuple_id(
         product.space().clone(),
@@ -3395,23 +3350,24 @@ fn intersect_set_factor(mut set: Set, mut factor: Set, keep_range: bool) -> IslR
         SpaceTuple::Set,
     );
     reset_union_space(&mut product.core, space, tick)?;
-    set.try_intersect(product)
+    set.intersect(product)
 }
 
 macro_rules! factor_intersection {
-    ($name:ident, $fallible:ident, $other:ty, $apply:ident $(, $arg:expr)*) => {
-        operation!("Intersect a factor of a wrapped tuple.", $name, $fallible, Self, factor: impl std::borrow::Borrow<$other>; factor);
+    ($name:ident, $other:ty, $apply:ident $(, $arg:expr)*) => {
+
 
         /// Intersect a factor of a wrapped tuple.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, factor: impl std::borrow::Borrow<$other>) -> IslResult<Self> {
+#[track_caller]
+        pub fn $name(self, factor: impl std::borrow::Borrow<$other>) -> LimitResult<Self> {
             let factor = factor.borrow().clone();
             self.ctx().assert_same(factor.ctx());
             $apply(self, factor $(, $arg)*)
@@ -3421,7 +3377,6 @@ macro_rules! factor_intersection {
 impl Map {
     factor_intersection!(
         intersect_domain_factor_domain,
-        try_intersect_domain_factor_domain,
         Self,
         intersect_map_factor,
         SpaceTuple::In,
@@ -3429,7 +3384,6 @@ impl Map {
     );
     factor_intersection!(
         intersect_domain_factor_range,
-        try_intersect_domain_factor_range,
         Self,
         intersect_map_factor,
         SpaceTuple::In,
@@ -3437,7 +3391,6 @@ impl Map {
     );
     factor_intersection!(
         intersect_range_factor_domain,
-        try_intersect_range_factor_domain,
         Self,
         intersect_map_factor,
         SpaceTuple::Out,
@@ -3445,7 +3398,6 @@ impl Map {
     );
     factor_intersection!(
         intersect_range_factor_range,
-        try_intersect_range_factor_range,
         Self,
         intersect_map_factor,
         SpaceTuple::Out,
@@ -3453,34 +3405,20 @@ impl Map {
     );
     factor_intersection!(
         intersect_domain_wrapped_domain,
-        try_intersect_domain_wrapped_domain,
         Set,
         intersect_wrapped_domain,
         SpaceTuple::In
     );
     factor_intersection!(
         intersect_range_wrapped_domain,
-        try_intersect_range_wrapped_domain,
         Set,
         intersect_wrapped_domain,
         SpaceTuple::Out
     );
 }
 impl Set {
-    factor_intersection!(
-        intersect_factor_domain,
-        try_intersect_factor_domain,
-        Self,
-        intersect_set_factor,
-        false
-    );
-    factor_intersection!(
-        intersect_factor_range,
-        try_intersect_factor_range,
-        Self,
-        intersect_set_factor,
-        true
-    );
+    factor_intersection!(intersect_factor_domain, Self, intersect_set_factor, false);
+    factor_intersection!(intersect_factor_range, Self, intersect_set_factor, true);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3495,19 +3433,19 @@ fn coordinate_constraint(
     a: (SpaceDim, usize),
     b: (SpaceDim, usize),
     kind: CoordinateConstraint,
-) -> IslResult<Rc<RelationCore>> {
-    dim_range(&space, a.0, a.1, 1)?;
-    dim_range(&space, b.0, b.1, 1)?;
+) -> Rc<RelationCore> {
+    dim_range(&space, a.0, a.1, 1);
+    dim_range(&space, b.0, b.1, 1);
     let mut relation = fresh(space, 0);
     let layout = relation.data.layout();
     let ai = relation_column(layout, a.0, a.1);
     let bi = relation_column(layout, b.0, b.1);
     if ai == bi && kind == CoordinateConstraint::Equate {
-        return Ok(crate::cow::new(relation));
+        return crate::cow::new(relation);
     }
     if ai == bi && kind == CoordinateConstraint::Greater {
         simplify::set_to_empty(&mut relation.data);
-        return Ok(crate::cow::new(relation));
+        return crate::cow::new(relation);
     }
     let mut row = vec![Int::zero(); relation.data.eq.columns()];
     match kind {
@@ -3531,26 +3469,28 @@ fn coordinate_constraint(
         kind != CoordinateConstraint::Greater,
     );
     simplify::mark_final(&relation.data);
-    Ok(crate::cow::new(relation))
+    crate::cow::new(relation)
 }
 
 macro_rules! coordinate_method {
-    ($class:ident, $name:ident, $fallible:ident, $dim:ty, $convert:ident, $kind:ident, $swap:literal) => {
-        operation!("Add a constraint relating two coordinates.", $name, $fallible, Self,
-            first: $dim, a: usize, second: $dim, b: usize);
+    ($class:ident, $name:ident, $dim:ty, $convert:ident, $kind:ident, $swap:literal) => {
+
 
         /// Add a constraint relating two coordinates.
         ///
         /// # Errors
         ///
-        /// Returns an error for invalid coordinates or interruption.
-        pub fn $fallible(self, first: $dim, a: usize, second: $dim, b: usize) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+#[track_caller]
+/// # Panics
+/// Panics if the expression space is incompatible with the target.
+        pub fn $name(self, first: $dim, a: usize, second: $dim, b: usize) -> LimitResult<Self> {
             let ctx = self.ctx().clone();
             let tick = &mut || ctx.check_tick();
             tick()?;
             let (a, b) = (($convert(first), a), ($convert(second), b));
             let (a, b) = if $swap { (b, a) } else { (a, b) };
-            let constraint = coordinate_constraint(self.space().clone(), a, b, CoordinateConstraint::$kind)?;
+            let constraint = coordinate_constraint(self.space().clone(), a, b, CoordinateConstraint::$kind);
             coordinate_method!(@apply $class, self, constraint, tick)
         }
     };
@@ -3564,42 +3504,18 @@ macro_rules! coordinate_method {
     }};
 }
 impl BasicSet {
-    coordinate_method!(
-        basic,
-        oppose,
-        try_oppose,
-        SetDim,
-        set_dimension,
-        Oppose,
-        false
-    );
+    coordinate_method!(basic, oppose, SetDim, set_dimension, Oppose, false);
 }
 impl BasicMap {
-    coordinate_method!(
-        basic,
-        oppose,
-        try_oppose,
-        MapDim,
-        map_dimension,
-        Oppose,
-        false
-    );
+    coordinate_method!(basic, oppose, MapDim, map_dimension, Oppose, false);
 }
 
 macro_rules! union_coordinates {
     ($dim:ty, $convert:ident) => {
-        coordinate_method!(union, equate, try_equate, $dim, $convert, Equate, false);
-        coordinate_method!(union, oppose, try_oppose, $dim, $convert, Oppose, false);
-        coordinate_method!(
-            union,
-            order_gt,
-            try_order_gt,
-            $dim,
-            $convert,
-            Greater,
-            false
-        );
-        coordinate_method!(union, order_lt, try_order_lt, $dim, $convert, Greater, true);
+        coordinate_method!(union, equate, $dim, $convert, Equate, false);
+        coordinate_method!(union, oppose, $dim, $convert, Oppose, false);
+        coordinate_method!(union, order_gt, $dim, $convert, Greater, false);
+        coordinate_method!(union, order_lt, $dim, $convert, Greater, true);
     };
 }
 impl Set {
@@ -3610,50 +3526,45 @@ impl Map {
 }
 
 impl Set {
-    operation!("Map each point to a range of its coordinates.", project_onto_map, try_project_onto_map, Map,
-        dim: SetDim, first: usize, count: usize);
-
     /// Map each point to a range of its coordinates.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid dimensions or interruption.
-    pub fn try_project_onto_map(self, dim: SetDim, first: usize, count: usize) -> IslResult<Map> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the dimension range is invalid.
+    pub fn project_onto_map(self, dim: SetDim, first: usize, count: usize) -> LimitResult<Map> {
         self.ctx().check_tick()?;
-        if dim != SetDim::Set || !self.space().is_proper_set() {
-            return Err(IslError::Invalid("expected set dimensions".into()));
-        }
-        dim_range(self.space(), SpaceDim::Set, first, count)?;
+        assert!(
+            dim == SetDim::Set && self.space().is_proper_set(),
+            "expected set dimensions"
+        );
+        dim_range(self.space(), SpaceDim::Set, first, count);
         let mut map = Map::from_domain(self).add_range_dims(count);
         for i in 0..count {
-            map = map.try_equate(MapDim::In, first + i, MapDim::Out, i)?;
+            map = map.equate(MapDim::In, first + i, MapDim::Out, i)?;
         }
         Ok(map)
     }
-
-    operation!(
-        "Map each point to the same coordinates in a flat space.",
-        flatten_map,
-        try_flatten_map,
-        Map
-    );
 
     /// Map each point to the same coordinates in a flat space.
     ///
     /// # Errors
     ///
-    /// Returns an error for a parameter domain or interruption.
-    pub fn try_flatten_map(self) -> IslResult<Map> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the source has no set tuple.
+    pub fn flatten_map(self) -> LimitResult<Map> {
         let ctx = self.ctx();
         ctx.check_tick()?;
-        if !self.space().is_proper_set() {
-            return Err(IslError::Invalid("expected proper set space".into()));
-        }
+        assert!(self.space().is_proper_set(), "expected proper set space");
         let domain = self
             .space()
             .clone()
             .try_into_set()
-            .map_err(|_| IslError::Invalid("expected set space".into()))?;
+            .expect("expected set space");
         let space = MapSpace::from_domain_and_range(domain.clone(), domain.flatten());
         let mut identity = fresh(space.into_space(), 0);
         let layout = identity.data.layout();
@@ -3665,23 +3576,21 @@ impl Set {
             identity.data.eq.push(row);
         }
         simplify::mark_final(&identity.data);
-        Map::from_basic_map(BasicMap::from_core(crate::cow::new(identity)))
-            .try_intersect_domain(self)
+        Map::from_basic_map(BasicMap::from_core(crate::cow::new(identity))).intersect_domain(self)
     }
 }
 
-fn lex_first(space: MapSpace, n: usize, greater: bool, equal: bool) -> IslResult<Map> {
+fn lex_first(space: MapSpace, n: usize, greater: bool, equal: bool) -> LimitResult<Map> {
     let space = space.into_space();
     let ctx = space.ctx();
     let tick = &mut || ctx.check_tick();
     tick()?;
     let inputs = space.dim(SpaceDim::In).expect("map space");
     let outputs = space.dim(SpaceDim::Out).expect("map space");
-    if n > inputs.min(outputs) {
-        return Err(IslError::Invalid(
-            "lexicographic prefix out of range".into(),
-        ));
-    }
+    assert!(
+        n <= inputs.min(outputs),
+        "lexicographic prefix out of range"
+    );
     let mut result = UnionCore::empty(space.clone());
     let first = 1 + space.n_param();
     if n == 0 && equal {
@@ -3714,51 +3623,31 @@ fn lex_first(space: MapSpace, n: usize, greater: bool, equal: bool) -> IslResult
 }
 
 macro_rules! lex_constructor {
-    ($name:ident, $fallible:ident, $prefix:ident, $try_prefix:ident, $greater:literal, $equal:literal) => {
-        /// Construct a lexicographic comparison on a set tuple.
-        ///
-        /// # Panics
-        ///
-        /// Panics if construction fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(space: impl std::borrow::Borrow<SetSpace>) -> Self {
-            let space = space.borrow().clone();
-            Self::$fallible(space).expect("lexicographic comparison failed")
-        }
-
+    ($name:ident, $prefix:ident, $greater:literal, $equal:literal) => {
         /// Construct a lexicographic comparison on a set tuple.
         ///
         /// # Errors
         ///
-        /// Returns an error for a parameter domain or interruption.
-        pub fn $fallible(space: impl std::borrow::Borrow<SetSpace>) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        /// # Panics
+        /// Panics if the expression space is incompatible with the target.
+        pub fn $name(space: impl std::borrow::Borrow<SetSpace>) -> LimitResult<Self> {
             let space = space.borrow().clone();
             if !space.is_proper_set() {
-                return Err(IslError::Invalid("expected proper set space".into()));
+                panic!("expected proper set space");
             }
             let n = space.as_space().dim(SpaceDim::Set).expect("set space");
-            Self::$try_prefix(MapSpace::from_set(space), n)
-        }
-
-        /// Compare the first coordinates lexicographically.
-        ///
-        /// # Panics
-        ///
-        /// Panics for an invalid prefix length or interruption.
-        #[must_use]
-        #[track_caller]
-        pub fn $prefix(space: impl std::borrow::Borrow<MapSpace>, n: usize) -> Self {
-            let space = space.borrow().clone();
-            Self::$try_prefix(space, n).expect("lexicographic comparison failed")
+            Self::$prefix(MapSpace::from_set(space), n)
         }
 
         /// Compare the first coordinates lexicographically.
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid prefix length or interruption.
-        pub fn $try_prefix(space: impl std::borrow::Borrow<MapSpace>, n: usize) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn $prefix(space: impl std::borrow::Borrow<MapSpace>, n: usize) -> LimitResult<Self> {
             let space = space.borrow().clone();
             lex_first(space, n, $greater, $equal)
         }
@@ -3766,19 +3655,20 @@ macro_rules! lex_constructor {
 }
 
 macro_rules! lex_parts {
-    ($class:ident, $name:ident, $fallible:ident, $constructor:ident) => {
-        operation!("Compare the two relations lexicographically.", $name, $fallible, Map, other: impl std::borrow::Borrow<Self>; other);
+    ($class:ident, $name:ident, $constructor:ident) => {
+
 
         /// Compare the two relations lexicographically.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Map> {
+#[track_caller]
+        pub fn $name(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Map> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             lex_parts!(@apply $class, self, other, $constructor)
@@ -3786,7 +3676,7 @@ macro_rules! lex_parts {
     };
     (@apply set, $self:ident, $other:ident, $constructor:ident) => {{
         let space = $self.space().clone().try_into_set().expect("set space");
-        Map::$constructor(space)?.try_intersect_domain($self)?.try_intersect_range($other)
+        Map::$constructor(space)?.intersect_domain($self)?.intersect_range($other)
     }};
     (@apply map, $self:ident, $other:ident, $constructor:ident) => {{
         let ctx = $self.ctx().clone();
@@ -3796,55 +3686,27 @@ macro_rules! lex_parts {
         let comparison = Map::$constructor(space)?;
         let mut left = $self;
         reverse_union(&mut left.core, tick)?;
-        let comparison = comparison.try_apply_domain(left)?;
+        let comparison = comparison.apply_domain(left)?;
         let mut right = $other;
         reverse_union(&mut right.core, tick)?;
-        comparison.try_apply_range(right)
+        comparison.apply_range(right)
     }};
 }
 impl Map {
-    lex_constructor!(
-        lex_lt,
-        try_lex_lt,
-        lex_lt_first,
-        try_lex_lt_first,
-        false,
-        false
-    );
-    lex_constructor!(
-        lex_le,
-        try_lex_le,
-        lex_le_first,
-        try_lex_le_first,
-        false,
-        true
-    );
-    lex_constructor!(
-        lex_gt,
-        try_lex_gt,
-        lex_gt_first,
-        try_lex_gt_first,
-        true,
-        false
-    );
-    lex_constructor!(
-        lex_ge,
-        try_lex_ge,
-        lex_ge_first,
-        try_lex_ge_first,
-        true,
-        true
-    );
-    lex_parts!(map, lex_lt_map, try_lex_lt_map, try_lex_lt);
-    lex_parts!(map, lex_le_map, try_lex_le_map, try_lex_le);
-    lex_parts!(map, lex_gt_map, try_lex_gt_map, try_lex_gt);
-    lex_parts!(map, lex_ge_map, try_lex_ge_map, try_lex_ge);
+    lex_constructor!(lex_lt, lex_lt_first, false, false);
+    lex_constructor!(lex_le, lex_le_first, false, true);
+    lex_constructor!(lex_gt, lex_gt_first, true, false);
+    lex_constructor!(lex_ge, lex_ge_first, true, true);
+    lex_parts!(map, lex_lt_map, lex_lt);
+    lex_parts!(map, lex_le_map, lex_le);
+    lex_parts!(map, lex_gt_map, lex_gt);
+    lex_parts!(map, lex_ge_map, lex_ge);
 }
 impl Set {
-    lex_parts!(set, lex_lt_set, try_lex_lt_set, try_lex_lt);
-    lex_parts!(set, lex_le_set, try_lex_le_set, try_lex_le);
-    lex_parts!(set, lex_gt_set, try_lex_gt_set, try_lex_gt);
-    lex_parts!(set, lex_ge_set, try_lex_ge_set, try_lex_ge);
+    lex_parts!(set, lex_lt_set, lex_lt);
+    lex_parts!(set, lex_le_set, lex_le);
+    lex_parts!(set, lex_gt_set, lex_gt);
+    lex_parts!(set, lex_ge_set, lex_ge);
 }
 
 fn replace_preimage_tuple(space: &Space, side: SpaceTuple, domain: Space) -> Space {
@@ -3874,8 +3736,8 @@ fn preimage_union(
     side: SpaceTuple,
     affine: MultiAff,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<UnionCore>> {
-    let space = preimage_space(&core.space, side, &affine)?;
+) -> LimitResult<Rc<UnionCore>> {
+    let space = preimage_space(&core.space, side, &affine);
     let affine = affine.align_divs();
     let result = UnionCore::make_mut(&mut core);
     for part in &mut result.disjuncts {
@@ -3888,19 +3750,18 @@ fn preimage_union(
 }
 
 macro_rules! piecewise_preimage {
-    ($name:ident, $fallible:ident, $side:expr, $restrict:ident) => {
-        operation!("Take the preimage under a piecewise multi-affine expression.", $name, $fallible, Self, affine: impl std::borrow::Borrow<PwMultiAff>; affine);
-
+    ($name:ident, $side:expr, $restrict:ident) => {
         /// Take the preimage under a piecewise multi-affine expression.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $fallible(mut self, affine: impl std::borrow::Borrow<PwMultiAff>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(mut self, affine: impl std::borrow::Borrow<PwMultiAff>) -> LimitResult<Self> {
             let mut affine = affine.borrow().clone();
             self.ctx().assert_same(affine.ctx());
             let ctx = self.ctx().clone();
@@ -3912,10 +3773,11 @@ macro_rules! piecewise_preimage {
             }
             let mut result = None;
             for (domain, expression) in affine.pieces() {
-                let preimage = Self::from_core(preimage_union(self.core.clone(), $side, expression, tick)?);
+                let preimage =
+                    Self::from_core(preimage_union(self.core.clone(), $side, expression, tick)?);
                 let part = preimage.$restrict(domain)?;
                 result = Some(if let Some(old) = result {
-                    Self::try_union(old, part)?
+                    Self::union(old, part)?
                 } else {
                     part
                 });
@@ -3929,25 +3791,18 @@ macro_rules! piecewise_preimage {
     };
 }
 impl Set {
-    piecewise_preimage!(
-        preimage_pw_multi_aff,
-        try_preimage_pw_multi_aff,
-        SpaceTuple::Set,
-        try_intersect
-    );
+    piecewise_preimage!(preimage_pw_multi_aff, SpaceTuple::Set, intersect);
 }
 impl Map {
     piecewise_preimage!(
         preimage_domain_pw_multi_aff,
-        try_preimage_domain_pw_multi_aff,
         SpaceTuple::In,
-        try_intersect_domain
+        intersect_domain
     );
     piecewise_preimage!(
         preimage_range_pw_multi_aff,
-        try_preimage_range_pw_multi_aff,
         SpaceTuple::Out,
-        try_intersect_range
+        intersect_range
     );
 }
 
@@ -3956,7 +3811,7 @@ pub(crate) fn apply_basic_morph(
     range: &Rc<RelationCore>,
     affine: &MultiAff,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<RelationCore>> {
+) -> LimitResult<Rc<RelationCore>> {
     let space = set
         .space
         .ctx()
@@ -3979,7 +3834,7 @@ pub(crate) fn apply_union_morph(
     range: &Rc<RelationCore>,
     affine: MultiAff,
     tick: &mut Tick<'_>,
-) -> IslResult<Rc<UnionCore>> {
+) -> LimitResult<Rc<UnionCore>> {
     let space = set
         .space
         .ctx()
@@ -3992,7 +3847,11 @@ pub(crate) fn apply_union_morph(
     intersect_union(preimage, union, false, tick)
 }
 
-pub(crate) fn pullback_aff(value: &Aff, affine: &MultiAff, tick: &mut Tick<'_>) -> IslResult<Aff> {
+pub(crate) fn pullback_aff(
+    value: &Aff,
+    affine: &MultiAff,
+    tick: &mut Tick<'_>,
+) -> LimitResult<Aff> {
     use crate::aff::expression_domain_space;
 
     tick()?;
@@ -4003,11 +3862,10 @@ pub(crate) fn pullback_aff(value: &Aff, affine: &MultiAff, tick: &mut Tick<'_>) 
     let components = affine
         .iter()
         .map(|a| {
-            a.finite_parts().ok_or_else(|| {
-                IslError::Invalid("pullback requires a finite affine mapping".into())
-            })
+            a.finite_parts()
+                .expect("pullback requires a finite affine mapping")
         })
-        .collect::<IslResult<Vec<_>>>()?;
+        .collect::<Vec<_>>();
     let ma_div = affine.iter().next().map(|a| a.local_space().divisions());
     let extra = ma_div.map_or(0, DenseRows::rows);
     let n_old = value.local_space().n_div();
@@ -4044,10 +3902,10 @@ pub(crate) fn pullback_aff(value: &Aff, affine: &MultiAff, tick: &mut Tick<'_>) 
     let mut row = preimage.row(&line, width, true);
     let denom = row.remove(0);
     let ctx = value.ctx();
-    Aff::from_coefficients(
+    Ok(Aff::from_coefficients(
         LocalSpace::from_parts(domain, divisions),
         crate::Val::from_integer(ctx, denom),
         IntVec::from_ints(ctx, row),
     )
-    .try_normalize()
+    .normalize())
 }

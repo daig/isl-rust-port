@@ -71,7 +71,7 @@ impl AstExpr {
     pub fn try_address_of(self) -> IslResult<Self> {
         self.ctx().check_tick()?;
         if self.op() != Some(AstOp::Access) {
-            return Err(IslError::Invalid(
+            return Err(IslError::__Bridge(
                 "can only take the address of an access".into(),
             ));
         }
@@ -276,7 +276,7 @@ impl AstNode {
             AstNodeView::For { iterator, init, .. } => {
                 Ok(AstExpr::identifier(iterator.clone()).le(init.clone()))
             }
-            _ => Err(IslError::Invalid("expected an AST for node".into())),
+            _ => Err(IslError::__Bridge("expected an AST for node".into())),
         }
     }
 
@@ -304,7 +304,7 @@ impl AstNode {
                 ..
             } => Ok(increment.clone()),
             AstNodeView::For { .. } => Ok(AstExpr::integer(self.ctx().val(1))),
-            _ => Err(IslError::Invalid("expected an AST for node".into())),
+            _ => Err(IslError::__Bridge("expected an AST for node".into())),
         }
     }
 

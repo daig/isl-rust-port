@@ -2,16 +2,16 @@
 
 use super::simplify::{self, gauss, plain_fixed, plain_is_empty};
 use super::{raw_mat::RawMat, seq};
+use crate::LimitResult;
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
 use crate::storage::{DenseRows, RowLayout};
-use crate::{IslError, IslResult};
 
 fn particular_solution(
     constraints: &RawMat,
     moduli: &[Int],
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<RawMat> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<RawMat> {
     let rows = constraints.rows();
     let dim = constraints.columns() - 1;
     let mut system = RawMat::zero(rows, rows + dim);
@@ -30,7 +30,9 @@ fn particular_solution(
         .submatrix(0..rows, 0..rows)
         .to_owned()
         .linear_to_affine(&mut *tick)?;
-    let mut rhs = hermite.try_inverse_product(rhs, &mut *tick)?;
+    let mut rhs = hermite
+        .try_inverse_product(rhs, || tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let denominator = rhs.row(0)[0].clone();
     for i in 1..=rows {
         tick()?;
@@ -48,13 +50,17 @@ fn particular_solution(
 fn parameter_compression_1(
     b: &RawMat,
     d: &[Int],
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<RawMat> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<RawMat> {
     let size = b.columns() - 1;
     let mut u = RawMat::zero(size, size);
     u.row_mut(0).clone_from_slice(&b.row(0)[1..]);
-    let u = u.try_unimodular_complete(1, &mut *tick)?;
-    let mut u = u.hermite_right_inverse(&mut *tick)?;
+    let u = u
+        .try_unimodular_complete(1, || tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
+    let mut u = u
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     for i in 0..size {
         tick()?;
         u.row_mut(i)[0] *= &d[0];
@@ -65,15 +71,17 @@ fn parameter_compression_1(
 fn parameter_compression_multi(
     b: &RawMat,
     d: &[Int],
-    tick: &mut impl FnMut() -> IslResult<()>,
-) -> IslResult<RawMat> {
+    tick: &mut impl FnMut() -> LimitResult<()>,
+) -> LimitResult<RawMat> {
     let denominator = seq::lcm(d);
     let size = b.columns() - 1;
     let mut a = RawMat::zero(size, b.rows() * size);
     for (i, modulus) in d.iter().enumerate() {
         let mut u = RawMat::zero(size, size);
         u.row_mut(0).clone_from_slice(&b.row(i)[1..]);
-        let u = u.try_unimodular_complete(1, &mut *tick)?;
+        let u = u
+            .try_unimodular_complete(1, || tick().map_err(crate::MatrixError::from))
+            .map_err(crate::MatrixError::full_rank)?;
         let first_scale = denominator.div_exact(modulus);
         for j in 0..size {
             tick()?;
@@ -89,7 +97,9 @@ fn parameter_compression_multi(
         .to_owned()
         .linear_to_affine(&mut *tick)?;
     t.row_mut(0)[0] = denominator;
-    let t = t.hermite_right_inverse(&mut *tick)?;
+    let t = t
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     debug_assert_eq!(t.row(0)[0], Int::one());
     t.transpose(tick)
 }
@@ -97,12 +107,13 @@ fn parameter_compression_multi(
 pub(crate) fn parameter_compression(
     b: &RawMat,
     mut d: Vec<Int>,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<RawMat> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<RawMat> {
     tick()?;
-    if b.rows() != d.len() || b.columns() == 0 || d.iter().any(|m| m <= &Int::zero()) {
-        return Err(IslError::Invalid("invalid modulo constraints".into()));
-    }
+    assert!(
+        !(b.rows() != d.len() || b.columns() == 0 || d.iter().any(|m| m <= &Int::zero())),
+        "invalid modulo constraints"
+    );
     let cst = particular_solution(b, &d, &mut tick)?;
     let columns = b.columns();
     if cst.columns() == 0 {
@@ -142,21 +153,22 @@ pub(crate) fn parameter_compression(
 pub(crate) fn parameter_compression_ext(
     b: &RawMat,
     coefficients: RawMat,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<RawMat> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<RawMat> {
     tick()?;
     let rows = coefficients.rows();
-    if b.rows() != rows || rows > coefficients.columns() {
-        return Err(IslError::Invalid(
-            "invalid equality matrix dimensions".into(),
-        ));
-    }
+    assert!(
+        !(b.rows() != rows || rows > coefficients.columns()),
+        "invalid equality matrix dimensions"
+    );
     let (coefficients, _, _) = coefficients.try_hermite_left(false, false, false, &mut tick)?;
     let coefficients = coefficients
         .submatrix(0..rows, 0..rows)
         .to_owned()
         .linear_to_affine(&mut tick)?;
-    let coefficients = coefficients.hermite_right_inverse(&mut tick)?;
+    let coefficients = coefficients
+        .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let d = vec![coefficients.row(0)[0].clone(); rows];
     let b = coefficients
         .submatrix(1..1 + rows, 1..1 + rows)
@@ -169,21 +181,19 @@ pub(crate) fn final_variable_compression(
     constraints: &RawMat,
     first: usize,
     want_t2: bool,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<(RawMat, Option<RawMat>)> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<(RawMat, Option<RawMat>)> {
     tick()?;
     let Some(variables) = constraints
         .columns()
         .checked_sub(1)
         .and_then(|dim| dim.checked_sub(first))
     else {
-        return Err(IslError::Invalid("invalid first variable".into()));
+        panic!("invalid first variable");
     };
     let rows = constraints.rows();
     let width = constraints.columns();
-    if variables < rows {
-        return Err(IslError::Invalid("too many equality constraints".into()));
-    }
+    assert!(variables >= rows, "too many equality constraints");
     let hermite = constraints.submatrix(0..rows, 1 + first..width).to_owned();
     let (hermite, basis, inverse) = hermite.try_hermite_left(false, true, want_t2, &mut tick)?;
     let t2 = if want_t2 {
@@ -208,7 +218,9 @@ pub(crate) fn final_variable_compression(
         .submatrix(0..rows, 0..rows)
         .to_owned()
         .linear_to_affine(&mut tick)?;
-    let mut affine = hermite.try_inverse_product(affine, &mut tick)?;
+    let mut affine = hermite
+        .try_inverse_product(affine, || tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     if affine.row(0)[0] != 1 {
         for i in 1..=rows {
             tick()?;
@@ -249,21 +261,19 @@ pub(crate) fn final_variable_compression(
 pub(crate) fn variable_compression(
     b: &RawMat,
     want_t2: bool,
-    tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<(RawMat, Option<RawMat>)> {
+    tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<(RawMat, Option<RawMat>)> {
     final_variable_compression(b, 0, want_t2, tick)
 }
 
 pub(crate) fn basic_set_dim_residue_class(
     data: &BasicRelationData,
     pos: usize,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<(Int, Int)> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<(Int, Int)> {
     tick()?;
     let layout = data.layout();
-    if pos >= layout.outputs {
-        return Err(IslError::Invalid("set dimension out of bounds".into()));
-    }
+    assert!(pos < layout.outputs, "set dimension out of bounds");
     let pos = layout.parameters + pos;
     if let Some(value) = plain_fixed(data, 1 + pos) {
         return Ok((Int::zero(), value));
@@ -300,7 +310,9 @@ pub(crate) fn basic_set_dim_residue_class(
         .submatrix(0..rows, 0..rows)
         .to_owned()
         .linear_to_affine(&mut tick)?;
-    let rhs = h.try_inverse_product(rhs, &mut tick)?;
+    let rhs = h
+        .try_inverse_product(rhs, || tick().map_err(crate::MatrixError::from))
+        .map_err(crate::MatrixError::full_rank)?;
     let value = seq::inner_product(
         &u.row(pos)[..rows],
         &(1..=rows)
@@ -319,8 +331,8 @@ pub(crate) fn basic_set_dim_residue_class(
 pub(crate) fn set_dim_residue_class<'a>(
     disjuncts: impl IntoIterator<Item = &'a BasicRelationData>,
     pos: usize,
-    mut tick: impl FnMut() -> IslResult<()>,
-) -> IslResult<(Int, Int)> {
+    mut tick: impl FnMut() -> LimitResult<()>,
+) -> LimitResult<(Int, Int)> {
     tick()?;
     let mut parts = disjuncts.into_iter();
     let Some(first) = parts.next() else {
@@ -343,16 +355,15 @@ pub(crate) fn set_dim_residue_class<'a>(
 pub(crate) fn basic_set_preimage_mat(
     data: &mut BasicRelationData,
     transform: &RawMat,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<()> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<()> {
     let old = data.layout();
     let input = transform.rows();
     let output = transform.columns();
-    if old.parameters != 0 || old.inputs != 0 || input != 1 + old.outputs || output == 0 {
-        return Err(IslError::Invalid(
-            "matrix preimage requires matching set dimensions and no parameters".into(),
-        ));
-    }
+    assert!(
+        !(old.parameters != 0 || old.inputs != 0 || input != 1 + old.outputs || output == 0),
+        "matrix preimage requires matching set dimensions and no parameters"
+    );
     for (rows, offset) in [(&mut data.eq, 0), (&mut data.ineq, 0), (&mut data.div, 1)] {
         let mut updated = DenseRows::empty(output + offset + old.locals);
         for i in 0..rows.rows() {
@@ -383,25 +394,23 @@ pub(crate) fn basic_set_preimage_mat(
 
 pub(crate) fn basic_set_remove_equalities(
     data: &mut BasicRelationData,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<(RawMat, RawMat)> {
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<(RawMat, RawMat)> {
     let layout = data.layout();
-    if layout.parameters != 0 || layout.inputs != 0 {
-        return Err(IslError::Invalid(
-            "equality compression requires no parameters".into(),
-        ));
-    }
+    assert!(
+        !(layout.parameters != 0 || layout.inputs != 0),
+        "equality compression requires no parameters"
+    );
     gauss(data, &mut *tick)?;
     let width = 1 + layout.outputs;
     let identity = || (RawMat::identity(width), RawMat::identity(width));
     if plain_is_empty(data) {
         return Ok(identity());
     }
-    if data.div.rows() != 0 {
-        return Err(IslError::Invalid(
-            "equality compression requires no local divisions".into(),
-        ));
-    }
+    assert!(
+        data.div.rows() == 0,
+        "equality compression requires no local divisions"
+    );
     if data.eq.rows() == 0 {
         return Ok(identity());
     }
@@ -412,14 +421,13 @@ pub(crate) fn basic_set_remove_equalities(
         return Ok(identity());
     }
     basic_set_preimage_mat(data, &forward, tick)?;
-    let backward = backward
-        .ok_or_else(|| IslError::Internal("missing inverse for equality compression".into()))?;
+    let backward = backward.expect("missing inverse for equality compression");
     Ok((forward, backward))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{Context, IslError};
+    use crate::Context;
 
     #[test]
     fn compression_honors_quota_and_context_cancellation() {
@@ -427,24 +435,27 @@ mod tests {
         let b = ctx.int_mat(vec![vec![1, 2, 3], vec![0, 4, -1]]);
         let d = ctx.int_vec(vec![5, 3]);
         assert_eq!(
-            ctx.with_max_operations(1, |_| b.try_variable_compression())
+            ctx.with_max_operations(1, |_| b.variable_compression())
                 .unwrap_err(),
-            IslError::QuotaExceeded { max_operations: 1 },
+            crate::LimitError::QuotaExceeded { max_operations: 1 },
         );
         assert_eq!(
-            ctx.with_max_operations(1, |_| b.try_parameter_compression(&d))
+            ctx.with_max_operations(1, |_| b.parameter_compression(&d))
                 .unwrap_err(),
-            IslError::QuotaExceeded { max_operations: 1 },
+            crate::LimitError::QuotaExceeded { max_operations: 1 },
         );
         ctx.cancel_token().cancel();
-        assert_eq!(b.try_variable_compression().unwrap_err(), IslError::Aborted);
         assert_eq!(
-            b.try_parameter_compression(&d).unwrap_err(),
-            IslError::Aborted
+            b.variable_compression().unwrap_err(),
+            crate::LimitError::Aborted
+        );
+        assert_eq!(
+            b.parameter_compression(&d).unwrap_err(),
+            crate::LimitError::Aborted
         );
         ctx.resume();
-        assert!(b.try_variable_compression().is_ok());
-        assert!(b.try_parameter_compression(&d).is_ok());
+        assert!(b.variable_compression().is_ok());
+        assert!(b.parameter_compression(&d).is_ok());
     }
 
     #[test]
@@ -458,10 +469,13 @@ mod tests {
                 .collect();
             crate::BasicSet::from_constraints(local.clone(), constraints)
         };
-        let (modulo, residue) =
-            basic(&[[-1, -4, 1], [-2, -8, 2], [-3, -12, 3]]).dim_residue_class(1);
+        let (modulo, residue) = basic(&[[-1, -4, 1], [-2, -8, 2], [-3, -12, 3]])
+            .dim_residue_class(1)
+            .unwrap();
         assert_eq!((modulo.to_i64(), residue.to_i64()), (Some(4), Some(1)));
-        let (modulo, residue) = basic(&[[-1, -4, 1], [-3, -8, 2]]).dim_residue_class(1);
+        let (modulo, residue) = basic(&[[-1, -4, 1], [-3, -8, 2]])
+            .dim_residue_class(1)
+            .unwrap();
         assert_eq!((modulo.to_i64(), residue.to_i64()), (Some(1), Some(0)));
     }
 
@@ -473,14 +487,12 @@ mod tests {
         let d = other.int_vec(vec![5]);
         let a = other.int_mat(vec![vec![2]]);
         assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || b.try_parameter_compression(&d)
-            ))
-            .is_err()
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.parameter_compression(&d)))
+                .is_err()
         );
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || b.try_parameter_compression_ext(&a)
+                || b.parameter_compression_ext(&a)
             ))
             .is_err()
         );

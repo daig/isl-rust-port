@@ -88,11 +88,8 @@ impl UnionSet {
         self.ctx().assert_same(validity.ctx());
         self.ctx().assert_same(proximity.ctx());
         self.ctx().check_tick()?;
-        crate::relation::check_named_alignment(self.parameter_space(), validity.parameter_space())?;
-        crate::relation::check_named_alignment(
-            self.parameter_space(),
-            proximity.parameter_space(),
-        )?;
+        crate::relation::check_named_alignment(self.parameter_space(), validity.parameter_space());
+        crate::relation::check_named_alignment(self.parameter_space(), proximity.parameter_space());
         ScheduleConstraints::on_domain(self)
             .set_validity(validity)
             .set_proximity(proximity)
@@ -127,7 +124,7 @@ impl Statement {
         } else {
             0
         };
-        let hull = domain.clone().try_affine_hull()?.try_remove_divs()?;
+        let hull = domain.clone().affine_hull()?.remove_divs()?;
         let mut compression = None;
         if has_defining_equality(&hull)? {
             let id = ctx.id_with_token(format!("compressed_{index}"), crate::IdToken::fresh());
@@ -180,27 +177,27 @@ impl Statement {
             let compressed = if let Some(compression) = &self.compression {
                 domain
                     .clone()
-                    .try_preimage_pw_multi_aff(compression.decompress.clone())?
+                    .preimage_pw_multi_aff(compression.decompress.clone())?
             } else {
                 domain.clone()
             };
-            let hull = Set::from_basic_set(compressed.try_simple_hull()?);
+            let hull = Set::from_basic_set(compressed.simple_hull()?);
             let mut fixed = None;
             for i in 0..self.n_variable() {
                 ctx.check_tick()?;
                 let projection = hull
                     .clone()
-                    .try_project_onto_map(SetDim::Set, i, 1)?
-                    .try_project_out(MapDim::In, i, 1)?;
+                    .project_onto_map(SetDim::Set, i, 1)?
+                    .project_out(MapDim::In, i, 1)?;
                 let delta = projection
                     .clone()
-                    .try_range_product(projection)?
-                    .try_range()?
-                    .try_unwrap()?
-                    .try_deltas()?;
+                    .range_product(projection)?
+                    .range()?
+                    .unwrap()
+                    .deltas()?;
                 let objective =
                     Aff::var_on_domain(LocalSpace::from(delta.space().clone()), SetDim::Set, 0);
-                let size = delta.try_max_val(&objective)?;
+                let size = delta.max_val(&objective)?;
                 if size.is_zero() {
                     fixed = Some(i);
                     break;
@@ -218,22 +215,25 @@ impl Statement {
             format!("compressed_{index}_{}", self.n_variable() - 1),
             crate::IdToken::fresh(),
         );
-        let compress = MultiAff::try_identity_on_domain(self.compressed_space())?
+        let compress = MultiAff::identity_on_domain(self.compressed_space())
             .drop_range_dims(position..=position)
             .set_tuple_id(SpaceTuple::Out, id);
-        let mapping = Map::try_from_multi_aff(compress.clone())?
-            .try_intersect_domain(hull.clone())?
+        let mapping = Map::from_multi_aff(compress.clone())?
+            .intersect_domain(hull.clone())?
             .reverse();
-        let domain = mapping.clone().try_domain()?;
-        let decompress = mapping.try_as_pw_multi_aff()?.try_gist(domain)?;
-        let hull = Map::try_from_pw_multi_aff(decompress.clone())?.try_range()?;
+        let domain = mapping.clone().domain()?;
+        let decompress = mapping
+            .as_pw_multi_aff()?
+            .expect("single-valued mapping")
+            .gist(domain)?;
+        let hull = Map::from_pw_multi_aff(decompress.clone())?.range()?;
         let compression = if let Some(old) = self.compression.take() {
             Compression {
                 hull: old
                     .hull
-                    .try_intersect(hull.try_preimage_multi_aff(old.compress.clone())?)?,
-                compress: compress.try_pullback_multi_aff(old.compress)?,
-                decompress: old.decompress.try_pullback_pw_multi_aff(decompress)?,
+                    .intersect(hull.preimage_multi_aff(old.compress.clone())?)?,
+                compress: compress.pullback_multi_aff(old.compress),
+                decompress: old.decompress.pullback_pw_multi_aff(decompress)?,
             }
         } else {
             Compression {
@@ -350,7 +350,7 @@ impl Statement {
                 .insert_dims(SpaceDim::Out, 0, end - first);
         let affine = MultiAff::new_in_space(space, elements);
         match &self.compression {
-            Some(compression) => affine.try_pullback_multi_aff(compression.compress.clone()),
+            Some(compression) => Ok(affine.pullback_multi_aff(compression.compress.clone())),
             None => Ok(affine),
         }
     }
@@ -390,10 +390,10 @@ impl Edge {
     fn compressed(&self, nodes: &[Statement]) -> IslResult<Map> {
         let mut map = self.map.clone();
         if let Some(compression) = &nodes[self.source].compression {
-            map = map.try_preimage_domain_pw_multi_aff(compression.decompress.clone())?;
+            map = map.preimage_domain_pw_multi_aff(compression.decompress.clone())?;
         }
         if let Some(compression) = &nodes[self.sink].compression {
-            map = map.try_preimage_range_pw_multi_aff(compression.decompress.clone())?;
+            map = map.preimage_range_pw_multi_aff(compression.decompress.clone())?;
         }
         Ok(map)
     }
@@ -411,7 +411,7 @@ impl Graph {
         let domain = constraints
             .domain()
             .clone()
-            .try_intersect_params(constraints.context().clone())?;
+            .intersect_params(constraints.context().clone())?;
         let mut nodes = Vec::with_capacity(domain.len());
         for set in domain.entries() {
             ctx.check_tick()?;
@@ -431,7 +431,7 @@ impl Graph {
             (PROXIMITY, constraints.proximity()),
         ] {
             ctx.check_tick()?;
-            for map in relation.clone().try_detect_equalities()?.entries() {
+            for map in relation.clone().detect_equalities()?.entries() {
                 ctx.check_tick()?;
                 graph.add_edge(map, kind, constraints.context(), &tag)?;
             }
@@ -457,15 +457,14 @@ impl Graph {
                 .can_zip()
             {
                 tagged = Some(map.clone());
-                map = map.try_zip()?.try_domain()?.try_unwrap()?;
+                map = map.zip()?.domain()?.unwrap();
             } else {
                 let space = SetSpace::set_from_params(map.space().clone().params())
                     .into_space()
                     .set_tuple_id(SpaceTuple::Set, tag.clone());
                 let tag_space = MapSpace::from_set(set_space(space));
-                let tags = Map::universe(tag_space).try_wrap()?;
-                tagged =
-                    Some(Map::try_from_domain_and_range(map.clone().try_wrap()?, tags)?.try_zip()?);
+                let tags = Map::universe(tag_space).wrap();
+                tagged = Some(Map::from_domain_and_range(map.clone().wrap(), tags)?.zip()?);
             }
         }
         let space = map.space().clone().try_into_map().expect("edge map space");
@@ -485,32 +484,28 @@ impl Graph {
         let (Some(source), Some(sink)) = (source, sink) else {
             return Ok(());
         };
-        map = map.try_gist_params(context.clone())?;
+        map = map.gist_params(context.clone())?;
         let sc = &self.nodes[source].compression;
         let dc = &self.nodes[sink].compression;
         if sc.is_some() || dc.is_some() {
-            let hull = Map::try_from_domain_and_range(
+            let hull = Map::from_domain_and_range(
                 sc.as_ref()
                     .map_or_else(|| Set::universe(source_space), |c| c.hull.clone()),
                 dc.as_ref()
                     .map_or_else(|| Set::universe(sink_space), |c| c.hull.clone()),
             )?;
             if let Some(t) = tagged {
-                tagged = Some(
-                    t.try_zip()?
-                        .try_intersect_domain(hull.clone().try_wrap()?)?
-                        .try_zip()?,
-                );
+                tagged = Some(t.zip()?.intersect_domain(hull.clone().wrap())?.zip()?);
             }
-            map = map.try_intersect(hull)?;
+            map = map.intersect(hull)?;
         }
-        if map.try_is_empty()? {
+        if map.is_empty()? {
             return Ok(());
         }
         let mut existing = None;
         for edge in &mut self.edges {
             ctx.check_tick()?;
-            if edge.source == source && edge.sink == sink && edge.map.try_plain_is_equal(&map)? {
+            if edge.source == source && edge.sink == sink && edge.map.plain_is_equal(&map) {
                 existing = Some(edge);
                 break;
             }
@@ -538,7 +533,7 @@ impl Graph {
             };
             let map = UnionMap::from_map(tagged);
             *slot = Some(if let Some(old) = slot.take() {
-                old.try_union(map)?
+                old.union(map)?
             } else {
                 map
             });
@@ -609,7 +604,7 @@ impl Graph {
         let mut schedules = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             ctx.check_tick()?;
-            schedules.push(Map::try_from_multi_aff(node.partial(0, node.rows.len())?)?);
+            schedules.push(Map::from_multi_aff(node.partial(0, node.rows.len())?)?);
         }
         let mut condition_source = UnionSet::empty(self.nodes[0].space.as_space().clone().params());
         let mut condition_sink = condition_source.clone();
@@ -617,24 +612,24 @@ impl Graph {
             ctx.check_tick()?;
             let relation = schedules[edge.source]
                 .clone()
-                .try_apply_range(schedules[edge.sink].clone().reverse())?;
+                .apply_range(schedules[edge.sink].clone().reverse())?;
             if let Some(old) = edge.condition.take() {
                 let equal = restrict_tagged(old.clone(), &relation)?;
-                if !edge.local && !old.try_is_subset(&equal)? {
-                    condition_source = condition_source.try_union(old.clone().try_domain()?)?;
-                    condition_sink = condition_sink.try_union(old.try_range()?)?;
+                if !edge.local && !old.is_subset(&equal)? {
+                    condition_source = condition_source.union(old.clone().domain()?)?;
+                    condition_sink = condition_sink.union(old.range()?)?;
                 }
                 edge.condition = Some(equal);
             }
             if let Some(old) = edge.conditional.take() {
                 edge.conditional = Some(restrict_tagged(old, &relation)?);
             }
-            edge.map = edge.map.clone().try_intersect(relation)?;
+            edge.map = edge.map.clone().intersect(relation)?;
         }
         let mut retained = Vec::with_capacity(self.edges.len());
         for mut edge in self.edges.drain(..) {
             ctx.check_tick()?;
-            if edge.map.try_is_empty()? {
+            if edge.map.is_empty()? {
                 continue;
             }
             if let Some(tags) = &edge.conditional
@@ -651,21 +646,16 @@ impl Graph {
 }
 
 fn adjacent(map: &UnionMap, source: &UnionSet, sink: &UnionSet) -> IslResult<bool> {
-    Ok(!map
-        .clone()
-        .try_intersect_domain(sink.clone())?
-        .try_is_empty()?
-        || !map
-            .clone()
-            .try_intersect_range(source.clone())?
-            .try_is_empty()?)
+    Ok(!map.clone().intersect_domain(sink.clone())?.is_empty()?
+        || !map.clone().intersect_range(source.clone())?.is_empty()?)
 }
 
 fn restrict_tagged(tagged: UnionMap, relation: &Map) -> IslResult<UnionMap> {
     tagged
-        .try_zip()?
-        .try_intersect_domain(UnionSet::from_set(relation.clone().try_wrap()?))?
-        .try_zip()
+        .zip()?
+        .intersect_domain(UnionSet::from_set(relation.clone().wrap()))?
+        .zip()
+        .map_err(Into::into)
 }
 
 fn schedule_graph(ctx: &Context, graph: Graph) -> IslResult<Option<Rc<ScheduleTree>>> {
@@ -894,7 +884,7 @@ fn finish_connected(
         if groups.len() > 1 {
             return schedule_components(ctx, &graph, groups, true);
         }
-        return Err(IslError::Invalid("unable to carry dependences".into()));
+        return Err(IslError::__Bridge("unable to carry dependences".into()));
     };
     if row_is_independent(ctx, &graph, &row, max_rows)? {
         graph.independent_rows += 1;
@@ -980,9 +970,9 @@ fn finish_band(
         ctx.check_tick()?;
         let function = node.partial(start, start + coincident.len())?;
         let value =
-            MultiUnionPwAff::try_from_multi_pw_aff(crate::MultiPwAff::from_multi_aff(function))?;
+            MultiUnionPwAff::from_multi_pw_aff(crate::MultiPwAff::from_multi_aff(function))?;
         partial = Some(if let Some(old) = partial {
-            old.try_union_add(value)?
+            old.union_add(value)?
         } else {
             value
         });
@@ -1009,14 +999,14 @@ fn violated_conditional(ctx: &Context, graph: &mut Graph) -> IslResult<bool> {
         };
         let src = &graph.nodes[edge.source];
         let dst = &graph.nodes[edge.sink];
-        let stm = Map::try_from_multi_aff(src.partial(src.rows.len() - 1, src.rows.len())?)?;
-        let dtm = Map::try_from_multi_aff(dst.partial(dst.rows.len() - 1, dst.rows.len())?)?;
+        let stm = Map::from_multi_aff(src.partial(src.rows.len() - 1, src.rows.len())?)?;
+        let dtm = Map::from_multi_aff(dst.partial(dst.rows.len() - 1, dst.rows.len())?)?;
         let distances = edge
             .map
             .clone()
-            .try_apply_domain(stm)?
-            .try_apply_range(dtm)?
-            .try_deltas()?;
+            .apply_domain(stm)?
+            .apply_range(dtm)?
+            .deltas()?;
         let local = LocalSpace::from(distances.space().clone());
         let witness = BasicSet::from_constraints(
             local.clone(),
@@ -1030,13 +1020,11 @@ fn violated_conditional(ctx: &Context, graph: &mut Graph) -> IslResult<bool> {
             )],
         );
         if !distances
-            .try_intersect(Set::from_basic_set(witness))?
-            .try_is_empty()?
+            .intersect(Set::from_basic_set(witness))?
+            .is_empty()?
         {
-            sources = sources
-                .try_union(tags.clone().try_domain()?)?
-                .try_coalesce()?;
-            sinks = sinks.try_union(tags.clone().try_range()?)?.try_coalesce()?;
+            sources = sources.union(tags.clone().domain()?)?.coalesce()?;
+            sinks = sinks.union(tags.clone().range()?)?.coalesce()?;
         }
     }
     if sources.plain_is_empty() && sinks.plain_is_empty() {
@@ -1054,10 +1042,10 @@ fn violated_conditional(ctx: &Context, graph: &mut Graph) -> IslResult<bool> {
         edge.local = true;
         let src = &graph.nodes[edge.source];
         let dst = &graph.nodes[edge.sink];
-        let stm = Map::try_from_multi_aff(src.partial(0, src.rows.len())?)?;
-        let dtm = Map::try_from_multi_aff(dst.partial(0, dst.rows.len())?)?;
-        let same = stm.try_apply_range(dtm.reverse())?;
-        retry |= !tags.try_is_subset(&restrict_tagged(tags.clone(), &same)?)?;
+        let stm = Map::from_multi_aff(src.partial(0, src.rows.len())?)?;
+        let dtm = Map::from_multi_aff(dst.partial(0, dst.rows.len())?)?;
+        let same = stm.apply_range(dtm.reverse())?;
+        retry |= !tags.is_subset(&restrict_tagged(tags.clone(), &same)?)?;
     }
     Ok(retry)
 }

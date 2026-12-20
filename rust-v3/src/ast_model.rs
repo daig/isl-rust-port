@@ -638,7 +638,7 @@ mod tests {
             let empty = AstBuild::from_context(context);
             let configured = empty.clone().set_options(options.clone());
             assert!(configured.options().plain_is_equal(&options));
-            assert!(empty.options().is_empty());
+            assert!(empty.options().is_empty().unwrap());
 
             let replacement = option(&ctx, "unroll");
             let replaced = configured.clone().set_options(replacement.clone());
@@ -680,7 +680,7 @@ mod tests {
             assert_eq!(configured.iterators()[2].name(), Some("inner"));
             assert_eq!(configured.options().len(), 1);
             assert_eq!(build.iterators().len(), 2);
-            assert!(build.options().is_empty());
+            assert!(build.options().is_empty().unwrap());
 
             let replacement = Set::universe(
                 ctx.set_space(1, 1)

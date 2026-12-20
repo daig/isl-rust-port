@@ -56,15 +56,15 @@ fn affine_piecewise_values_retain_order_domain_and_disjoint_fact() {
         let affine = Aff::from_coefficients(local.clone(), 2_i64, ctx.int_vec([1, 3]));
         let piecewise = PwAff::from_aff(affine.clone());
         assert_eq!(piecewise.len(), 1);
-        assert!(piecewise.is_disjoint());
+        assert!(piecewise.is_disjoint().unwrap());
         let (domain, value) = piecewise.pieces().next().expect("affine piece");
         assert_eq!(domain.space(), local.space());
         assert!(value.plain_is_equal(&affine));
         assert_eq!(piecewise.pieces().count(), 1);
 
         let empty = PwAff::empty(SetSpace::try_from(local.space().clone()).unwrap());
-        assert!(empty.is_empty());
-        assert!(empty.is_disjoint());
+        assert!(empty.is_empty().unwrap());
+        assert!(empty.is_disjoint().unwrap());
         assert_eq!(empty.domain_space(), local.space());
     });
 }
@@ -135,9 +135,11 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         let local = LocalSpace::from(ctx.set_space(0, 1).set_tuple_name("A"));
         let pw_aff = PwAff::from_aff(Aff::zero_on_domain(local));
         let union = UnionPwAff::empty(parameters.clone()).add_pw_aff(pw_aff.clone());
-        assert_eq!(union.len(), 1);
+        assert_eq!(union.clone().unwrap().len(), 1);
         assert_eq!(
             union
+                .clone()
+                .unwrap()
                 .entries()
                 .next()
                 .expect("piecewise affine entry")
@@ -146,7 +148,7 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         );
 
         let duplicate = catch_unwind(AssertUnwindSafe(|| {
-            let _ = union.clone().add_pw_aff(pw_aff);
+            let _ = union.clone().unwrap().add_pw_aff(pw_aff);
         }));
         assert!(duplicate.is_err());
 
@@ -162,16 +164,19 @@ fn union_expression_families_keep_their_distinct_keying_and_witnesses() {
         let first = make_pw_multi("A", "X");
         let original = UnionPwMultiAff::empty(parameters.clone()).add_pw_multi_aff(first.clone());
         let same_domain = catch_unwind(AssertUnwindSafe(|| {
-            original.clone().add_pw_multi_aff(make_pw_multi("A", "Y"))
+            original
+                .clone()
+                .unwrap()
+                .add_pw_multi_aff(make_pw_multi("A", "Y"))
         }));
         assert!(same_domain.is_err());
-        assert_eq!(original.len(), 1);
+        assert_eq!(original.clone().unwrap().len(), 1);
         let duplicate = catch_unwind(AssertUnwindSafe(|| {
-            let _ = original.clone().add_pw_multi_aff(first);
+            let _ = original.clone().unwrap().add_pw_multi_aff(first);
         }));
         assert!(duplicate.is_err());
-        let different_domain = original.add_pw_multi_aff(make_pw_multi("B", "Z"));
-        assert_eq!(different_domain.len(), 2);
+        let different_domain = original.unwrap().add_pw_multi_aff(make_pw_multi("B", "Z"));
+        assert_eq!(different_domain.unwrap().len(), 2);
 
         let result_space = set_space(&ctx, 0, 0);
         let explicit_domain = UnionSet::empty(parameters);
@@ -517,6 +522,7 @@ fn assert_union_aff_surgery(ctx: &Context, piecewise: PwAff, piecewise_multi: Pw
     assert_eq!(
         union_aff
             .clone()
+            .unwrap()
             .drop_params(0..1)
             .parameter_space()
             .n_param(),
@@ -526,6 +532,7 @@ fn assert_union_aff_surgery(ctx: &Context, piecewise: PwAff, piecewise_multi: Pw
     assert_eq!(
         union_multi
             .clone()
+            .unwrap()
             .drop_params(0..1)
             .parameter_space()
             .n_param(),
@@ -533,7 +540,7 @@ fn assert_union_aff_surgery(ctx: &Context, piecewise: PwAff, piecewise_multi: Pw
     );
     let multi_union = MultiUnionPwAff::new(
         set_space(ctx, 2, 2),
-        vec![union_aff.clone(), union_aff],
+        vec![union_aff.clone().unwrap(), union_aff.unwrap()],
         None,
     );
     assert_eq!(multi_union.clone().drop_params(0..1).space().n_param(), 1);

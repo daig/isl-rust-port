@@ -82,10 +82,10 @@ pub(super) fn multi(ctx: &Context, lines: &mut Lines<'_>) -> MultiUnionPwAff {
     let components = (0..len)
         .map(|_| {
             let map = union_map(ctx, lines);
-            if map.is_empty() {
+            if map.is_empty().unwrap() {
                 UnionPwAff::empty(map.parameter_space().clone())
             } else {
-                map.as_multi_union_pw_aff().at(0)
+                map.as_multi_union_pw_aff().unwrap().unwrap().at(0)
             }
         })
         .collect();
@@ -167,9 +167,10 @@ impl Tree {
                 band
             }
             Payload::Context(context) => node.insert_context(context),
-            Payload::Expansion(contraction, expansion) => {
-                node.insert_expansion(contraction.as_union_pw_multi_aff(), expansion)
-            }
+            Payload::Expansion(contraction, expansion) => node.insert_expansion(
+                contraction.as_union_pw_multi_aff().unwrap().unwrap(),
+                expansion,
+            ),
             Payload::Extension(extension) => node.insert_extension(extension),
             Payload::Filter(filter) => node.insert_filter(filter),
             Payload::Leaf => return node,
@@ -233,7 +234,7 @@ pub(super) fn input(ctx: &Context, lines: &mut Lines<'_>) -> UnionAccessInfo {
 
 fn same_union(actual: &UnionMap, expected: &UnionMap, name: &str) {
     assert!(
-        actual.is_equal(expected),
+        actual.is_equal(expected).unwrap(),
         "{name}\nRust: {actual:#?}\nC: {expected:#?}"
     );
 }
@@ -306,14 +307,14 @@ fn check_query<T>(
         "error cannot handle extension nodes" => {
             assert_eq!(
                 result.err(),
-                Some(IslError::Invalid("cannot handle extension nodes".into())),
+                Some(IslError::__Bridge("cannot handle extension nodes".into())),
                 "{label}"
             );
         }
         "error root node not a domain node" => {
             assert_eq!(
                 result.err(),
-                Some(IslError::Internal("root node not a domain node".into())),
+                Some(IslError::__Bridge("root node not a domain node".into())),
                 "{label}"
             );
         }
@@ -371,8 +372,8 @@ fn stage4b_schedule_queries() {
                         assert!(actual.plain_is_equal(&expected), "{label}");
                     } else {
                         same_union(
-                            &UnionMap::from_multi_union_pw_aff(actual),
-                            &UnionMap::from_multi_union_pw_aff(expected),
+                            &UnionMap::from_multi_union_pw_aff(actual).unwrap(),
+                            &UnionMap::from_multi_union_pw_aff(expected).unwrap(),
                             &label,
                         );
                     }
@@ -384,7 +385,7 @@ fn stage4b_schedule_queries() {
                 node.try_prefix_schedule_union_pw_multi_aff(),
                 |actual, lines| {
                     same_union(
-                        &UnionMap::from_union_pw_multi_aff(actual),
+                        &UnionMap::from_union_pw_multi_aff(actual).unwrap(),
                         &union_map(&ctx, lines),
                         &label,
                     );
@@ -402,7 +403,7 @@ fn stage4b_schedule_queries() {
                 check_query(&label, &mut lines, set, |actual, lines| {
                     let expected = union_set(&ctx, lines);
                     assert!(
-                        actual.is_equal(&expected),
+                        actual.is_equal(&expected).unwrap(),
                         "{label}\nRust: {actual:?}\nC: {expected:?}"
                     );
                 });
@@ -523,9 +524,11 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
     if case.restrict != "unrestricted" {
         let w = oracle_map(&ctx, "{ W[i] -> [] : i <= 2 }")
             .domain()
+            .unwrap()
             .as_set();
         let r = oracle_map(&ctx, "{ R[i] -> [] : i >= 2 }")
             .domain()
+            .unwrap()
             .as_set();
         let restrict = case.restrict.to_owned();
         input = input.set_restrict(move |candidate, sink, _, must| {
@@ -533,8 +536,8 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
             assert_eq!(candidate.space().tuple_name(isl::SpaceTuple::In), Some("R"));
             assert_eq!(sink.space().tuple_name(isl::SpaceTuple::Set), Some("R"));
             Ok(match restrict.as_str() {
-                "input" => AccessRestriction::input(w.clone(), r.clone()),
-                "output" => AccessRestriction::output(w.clone()),
+                "input" => AccessRestriction::input(w.clone().unwrap(), r.clone().unwrap()),
+                "output" => AccessRestriction::output(w.clone().unwrap()),
                 "empty" => AccessRestriction::empty(),
                 _ => AccessRestriction::none(),
             })
@@ -561,13 +564,17 @@ fn check_access_case(i: usize, case: &AccessCase<'_>) {
         let relation = actual
             .remove(&label)
             .unwrap_or_else(|| panic!("case {i} lacks {label:?}"));
-        assert!(relation.is_equal(&expected), "case {i}, source {label:?}");
+        assert!(
+            relation.is_equal(&expected).unwrap(),
+            "case {i}, source {label:?}"
+        );
     }
     assert!(actual.is_empty(), "case {i} produced extra dependences");
     for must in [true, false] {
         assert!(
             flow.no_source(must)
-                .is_equal(stage3d_read_map(&ctx, &mut lines)),
+                .is_equal(stage3d_read_map(&ctx, &mut lines))
+                .unwrap(),
             "case {i}, no source"
         );
     }
@@ -632,7 +639,7 @@ fn stage4b_tagged_accesses() {
     ]);
     let mut plain_lines = c_plain.lines();
     let plain_flow = input(&ctx, &mut plain_lines).compute_flow();
-    assert!(plain_flow.full_must_dependence().is_empty());
+    assert!(plain_flow.full_must_dependence().is_empty().unwrap());
     check_flow(
         &ctx,
         &plain_flow,
@@ -705,7 +712,7 @@ fn stage4b_schedule_order_and_coscheduling() {
         let c = oracle(&["flow", READ, WRITE, EMPTY, "tree", tree]);
         let mut lines = c.lines();
         let flow = input(&ctx, &mut lines).compute_flow();
-        assert_eq!(!flow.must_dependence().is_empty(), must);
+        assert_eq!(!flow.must_dependence().is_empty().unwrap(), must);
         check_flow(&ctx, &flow, &mut lines, "sequence or set");
     }
 
@@ -726,11 +733,11 @@ fn stage4b_schedule_order_and_coscheduling() {
     let expected_flow = input(&ctx, &mut lines).compute_flow();
     check_flow(&ctx, &expected_flow, &mut lines, "same leaf coscheduling");
     let mut actual = UnionMap::empty(ctx.params_space(0));
-    AccessInfo::new(oracle_map(&ctx, r).as_map(), 1, |first, second| {
+    AccessInfo::new(oracle_map(&ctx, r).as_map().unwrap(), 1, |first, second| {
         usize::from(first < second)
     })
-    .add_source(oracle_map(&ctx, w).as_map(), true, 0)
-    .add_source(oracle_map(&ctx, t).as_map(), true, 0)
+    .add_source(oracle_map(&ctx, w).as_map().unwrap(), true, 0)
+    .add_source(oracle_map(&ctx, t).as_map().unwrap(), true, 0)
     .set_coscheduled(|a, b| a == b)
     .compute_flow()
     .foreach(|map, must, _| {

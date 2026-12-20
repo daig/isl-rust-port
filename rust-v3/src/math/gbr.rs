@@ -6,8 +6,8 @@ use super::{
     Tick, seq,
     tab::{Tab, TabLpResult, TabSnap},
 };
+use crate::LimitResult;
 use crate::int::Int;
-use crate::{IslError, IslResult};
 
 #[derive(Clone)]
 struct GbrRat {
@@ -83,7 +83,7 @@ impl TabLp {
         }
     }
 
-    fn solve_lp(&mut self, obj: &[Int], tick: &mut Tick<'_>) -> IslResult<(GbrRat, bool)> {
+    fn solve_lp(&mut self, obj: &[Int], tick: &mut Tick<'_>) -> LimitResult<(GbrRat, bool)> {
         tick()?;
         let TabLpResult::Optimal {
             numerator,
@@ -96,7 +96,7 @@ impl TabLp {
             tick,
         )?
         else {
-            return Err(IslError::Internal("expected bounded GBR objective".into()));
+            panic!("expected bounded GBR objective");
         };
         let dim = obj.len();
         let fixed = if numerator.cmp_abs(&(&denominator * &Int::from(2))).is_lt() {
@@ -110,14 +110,14 @@ impl TabLp {
         Ok((GbrRat::from_neg_num_den(&numerator, &denominator), fixed))
     }
 
-    fn cut_lp_to_hyperplane(&mut self, row: &[Int], tick: &mut Tick<'_>) -> IslResult<bool> {
+    fn cut_lp_to_hyperplane(&mut self, row: &[Int], tick: &mut Tick<'_>) -> LimitResult<bool> {
         let dim = row.len();
         let mut eq = vec![Int::zero(); 1 + 2 * dim];
         eq[1..=dim].clone_from_slice(row);
         let TabLpResult::Optimal { numerator, .. } =
             self.tab.min(&eq, &Int::one(), false, false, tick)?
         else {
-            return Err(IslError::Internal("expected bounded GBR cut".into()));
+            panic!("expected bounded GBR cut");
         };
         eq[0] = -numerator;
         self.tab.tab_add_eq(&eq, tick)?;
@@ -128,7 +128,7 @@ impl TabLp {
         Ok(self.tab.empty)
     }
 
-    fn add_lp_row(&mut self, row: &[Int], tick: &mut Tick<'_>) -> IslResult<usize> {
+    fn add_lp_row(&mut self, row: &[Int], tick: &mut Tick<'_>) -> LimitResult<usize> {
         let index = self.stack.len();
         let snap = self.tab.snap();
         self.tab.add_valid_eq(&difference(row), tick)?;
@@ -148,7 +148,7 @@ impl TabLp {
         }
     }
 
-    fn del_lp_row(&mut self, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn del_lp_row(&mut self, tick: &mut Tick<'_>) -> LimitResult<()> {
         self.tab
             .rollback(self.stack.pop().expect("GBR equality snapshot"), tick)
     }
@@ -158,7 +158,7 @@ pub(crate) fn compute_reduced_basis(
     tab: &mut Tab,
     gbr_only_first: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     let n_bounded = tab.var.len() - tab.n_unbounded;
     if tab.empty || tab.basis.is_none() || n_bounded <= tab.n_zero + 1 {
         return Ok(());

@@ -72,9 +72,14 @@ fn base(domain: BasicSet, qp: QPolynomial, kind: FoldKind) -> IslResult<(PwQPoly
     let param_space = qp.domain_space().clone().params();
     let mut bounds = Bounds::new(kind, param_space);
     let poly = qp.try_homogenize()?;
-    domain
-        .try_compute_vertices()?
-        .try_foreach_disjoint_cell(|cell| coefficients_cell(&cell, &poly, &mut bounds))?;
+    let mut cells = Vec::new();
+    domain.compute_vertices()?.foreach_disjoint_cell(|cell| {
+        cells.push(cell);
+        Ok(())
+    })?;
+    for cell in cells {
+        coefficients_cell(&cell, &poly, &mut bounds)?;
+    }
     bounds.finish()
 }
 
@@ -110,7 +115,15 @@ fn coefficients_cell(cell: &Cell, poly: &QPolynomial, bounds: &mut Bounds) -> Is
     let n_original = poly.dim(SetDim::Set);
     let n_vertices = cell.vertex_ids().len();
     if n_vertices > n_original && ctx.bernstein_triangulate() {
-        return cell.try_foreach_simplex(|simplex| coefficients_cell(&simplex, poly, bounds));
+        let mut simplices = Vec::new();
+        cell.foreach_simplex(|simplex| {
+            simplices.push(simplex);
+            Ok(())
+        })?;
+        for simplex in simplices {
+            coefficients_cell(&simplex, poly, bounds)?;
+        }
+        return Ok(());
     }
     if n_vertices == 0 {
         return Ok(());
@@ -223,7 +236,7 @@ impl Coefficients<'_> {
             let coefficient = next
                 .try_project_domain_on_params()?
                 .reset_domain_space(self.guard.space().clone())
-                .try_scale_down_val(Val::from_integer(ctx, multinomial))?;
+                .scale_down_val(Val::from_integer(ctx, multinomial));
             let fold = QPolynomialFold::from_qpolynomial(self.tight.kind(), coefficient);
             let destination = if degree == 0 || vertex.is_some_and(|i| self.integral[i]) {
                 &mut self.tight

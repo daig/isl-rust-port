@@ -47,7 +47,7 @@ impl ScheduleConstraints {
             self.proximity().parameter_space(),
         ] {
             ctx.check_tick()?;
-            check_named_alignment(space, &parameters)?;
+            check_named_alignment(space, &parameters);
             parameters = parameters.align_params_to_owned(space).0;
         }
         self.try_align_to(&parameters)
@@ -100,29 +100,29 @@ impl ScheduleConstraints {
             ctx.check_tick()?;
             let direct = relation
                 .clone()
-                .try_apply_domain(mapping.clone())?
-                .try_apply_range(mapping.clone())?;
+                .apply_domain(mapping.clone())?
+                .apply_range(mapping.clone())?;
             if !tagged {
                 return Ok(direct);
             }
             let nested = relation
                 .clone()
-                .try_curry()?
-                .try_apply_domain(mapping.clone())?
-                .try_uncurry()?
-                .try_reverse()?
-                .try_curry()?
-                .try_apply_domain(mapping.clone())?
-                .try_uncurry()?
-                .try_reverse()?;
-            direct.try_union(nested)
+                .curry()?
+                .apply_domain(mapping.clone())?
+                .uncurry()?
+                .reverse()?
+                .curry()?
+                .apply_domain(mapping.clone())?
+                .uncurry()?
+                .reverse()?;
+            direct.union(nested)
         };
         let validity = apply(self.validity(), false)?;
         let coincidence = apply(self.coincidence(), false)?;
         let condition = apply(self.condition(), true)?;
         let conditional_validity = apply(self.conditional_validity(), true)?;
         let proximity = apply(self.proximity(), false)?;
-        let domain = self.domain().clone().try_apply(mapping)?;
+        let domain = self.domain().clone().apply(mapping)?;
         Ok(Self::new(ScheduleConstraintsData {
             domain,
             context: self.context().clone(),

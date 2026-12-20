@@ -352,13 +352,13 @@ fn flow_fixture_matrix_preserves_all_access_classes_and_order_witnesses() {
         let may = typed_map(&ctx);
         let kill = typed_map(&ctx);
         let defaults = UnionAccessInfo::from_sink(sink.clone());
-        assert!(defaults.must_source().is_empty());
-        assert!(defaults.may_source().is_empty());
-        assert!(defaults.kill().is_empty());
+        assert!(defaults.must_source().is_empty().unwrap());
+        assert!(defaults.may_source().is_empty().unwrap());
+        assert!(defaults.kill().is_empty().unwrap());
         assert!(matches!(
             defaults.execution_order(),
             ExecutionOrder::Schedule(schedule)
-                if schedule.domain().is_empty()
+                if schedule.domain().is_empty().unwrap()
                     && schedule.domain().parameter_space() == sink.parameter_space()
         ));
 
@@ -376,9 +376,9 @@ fn flow_fixture_matrix_preserves_all_access_classes_and_order_witnesses() {
             configured.execution_order(),
             ExecutionOrder::Schedule(_)
         ));
-        assert!(defaults.must_source().is_empty());
-        assert!(defaults.may_source().is_empty());
-        assert!(defaults.kill().is_empty());
+        assert!(defaults.must_source().is_empty().unwrap());
+        assert!(defaults.may_source().is_empty().unwrap());
+        assert!(defaults.kill().is_empty().unwrap());
 
         let scheduled = configured.set_schedule_map(typed_map(&ctx));
         assert!(matches!(

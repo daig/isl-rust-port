@@ -8,13 +8,13 @@ use super::{
 };
 use crate::int::Int;
 use crate::relation::{BasicMapFlags as F, BasicRelationData};
-use crate::{GbrMode, IslResult};
+use crate::{GbrMode, LimitResult};
 
 fn lp_min(
     data: &BasicRelationData,
     objective: &[Int],
     tick: &mut Tick<'_>,
-) -> IslResult<RawLpResult> {
+) -> LimitResult<RawLpResult> {
     lp::basic_solve(
         data,
         objective,
@@ -33,7 +33,7 @@ fn initial_solution(
     objective: &[Int],
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Int>> {
+) -> LimitResult<Vec<Int>> {
     let mut unit_box = data.clone();
     unit_box.clear_flags(F::CONSTRAINT_FACTS | F::COORDINATE_FACTS | F::RATIONAL);
     for i in 0..unit_box.ineq.rows() {
@@ -82,7 +82,7 @@ fn solve_ilp_search(
     mut incumbent: Vec<Int>,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<(Int, Vec<Int>)> {
+) -> LimitResult<(Int, Vec<Int>)> {
     let mut best = seq::inner_product(objective, &incumbent);
     let mut upper = &best - &Int::one();
     let mut divide = true;
@@ -116,7 +116,7 @@ fn solve_ilp(
     objective: &[Int],
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<RawLpResult> {
+) -> LimitResult<RawLpResult> {
     let result = lp_min(data, objective, tick)?;
     let lower = match &result {
         RawLpResult::Empty => return Ok(result),
@@ -152,7 +152,7 @@ pub(crate) fn basic_set_solve_ilp(
     maximize: bool,
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<RawLpResult> {
+) -> LimitResult<RawLpResult> {
     tick()?;
     if simplify::plain_is_empty(data) {
         return Ok(RawLpResult::Empty);

@@ -96,7 +96,8 @@ impl LocalSpace {
         }
         basic
             .add_set_dims(self.n_div())
-            .try_intersect(self.lifted_division_constraints()?)
+            .intersect(self.lifted_division_constraints()?)
+            .map_err(Into::into)
     }
 
     pub(super) fn lift_set(&self, set: Set) -> IslResult<Set> {
@@ -109,7 +110,8 @@ impl LocalSpace {
             return Ok(set);
         }
         set.add_set_dims(self.n_div())
-            .try_intersect(Set::from_basic_set(self.lifted_division_constraints()?))
+            .intersect(Set::from_basic_set(self.lifted_division_constraints()?))
+            .map_err(Into::into)
     }
 }
 
@@ -154,12 +156,12 @@ impl Set {
         let first = first + dim_offset(self.space(), dim);
         for variable in first..first + count {
             ctx.check_tick()?;
-            let halves = variable_half(self.space(), variable, true).try_union(variable_half(
+            let halves = variable_half(self.space(), variable, true).union(variable_half(
                 self.space(),
                 variable,
                 false,
             ))?;
-            self = self.try_intersect(halves)?;
+            self = self.intersect(halves)?;
         }
         Ok(self)
     }
@@ -190,7 +192,7 @@ impl Set {
             signs[first] = sign;
             let half = variable_half(self.space(), first, sign > 0);
             self.clone()
-                .try_intersect(half)?
+                .intersect(half)?
                 .orthants(first + 1, signs, f)?;
         }
         Ok(())
@@ -255,7 +257,7 @@ impl BasicSet {
                 return f(
                     Some(constraint.clone()),
                     Some(constraint),
-                    self.clone().try_remove_dims(dim, pos, 1)?,
+                    self.clone().remove_dims(dim, pos, 1)?,
                 );
             }
         }
@@ -300,7 +302,7 @@ impl BasicSet {
                         region = compare(region, row, other, j > i)?;
                     }
                 }
-                if region.try_is_empty()? {
+                if region.is_empty()? {
                     continue;
                 }
             }
@@ -318,8 +320,8 @@ impl BasicSet {
                         region = compare(region, lower, row, false)?;
                     }
                 }
-                let region = region.try_simplify()?.try_finalize()?;
-                if !region.try_is_empty()? {
+                let region = region.simplify()?.finalize()?;
+                if !region.is_empty()? {
                     f(
                         active_lower.map(|(_, row)| original(row)),
                         active_upper.map(|(_, row)| original(row)),
@@ -440,9 +442,9 @@ impl RangePropagation<'_> {
         .propagate(domain, &qp, false, &mut bounds)?;
         let (optimum, _) = bounds.finish()?;
         let value = if target_sign > 0 {
-            optimum.try_min()?
+            optimum.min()
         } else {
-            optimum.try_max()?
+            optimum.max()
         };
         Ok(value.is_finite() && target_sign * val_sign(&value) >= 0)
     }
@@ -525,7 +527,7 @@ impl RangePropagation<'_> {
     ) -> IslResult<QPolynomial> {
         qp.ctx().assert_same(sub.ctx());
         qp.ctx().check_tick()?;
-        if !qp.try_involves_dims(SetDim::Set, position..=position)? {
+        if !qp.involves_dims(SetDim::Set, position..=position) {
             return Ok(qp);
         }
         if sub.is_infty() || sub.is_neginfty() {
@@ -587,7 +589,7 @@ mod tests {
             ([5, 4, 2, 1, 99], false),
         ] {
             let point = Point::new(space.clone(), 1, ctx.int_vec(coordinates));
-            assert_eq!(lifted.try_contains_point(&point).unwrap(), expected);
+            assert_eq!(lifted.contains_point(&point).unwrap(), expected);
         }
     }
 
@@ -611,12 +613,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(regions.len(), 2);
-        assert!(regions[0].1.try_is_disjoint_from(&regions[1].1).unwrap());
+        assert!(regions[0].1.is_disjoint_from(&regions[1].1).unwrap());
         for parameter in -3..=2 {
             let mut matches = 0;
             for (lower, region) in &regions {
                 let point = Point::new(region.set_space(), 1, ctx.int_vec([parameter]));
-                if region.try_contains_point(&point).unwrap() {
+                if region.contains_point(&point).unwrap() {
                     matches += 1;
                     let row = lower.coefficients();
                     assert_eq!(

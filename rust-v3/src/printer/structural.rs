@@ -86,7 +86,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
             ("may_source", value.may_source()),
             ("kill", value.kill()),
         ] {
-            if !map.try_is_empty()? {
+            if !map.is_empty()? {
                 self.quoted_field(key, map, Self::write_union_map)?;
             }
         }
@@ -240,7 +240,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
                     self.state.style = style;
                     self.next_yaml()?;
                 }
-                if !ast_build_options.try_is_empty()? {
+                if !ast_build_options.is_empty()? {
                     self.quoted_field("options", ast_build_options, Self::write_union_set)?;
                 }
                 Ok(())

@@ -1,8 +1,8 @@
 mod algebra;
 
-use crate::math::subtract::{operation, predicate, pw_aff_graph, pw_multi_graph};
+use crate::math::subtract::{pw_aff_graph, pw_multi_graph};
 use crate::relation::check_named_alignment;
-use crate::{IslError, LocalSpace, MapDim, SetDim};
+use crate::{LocalSpace, MapDim, SetDim};
 
 use crate::aff::{
     domains_match, expression_domain_space, multi_result_dim, multi_result_tuple, parameters_match,
@@ -22,8 +22,8 @@ use crate::template::union::{
     union_methods,
 };
 use crate::{
-    Aff, IslResult, Map, MapSpace, MultiAff, MultiVal, Set, SetSpace, Space, SpaceDim, SpaceTuple,
-    Val,
+    Aff, LimitResult, Map, MapSpace, MultiAff, MultiVal, Set, SetSpace, Space, SpaceDim,
+    SpaceTuple, Val,
 };
 use core::fmt;
 use core::ops::RangeBounds;
@@ -35,7 +35,7 @@ pub struct PwAff {
 }
 
 impl PwAff {
-    pw_methods!();
+    pw_methods!(plain_is_empty);
 
     scalar_pw_methods!();
 
@@ -127,7 +127,7 @@ pub struct PwMultiAff {
 }
 
 impl PwMultiAff {
-    pw_methods!();
+    pw_methods!(plain_is_empty);
 
     pw_dim_methods!();
 
@@ -182,7 +182,8 @@ impl PwMultiAff {
     /// from the pieces and is returned as an owned handle.
     #[must_use]
     pub fn explicit_domain(&self) -> Option<Set> {
-        (self.space().tuple_dim(multi_result_tuple(self.space())) == Some(0)).then(|| self.domain())
+        (self.space().tuple_dim(multi_result_tuple(self.space())) == Some(0))
+            .then(|| self.core.domain())
     }
 
     pub fn pieces(&self) -> impl ExactSizeIterator<Item = (Set, MultiAff)> + '_ {
@@ -344,24 +345,14 @@ macro_rules! semantic_union_empty {
     () => {
         /// Test whether every member relation is empty.
         ///
-        /// # Panics
-        ///
-        /// Panics if feasibility testing fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn is_empty(&self) -> bool {
-            self.try_is_empty().expect("emptiness test failed")
-        }
-
-        /// Test whether every member relation is empty.
-        ///
         /// # Errors
         ///
-        /// Returns an error if feasibility testing fails or is interrupted.
-        pub fn try_is_empty(&self) -> crate::IslResult<bool> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn is_empty(&self) -> crate::LimitResult<bool> {
             self.ctx().check_tick()?;
             for entry in self.entries() {
-                if !entry.try_is_empty()? {
+                if !entry.is_empty()? {
                     return Ok(false);
                 }
             }
@@ -408,9 +399,9 @@ impl UnionSet {
         }
     }
 
-    pub(crate) fn try_add_normalized_set(self, set: Set) -> IslResult<Self> {
+    pub(crate) fn try_add_normalized_set(self, set: Set) -> LimitResult<Self> {
         let core = self.core.insert_with(set, |current, incoming| {
-            *current = current.clone().try_union(incoming)?;
+            *current = current.clone().union(incoming)?;
             Ok(())
         })?;
         Ok(Self { core })
@@ -502,7 +493,8 @@ pub struct UnionPwAff {
 }
 
 impl UnionPwAff {
-    union_methods!(PwAff);
+    union_methods!(PwAff, plain_is_empty);
+    semantic_union_empty!();
 
     #[must_use]
     #[track_caller]
@@ -516,27 +508,17 @@ impl UnionPwAff {
         }
     }
 
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if parameter alignment is impossible or the union already contains an
-    /// entry on the same domain space.
-    pub fn add_pw_aff(self, value: impl std::borrow::Borrow<PwAff>) -> Self {
-        self.try_add_pw_aff(value)
-            .expect("cannot add piecewise affine entry")
-    }
-
     /// Add a piecewise affine expression on a separate domain space.
     ///
     /// # Errors
     ///
-    /// Returns an error on duplicate domains, incompatible parameters or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add_pw_aff(self, value: impl std::borrow::Borrow<PwAff>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn add_pw_aff(self, value: impl std::borrow::Borrow<PwAff>) -> LimitResult<Self> {
         let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         Ok(Self {
@@ -575,7 +557,8 @@ pub struct UnionPwMultiAff {
 }
 
 impl UnionPwMultiAff {
-    union_methods!(PwMultiAff);
+    union_methods!(PwMultiAff, plain_is_empty);
+    semantic_union_empty!();
 
     #[must_use]
     #[track_caller]
@@ -589,30 +572,20 @@ impl UnionPwMultiAff {
         }
     }
 
-    #[must_use]
-    #[track_caller]
-    /// # Panics
-    ///
-    /// Panics if the operands belong to different contexts, domains overlap,
-    /// or the operation fails or is interrupted.
-    pub fn add_pw_multi_aff(self, value: impl std::borrow::Borrow<PwMultiAff>) -> Self {
-        self.try_add_pw_multi_aff(value)
-            .expect("cannot add piecewise multi-affine entry")
-    }
-
     /// Add a piecewise multi-affine expression on a disjoint domain.
     ///
     /// # Errors
     ///
-    /// Returns an error on overlapping domains, incompatible parameters or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_add_pw_multi_aff(
+    #[track_caller]
+    pub fn add_pw_multi_aff(
         self,
         value: impl std::borrow::Borrow<PwMultiAff>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let value = value.borrow().clone();
         self.ctx().assert_same(value.ctx());
         Ok(Self {
@@ -985,7 +958,7 @@ relation_union_entry!(Map);
 impl_union_entry!(
     PwAff,
     domain_space,
-    align_params,
+    align_params,plain_is_empty;
     fn involves_nan(&self) -> bool {
         self.involves_nan()
     },
@@ -997,7 +970,7 @@ impl_union_entry!(
 impl_union_entry!(
     PwMultiAff,
     space,
-    align_params,
+    align_params,plain_is_empty;
     fn involves_nan(&self) -> bool {
         self.core.involves_nan()
     },
@@ -1026,11 +999,11 @@ impl UnionGroupEntry for PwMultiAff {
     fn domain_space(&self) -> Space {
         expression_domain_space(self.space())
     }
-    fn try_domains_are_disjoint(&self, other: &Self) -> IslResult<bool> {
+    fn try_domains_are_disjoint(&self, other: &Self) -> LimitResult<bool> {
         self.core.try_domains_are_disjoint(&other.core)
     }
 
-    fn try_merge_same_space_mut(&mut self, other: Self) -> IslResult<()> {
+    fn try_merge_same_space_mut(&mut self, other: Self) -> LimitResult<()> {
         self.core.try_union_add_same_space_mut(other.core)
     }
 }
@@ -1052,19 +1025,38 @@ fn map_tuple_key_matches(left: &Space, right: &Space) -> bool {
 
 macro_rules! semantic_pw_methods {
     ($graph:ident, $empty:expr) => {
-        predicate!(is_equal, try_is_equal, other: &Self);
-        operation!(add_disjoint, try_add_disjoint, Self, other: impl std::borrow::Borrow<Self>);
-
+        /// Test feasibility across all piece domains.
+        /// # Errors
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn is_empty(&self) -> LimitResult<bool> {
+            self.ctx().check_tick()?;
+            for (domain, _) in self.pieces() {
+                if !domain.is_empty()? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        /// Return the union of the domains of all pieces.
+        /// # Errors
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn domain(&self) -> LimitResult<Set> {
+            self.ctx().check_tick()?;
+            Ok(self.core.domain())
+        }
         /// Test semantic equality of the piecewise expressions.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+        #[track_caller]
+        pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
             let other = other.borrow();
             self.ctx().assert_same(other.ctx());
             let tick = &mut || self.ctx().check_tick();
@@ -1075,28 +1067,29 @@ macro_rules! semantic_pw_methods {
             if self.plain_is_equal(other) {
                 return Ok(true);
             }
-            $graph(self.clone(), tick)?.try_is_equal(&$graph(other.clone(), tick)?)
+            $graph(self.clone(), tick)?.is_equal(&$graph(other.clone(), tick)?)
         }
 
         /// Combine the pieces of two expressions on disjoint domains.
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn try_add_disjoint(self, other: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn add_disjoint(self, other: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             let ctx = self.ctx().clone();
             ctx.check_tick()?;
-            check_named_alignment(self.space(), other.space())?;
+            check_named_alignment(self.space(), other.space());
             let left = self.align_params(other.space());
             let right = other.align_params(left.space());
             if left.space() != right.space() {
-                return Err(IslError::Invalid("piecewise expression spaces differ".into()));
+                panic!("piecewise expression spaces differ");
             }
             let mut result = $empty(left.space().clone());
             for (domain, value) in left.into_pieces().chain(right.into_pieces()) {
@@ -1114,41 +1107,38 @@ impl PwAff {
 
 impl PwMultiAff {
     semantic_pw_methods!(pw_multi_graph, |space| Self::empty_in_space(space, None));
-    operation!(intersect_domain, try_intersect_domain, Self, domain: impl std::borrow::Borrow<Set>);
-    operation!(pullback_multi_aff, try_pullback_multi_aff, Self, affine: impl std::borrow::Borrow<MultiAff>);
-    operation!(substitute, try_substitute, Self, pos: usize, subs: &PwAff; subs);
 
     /// Restrict each piece to the intersection with the given domain.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_intersect_domain(self, domain: impl std::borrow::Borrow<Set>) -> IslResult<Self> {
+    #[track_caller]
+    pub fn intersect_domain(self, domain: impl std::borrow::Borrow<Set>) -> LimitResult<Self> {
         let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        check_named_alignment(self.space(), domain.space())?;
+        check_named_alignment(self.space(), domain.space());
         let value = self.align_params(domain.space());
         let domain = domain.align_params_to(value.space());
-        if !domains_match(value.space(), domain.space()) && !domain.space().is_params() {
-            return Err(IslError::Invalid(
-                "piecewise expression domain space differs".into(),
-            ));
-        }
+        assert!(
+            domains_match(value.space(), domain.space()) || domain.space().is_params(),
+            "piecewise expression domain space differs"
+        );
         let mut result = Self::empty_in_space(value.space().clone(), None);
         for (set, item) in value.pieces() {
             ctx.check_tick()?;
             let restricted = if domain.space().is_params() {
-                set.try_intersect_params(domain.clone())?
+                set.intersect_params(domain.clone())?
             } else {
-                set.try_intersect(domain.clone())?
+                set.intersect(domain.clone())?
             };
-            if !restricted.try_is_empty()? {
+            if !restricted.is_empty()? {
                 result = result.add_piece(restricted, item);
             }
         }
@@ -1157,39 +1147,27 @@ impl PwMultiAff {
 
     /// Project parameters or domain coordinates out of each piece.
     ///
-    /// # Panics
-    ///
-    /// Panics for an invalid dimension range or if the operation fails.
-    #[must_use]
-    #[track_caller]
-    pub fn project_out(self, dim: MapDim, first: usize, count: usize) -> Self {
-        self.try_project_out(dim, first, count)
-            .expect("piecewise projection failed")
-    }
-
-    /// Project parameters or domain coordinates out of each piece.
-    ///
     /// # Errors
     ///
-    /// Returns an error for an invalid dimension range or interruption.
-    pub fn try_project_out(self, dim: MapDim, first: usize, count: usize) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the dimension type or range is invalid.
+    pub fn project_out(self, dim: MapDim, first: usize, count: usize) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         let (map_dim, set_dim) = match dim {
             MapDim::Param => (SpaceDim::Param, SetDim::Param),
             MapDim::In => (SpaceDim::In, SetDim::Set),
             MapDim::Out => {
-                return Err(IslError::Invalid(
-                    "piecewise projection requires parameters or input dimensions".into(),
-                ));
+                panic!("piecewise projection requires parameters or input dimensions");
             }
         };
         let n = self.space().dim(map_dim).unwrap_or(0);
-        if first > n || count > n - first {
-            return Err(IslError::Invalid(
-                "projection dimensions out of bounds".into(),
-            ));
-        }
+        assert!(
+            first <= n && count <= n - first,
+            "projection dimensions out of bounds"
+        );
         if count == 0 && !self.space().is_named_or_nested(map_dim) {
             return Ok(self);
         }
@@ -1197,7 +1175,7 @@ impl PwMultiAff {
         let mut result = Self::empty_in_space(space, None);
         for (domain, item) in self.pieces() {
             ctx.check_tick()?;
-            let domain = domain.try_project_out(set_dim, first, count)?;
+            let domain = domain.project_out(set_dim, first, count)?;
             let item = if dim == MapDim::Param {
                 item.drop_params(first..first + count)
             } else {
@@ -1212,21 +1190,22 @@ impl PwMultiAff {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid affine arguments or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_pullback_multi_aff(
+    #[track_caller]
+    pub fn pullback_multi_aff(
         self,
         affine: impl std::borrow::Borrow<MultiAff>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let affine = affine.borrow().clone();
         self.ctx().assert_same(affine.ctx());
         let ctx = self.ctx().clone();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        check_named_alignment(self.space(), affine.space())?;
+        check_named_alignment(self.space(), affine.space());
         let value = self.align_params(affine.space());
         let affine = affine.align_params(value.space()).align_divs();
         let space = expression_domain_space(value.space());
@@ -1235,7 +1214,7 @@ impl PwMultiAff {
             affine.space(),
             multi_result_tuple(affine.space()),
         ) {
-            return Err(IslError::Invalid("pullback tuples differ".into()));
+            panic!("pullback tuples differ");
         }
         let result_space = if affine.space().is_map() {
             affine.space().join_raw(value.space())
@@ -1246,11 +1225,11 @@ impl PwMultiAff {
         let mapping = Self::from_multi_aff(affine.clone());
         for (set, item) in value.pieces() {
             tick()?;
-            let domain = set.try_preimage_pw_multi_aff(mapping.clone())?;
+            let domain = set.preimage_pw_multi_aff(mapping.clone())?;
             let values = item
                 .iter()
                 .map(|item| crate::relation::algebra::pullback_aff(item, &affine, tick))
-                .collect::<IslResult<_>>()?;
+                .collect::<LimitResult<_>>()?;
             result = result.add_piece(domain, MultiAff::new_in_space(result_space.clone(), values));
         }
         Ok(result)
@@ -1260,57 +1239,39 @@ impl PwMultiAff {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid affine arguments or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_substitute(self, pos: usize, subs: &PwAff) -> IslResult<Self> {
+    #[track_caller]
+    pub fn substitute(self, pos: usize, subs: &PwAff) -> LimitResult<Self> {
         self.ctx().assert_same(subs.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
         let space = expression_domain_space(self.space());
         let count = space.dim(SpaceDim::Set).unwrap_or(0);
-        if space != *subs.domain_space() || pos >= count {
-            return Err(IslError::Invalid(
-                "substitution domain or input position differs".into(),
-            ));
-        }
+        assert!(
+            space == *subs.domain_space() && pos < count,
+            "substitution domain or input position differs"
+        );
         let checked = SetSpace::try_from_space(space.clone()).expect("substitution domain");
         let mut result = Self::empty_in_space(self.space().clone(), None);
         for (cell, item) in self.pieces() {
             ctx.check_tick()?;
             for (sub_domain, sub) in subs.pieces() {
                 ctx.check_tick()?;
-                let common = cell.clone().try_intersect(sub_domain)?;
+                let common = cell.clone().intersect(sub_domain)?;
                 if common.plain_is_empty() {
                     continue;
                 }
-                if sub.local_space().n_div() != 0 && !item.is_empty() {
-                    return Err(IslError::Unsupported(
-                        "substitution with local divisions".into(),
-                    ));
-                }
-                let mut values = Vec::with_capacity(count);
-                for i in 0..count {
-                    ctx.check_tick()?;
-                    let value = if i == pos {
-                        sub.clone()
-                    } else {
-                        let mut row = vec![crate::int::Int::zero(); 1 + space.total_dim()];
-                        row[1 + space.n_param() + i] = crate::int::Int::one();
-                        Aff::from_coefficients(
-                            LocalSpace::from(space.clone()),
-                            1,
-                            crate::IntVec::from_ints(&ctx, row),
-                        )
-                    };
-                    values.push(value);
-                }
-                let mapping = MultiAff::new(MapSpace::from_set(checked.clone()), values);
+                let (space, mut values) =
+                    MultiAff::identity_on_domain(checked.clone()).into_elements();
+                values[pos] = sub.clone();
+                let mapping = MultiAff::new_in_space(space, values);
                 let piece = Self::empty_in_space(self.space().clone(), None)
-                    .add_piece(common, item.clone());
-                result = result.try_add_disjoint(piece.try_pullback_multi_aff(mapping)?)?;
+                    .add_piece(common, item.clone().pullback_multi_aff(mapping));
+                result = result.add_disjoint(piece)?;
             }
         }
         Ok(result)
@@ -1318,18 +1279,17 @@ impl PwMultiAff {
 }
 
 impl MultiPwAff {
-    predicate!(is_equal, try_is_equal, other: &Self);
-
     /// Test semantic equality of the component piecewise functions.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> IslResult<bool> {
+    #[track_caller]
+    pub fn is_equal(&self, other: impl std::borrow::Borrow<Self>) -> LimitResult<bool> {
         let other = other.borrow();
         self.ctx().assert_same(other.ctx());
         let ctx = self.ctx();
@@ -1349,7 +1309,7 @@ impl MultiPwAff {
         }
         for (a, b) in left.iter().zip(right.iter()) {
             ctx.check_tick()?;
-            if !a.try_is_equal(&b)? {
+            if !a.is_equal(&b)? {
                 return Ok(false);
             }
         }
@@ -1409,7 +1369,7 @@ mod tests {
             let skipped = PwAff::empty(domain_space.clone())
                 .add_piece(Set::empty(domain_space.clone()), value.clone());
             let zero = PwAff::from_aff(Aff::zero_on_domain(local));
-            assert!(split.is_disjoint());
+            assert!(split.is_disjoint().unwrap());
             assert_eq!(split.len(), 2);
             assert_eq!(combined.len(), 1);
             assert_eq!(
@@ -1440,7 +1400,7 @@ mod tests {
             let explicit = PwMultiAff::empty_in_space(zero.space().clone(), Some(merged.clone()));
             assert_eq!(explicit.pieces().len(), 1);
             assert!(explicit.plain_is_equal(&zero));
-            assert!(split.is_disjoint());
+            assert!(split.is_disjoint().unwrap());
             assert_eq!(
                 zero.pieces()
                     .map(|(_, value)| value.len())
@@ -1454,7 +1414,10 @@ mod tests {
                     u8::from(split.plain_is_equal(&combined)),
                     skipped.len(),
                     zero.len(),
-                    u8::from(Set::plain_union_is_equal(&[&zero.domain()], &[&merged]))
+                    u8::from(Set::plain_union_is_equal(
+                        &[&zero.domain().unwrap()],
+                        &[&merged]
+                    ))
                 ),
                 fixture.lines().nth(1).unwrap(),
             );
@@ -1716,7 +1679,7 @@ mod tests {
             let union_pw_aff = ["A", "B", "C"]
                 .into_iter()
                 .fold(UnionPwAff::empty(ctx.params_space(0)), |union, name| {
-                    union.add_pw_aff(make_pw_aff(name))
+                    union.add_pw_aff(make_pw_aff(name)).unwrap()
                 });
             reset_iterator_items();
             let mut pw_affs = union_pw_aff.entries();
@@ -1740,7 +1703,7 @@ mod tests {
             let union_pw_aff = ["A", "B", "C"]
                 .into_iter()
                 .fold(UnionPwAff::empty(ctx.params_space(0)), |union, name| {
-                    union.add_pw_aff(make_pw_aff(name))
+                    union.add_pw_aff(make_pw_aff(name)).unwrap()
                 });
             let make_pw_multi_aff = |domain_name, range_name, point| {
                 let space = ctx
@@ -1758,7 +1721,9 @@ mod tests {
                 .fold(
                     UnionPwMultiAff::empty(ctx.params_space(0)),
                     |union, (domain_name, range_name, point)| {
-                        union.add_pw_multi_aff(make_pw_multi_aff(domain_name, range_name, point))
+                        union
+                            .add_pw_multi_aff(make_pw_multi_aff(domain_name, range_name, point))
+                            .unwrap()
                     },
                 );
             reset_iterator_items();
@@ -1853,10 +1818,11 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             reset_tuple_key_costs();
-            let union_aff = affines.into_iter().fold(
-                UnionPwAff::empty(ctx.params_space(0)),
-                UnionPwAff::add_pw_aff,
-            );
+            let union_aff = affines
+                .into_iter()
+                .fold(UnionPwAff::empty(ctx.params_space(0)), |a, b| {
+                    UnionPwAff::add_pw_aff(a, b).unwrap()
+                });
             assert_eq!(union_aff.len(), COUNT);
             let (hashes, equalities) = tuple_key_costs();
             assert!(
@@ -1886,10 +1852,11 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             reset_tuple_key_costs();
-            let union_multi = multi_affines.into_iter().fold(
-                UnionPwMultiAff::empty(ctx.params_space(0)),
-                UnionPwMultiAff::add_pw_multi_aff,
-            );
+            let union_multi = multi_affines
+                .into_iter()
+                .fold(UnionPwMultiAff::empty(ctx.params_space(0)), |a, b| {
+                    UnionPwMultiAff::add_pw_multi_aff(a, b).unwrap()
+                });
             assert_eq!(union_multi.len(), COUNT);
             let (hashes, equalities) = tuple_key_costs();
             assert!(
@@ -1934,8 +1901,9 @@ mod tests {
                 };
                 let affine_union = UnionPwAff::empty(ctx.params_space(0))
                     .add_pw_aff(affine_for(1))
+                    .unwrap()
                     .add_pw_aff(affine_for(2));
-                assert_eq!(affine_union.len(), 2);
+                assert_eq!(affine_union.unwrap().len(), 2);
 
                 let multi_for = |dimensions| {
                     let domain_id = ctx.id(format!("multi-{dimensions}"));
@@ -1950,8 +1918,9 @@ mod tests {
                 };
                 let multi_union = UnionPwMultiAff::empty(ctx.params_space(0))
                     .add_pw_multi_aff(multi_for(1))
+                    .unwrap()
                     .add_pw_multi_aff(multi_for(2));
-                assert_eq!(multi_union.len(), 2);
+                assert_eq!(multi_union.unwrap().len(), 2);
             });
         });
     }
@@ -1977,7 +1946,7 @@ mod tests {
             reset_outer_allocations();
             let affine_unchanged = affine_union.add_pw_aff(empty_aff);
             assert_eq!(outer_allocations(), 0);
-            assert!(affine_unchanged.plain_is_equal(&affine_sibling));
+            assert!(affine_unchanged.unwrap().plain_is_equal(&affine_sibling));
 
             let first = Set::universe(ctx.set_space(0, 1).set_tuple_id(ctx.id("first")));
             let second = Set::universe(ctx.set_space(0, 1).set_tuple_id(ctx.id("second")));
@@ -1991,12 +1960,13 @@ mod tests {
 
             let explicit_domain = Set::universe(ctx.set_space(0, 1));
             let zero_result = PwMultiAff::empty(ctx.map_space(0, 1, 0), Some(explicit_domain));
-            assert!(!zero_result.is_empty());
+            assert!(!zero_result.is_empty().unwrap());
             let zero_union =
                 UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(zero_result);
-            assert_eq!(zero_union.len(), 1);
+            assert_eq!(zero_union.clone().unwrap().len(), 1);
             assert!(
                 zero_union
+                    .unwrap()
                     .entries()
                     .next()
                     .expect("zero-result entry")
@@ -2035,11 +2005,12 @@ mod tests {
                 let names = if reverse { ["B", "A"] } else { ["A", "B"] };
                 let element = UnionPwAff::empty(model.clone())
                     .add_pw_aff(part(names[0]))
+                    .unwrap()
                     .add_pw_aff(part(names[1]));
                 let space = SetSpace::set_from_params(model.clone())
                     .into_space()
                     .insert_dims(SpaceDim::Set, 0, 1);
-                MultiUnionPwAff::new(set_space(space), vec![element], None)
+                MultiUnionPwAff::new(set_space(space), vec![element.unwrap()], None)
             };
             let original = make(&pq, false, false);
             assert!(original.plain_is_equal(&make(&pq, true, false)));
@@ -2097,12 +2068,14 @@ mod tests {
                 .add_pw_aff(PwAff::from_aff(Aff::zero_on_domain(
                     LocalSpace::from(set()),
                 )))
+                .unwrap()
                 .drop_params(..);
             let multi_affines = UnionPwMultiAff::empty(params())
                 .add_pw_multi_aff(PwMultiAff::from_multi_aff(MultiAff::new(
                     MapSpace::try_from_space(map()).unwrap(),
                     vec![Aff::zero_on_domain(LocalSpace::from(set()))],
                 )))
+                .unwrap()
                 .drop_params(..);
             assert_eq!(
                 Rc::strong_count(&dropped.0),
@@ -2113,18 +2086,24 @@ mod tests {
                 &UnionSet::empty(ctx.params_space(0)).add_set(Set::universe(ctx.set_space(0, 1)))
             ));
             assert!(
-                affines.plain_is_equal(&UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(
-                    PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1))))
-                ))
-            );
-            assert!(multi_affines.plain_is_equal(
-                &UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(
-                    PwMultiAff::from_multi_aff(MultiAff::new(
-                        ctx.map_space(0, 1, 1),
-                        vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1)))]
-                    ))
+                affines.plain_is_equal(
+                    &UnionPwAff::empty(ctx.params_space(0))
+                        .add_pw_aff(PwAff::from_aff(Aff::zero_on_domain(LocalSpace::from(
+                            ctx.set_space(0, 1)
+                        ))))
+                        .unwrap()
                 )
-            ));
+            );
+            assert!(
+                multi_affines.plain_is_equal(
+                    &UnionPwMultiAff::empty(ctx.params_space(0))
+                        .add_pw_multi_aff(PwMultiAff::from_multi_aff(MultiAff::new(
+                            ctx.map_space(0, 1, 1),
+                            vec![Aff::zero_on_domain(LocalSpace::from(ctx.set_space(0, 1)))]
+                        )))
+                        .unwrap()
+                )
+            );
         });
     }
 
@@ -2142,8 +2121,11 @@ mod tests {
             };
             let union = UnionPwMultiAff::empty(ctx.params_space(0))
                 .add_pw_multi_aff(multi_for("A", "X", 0))
+                .unwrap()
                 .add_pw_multi_aff(multi_for("A", "Y", 1))
-                .add_pw_multi_aff(multi_for("B", "Z", 0));
+                .unwrap()
+                .add_pw_multi_aff(multi_for("B", "Z", 0))
+                .unwrap();
             let mut changed = union.clone();
             changed.core.remove_entry(0, 0);
             assert_eq!(changed.len(), 2);
@@ -2158,7 +2140,9 @@ mod tests {
                 changed.plain_is_equal(
                     &UnionPwMultiAff::empty(ctx.params_space(0))
                         .add_pw_multi_aff(multi_for("A", "Y", 1))
+                        .unwrap()
                         .add_pw_multi_aff(multi_for("B", "Z", 0))
+                        .unwrap()
                 )
             );
             changed.core.remove_entry(0, 0);
@@ -2171,16 +2155,19 @@ mod tests {
                     .plain_is_equal(&multi_for("B", "Z", 0))
             );
             // Merging at the moved group's key exercises the repaired index.
-            let changed = changed.add_pw_multi_aff(multi_for("B", "Z", 1));
+            let changed = changed.add_pw_multi_aff(multi_for("B", "Z", 1)).unwrap();
             assert_eq!(union.len(), 3);
-            let changed = changed.add_pw_multi_aff(multi_for("A", "X", 0));
+            let changed = changed.add_pw_multi_aff(multi_for("A", "X", 0)).unwrap();
             assert_eq!(changed.len(), 2);
             assert!(
                 changed.plain_is_equal(
                     &UnionPwMultiAff::empty(ctx.params_space(0))
                         .add_pw_multi_aff(multi_for("A", "X", 0))
+                        .unwrap()
                         .add_pw_multi_aff(multi_for("B", "Z", 0))
+                        .unwrap()
                         .add_pw_multi_aff(multi_for("B", "Z", 1))
+                        .unwrap()
                 )
             );
         });
@@ -2237,10 +2224,10 @@ mod tests {
             let union =
                 UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(multi_for("X"));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                union.clone().add_pw_multi_aff(multi_for("Y"))
+                union.clone().unwrap().add_pw_multi_aff(multi_for("Y"))
             }));
             assert!(result.is_err());
-            assert_eq!(union.len(), 1);
+            assert_eq!(union.unwrap().len(), 1);
         });
     }
 
@@ -2259,18 +2246,18 @@ mod tests {
             let union_aff = UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(make_pw_aff(0));
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    union_aff.clone().add_pw_aff(make_pw_aff(1))
+                    union_aff.clone().unwrap().add_pw_aff(make_pw_aff(1))
                 }))
                 .is_err()
             );
-            assert_eq!(union_aff.len(), 1);
+            assert_eq!(union_aff.clone().unwrap().len(), 1);
             let merged_aff = UnionPwAff {
-                core: union_aff.core.insert_merging(make_pw_aff(1)),
+                core: union_aff.unwrap().core.insert_merging(make_pw_aff(1)),
             };
             let merged_entry = merged_aff.entries().next().unwrap();
             assert_eq!(merged_aff.len(), 1);
             assert_eq!(merged_entry.len(), 2);
-            assert!(merged_entry.is_disjoint());
+            assert!(merged_entry.is_disjoint().unwrap());
 
             let map_runtime = ctx
                 .map_space(0, 1, 1)
@@ -2291,14 +2278,16 @@ mod tests {
             };
             let union_multi = UnionPwMultiAff::empty(ctx.params_space(0))
                 .add_pw_multi_aff(make_pw_multi_aff(0))
+                .unwrap()
                 .add_pw_multi_aff(make_pw_multi_aff(1));
-            assert_eq!(union_multi.len(), 1);
+            assert_eq!(union_multi.clone().unwrap().len(), 1);
             let merged_multi = union_multi
+                .unwrap()
                 .entries()
                 .next()
                 .expect("merged multi-affine entry");
             assert_eq!(merged_multi.len(), 2);
-            assert!(merged_multi.is_disjoint());
+            assert!(merged_multi.is_disjoint().unwrap());
         });
     }
 
@@ -2323,7 +2312,12 @@ mod tests {
                 ctx.int_vec([7, 11, 13, 17]),
             );
             let union = UnionPwAff::empty(witness.clone()).add_pw_aff(PwAff::from_aff(affine));
-            let aligned_piecewise = union.entries().next().expect("aligned affine entry");
+            let aligned_piecewise = union
+                .clone()
+                .unwrap()
+                .entries()
+                .next()
+                .expect("aligned affine entry");
             let (_, aligned) = aligned_piecewise
                 .pieces()
                 .next()
@@ -2338,8 +2332,18 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec![7, 11, 13, 17]
             );
-            assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 0), Some(&q));
-            assert_eq!(union.parameter_space().dim_id(SpaceDim::Param, 1), Some(&p));
+            assert_eq!(
+                union
+                    .clone()
+                    .unwrap()
+                    .parameter_space()
+                    .dim_id(SpaceDim::Param, 0),
+                Some(&q)
+            );
+            assert_eq!(
+                union.unwrap().parameter_space().dim_id(SpaceDim::Param, 1),
+                Some(&p)
+            );
 
             let source_map = ctx
                 .map_space(2, 1, 1)
@@ -2360,6 +2364,7 @@ mod tests {
             let multi_union =
                 UnionPwMultiAff::empty(witness).add_pw_multi_aff(PwMultiAff::from_multi_aff(multi));
             let aligned_piecewise = multi_union
+                .unwrap()
                 .entries()
                 .next()
                 .expect("aligned multi-affine entry");
@@ -2399,39 +2404,47 @@ mod tests {
             assert!(!multi.plain_is_equal(&multi.clone()));
             assert!(!piecewise_multi.plain_is_equal(&piecewise_multi.clone()));
             assert!(!multi_piecewise.plain_is_equal(&multi_piecewise.clone()));
-            assert!(union_piecewise.plain_is_equal(&union_piecewise.clone()));
-            assert!(union_piecewise_multi.plain_is_equal(&union_piecewise_multi.clone()));
             assert!(
-                !union_piecewise
-                    .plain_is_equal(&UnionPwAff::empty(ctx.params_space(0)).add_pw_aff(piecewise))
+                union_piecewise
+                    .clone()
+                    .unwrap()
+                    .plain_is_equal(&union_piecewise.clone().unwrap())
             );
-            assert!(!union_piecewise_multi.plain_is_equal(
-                &UnionPwMultiAff::empty(ctx.params_space(0)).add_pw_multi_aff(piecewise_multi)
-            ));
+            assert!(
+                union_piecewise_multi
+                    .clone()
+                    .unwrap()
+                    .plain_is_equal(&union_piecewise_multi.clone().unwrap())
+            );
+            assert!(
+                !union_piecewise.unwrap().plain_is_equal(
+                    &UnionPwAff::empty(ctx.params_space(0))
+                        .add_pw_aff(piecewise)
+                        .unwrap()
+                )
+            );
+            assert!(
+                !union_piecewise_multi.unwrap().plain_is_equal(
+                    &UnionPwMultiAff::empty(ctx.params_space(0))
+                        .add_pw_multi_aff(piecewise_multi)
+                        .unwrap()
+                )
+            );
         });
     }
 }
 
 macro_rules! expression_opt {
-    ($name:ident, $fallible:ident, $result:ty, $maximize:literal, $doc:literal) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if optimization fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self) -> $result {
-            self.$fallible()
-                .expect("integer expression optimization failed")
-        }
-
+    ($name:ident, $result:ty, $maximize:literal, $doc:literal) => {
         #[doc = $doc]
         ///
         /// # Errors
         ///
-        /// Returns an error for an unsupported objective or an interrupted computation.
-        pub fn $fallible(self) -> IslResult<$result> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        /// # Panics
+        /// Panics if the expression space is incompatible with the target.
+        pub fn $name(self) -> LimitResult<$result> {
             self.ctx().check_tick()?;
             self.integer_opt($maximize)
         }
@@ -2442,14 +2455,12 @@ macro_rules! scalar_opt {
     () => {
         expression_opt!(
             min_val,
-            try_min_val,
             Val,
             false,
             "Minimize the expression over its integer domain."
         );
         expression_opt!(
             max_val,
-            try_max_val,
             Val,
             true,
             "Maximize the expression over its integer domain."
@@ -2461,14 +2472,12 @@ macro_rules! multi_opt {
     () => {
         expression_opt!(
             min_multi_val,
-            try_min_multi_val,
             MultiVal,
             false,
             "Minimize each component over its integer domain."
         );
         expression_opt!(
             max_multi_val,
-            try_max_multi_val,
             MultiVal,
             true,
             "Maximize each component over its integer domain."
@@ -2479,16 +2488,16 @@ macro_rules! multi_opt {
 impl PwAff {
     scalar_opt!();
 
-    fn integer_opt(&self, maximize: bool) -> IslResult<Val> {
+    fn integer_opt(&self, maximize: bool) -> LimitResult<Val> {
         self.integer_opt_on(maximize, None)
     }
 
-    fn integer_opt_on(&self, maximize: bool, domain: Option<&Set>) -> IslResult<Val> {
+    fn integer_opt_on(&self, maximize: bool, domain: Option<&Set>) -> LimitResult<Val> {
         let mut optimum = self.ctx().val_nan();
         for (piece, objective) in self.pieces() {
             self.ctx().check_tick()?;
             let piece = if let Some(domain) = domain {
-                piece.try_intersect(domain.clone())?
+                piece.intersect(domain.clone())?
             } else {
                 piece
             };
@@ -2501,7 +2510,7 @@ impl PwAff {
 impl UnionPwAff {
     scalar_opt!();
 
-    fn integer_opt(&self, maximize: bool) -> IslResult<Val> {
+    fn integer_opt(&self, maximize: bool) -> LimitResult<Val> {
         let mut optimum = self.ctx().val_nan();
         for entry in self.entries() {
             optimum = val_opt(optimum, entry.integer_opt(maximize)?, maximize);
@@ -2526,7 +2535,7 @@ fn optimization_range(space: &Space) -> SetSpace {
 impl PwMultiAff {
     multi_opt!();
 
-    fn integer_opt(&self, maximize: bool) -> IslResult<MultiVal> {
+    fn integer_opt(&self, maximize: bool) -> LimitResult<MultiVal> {
         let n = self
             .space()
             .tuple_dim(multi_result_tuple(self.space()))
@@ -2551,7 +2560,7 @@ impl PwMultiAff {
 impl MultiPwAff {
     multi_opt!();
 
-    fn integer_opt(&self, maximize: bool) -> IslResult<MultiVal> {
+    fn integer_opt(&self, maximize: bool) -> LimitResult<MultiVal> {
         let mut result = MultiVal::zero(optimization_range(self.space()));
         for (i, component) in self.iter().enumerate() {
             let optimum = component.integer_opt_on(maximize, self.explicit_domain())?;
@@ -2564,7 +2573,7 @@ impl MultiPwAff {
 impl MultiUnionPwAff {
     multi_opt!();
 
-    fn integer_opt(&self, maximize: bool) -> IslResult<MultiVal> {
+    fn integer_opt(&self, maximize: bool) -> LimitResult<MultiVal> {
         let mut result = MultiVal::zero(
             self.space()
                 .clone()
@@ -2608,9 +2617,12 @@ mod optimization_tests {
                 PwMultiAff::empty_in_space(result.clone(), None).add_piece(restricted, tuple);
             let components = MultiPwAff::new_in_space(result, vec![scalar], None);
             for optimum in [piecewise.min_multi_val(), components.min_multi_val()] {
-                assert_eq!(optimum.at(0), ctx.val(3));
-                assert_eq!(optimum.space().n_param(), 0);
-                assert_eq!(optimum.space().tuple_name(SpaceTuple::Set), Some("Result"));
+                assert_eq!(optimum.clone().unwrap().at(0), ctx.val(3));
+                assert_eq!(optimum.clone().unwrap().space().n_param(), 0);
+                assert_eq!(
+                    optimum.unwrap().space().tuple_name(SpaceTuple::Set),
+                    Some("Result")
+                );
             }
         });
     }
@@ -2647,9 +2659,9 @@ mod optimization_tests {
             assert_eq!(pw.len(), 2);
             let union = UnionSet::empty(ctx.params_space(0)).add_set(empty);
             assert!(!union.plain_is_empty());
-            assert!(union.is_empty());
+            assert!(union.is_empty().unwrap());
             assert!(!union.plain_is_empty());
-            assert_eq!(pw.min_val(), ctx.val(5));
+            assert_eq!(pw.min_val().unwrap(), ctx.val(5));
         });
     }
 }

@@ -23,7 +23,7 @@ macro_rules! transform {
 }
 
 pub(super) fn invalid(message: &str) -> IslError {
-    IslError::Invalid(message.into())
+    IslError::__Bridge(message.into())
 }
 
 fn filter_tree(filter: UnionSet, child: Subtree) -> Rc<ScheduleTree> {
@@ -38,7 +38,7 @@ fn insert_filter_tree(filter: UnionSet, child: Subtree) -> IslResult<Rc<Schedule
         } = &tree.kind
     {
         return Ok(filter_tree(
-            current.clone().try_intersect(filter)?,
+            current.clone().intersect(filter)?,
             child.clone(),
         ));
     }
@@ -159,14 +159,14 @@ impl Schedule {
         let ctx = self.ctx().clone();
         let a = self.try_into_domain_root()?;
         let b = other.try_into_domain_root()?;
-        if !a.domain_set().try_is_disjoint(b.domain_set())? {
+        if !a.domain_set().is_disjoint(b.domain_set())? {
             return Err(invalid("schedule domains not disjoint"));
         }
-        let domain = a.domain_set().clone().try_union(b.domain_set().clone())?;
+        let domain = a.domain_set().clone().union(b.domain_set().clone())?;
         let mut children = Vec::new();
         for node in [a, b] {
             ctx.check_tick()?;
-            let filter = node.domain_set().clone().try_gist(domain.clone())?;
+            let filter = node.domain_set().clone().gist(domain.clone())?;
             let child = node.first_child().current_subtree();
             let same_kind = match child.as_deref().map(|tree| &tree.kind) {
                 Some(Tree::Sequence(children)) if sequence => Some(children),
@@ -184,7 +184,7 @@ impl Schedule {
                         unreachable!("children of a sequence or set are filters");
                     };
                     children.push(filter_tree(
-                        inner.clone().try_intersect(filter.clone())?,
+                        inner.clone().intersect(filter.clone())?,
                         child.clone(),
                     ));
                 }
@@ -215,10 +215,10 @@ impl Schedule {
         let domain = domain.borrow().clone();
         self.ctx().assert_same(domain.ctx());
         let root = self.try_domain_root()?;
-        if root.domain_set().try_is_subset(&domain)? {
+        if root.domain_set().is_subset(&domain)? {
             return Ok(self);
         }
-        let domain = root.domain_set().clone().try_intersect(domain)?;
+        let domain = root.domain_set().clone().intersect(domain)?;
         let child = gist_tree(
             root.first_child().current_subtree(),
             &domain,
@@ -244,7 +244,7 @@ impl Schedule {
         let context = context.borrow().clone();
         self.ctx().assert_same(context.ctx());
         let root = self.try_domain_root()?;
-        let domain = root.domain_set().clone().try_gist_params(context)?;
+        let domain = root.domain_set().clone().gist_params(context)?;
         let child = root.first_child().current_subtree();
         Ok(Self::from_root(ScheduleTree::new(Tree::Domain {
             domain,
@@ -387,7 +387,7 @@ impl ScheduleNode {
         self.ctx().assert_same(filter.ctx());
         self.ctx().check_tick()?;
         self.try_check_insert()?;
-        check_named_alignment(self.schedule().parameter_space(), filter.parameter_space())?;
+        check_named_alignment(self.schedule().parameter_space(), filter.parameter_space());
         let tree = insert_filter_tree(filter, self.current_subtree())?;
         self.try_replace_tree(Some(tree))
     }
@@ -442,7 +442,7 @@ impl ScheduleNode {
             ));
         }
         for filter in &filters {
-            check_named_alignment(self.schedule().parameter_space(), filter.parameter_space())?;
+            check_named_alignment(self.schedule().parameter_space(), filter.parameter_space());
         }
         let child = self.current_subtree();
         let mut children = Vec::with_capacity(filters.len());
@@ -461,7 +461,7 @@ impl ScheduleNode {
     ) -> IslResult<Self> {
         self.ctx().check_tick()?;
         self.try_check_insert()?;
-        check_named_alignment(self.schedule().parameter_space(), space)?;
+        check_named_alignment(self.schedule().parameter_space(), space);
         let tree = ScheduleTree::new(make(self.current_subtree()));
         self.try_replace_tree(Some(tree))
     }
@@ -524,7 +524,7 @@ impl ScheduleNode {
             let domain = child
                 .filter_set()
                 .clone()
-                .try_intersect(filter.filter_set().clone())?;
+                .intersect(filter.filter_set().clone())?;
             replacement.push(filter_tree(domain, child.first_child().current_subtree()));
         }
         self.try_splice(position, replacement)
@@ -589,21 +589,18 @@ impl ScheduleNode {
         self.ctx().assert_same(filter.ctx());
         self.ctx().check_tick()?;
         self.try_check_insert()?;
-        let domain = self.try_domain()?;
-        let mut selected = filter.try_gist(domain.clone())?;
-        let mut rest = domain
-            .clone()
-            .try_subtract(selected.clone())?
-            .try_gist(domain)?;
-        if selected.try_is_empty()? || rest.try_is_empty()? {
+        let domain = self.domain();
+        let mut selected = filter.gist(domain.clone())?;
+        let mut rest = domain.clone().subtract(selected.clone())?.gist(domain)?;
+        if selected.is_empty()? || rest.is_empty()? {
             return Ok(self);
         }
         let mut node = self;
         if node.has_sequence_filter() {
             node = node.parent();
             let parent = node.filter_set();
-            rest = rest.try_intersect(parent.clone())?;
-            selected = selected.try_intersect(parent.clone())?;
+            rest = rest.intersect(parent.clone())?;
+            selected = selected.intersect(parent.clone())?;
         }
         let tree = node.current_subtree();
         let original =
@@ -681,14 +678,14 @@ impl ScheduleNode {
         let extension = match graft.kind() {
             Kind::Domain => {
                 if graft.is_subtree_anchored() {
-                    return Err(IslError::Unsupported(
+                    return Err(IslError::__Bridge(
                         "cannot graft anchored tree with domain root".into(),
                     ));
                 }
                 let domain = graft.domain_set();
                 let space = SetSpace::set_from_params(domain.parameter_space().clone())
                     .add_set_dims(self.try_schedule_depth()?);
-                UnionMap::try_from_domain_and_range(
+                UnionMap::from_domain_and_range(
                     UnionSet::from_set(Set::universe(space)),
                     domain.clone(),
                 )?
@@ -696,7 +693,7 @@ impl ScheduleNode {
             Kind::Extension => graft.extension_map().clone(),
             _ => return Err(invalid("expecting domain or extension as root of graft")),
         };
-        let new_domain = extension.clone().try_range()?;
+        let new_domain = extension.clone().range()?;
         let universe = self.try_universe_domain()?;
         let new_filter = disjoint_filter(new_domain.clone(), &universe)?;
         let other = insert_filter_tree(new_filter, graft.first_child().current_subtree())?;
@@ -707,10 +704,10 @@ impl ScheduleNode {
                 let ext = parent.extension_map();
                 let existing = parent
                     .try_universe_domain()?
-                    .try_union(ext.clone().try_universe()?.try_range()?)?;
-                if new_domain.try_is_disjoint(&existing)? {
+                    .union(ext.clone().universe()?.range()?)?;
+                if new_domain.is_disjoint(&existing)? {
                     let child = parent.child_at(0).current_subtree();
-                    let extension = ext.clone().try_union(extension)?;
+                    let extension = ext.clone().union(extension)?;
                     let index = node.clone().parent().child_position();
                     node = parent
                         .try_replace_tree(Some(ScheduleTree::new(Tree::Extension {
@@ -728,7 +725,7 @@ impl ScheduleNode {
                 }
             }
         }
-        let original_filter = disjoint_filter(node.try_domain()?, &new_domain)?;
+        let original_filter = disjoint_filter(node.domain(), &new_domain)?;
         let original = insert_filter_tree(original_filter, node.current_subtree())?;
         let (children, retained) = if before {
             (vec![other, original], 1)
@@ -761,15 +758,15 @@ impl ScheduleNode {
         self.try_edit_payload(|kind| {
             macro_rules! align {
                 ($value:ident, $space:ident, $op:ident) => {{
-                    check_named_alignment($value.$space(), &model)?;
+                    check_named_alignment($value.$space(), &model);
                     *$value = $value.clone().$op(&model);
                 }};
             }
             match kind {
                 Tree::Band { state, .. } => {
-                    check_named_alignment(state.partial_schedule.space(), &model)?;
+                    check_named_alignment(state.partial_schedule.space(), &model);
                     state.partial_schedule = state.partial_schedule.clone().align_params(&model);
-                    check_named_alignment(state.ast_build_options.parameter_space(), &model)?;
+                    check_named_alignment(state.ast_build_options.parameter_space(), &model);
                     state.ast_build_options = state.ast_build_options.clone().align_params(&model);
                 }
                 Tree::Context { context, .. } | Tree::Guard { guard: context, .. } => {
@@ -816,20 +813,18 @@ impl ScheduleNode {
                     state.partial_schedule = state
                         .partial_schedule
                         .clone()
-                        .try_pullback_union_pw_multi_aff(mapping)?;
+                        .pullback_union_pw_multi_aff(mapping)?;
                 }
                 Tree::Domain { domain, .. } | Tree::Filter { filter: domain, .. } => {
-                    *domain = domain.clone().try_preimage_union_pw_multi_aff(mapping)?;
+                    *domain = domain.clone().preimage_union_pw_multi_aff(mapping)?;
                 }
                 Tree::Expansion { .. } => {
-                    return Err(IslError::Unsupported(
-                        "cannot pullback expansion node".into(),
-                    ));
+                    return Err(IslError::__Bridge("cannot pullback expansion node".into()));
                 }
                 Tree::Extension { extension, .. } => {
                     *extension = extension
                         .clone()
-                        .try_preimage_range_union_pw_multi_aff(mapping)?;
+                        .preimage_range_union_pw_multi_aff(mapping)?;
                 }
                 _ => return Ok(false),
             }
@@ -872,10 +867,10 @@ impl ScheduleNode {
         self.ctx().assert_same(contraction.ctx());
         self.ctx().assert_same(expansion.ctx());
         let root = expansion.try_into_domain_root()?;
-        let expansion = UnionMap::try_from_union_pw_multi_aff(contraction.clone())?
-            .try_reverse()?
-            .try_intersect_range(root.domain_set().clone())?;
-        let expanded_domain = expansion.clone().try_domain()?;
+        let expansion = UnionMap::from_union_pw_multi_aff(contraction.clone())?
+            .reverse()?
+            .intersect_range(root.domain_set().clone())?;
+        let expanded_domain = expansion.clone().domain()?;
         let tree = ScheduleTree::new(Tree::Expansion {
             contraction,
             expansion,
@@ -885,9 +880,9 @@ impl ScheduleNode {
             if node.kind() != Kind::Leaf {
                 return Ok(node);
             }
-            let domain = node.try_domain()?;
-            let remainder = domain.clone().try_subtract(expanded_domain.clone())?;
-            let tree = if remainder.try_is_empty()? {
+            let domain = node.domain();
+            let remainder = domain.clone().subtract(expanded_domain.clone())?;
+            let tree = if remainder.is_empty()? {
                 tree.clone()
             } else {
                 branched_tree(
@@ -904,13 +899,13 @@ impl ScheduleNode {
 }
 
 fn disjoint_filter(domain: UnionSet, other: &UnionSet) -> IslResult<UnionSet> {
-    if !domain.try_is_disjoint(other)? {
+    if !domain.is_disjoint(other)? {
         return Err(invalid(
             "extension domain should be disjoint from current domain",
         ));
     }
-    let universe = domain.clone().try_universe()?;
-    if universe.try_is_disjoint(other)? {
+    let universe = domain.clone().universe()?;
+    if universe.is_disjoint(other)? {
         Ok(universe)
     } else {
         Ok(domain)
@@ -928,34 +923,34 @@ fn gist_tree(
     let mut kind = tree.kind.clone();
     match &mut kind {
         Tree::Band { state, .. } if !state.partial_schedule.is_empty() => {
-            state.partial_schedule = state.partial_schedule.clone().try_gist(context.clone())?;
+            state.partial_schedule = state.partial_schedule.clone().gist(context.clone())?;
         }
         Tree::Expansion {
             contraction,
             expansion,
             child,
         } => {
-            let inner = context.clone().try_apply(expansion.clone())?;
-            *contraction = contraction.clone().try_gist(inner.clone())?;
-            *expansion = expansion.clone().try_gist_domain(context.clone())?;
+            let inner = context.clone().apply(expansion.clone())?;
+            *contraction = contraction.clone().gist(inner.clone())?;
+            *expansion = expansion.clone().gist_domain(context.clone())?;
             *child = gist_tree(child.clone(), outer, &inner, true)?;
-            if expansion.try_is_identity()? {
+            if expansion.is_identity()? {
                 return Ok(child.clone());
             }
             return Ok(Some(ScheduleTree::new(kind)));
         }
         Tree::Extension { extension, child } => {
-            let inner = context.clone().try_union(extension.clone().try_range()?)?;
+            let inner = context.clone().union(extension.clone().range()?)?;
             *child = gist_tree(child.clone(), outer, &inner, expanded)?;
             return Ok(Some(ScheduleTree::new(kind)));
         }
         Tree::Filter { filter, child } => {
-            if !expanded && filter.try_is_subset(outer)? {
+            if !expanded && filter.is_subset(outer)? {
                 return Ok(Some(tree));
             }
-            *filter = filter.clone().try_gist(context.clone())?;
-            let inner = filter.clone().try_intersect(context.clone())?;
-            *child = if inner.try_is_empty()? {
+            *filter = filter.clone().gist(context.clone())?;
+            let inner = filter.clone().intersect(context.clone())?;
+            *child = if inner.is_empty()? {
                 None
             } else {
                 gist_tree(child.clone(), outer, &inner, expanded)?
@@ -971,7 +966,7 @@ fn gist_tree(
                 let Tree::Filter { filter, .. } = &child.kind else {
                     unreachable!("gisting a filter preserves its root");
                 };
-                if !filter.try_is_empty()? {
+                if !filter.is_empty()? {
                     retained.push(child);
                 }
             }

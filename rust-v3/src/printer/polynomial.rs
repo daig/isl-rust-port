@@ -139,7 +139,7 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
             return self.poly(poly, space);
         }
         let den = Val::from_integer(self.ctx(), den);
-        let scaled = poly.clone().try_scale_val(den.clone())?;
+        let scaled = poly.clone().scale_val(den.clone());
         self.text("(")?;
         self.poly(&scaled, space)?;
         self.text(")/")?;

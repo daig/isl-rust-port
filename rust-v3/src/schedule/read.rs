@@ -4,7 +4,7 @@ use super::{
 };
 use crate::stream::{Stream, yaml::append_params};
 use crate::{
-    Context, IslError, IslResult, MultiUnionPwAff, Set, SetDim, Space, SpaceTuple, UnionMap,
+    IslError, IslResult, MultiUnionPwAff, Set, SetDim, Space, SpaceTuple, UnionMap,
     UnionPwMultiAff, UnionSet,
 };
 use std::rc::Rc;
@@ -78,7 +78,7 @@ impl Stream<'_> {
             }
             "schedule" | "permutable" | "coincident" | "options" => self.schedule_band(key)?,
             "contraction" | "expansion" => self.schedule_expansion(key)?,
-            "child" => return Err(IslError::Unsupported("cannot identify node type".into())),
+            "child" => return Err(self.error("cannot identify node type")),
             _ => return Err(self.error(format!("unknown schedule node key '{key}'"))),
         };
         if self.yaml_next()? {
@@ -221,15 +221,12 @@ fn read_band_options(options: &UnionSet, members: usize) -> IslResult<BandOption
                 &mut result.types
             };
             for (i, current) in types.iter_mut().enumerate() {
-                if !option
-                    .clone()
-                    .try_fix_val(SetDim::Set, 0, i)?
-                    .try_is_empty()?
-                {
+                if !option.clone().fix_val(SetDim::Set, 0, i)?.is_empty()? {
                     if *current != AstLoopType::Default {
-                        return Err(IslError::Invalid(
-                            "conflicting band loop type options".into(),
-                        ));
+                        return Err(IslError::Parse(crate::ParseError::Syntax {
+                            message: "conflicting band loop type options".into(),
+                            offset: None,
+                        }));
                     }
                     *current = *kind;
                 }
@@ -240,14 +237,12 @@ fn read_band_options(options: &UnionSet, members: usize) -> IslResult<BandOption
             result.options = result.options.add_set(option);
         }
     }
-    result.options =
-        add_loop_types_with(result.options, &result.types, false, Context::check_tick)?;
-    result.options = add_loop_types_with(
-        result.options,
-        &result.isolate_types,
-        true,
-        Context::check_tick,
-    )?;
+    result.options = add_loop_types_with(result.options, &result.types, false, |ctx| {
+        ctx.check_tick().map_err(Into::into)
+    })?;
+    result.options = add_loop_types_with(result.options, &result.isolate_types, true, |ctx| {
+        ctx.check_tick().map_err(Into::into)
+    })?;
     Ok(result)
 }
 

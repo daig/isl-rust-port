@@ -57,10 +57,13 @@ fn benchmark(path: &Path, options: &[&str]) -> Result<(), String> {
     let domain = constraints
         .domain()
         .clone()
-        .intersect_params(constraints.context().clone());
-    let total = map.clone().intersect_domain(domain.clone());
-    if !total.clone().domain().is_equal(&domain)
-        || total.entries().any(|statement| !statement.is_injective())
+        .intersect_params(constraints.context().clone())
+        .unwrap();
+    let total = map.clone().intersect_domain(domain.clone()).unwrap();
+    if !total.clone().domain().unwrap().is_equal(&domain).unwrap()
+        || total
+            .entries()
+            .any(|statement| !statement.is_injective().unwrap())
     {
         return Err("schedule is incomplete or noninjective within a statement".into());
     }
@@ -68,26 +71,35 @@ fn benchmark(path: &Path, options: &[&str]) -> Result<(), String> {
         .validity()
         .clone()
         .intersect_domain(domain.clone())
-        .intersect_range(domain);
+        .unwrap()
+        .intersect_range(domain)
+        .unwrap();
     let scheduled = validity
         .clone()
         .apply_domain(map.clone())
-        .apply_range(map.clone());
-    if !scheduled.is_subset(
-        scheduled
-            .clone()
-            .domain()
-            .lex_le_union_set(scheduled.clone().range()),
-    ) {
+        .unwrap()
+        .apply_range(map.clone())
+        .unwrap();
+    if !scheduled
+        .is_subset(
+            scheduled
+                .clone()
+                .domain()
+                .unwrap()
+                .lex_le_union_set(scheduled.clone().range().unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    {
         return Err("validity dependence is backward".into());
     }
     if !band_properties_hold(&schedule, &constraints, &validity) {
         return Err("band distances violate permutability or coincidence".into());
     }
-    if !schedule.plain_is_equal(&expected) || !map.is_equal(&expected_map) {
+    if !schedule.plain_is_equal(&expected) || !map.is_equal(&expected_map).unwrap() {
         return Err(format!(
             "different schedule tree (maps equal: {})\nRust\n{}\nC\n{}",
-            map.is_equal(&expected_map),
+            map.is_equal(&expected_map).unwrap(),
             shape(&schedule),
             shape(&expected)
         ));
@@ -105,22 +117,26 @@ fn band_properties_hold(
             return true;
         }
         let prefix = node.prefix_schedule_relation();
-        let same_prefix = prefix.clone().apply_range(prefix.reverse());
+        let same_prefix = prefix.clone().apply_range(prefix.reverse().unwrap());
         let band = node.band_partial_schedule_union_map();
         let distances = |relation: isl::UnionMap| {
             relation
-                .intersect(same_prefix.clone())
+                .intersect(same_prefix.clone().unwrap())
+                .unwrap()
                 .apply_domain(band.clone())
+                .unwrap()
                 .apply_range(band.clone())
+                .unwrap()
                 .deltas()
+                .unwrap()
         };
         let permutable = !node.band_is_permutable()
             || distances(validity.clone()).entries().all(|set| {
                 let mut nonnegative = isl::Set::universe(set.set_space());
                 for i in 0..node.band_n_member() {
-                    nonnegative = nonnegative.lower_bound_val(isl::SetDim::Set, i, 0);
+                    nonnegative = nonnegative.lower_bound_val(isl::SetDim::Set, i, 0).unwrap();
                 }
-                set.is_subset(&nonnegative)
+                set.is_subset(&nonnegative).unwrap()
             });
         permutable
             && distances(constraints.coincidence().clone())
@@ -129,10 +145,10 @@ fn band_properties_hold(
                     let mut equal = isl::Set::universe(set.set_space());
                     for i in 0..node.band_n_member() {
                         if node.band_member_is_coincident(i) {
-                            equal = equal.fix_val(isl::SetDim::Set, i, 0);
+                            equal = equal.fix_val(isl::SetDim::Set, i, 0).unwrap();
                         }
                     }
-                    set.is_subset(&equal)
+                    set.is_subset(&equal).unwrap()
                 })
     })
 }
@@ -243,8 +259,8 @@ fn upstream_scheduler_unit_fixtures() {
             let expected_map = union_map(&ctx, &mut lines);
             let matched = constraints.try_compute_schedule().and_then(|schedule| {
                 let matched = (
-                    schedule.try_plain_is_equal(&expected)?,
-                    schedule.try_map()?.try_is_equal(&expected_map)?,
+                    schedule.plain_is_equal(&expected),
+                    schedule.try_map()?.is_equal(&expected_map)?,
                 );
                 if matched != (true, true) {
                     eprintln!("C\n{}\nRust\n{}", shape(&expected), shape(&schedule));
@@ -307,11 +323,24 @@ fn upstream_grouping_fixtures() {
             .fold(schedule.root(), isl::ScheduleNode::child)
             .group(id);
         let result = node.schedule();
-        assert!(result.map().is_equal(&expected_map), "group {count} map");
+        assert!(
+            result.map().is_equal(&expected_map).unwrap(),
+            "group {count} map"
+        );
         let subtree = result.root().first_child();
-        assert!(subtree.subtree_expansion().is_equal(&expected_expansion));
+        assert!(
+            subtree
+                .subtree_expansion()
+                .is_equal(&expected_expansion)
+                .unwrap()
+        );
         let contraction = isl::UnionMap::from_union_pw_multi_aff(subtree.subtree_contraction());
-        assert!(contraction.is_equal(&expected_contraction));
+        assert!(
+            contraction
+                .unwrap()
+                .is_equal(&expected_contraction)
+                .unwrap()
+        );
         assert!(result.plain_is_equal(&expected), "group {count} tree");
     }
     assert_eq!(count, 3);
@@ -337,7 +366,7 @@ fn upstream_tiling_fixtures() {
         );
         let result = input.root().first_child().band_tile(sizes);
         assert!(
-            result.schedule().map().is_equal(&expected_map),
+            result.schedule().map().is_equal(&expected_map).unwrap(),
             "{flags} tile map"
         );
         assert!(
@@ -473,7 +502,7 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
             assert_eq!(lines.next(), Some("rejected"));
             assert!(matches!(
                 node.try_band_tile(factors()),
-                Err(isl::IslError::Invalid(_))
+                Err(isl::IslError::__Bridge(_))
             ));
             return;
         }
@@ -505,11 +534,19 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
         "intersect" => input.intersect_domain(union_set(&ctx, &mut lines)).root(),
         "gist-params" => input.gist_domain_params(set(&ctx, &mut lines)).root(),
         "pullback" => input
-            .pullback_union_pw_multi_aff(union_map(&ctx, &mut lines).as_union_pw_multi_aff())
+            .pullback_union_pw_multi_aff(
+                union_map(&ctx, &mut lines)
+                    .as_union_pw_multi_aff()
+                    .unwrap()
+                    .unwrap(),
+            )
             .root(),
         "expand" => input
             .expand(
-                union_map(&ctx, &mut lines).as_union_pw_multi_aff(),
+                union_map(&ctx, &mut lines)
+                    .as_union_pw_multi_aff()
+                    .unwrap()
+                    .unwrap(),
                 Tree::read(&ctx, &mut lines).schedule(),
             )
             .root(),
@@ -525,7 +562,7 @@ fn check_transform(op: &str, tree: &str, path: &str, argument: &str, extra: &str
     );
     if !op.starts_with("graft-") {
         assert!(
-            result.map().is_equal(union_map(&ctx, &mut lines)),
+            result.map().is_equal(union_map(&ctx, &mut lines)).unwrap(),
             "{op} map"
         );
     }
@@ -550,9 +587,9 @@ fn schedule_constraints_apply_preserves_tags() {
     let mapping = union_map(&ctx, &mut lines);
     let expected = read_constraints(&ctx, &mut lines);
     let applied = input.apply(mapping);
-    assert!(applied.domain().is_equal(expected.domain()));
+    assert!(applied.domain().is_equal(expected.domain()).unwrap());
     assert_eq!(applied.context().space(), expected.context().space());
-    assert!(applied.context().is_equal(expected.context()));
+    assert!(applied.context().is_equal(expected.context()).unwrap());
     for (a, b) in [
         (applied.validity(), expected.validity()),
         (applied.proximity(), expected.proximity()),
@@ -563,7 +600,7 @@ fn schedule_constraints_apply_preserves_tags() {
             expected.conditional_validity(),
         ),
     ] {
-        assert!(a.is_equal(b));
+        assert!(a.is_equal(b).unwrap());
     }
     assert!(lines.next().is_none());
 }

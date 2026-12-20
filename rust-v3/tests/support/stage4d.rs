@@ -304,24 +304,24 @@ fn stage4d_expression_builders_match_c() {
                     let affine = super::stage3c_aff(domain.space().clone(), lines.next().unwrap());
                     let piece = PwAff::from_piece(domain, affine);
                     value = Some(match value {
-                        None => piece,
-                        Some(value) => value.add_disjoint(piece),
+                        None => piece.unwrap(),
+                        Some(value) => value.add_disjoint(piece.unwrap()).unwrap(),
                     });
                 }
                 build.try_expr_from_pw_aff(value.unwrap())
             }
             _ => {
                 let graph = union_map(&ctx, &mut lines).as_map();
-                let mapping = PwMultiAff::from_map(graph);
+                let mapping = PwMultiAff::from_map(graph.unwrap()).unwrap().unwrap();
                 match operation {
                     "access-pma" => build.try_access_from_pw_multi_aff(mapping),
-                    "access-mpa" => {
-                        build.try_access_from_multi_pw_aff(MultiPwAff::from_pw_multi_aff(mapping))
-                    }
+                    "access-mpa" => build.try_access_from_multi_pw_aff(
+                        MultiPwAff::from_pw_multi_aff(mapping).unwrap(),
+                    ),
                     "call-pma" => build.try_call_from_pw_multi_aff(mapping),
-                    "call-mpa" => {
-                        build.try_call_from_multi_pw_aff(MultiPwAff::from_pw_multi_aff(mapping))
-                    }
+                    "call-mpa" => build.try_call_from_multi_pw_aff(
+                        MultiPwAff::from_pw_multi_aff(mapping).unwrap(),
+                    ),
                     _ => unreachable!(),
                 }
             }
@@ -429,7 +429,7 @@ fn stage4d_for_callbacks_and_traversals() {
     let build = AstBuild::from_context(context)
         .set_before_each_for(move |build| {
             let space = build.try_schedule_space()?;
-            let range = build.try_schedule()?.try_range()?.try_as_set()?;
+            let range = build.try_schedule()?.range()?.as_set()?;
             assert_eq!(&space, range.space());
             let depth = space.tuple_dim(isl::SpaceTuple::Set).unwrap();
             before.borrow_mut().push((true, depth));
@@ -510,10 +510,10 @@ fn stage4d_unroll_minimizes_callbacks_and_supports_nested_codegen() {
     let build = AstBuild::from_context(context)
         .set_options(options)
         .set_create_leaf(|build| {
-            assert!(build.options().is_empty());
+            assert!(build.options().is_empty().unwrap());
             let schedule = build.try_schedule()?;
-            let extra = isl::UnionMap::try_from_domain(schedule.clone().try_domain()?)?;
-            build.try_node_from_schedule_map(schedule.try_range_product(extra)?)
+            let extra = isl::UnionMap::from_domain(schedule.clone().domain()?)?;
+            build.try_node_from_schedule_map(schedule.range_product(extra)?)
         });
     let ast = build.node_from_schedule_map(schedule);
     ast.foreach_descendant_top_down(|node| {
@@ -529,10 +529,10 @@ fn stage4d_mark_callbacks_and_algebra() {
     let ctx = Context::new();
     let (_, schedule, _, _) = map_case(&ctx, 0, "{ S[i] -> [i] : 0 <= i <= 2 }", "{ : }", "{ }");
     let partial = schedule.clone().as_multi_union_pw_aff();
-    let tree = isl::Schedule::from_domain(schedule.domain())
+    let tree = isl::Schedule::from_domain(schedule.domain().unwrap())
         .root()
         .child(0)
-        .insert_partial_schedule(partial)
+        .insert_partial_schedule(partial.unwrap().unwrap())
         .insert_mark(ctx.id("tag"))
         .schedule()
         .clone();
@@ -599,17 +599,20 @@ fn stage4d_mark_callbacks_and_algebra() {
     );
     assert!(matches!(
         variable.try_address_of(),
-        Err(isl::IslError::Invalid(_))
+        Err(isl::IslError::__Bridge(_))
     ));
 }
 
 fn interrupted<T>(ctx: &Context, mut run: impl FnMut() -> isl::IslResult<T>) {
     assert!(matches!(
         ctx.with_max_operations(1, |_| run()),
-        Err(isl::IslError::QuotaExceeded { .. })
+        Err(isl::IslError::Limit(isl::LimitError::QuotaExceeded { .. }))
     ));
     ctx.cancel_token().cancel();
-    assert!(matches!(run(), Err(isl::IslError::Aborted)));
+    assert!(matches!(
+        run(),
+        Err(isl::IslError::Limit(isl::LimitError::Aborted))
+    ));
     ctx.resume();
 }
 
@@ -619,27 +622,35 @@ fn stage4d_quota_cancellation_and_context_isolation() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let ctx = Context::new();
     let (_, schedule, _, _) = map_case(&ctx, 0, "{ S[i] -> [i] : 0 <= i <= 8 }", "{ : }", "{ }");
-    let tree = isl::Schedule::from_domain(schedule.clone().domain())
+    let tree = isl::Schedule::from_domain(schedule.clone().domain().unwrap())
         .root()
         .child(0)
-        .insert_partial_schedule(schedule.clone().as_multi_union_pw_aff())
+        .insert_partial_schedule(schedule.clone().as_multi_union_pw_aff().unwrap().unwrap())
         .schedule()
         .clone();
     let (_, affine_graph, _, _) =
         map_case(&ctx, 0, "{ [i] -> A[i + 1] : 0 <= i <= 8 }", "{ : }", "{ }");
-    let mapping = PwMultiAff::from_map(affine_graph.clone().as_map());
+    let mapping = PwMultiAff::from_map(affine_graph.clone().as_map().unwrap())
+        .unwrap()
+        .unwrap();
     let multi = MultiPwAff::from_pw_multi_aff(mapping.clone());
-    let context = affine_graph.domain().as_set();
+    let context = affine_graph.domain().unwrap().as_set();
     let build = AstBuild::new(&ctx);
-    let expression_build = AstBuild::from_context(context.clone());
-    let variable = Aff::var_on_domain(LocalSpace::from(context.space().clone()), SetDim::Set, 0);
+    let expression_build = AstBuild::from_context(context.clone().unwrap());
+    let variable = Aff::var_on_domain(
+        LocalSpace::from(context.as_ref().unwrap().space().clone()),
+        SetDim::Set,
+        0,
+    );
     let value = PwAff::from_aff(variable);
     let id = ctx.id("x");
     let expression = AstExpr::identifier(id.clone()).add(AstExpr::integer(ctx.val(1)));
     let ast = ctx.ast_block(vec![AstNode::user(expression.clone())]);
     interrupted(&ctx, || build.try_node_from_schedule_map(schedule.clone()));
     interrupted(&ctx, || build.try_node_from_schedule(tree.clone()));
-    interrupted(&ctx, || expression_build.try_expr_from_set(context.clone()));
+    interrupted(&ctx, || {
+        expression_build.try_expr_from_set(context.clone().unwrap())
+    });
     interrupted(&ctx, || {
         expression_build.try_expr_from_pw_aff(value.clone())
     });
@@ -647,7 +658,7 @@ fn stage4d_quota_cancellation_and_context_isolation() {
         expression_build.try_access_from_pw_multi_aff(mapping.clone())
     });
     interrupted(&ctx, || {
-        expression_build.try_call_from_multi_pw_aff(multi.clone())
+        expression_build.try_call_from_multi_pw_aff(multi.clone().unwrap())
     });
     interrupted(&ctx, || {
         expression

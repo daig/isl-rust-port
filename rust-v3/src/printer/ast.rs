@@ -75,7 +75,7 @@ impl AstPrintOptions {
         let result = callback(&mut view, self, node);
         printer.state = view.state;
         result?;
-        self.ctx.check_tick()
+        self.ctx.check_tick().map_err(Into::into)
     }
 }
 
@@ -351,7 +351,7 @@ impl AstOp {
 
 fn name(id: &crate::Id) -> IslResult<&str> {
     id.name()
-        .ok_or_else(|| IslError::Invalid("C AST identifier has no name".into()))
+        .ok_or_else(|| IslError::__Bridge("C AST identifier has no name".into()))
 }
 
 fn sub_expr(
@@ -669,7 +669,7 @@ fn for_c(
         ..
     } = node.view()
     else {
-        return Err(IslError::Invalid("expected a for node".into()));
+        return Err(IslError::__Bridge("expected a for node".into()));
     };
     let iterator = name(iterator)?;
     let ty = p.ctx().ast_iterator_type();
@@ -721,7 +721,7 @@ fn if_c(
         else_node,
     } = node.view()
     else {
-        return Err(IslError::Invalid("expected an if node".into()));
+        return Err(IslError::__Bridge("expected an if node".into()));
     };
     if new_line {
         p.begin_line()?;

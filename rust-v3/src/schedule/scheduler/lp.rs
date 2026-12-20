@@ -263,7 +263,7 @@ fn coalescing_gist(delta: &Set, statement: &Statement) -> IslResult<Set> {
     let mut result = Set::empty(delta.set_space());
     for part in delta.basic_sets() {
         ctx.check_tick()?;
-        result = result.try_union(Set::from_basic_set(part.try_plain_gist(bounds.clone())?))?;
+        result = result.union(Set::from_basic_set(part.plain_gist(bounds.clone())?))?;
     }
     Ok(result)
 }
@@ -279,14 +279,14 @@ fn dual(graph: &Graph, edge: &Edge, parametric: bool) -> IslResult<BasicSet> {
     let map = edge.compressed(&graph.nodes)?;
     let ctx = map.ctx().clone();
     if edge.source != edge.sink {
-        return map.try_remove_divs()?.try_wrap()?.try_coefficients();
+        return map.remove_divs()?.wrap().coefficients().map_err(Into::into);
     }
-    let mut delta = map.try_deltas()?;
+    let mut delta = map.deltas()?;
     if !parametric && ctx.schedule_treat_coalescing() {
-        delta = delta.try_project_out_all_params()?.try_remove_divs()?;
+        delta = delta.project_out_all_params()?.remove_divs()?;
         delta = coalescing_gist(&delta, &graph.nodes[edge.source])?;
     }
-    delta.try_remove_divs()?.try_coefficients()
+    delta.remove_divs()?.coefficients().map_err(Into::into)
 }
 
 fn cached_dual<'a>(
@@ -520,12 +520,9 @@ fn collect_carry_groups<'a>(
         let map = edge.compressed(&graph.nodes)?;
         if edge.source == edge.sink {
             let slot = &mut intra[edge.source];
-            let delta = map
-                .try_deltas()?
-                .try_project_out_all_params()?
-                .try_remove_divs()?;
+            let delta = map.deltas()?.project_out_all_params()?.remove_divs()?;
             let delta = if let Some((old, _)) = slot.take() {
-                old.try_union(delta)?
+                old.union(delta)?
             } else {
                 delta
             };
@@ -540,7 +537,7 @@ fn collect_carry_groups<'a>(
                 }
             }
             if let Some(old) = matching {
-                *old = old.clone().try_union(map)?;
+                *old = old.clone().union(map)?;
             } else {
                 inter.push((map, edge));
             }
@@ -557,21 +554,18 @@ fn collect_carry_groups<'a>(
         if ctx.schedule_treat_coalescing() {
             delta = coalescing_gist(&delta, &graph.nodes[i])?;
         }
-        let lineality = delta
-            .clone()
-            .try_combined_lineality_space()?
-            .try_remove_divs()?;
+        let lineality = delta.clone().combined_lineality_space()?.remove_divs()?;
         let width = delta.space().total_dim();
         if lineality.n_equality() < width {
             let same = lineality_equivalence(lineality)?;
-            delta = delta.try_apply(same.clone())?.try_remove_divs()?;
+            delta = delta.apply(same.clone())?.remove_divs()?;
             equivalence[i] = Some(same);
         }
         for piece in delta.basic_sets() {
             ctx.check_tick()?;
             intra_groups.push(CarryGroup {
                 edge,
-                coefficients: piece.try_coefficients()?,
+                coefficients: piece.coefficients()?,
             });
         }
     }
@@ -580,16 +574,16 @@ fn collect_carry_groups<'a>(
     for (mut map, edge) in inter {
         ctx.check_tick()?;
         if let Some(same) = &equivalence[edge.sink] {
-            map = map.try_apply_range(same.clone())?;
+            map = map.apply_range(same.clone())?;
         }
         if let Some(same) = &equivalence[edge.source] {
-            map = map.try_apply_domain(same.clone())?;
+            map = map.apply_domain(same.clone())?;
         }
-        for piece in map.try_remove_divs()?.try_wrap()?.basic_sets() {
+        for piece in map.remove_divs()?.wrap().basic_sets() {
             ctx.check_tick()?;
             inter_groups.push(CarryGroup {
                 edge,
-                coefficients: piece.try_coefficients()?,
+                coefficients: piece.coefficients()?,
             });
         }
     }
@@ -615,8 +609,11 @@ fn lineality_equivalence(lineality: BasicSet) -> IslResult<Map> {
         MapSpace::from_domain(domain)
             .into_space()
             .insert_dims(SpaceDim::Out, 0, coordinates.len());
-    let graph = Map::try_from_multi_aff(MultiAff::new_in_space(space, coordinates))?;
-    graph.clone().try_apply_range(graph.reverse())
+    let graph = Map::from_multi_aff(MultiAff::new_in_space(space, coordinates))?;
+    graph
+        .clone()
+        .apply_range(graph.reverse())
+        .map_err(Into::into)
 }
 
 fn solve_carry(

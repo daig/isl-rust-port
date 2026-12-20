@@ -382,12 +382,12 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         self.output.flush_sink()
     }
     fn unsupported(&self, object: &str) -> IslError {
-        IslError::Unsupported(format!("{:?} output for {object}", self.state.format))
+        IslError::__Bridge(format!("{:?} output for {object}", self.state.format))
     }
 }
 
 fn write_error(error: &std::io::Error) -> IslError {
-    IslError::Internal(format!("printer I/O failed: {error}"))
+    IslError::__Bridge(format!("printer I/O failed: {error}"))
 }
 
 // %g rounds to six significant digits and chooses notation using the rounded exponent.

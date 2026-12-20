@@ -14,4 +14,4 @@ pub(crate) mod simplify;
 pub(crate) mod subtract;
 pub(crate) mod tab;
 
-pub(crate) type Tick<'a> = dyn FnMut() -> crate::IslResult<()> + 'a;
+pub(crate) type Tick<'a> = dyn FnMut() -> crate::LimitResult<()> + 'a;

@@ -8,8 +8,8 @@ use super::{Tick, affine_hull, equalities, raw_mat::RawMat, sample, seq, simplif
 use crate::int::Int;
 use crate::relation::{BasicRelationData, RelationCore, UnionCore};
 use crate::{
-    Aff, BasicSet, GbrMode, IntVec, IslError, IslResult, LocalSpace, MapSpace, MultiAff, Set,
-    SetDim, SetSpace, Space, SpaceDim, Val,
+    Aff, BasicSet, GbrMode, IntVec, LimitResult, LocalSpace, MapSpace, MultiAff, Set, SetDim,
+    SetSpace, Space, SpaceDim, Val,
 };
 use std::rc::Rc;
 
@@ -48,7 +48,7 @@ impl FactorGroups {
         leader
     }
 
-    fn update(&mut self, h: &RawMat, tick: &mut Tick<'_>) -> IslResult<()> {
+    fn update(&mut self, h: &RawMat, tick: &mut Tick<'_>) -> LimitResult<()> {
         for i in 0..h.columns() {
             tick()?;
             let pivot = self.pivot[i];
@@ -95,12 +95,11 @@ pub(super) struct FactorBasis {
 pub(super) fn factor_basis(
     data: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<FactorBasis>> {
-    if data.div.rows() != 0 {
-        return Err(IslError::Invalid(
-            "factorization requires no local divisions".into(),
-        ));
-    }
+) -> LimitResult<Option<FactorBasis>> {
+    assert!(
+        data.div.rows() == 0,
+        "factorization requires no local divisions"
+    );
     let layout = data.layout();
     let dim = layout.outputs;
     if dim <= 1 {
@@ -132,7 +131,7 @@ pub(super) fn factor_basis(
             }
             let j = (done + count..dim)
                 .find(|&j| group.leader[j] == leader)
-                .ok_or_else(|| IslError::Internal("missing factor group column".into()))?;
+                .expect("missing factor group column");
             group.leader[j] = group.leader[i];
             q.swap_rows(i, j);
             u.swap_cols(i, j);
@@ -200,7 +199,7 @@ impl Morph {
         first: usize,
         count: usize,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         tick()?;
         if count == 0 {
             return Ok(self);
@@ -211,7 +210,7 @@ impl Morph {
             self.dom.space().n_param()
         };
         self.dom = BasicSet::from_core(self.dom)
-            .try_remove_dims(dim, first, count)?
+            .remove_dims(dim, first, count)?
             .into_core();
         self.map.drop_cols(1 + offset + first, count);
         self.inv.drop_rows(1 + offset + first, count);
@@ -224,7 +223,7 @@ impl Morph {
         first: usize,
         count: usize,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         tick()?;
         if count == 0 {
             return Ok(self);
@@ -235,24 +234,24 @@ impl Morph {
             self.ran.space().n_param()
         };
         self.ran = BasicSet::from_core(self.ran)
-            .try_remove_dims(dim, first, count)?
+            .remove_dims(dim, first, count)?
             .into_core();
         self.map.drop_rows(1 + offset + first, count);
         self.inv.drop_cols(1 + offset + first, count);
         Ok(self)
     }
 
-    pub(crate) fn dom_params(self, tick: &mut Tick<'_>) -> IslResult<Self> {
+    pub(crate) fn dom_params(self, tick: &mut Tick<'_>) -> LimitResult<Self> {
         let n = self.dom.space().dim(SpaceDim::Set).unwrap_or(0);
         let mut morph = self.remove_dom_dims(SetDim::Set, 0, n, tick)?;
-        morph.dom = BasicSet::from_core(morph.dom).try_params()?.into_core();
+        morph.dom = BasicSet::from_core(morph.dom).params()?.into_core();
         Ok(morph)
     }
 
-    pub(crate) fn ran_params(self, tick: &mut Tick<'_>) -> IslResult<Self> {
+    pub(crate) fn ran_params(self, tick: &mut Tick<'_>) -> LimitResult<Self> {
         let n = self.ran.space().dim(SpaceDim::Set).unwrap_or(0);
         let mut morph = self.remove_ran_dims(SetDim::Set, 0, n, tick)?;
-        morph.ran = BasicSet::from_core(morph.ran).try_params()?.into_core();
+        morph.ran = BasicSet::from_core(morph.ran).params()?.into_core();
         Ok(morph)
     }
 
@@ -260,7 +259,7 @@ impl Morph {
         sample::mat_vec_product(&self.map, vec)
     }
 
-    fn inverse_affine(&self, tick: &mut Tick<'_>) -> IslResult<MultiAff> {
+    fn inverse_affine(&self, tick: &mut Tick<'_>) -> LimitResult<MultiAff> {
         let ctx = self.dom.space().ctx();
         let inputs = self.inv.columns() - 1;
         let outputs = self.inv.rows() - 1;
@@ -284,7 +283,7 @@ impl Morph {
         &self,
         compressed_id: crate::Id,
         tick: &mut Tick<'_>,
-    ) -> IslResult<(MultiAff, MultiAff)> {
+    ) -> LimitResult<(MultiAff, MultiAff)> {
         let original = as_set(self.dom.space().clone());
         let compressed = as_set(
             self.ran
@@ -295,7 +294,7 @@ impl Morph {
         let params = original.as_space().n_param();
         let ctx = self.dom.space().ctx();
         let mut affine =
-            |source: SetSpace, target: SetSpace, matrix: &RawMat| -> IslResult<MultiAff> {
+            |source: SetSpace, target: SetSpace, matrix: &RawMat| -> LimitResult<MultiAff> {
                 let local = LocalSpace::from(source.as_space().clone());
                 let denominator = Val::from_integer(ctx, matrix.row(0)[0].clone());
                 let mut elements = Vec::with_capacity(target.as_space().total_dim() - params);
@@ -320,12 +319,11 @@ impl Morph {
         &self,
         bset: Rc<RelationCore>,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Rc<RelationCore>> {
-        if bset.space() != self.dom.space() {
-            return Err(IslError::Invalid(
-                "morphism domain does not match set".into(),
-            ));
-        }
+    ) -> LimitResult<Rc<RelationCore>> {
+        assert!(
+            bset.space() == self.dom.space(),
+            "morphism domain does not match set"
+        );
         let affine = self.inverse_affine(tick)?;
         crate::relation::algebra::apply_basic_morph(bset, &self.ran, &affine, tick)
     }
@@ -334,18 +332,17 @@ impl Morph {
         &self,
         set: Rc<UnionCore>,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Rc<UnionCore>> {
+    ) -> LimitResult<Rc<UnionCore>> {
         let set = Set::from_core(set);
-        if set.space() != self.dom.space() {
-            return Err(IslError::Invalid(
-                "morphism domain does not match set".into(),
-            ));
-        }
+        assert!(
+            set.space() == self.dom.space(),
+            "morphism domain does not match set"
+        );
         let affine = self.inverse_affine(tick)?;
         crate::relation::algebra::apply_union_morph(set.into_core(), &self.ran, affine, tick)
     }
 
-    pub(crate) fn compose(self, next: Self, tick: &mut Tick<'_>) -> IslResult<Self> {
+    pub(crate) fn compose(self, next: Self, tick: &mut Tick<'_>) -> LimitResult<Self> {
         let map = self.map.product(&next.map, &mut *tick)?;
         let inv = next.inv.product(&self.inv, &mut *tick)?;
         let dom = next
@@ -362,16 +359,15 @@ impl Morph {
         core: &RelationCore,
         dim: SpaceDim,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let data = core.data();
         if simplify::plain_is_empty(data) {
             return Ok(Self::empty(core));
         }
-        if data.div.rows() != 0 || !matches!(dim, SpaceDim::Param | SpaceDim::Set) {
-            return Err(IslError::Invalid(
-                "variable compression requires set dimensions without locals".into(),
-            ));
-        }
+        assert!(
+            data.div.rows() == 0 && matches!(dim, SpaceDim::Param | SpaceDim::Set),
+            "variable compression requires set dimensions without locals"
+        );
         let count = core.space().dim(dim).expect("compression dimension");
         let first = if dim == SpaceDim::Param {
             0
@@ -413,7 +409,7 @@ impl Morph {
     pub(crate) fn parameter_compression(
         core: &RelationCore,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         let data = core.data();
         if simplify::plain_is_empty(data) {
             return Ok(Self::empty(core));
@@ -427,16 +423,17 @@ impl Morph {
         if n_eq > layout.outputs + layout.locals
             || !seq::any_non_zero(&data.eq.row(n_eq - 1)[first..])
         {
-            return Err(IslError::Invalid(
-                "parameter compression requires echelon equalities involving variables".into(),
-            ));
+            panic!("parameter compression requires echelon equalities involving variables");
         }
         let rows = simplify::matrix_from_rows(&data.eq, 0..n_eq, data.eq.columns());
         let b = rows.submatrix(0..n_eq, 0..first).to_owned();
         let h = rows.submatrix(0..n_eq, first..rows.columns()).to_owned();
         let inv = equalities::parameter_compression_ext(&b, h, &mut *tick)?;
         let inv = RawMat::try_block_diagonal(inv, RawMat::identity(layout.outputs), &mut *tick)?;
-        let map = inv.clone().hermite_right_inverse::<IslError>(&mut *tick)?;
+        let map = inv
+            .clone()
+            .hermite_right_inverse(|| tick().map_err(crate::MatrixError::from))
+            .map_err(crate::MatrixError::full_rank)?;
         let universe = BasicSet::universe(as_set(core.space().clone())).into_core();
         Ok(Self {
             dom: universe.clone(),
@@ -450,7 +447,7 @@ impl Morph {
         mut core: Rc<RelationCore>,
         gbr: GbrMode,
         tick: &mut Tick<'_>,
-    ) -> IslResult<Self> {
+    ) -> LimitResult<Self> {
         affine_hull::detect_equalities(RelationCore::make_mut(&mut core).data_mut(), gbr, tick)?;
         let params = Self::variable_compression(&core, SpaceDim::Param, tick)?;
         core = params.apply_basic_set(core, tick)?;
@@ -472,7 +469,7 @@ pub(crate) struct Factorizer {
 pub(crate) fn factorize_basic_set(
     core: &Rc<RelationCore>,
     tick: &mut Tick<'_>,
-) -> IslResult<Option<Factorizer>> {
+) -> LimitResult<Option<Factorizer>> {
     let Some(basis) = factor_basis(core.data(), tick)? else {
         return Ok(None);
     };
@@ -498,11 +495,11 @@ pub(crate) fn factorize_basic_set(
 
 #[allow(dead_code)]
 impl Factorizer {
-    pub(crate) fn every_factor_basic_set(
+    pub(crate) fn every_factor_basic_set<E: From<crate::LimitError>>(
         &self,
-        mut callback: impl FnMut(Rc<RelationCore>, &mut Tick<'_>) -> IslResult<bool>,
+        mut callback: impl FnMut(Rc<RelationCore>, &mut Tick<'_>) -> Result<bool, E>,
         tick: &mut Tick<'_>,
-    ) -> IslResult<bool> {
+    ) -> Result<bool, E> {
         let transformed = self.morph.apply_basic_set(self.bset.clone(), tick)?;
         let mut first = 0;
         let dim = transformed.data().layout().outputs;
@@ -557,7 +554,10 @@ mod tests {
             let morph = Morph::full_compression(core.clone(), ctx.gbr(), tick).unwrap();
             let compressed = morph.apply_basic_set(core, tick).unwrap();
             assert_eq!(compressed.space().dim(SpaceDim::Set), Some(0));
-            let point = BasicSet::from_core(compressed).sample_point();
+            let point = BasicSet::from_core(compressed)
+                .sample_point()
+                .unwrap()
+                .unwrap();
             assert_eq!(point.coordinate(SetDim::Param, 0), ctx.val(1));
             let original = [Int::one(), Int::from(6), Int::from(3)];
             let mut restored = morph
@@ -590,8 +590,8 @@ mod tests {
             let every = factorizer
                 .every_factor_basic_set(
                     |core, _| {
-                        minima.push(BasicSet::from_core(core).dim_min_val(0));
-                        Ok(minima.len() == 1)
+                        minima.push(BasicSet::from_core(core).dim_min_val(0).unwrap());
+                        LimitResult::Ok(minima.len() == 1)
                     },
                     tick,
                 )

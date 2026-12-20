@@ -1,6 +1,6 @@
 use super::{
-    BasicMap, BasicMapFlags as F, BasicSet, Int, IntVec, IslError, IslResult, LocalSpace, Map,
-    OnceCell, Point, PointCore, PointRepr, Rc, RelationCore, Set, UnionCore, normalize_point,
+    BasicMap, BasicMapFlags as F, BasicSet, Int, IntVec, LimitResult, LocalSpace, Map, OnceCell,
+    Point, PointCore, PointRepr, Rc, RelationCore, Set, UnionCore, normalize_point,
 };
 use crate::math::{
     Tick, affine_hull, gbr, ilp,
@@ -14,31 +14,22 @@ use crate::{Aff, IntMat, Space, SpaceDim, Val};
 impl BasicSet {
     /// Compute a reduced affine basis for a bounded set without parameters or locals.
     ///
-    /// # Panics
-    ///
-    /// Panics if reduction fails or the context interrupts it.
-    #[must_use]
-    #[track_caller]
-    pub fn reduced_basis(&self) -> IntMat {
-        self.try_reduced_basis().expect("basis reduction failed")
-    }
-
-    /// Compute a reduced affine basis for a bounded set without parameters or locals.
-    ///
     /// # Errors
     ///
-    /// Returns an error for parameters, locals, an unbounded objective, or interruption.
-    pub fn try_reduced_basis(&self) -> IslResult<IntMat> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the basis is unavailable.
+    pub fn reduced_basis(&self) -> LimitResult<IntMat> {
         let ctx = self.ctx();
         let tick = &mut || ctx.check_tick();
         tick()?;
         let data = &self.core.data;
         let layout = data.layout();
-        if layout.parameters + layout.locals != 0 {
-            return Err(IslError::Invalid(
-                "basis reduction requires no parameters or local divisions".into(),
-            ));
-        }
+        assert!(
+            layout.parameters + layout.locals == 0,
+            "basis reduction requires no parameters or local divisions"
+        );
         let mut tab = Tab::from_basic_map(data, false, tick)?;
         let dim = tab.var.len();
         tab.basis = Some(if data.eq.rows() == 0 {
@@ -53,15 +44,13 @@ impl BasicSet {
             q.linear_to_affine(&mut *tick)?
         });
         gbr::compute_reduced_basis(&mut tab, ctx.gbr_only_first(), tick)?;
-        let basis = tab
-            .basis
-            .ok_or_else(|| IslError::Internal("missing reduced basis".into()))?;
+        let basis = tab.basis.expect("missing reduced basis");
         Ok(IntMat::from_raw(ctx, basis))
     }
 }
 
 impl RelationCore {
-    pub(crate) fn semantic_is_empty(core: &Rc<Self>, tick: &mut Tick<'_>) -> IslResult<bool> {
+    pub(crate) fn semantic_is_empty(core: &Rc<Self>, tick: &mut Tick<'_>) -> LimitResult<bool> {
         if core.is_explicit_empty() {
             return Ok(true);
         }
@@ -89,7 +78,7 @@ impl RelationCore {
         Ok(empty)
     }
 
-    fn sample(core: Rc<Self>, tick: &mut Tick<'_>) -> IslResult<Rc<Self>> {
+    fn sample(core: Rc<Self>, tick: &mut Tick<'_>) -> LimitResult<Rc<Self>> {
         let mut underlying = core.clone();
         Self::underlying_set(&mut underlying);
         let witness =
@@ -114,21 +103,11 @@ macro_rules! basic_integer {
         impl $ty {
             /// Test whether the basic relation is empty.
             ///
-            /// # Panics
-            ///
-            /// Panics if feasibility testing fails or is interrupted.
-            #[must_use]
-            #[track_caller]
-            pub fn is_empty(&self) -> bool {
-                self.try_is_empty().expect("emptiness test failed")
-            }
-
-            /// Test whether the basic relation is empty.
-            ///
             /// # Errors
             ///
-            /// Returns an error if feasibility testing fails or is interrupted.
-            pub fn try_is_empty(&self) -> IslResult<bool> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn is_empty(&self) -> LimitResult<bool> {
                 let tick = &mut || self.ctx().check_tick();
                 tick()?;
                 RelationCore::semantic_is_empty(&self.core, tick)
@@ -136,21 +115,11 @@ macro_rules! basic_integer {
 
             /// Return a basic relation describing a single sample.
             ///
-            /// # Panics
-            ///
-            /// Panics if sampling fails or is interrupted.
-            #[must_use]
-            #[track_caller]
-            pub fn sample(self) -> Self {
-                self.try_sample().expect("sampling failed")
-            }
-
-            /// Return a basic relation describing a single sample.
-            ///
             /// # Errors
             ///
-            /// Returns an error if sampling fails or is interrupted.
-            pub fn try_sample(self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn sample(self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -169,8 +138,9 @@ macro_rules! union_integer {
             ///
             /// # Errors
             ///
-            /// Returns an error if feasibility testing fails or is interrupted.
-            pub fn try_is_empty(&self) -> IslResult<bool> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn is_empty(&self) -> LimitResult<bool> {
                 let tick = &mut || self.ctx().check_tick();
                 tick()?;
                 for part in &self.core.disjuncts {
@@ -184,22 +154,11 @@ macro_rules! union_integer {
 
             /// Remove basic relations with an explicit emptiness proof.
             ///
-            /// # Panics
-            ///
-            /// Panics if the context interrupts the operation.
-            #[must_use]
-            #[track_caller]
-            pub fn remove_empty_parts(self) -> Self {
-                self.try_remove_empty_parts()
-                    .expect("removing empty parts failed")
-            }
-
-            /// Remove basic relations with an explicit emptiness proof.
-            ///
             /// # Errors
             ///
-            /// Returns an error if the context interrupts the operation.
-            pub fn try_remove_empty_parts(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn remove_empty_parts(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -214,21 +173,11 @@ macro_rules! union_integer {
 
             /// Return a basic relation describing the first available sample.
             ///
-            /// # Panics
-            ///
-            /// Panics if sampling fails or is interrupted.
-            #[must_use]
-            #[track_caller]
-            pub fn sample(self) -> $basic {
-                self.try_sample().expect("sampling failed")
-            }
-
-            /// Return a basic relation describing the first available sample.
-            ///
             /// # Errors
             ///
-            /// Returns an error if sampling fails or is interrupted.
-            pub fn try_sample(self) -> IslResult<$basic> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn sample(self) -> LimitResult<$basic> {
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -265,98 +214,54 @@ pub(super) fn make_point(space: Space, mut sample: Vec<Int>) -> Point {
     }
 }
 
-macro_rules! sampling_point {
-    () => {
-        /// Return a sample point, or a void point for an empty set.
-        ///
-        /// # Panics
-        ///
-        /// Panics if sampling fails or the context interrupts it.
-        #[must_use]
-        #[track_caller]
-        pub fn sample_point(self) -> Point {
-            self.try_sample_point().expect("point sampling failed")
-        }
-    };
-}
-
 impl BasicSet {
-    sampling_point!();
-
-    /// Return a sample point, or a void point for an empty set.
+    /// Return a sample point, or None for an empty set.
     ///
     /// # Errors
     ///
-    /// Returns an error if sampling fails or the context interrupts it.
-    pub fn try_sample_point(mut self) -> IslResult<Point> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn sample_point(&self) -> LimitResult<Option<Point>> {
+        let mut this = self.clone();
         let space = self.space().clone();
         let ctx = space.ctx();
         let tick = &mut || ctx.check_tick();
         tick()?;
-        RelationCore::underlying_set(&mut self.core);
-        let sample = sample::basic_set_sample_vec(&mut self.core, false, ctx.gbr(), tick)?;
-        Ok(make_point(space, sample))
+        RelationCore::underlying_set(&mut this.core);
+        let sample = sample::basic_set_sample_vec(&mut this.core, false, ctx.gbr(), tick)?;
+        Ok((!sample.is_empty()).then(|| make_point(space, sample)))
     }
 }
 
 impl Set {
-    sampling_point!();
-
-    /// Return a sample point, or a void point for an empty set.
+    /// Return a sample point, or None for an empty set.
     ///
     /// # Errors
     ///
-    /// Returns an error if sampling fails or the context interrupts it.
-    pub fn try_sample_point(self) -> IslResult<Point> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn sample_point(&self) -> LimitResult<Option<Point>> {
         self.ctx().check_tick()?;
         for part in self.basic_sets() {
-            let point = part.try_sample_point()?;
-            if !point.is_void() {
+            let point = part.sample_point()?;
+            if point.is_some() {
                 return Ok(point);
             }
         }
-        Ok(make_point(self.space().clone(), Vec::new()))
+        Ok(None)
     }
-}
-
-macro_rules! hull_methods {
-    ($basic:ty) => {
-        /// Make all implied equalities explicit.
-        ///
-        /// # Panics
-        ///
-        /// Panics if equality detection fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn detect_equalities(self) -> Self {
-            self.try_detect_equalities()
-                .expect("equality detection failed")
-        }
-
-        /// Return the affine hull.
-        ///
-        /// # Panics
-        ///
-        /// Panics if the hull computation fails or is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn affine_hull(self) -> $basic {
-            self.try_affine_hull().expect("affine hull failed")
-        }
-    };
 }
 
 macro_rules! basic_hull {
     ($ty:ty) => {
         impl $ty {
-            hull_methods!(Self);
-
             /// Make all implied equalities explicit.
             ///
             /// # Errors
             ///
-            /// Returns an error if equality detection fails or is interrupted.
-            pub fn try_detect_equalities(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn detect_equalities(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 RelationCore::run_pass(&mut self.core, &ctx, |data, tick| {
                     affine_hull::detect_equalities(data, ctx.gbr(), tick)
@@ -368,8 +273,9 @@ macro_rules! basic_hull {
             ///
             /// # Errors
             ///
-            /// Returns an error if the hull computation fails or is interrupted.
-            pub fn try_affine_hull(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn affine_hull(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 RelationCore::run_pass(&mut self.core, &ctx, |data, tick| {
                     affine_hull::basic_affine_hull(data, ctx.gbr(), tick)
@@ -389,7 +295,7 @@ fn remove_empty_at(core: &mut UnionCore, position: usize) {
     }
 }
 
-fn detect_union_equalities(core: &mut UnionCore, tick: &mut Tick<'_>) -> IslResult<()> {
+fn detect_union_equalities(core: &mut UnionCore, tick: &mut Tick<'_>) -> LimitResult<()> {
     let gbr = core.space.ctx().gbr();
     for i in (0..core.disjuncts.len()).rev() {
         tick()?;
@@ -402,7 +308,7 @@ fn detect_union_equalities(core: &mut UnionCore, tick: &mut Tick<'_>) -> IslResu
     Ok(())
 }
 
-fn local_affine_hull(part: &mut Rc<RelationCore>, tick: &mut Tick<'_>) -> IslResult<()> {
+fn local_affine_hull(part: &mut Rc<RelationCore>, tick: &mut Tick<'_>) -> LimitResult<()> {
     let gbr = part.space.ctx().gbr();
     let data = RelationCore::make_mut(part).data_mut();
     affine_hull::basic_affine_hull(data, gbr, tick)?;
@@ -413,7 +319,7 @@ fn local_affine_hull(part: &mut Rc<RelationCore>, tick: &mut Tick<'_>) -> IslRes
 pub(super) fn align_known_divs(
     parts: &mut [Rc<RelationCore>],
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     for part in &mut *parts {
         simplify::order_divs(RelationCore::make_mut(part).data_mut(), &mut *tick)?;
     }
@@ -436,7 +342,10 @@ pub(super) fn align_known_divs(
     Ok(())
 }
 
-fn union_affine_hull(mut core: Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<Rc<RelationCore>> {
+fn union_affine_hull(
+    mut core: Rc<UnionCore>,
+    tick: &mut Tick<'_>,
+) -> LimitResult<Rc<RelationCore>> {
     let core = UnionCore::make_mut(&mut core);
     detect_union_equalities(core, tick)?;
     for part in &mut core.disjuncts {
@@ -481,14 +390,13 @@ fn union_affine_hull(mut core: Rc<UnionCore>, tick: &mut Tick<'_>) -> IslResult<
 macro_rules! union_hull {
     ($union:ty, $basic:ty) => {
         impl $union {
-            hull_methods!($basic);
-
             /// Make all implied equalities explicit in each disjunct.
             ///
             /// # Errors
             ///
-            /// Returns an error if equality detection fails or is interrupted.
-            pub fn try_detect_equalities(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn detect_equalities(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -500,8 +408,9 @@ macro_rules! union_hull {
             ///
             /// # Errors
             ///
-            /// Returns an error if the hull computation fails or is interrupted.
-            pub fn try_affine_hull(self) -> IslResult<$basic> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn affine_hull(self) -> LimitResult<$basic> {
                 let ctx = self.ctx().clone();
                 let tick = &mut || ctx.check_tick();
                 tick()?;
@@ -518,17 +427,16 @@ fn basic_set_opt(
     objective: &Aff,
     maximize: bool,
     tick: &mut Tick<'_>,
-) -> IslResult<RawLpResult> {
-    if set.space() != objective.local_space().space() {
-        return Err(IslError::Invalid("objective and set spaces differ".into()));
-    }
+) -> LimitResult<RawLpResult> {
+    assert!(
+        set.space() == objective.local_space().space(),
+        "objective and set spaces differ"
+    );
     if objective
         .finite_parts()
         .is_none_or(|(denominator, _)| denominator != &1)
     {
-        return Err(IslError::Unsupported(
-            "expecting integer affine expression".into(),
-        ));
+        panic!("expecting integer affine expression");
     }
     let mut data = set.core.data.clone();
     let mut objective = objective.clone();
@@ -572,30 +480,18 @@ pub(crate) fn val_opt(current: Val, candidate: Val, maximize: bool) -> Val {
 }
 
 macro_rules! set_opt_methods {
-    ($name:ident, $try_name:ident, $dim_name:ident, $try_dim_name:ident, $max:literal, $docs:literal, $dim_docs:literal) => {
-        #[doc = $docs]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the contexts differ or optimization fails.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(&self, objective: &Aff) -> Val {
-            self.ctx().assert_same(objective.ctx());
-            self.$try_name(objective)
-                .expect("integer optimization failed")
-        }
-
+    ($name:ident, $dim_name:ident, $max:literal, $docs:literal, $dim_docs:literal) => {
         #[doc = $docs]
         ///
         /// # Errors
         ///
-        /// Returns an error for an incompatible or unsupported objective or when interrupted.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the contexts differ.
-        pub fn $try_name(&self, objective: &Aff) -> IslResult<Val> {
+        #[track_caller]
+        pub fn $name(&self, objective: &Aff) -> LimitResult<Val> {
             self.ctx().assert_same(objective.ctx());
             self.ctx().check_tick()?;
             self.integer_opt(objective, $max)
@@ -603,27 +499,16 @@ macro_rules! set_opt_methods {
 
         #[doc = $dim_docs]
         ///
-        /// # Panics
-        ///
-        /// Panics if optimization fails or the position is out of range.
-        #[must_use]
-        #[track_caller]
-        pub fn $dim_name(self, pos: usize) -> Val {
-            self.$try_dim_name(pos)
-                .expect("integer dimension optimization failed")
-        }
-
-        #[doc = $dim_docs]
-        ///
         /// # Errors
         ///
-        /// Returns an error for an out-of-range position or an interrupted optimization.
-        pub fn $try_dim_name(self, pos: usize) -> IslResult<Val> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn $dim_name(self, pos: usize) -> LimitResult<Val> {
             let ctx = self.ctx();
             ctx.check_tick()?;
             let space = self.space();
             if pos >= space.dim(SpaceDim::Set).unwrap_or(0) {
-                return Err(IslError::Invalid("set dimension out of range".into()));
+                panic!("set dimension out of range");
             }
             let mut row = vec![Int::zero(); 1 + space.total_dim()];
             row[1 + space.n_param() + pos] = Int::one();
@@ -641,18 +526,14 @@ macro_rules! set_opt_api {
     () => {
         set_opt_methods!(
             min_val,
-            try_min_val,
             dim_min_val,
-            try_dim_min_val,
             false,
             "Minimize an integer affine objective.",
             "Minimize a set coordinate."
         );
         set_opt_methods!(
             max_val,
-            try_max_val,
             dim_max_val,
-            try_dim_max_val,
             true,
             "Maximize an integer affine objective.",
             "Maximize a set coordinate."
@@ -663,7 +544,7 @@ macro_rules! set_opt_api {
 impl BasicSet {
     set_opt_api!();
 
-    fn integer_opt(&self, objective: &Aff, maximize: bool) -> IslResult<Val> {
+    fn integer_opt(&self, objective: &Aff, maximize: bool) -> LimitResult<Val> {
         let result = basic_set_opt(self, objective, maximize, &mut || self.ctx().check_tick())?;
         Ok(convert_ilp_result(self.ctx(), result, maximize))
     }
@@ -672,7 +553,7 @@ impl BasicSet {
 impl Set {
     set_opt_api!();
 
-    pub(crate) fn integer_opt(&self, objective: &Aff, maximize: bool) -> IslResult<Val> {
+    pub(crate) fn integer_opt(&self, objective: &Aff, maximize: bool) -> LimitResult<Val> {
         let mut set = self.clone();
         let mut objective = objective.clone();
         if !set
@@ -716,12 +597,12 @@ mod tests {
     fn expect_interruption<T: Debug>(
         ctx: &Context,
         limit: u64,
-        mut pass: impl FnMut(&mut Tick<'_>) -> IslResult<T>,
+        mut pass: impl FnMut(&mut Tick<'_>) -> LimitResult<T>,
     ) {
         assert_eq!(
             ctx.with_max_operations(limit, |ctx| pass(&mut || ctx.check_tick()))
                 .unwrap_err(),
-            IslError::QuotaExceeded {
+            crate::LimitError::QuotaExceeded {
                 max_operations: limit
             }
         );
@@ -734,7 +615,7 @@ mod tests {
             remaining = remaining.saturating_sub(1);
             ctx.check_tick()
         };
-        assert_eq!(pass(&mut tick).unwrap_err(), IslError::Aborted);
+        assert_eq!(pass(&mut tick).unwrap_err(), crate::LimitError::Aborted);
         assert!(token.is_cancelled());
         ctx.resume();
     }
@@ -809,11 +690,17 @@ mod tests {
             );
             let pos_union =
                 Set::from_basic_set(infeasible.clone()).union(Set::from_basic_set(positive));
-            assert_eq!(pos_union.min_val(&objective), ctx.val(5));
-            assert_eq!(pos_union.max_val(&objective), ctx.val(5));
+            assert_eq!(
+                pos_union.clone().unwrap().min_val(&objective).unwrap(),
+                ctx.val(5)
+            );
+            assert_eq!(pos_union.unwrap().max_val(&objective).unwrap(), ctx.val(5));
             let neg_union = Set::from_basic_set(infeasible).union(Set::from_basic_set(negative));
-            assert_eq!(neg_union.min_val(&objective), ctx.val(-5));
-            assert_eq!(neg_union.max_val(&objective), ctx.val(-5));
+            assert_eq!(
+                neg_union.clone().unwrap().min_val(&objective).unwrap(),
+                ctx.val(-5)
+            );
+            assert_eq!(neg_union.unwrap().max_val(&objective).unwrap(), ctx.val(-5));
         });
     }
 
@@ -826,12 +713,11 @@ mod tests {
                 local.clone(),
                 vec![Constraint::equality(local, ctx.int_vec([-3, 1]))],
             );
-            let point = Set::from_basic_set(basic).sample_point();
+            let point = Set::from_basic_set(basic).sample_point().unwrap().unwrap();
             assert_eq!(point.space(), &space);
             assert_eq!(point.coordinate(SetDim::Param, 0), ctx.val(3));
             let empty = Set::empty(SetSpace::try_from_space(space.clone()).unwrap()).sample_point();
-            assert!(empty.is_void());
-            assert_eq!(empty.space(), &space);
+            assert!(empty.unwrap().is_none());
         });
     }
 }

@@ -149,7 +149,7 @@ impl ResetUser {
                 affine.reset_domain_space(&space);
                 part = part.add_piece(domain, affine);
             }
-            result = result.try_add_pw_aff(part)?;
+            result = result.add_pw_aff(part)?;
         }
         Ok(result)
     }
@@ -173,7 +173,7 @@ impl ResetUser {
                 }
                 part = part.add_piece(domain, MultiAff::new_in_space(space.clone(), elements));
             }
-            result = result.try_add_pw_multi_aff(part)?;
+            result = result.add_pw_multi_aff(part)?;
         }
         Ok(result)
     }
@@ -189,12 +189,24 @@ mod tests {
         let id = ctx.anonymous_id_with_token(IdToken::fresh());
         let space = ctx.set_space(0, 1).set_tuple_id(id);
         let domain = UnionSet::from_set(Set::universe(space));
-        let identity =
-            UnionMap::from_union_pw_multi_aff(domain.clone().identity_union_pw_multi_aff());
+        let identity = UnionMap::from_union_pw_multi_aff(
+            domain.clone().identity_union_pw_multi_aff().unwrap(),
+        );
         let schedule = Schedule::from_domain(domain)
-            .insert_partial_schedule(MultiUnionPwAff::from_union_map(identity))
+            .insert_partial_schedule(
+                MultiUnionPwAff::from_union_map(identity.unwrap())
+                    .unwrap()
+                    .unwrap(),
+            )
             .strip_id_tokens();
-        assert!(schedule.map().domain().is_equal(schedule.domain()));
+        assert!(
+            schedule
+                .map()
+                .domain()
+                .unwrap()
+                .is_equal(schedule.domain())
+                .unwrap()
+        );
         let band = schedule.root().first_child();
         assert!(
             band.band_space()

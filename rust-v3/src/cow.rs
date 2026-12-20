@@ -83,7 +83,7 @@ mod tests {
             assert_eq!(outer_allocations(), 1);
             assert!(changed.is_rational());
             assert!(!preserved.is_rational());
-            assert!(preserved.is_universe());
+            assert!(preserved.is_universe().unwrap());
         });
     }
 
@@ -108,7 +108,7 @@ mod tests {
         assert_eq!(outer_allocations(), 0);
         assert_eq!(ctx.operations(), 0);
         assert!(sibling.ctx().same_context(&ctx));
-        assert!(sibling.is_universe());
+        assert!(sibling.is_universe().unwrap());
         assert_eq!(sibling.n_equality(), 0);
         assert_eq!(sibling.n_inequality(), 0);
         resume_unwind(panic);

@@ -152,7 +152,7 @@ fn matrix(
                 let expected = expected.next().unwrap();
                 let actual = match print(&mut printer) {
                     Ok(printer) => Some(printer.get_str()),
-                    Err(IslError::Unsupported(_)) => None,
+                    Err(IslError::__Bridge(_)) => None,
                     Err(e) => panic!("{kind}: {e}"),
                 };
                 assert_eq!(
@@ -239,7 +239,7 @@ fn stage5a_printer_matrix() {
     matrix(&ctx, "constraint", equality, None, |p| {
         p.try_print_constraint(&constraint)
     });
-    let point = singleton.sample_point();
+    let point = singleton.sample_point().unwrap().unwrap();
     matrix(&ctx, "point", equality, None, |p| p.try_print_point(&point));
     let void = isl::Point::void(point.set_space());
     matrix(&ctx, "point", "{ [i] : false }", None, |p| {
@@ -322,27 +322,39 @@ fn stage5a_operations_and_context_isolation() {
     });
     assert!(matches!(
         node.try_print(&mut printer(), &cancel),
-        Err(IslError::Aborted)
+        Err(IslError::Limit(isl::LimitError::Aborted))
     ));
     assert!(ctx.is_aborted());
-    assert_eq!(node.try_to_c_str(), Err(IslError::Aborted));
-    assert_eq!(node.try_to_str(), Err(IslError::Aborted));
+    assert_eq!(
+        node.try_to_c_str(),
+        Err(IslError::Limit(isl::LimitError::Aborted))
+    );
+    assert_eq!(
+        node.try_to_str(),
+        Err(IslError::Limit(isl::LimitError::Aborted))
+    );
     assert!(matches!(
         printer().try_print_ast_node(&node).map(|_| ()),
-        Err(IslError::Aborted)
+        Err(IslError::Limit(isl::LimitError::Aborted))
     ));
     ctx.resume();
     assert_eq!(
         ctx.with_max_operations(1, |_| node.try_to_str()),
-        Err(IslError::QuotaExceeded { max_operations: 1 })
+        Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+            max_operations: 1
+        }))
     );
     assert_eq!(
         ctx.with_max_operations(1, |_| node.try_to_c_str()),
-        Err(IslError::QuotaExceeded { max_operations: 1 })
+        Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+            max_operations: 1
+        }))
     );
     assert!(matches!(
         ctx.with_max_operations(1, |_| printer().try_print_ast_node(&node).map(|_| ())),
-        Err(IslError::QuotaExceeded { max_operations: 1 })
+        Err(IslError::Limit(isl::LimitError::QuotaExceeded {
+            max_operations: 1
+        }))
     ));
 }
 
@@ -356,8 +368,8 @@ fn c_pw_aff(ctx: &Context, repr: &str) -> isl::PwAff {
         let aff = super::stage3c_aff(domain.space().clone(), lines.next().unwrap());
         let piece = isl::PwAff::from_piece(domain, aff);
         result = Some(match result {
-            None => piece,
-            Some(previous) => previous.add_disjoint(piece),
+            None => piece.unwrap(),
+            Some(previous) => previous.add_disjoint(piece.unwrap()).unwrap(),
         });
     }
     assert!(lines.next().is_none());
@@ -392,17 +404,21 @@ fn stage5a_union_roundtrips() {
     let repr = "[n] -> { A[i] -> B[i + n] : 0 <= i < n; C[j] -> D[2j] }";
     let maps = c_map(&ctx, repr);
     roundtrip("union_map", repr, &maps.to_string());
-    let sets = maps.clone().domain();
+    let sets = maps.clone().domain().unwrap();
     roundtrip(
         "union_set",
         "[n] -> { A[i] : 0 <= i < n; C[j] }",
         &sets.to_string(),
     );
     let multi = maps.as_union_pw_multi_aff();
-    roundtrip("union_pw_multi_aff", repr, &multi.to_string());
+    roundtrip(
+        "union_pw_multi_aff",
+        repr,
+        &multi.unwrap().unwrap().to_string(),
+    );
 
     let expr = "[n] -> { A[i] -> [i + n] : 0 <= i < n; C[j] -> [2j] }";
-    let union = c_map(&ctx, expr).as_multi_union_pw_aff();
+    let union = c_map(&ctx, expr).as_multi_union_pw_aff().unwrap().unwrap();
     roundtrip("union_pw_aff", expr, &union.at(0).to_string());
     let expected = "[n] -> [{ A[i] -> [i + n] : 0 <= i < n; C[j] -> [2j] }]";
     roundtrip("multi_union_pw_aff", expected, &union.to_string());
@@ -572,7 +588,7 @@ fn stage5a_primitives_and_writer() {
     assert_eq!(*sink.0.borrow(), (expected.into_bytes(), 1));
     assert!(matches!(
         Printer::to_str(&ctx).try_yaml_next(),
-        Err(IslError::Invalid(_))
+        Err(IslError::__Bridge(_))
     ));
     let key = ctx.id("key");
     let note = ctx.id("note");
@@ -667,14 +683,14 @@ fn stage5a_affine_matrix() {
     matrix(&ctx, "pw_multi_aff", repr, None, |p| {
         p.try_print_pw_multi_aff(&pma)
     });
-    let mpa = isl::MultiPwAff::from_pw_multi_aff(pma);
+    let mpa = isl::MultiPwAff::from_pw_multi_aff(pma).unwrap();
     matrix(&ctx, "multi_pw_aff", repr, None, |p| {
         p.try_print_multi_pw_aff(&mpa)
     });
 
     let repr = "{ A[i] -> B[j] : i <= j <= i + 3 }";
     let map = c_map(&ctx, repr).as_map();
-    let value = map.range_simple_fixed_box_hull();
+    let value = map.unwrap().range_simple_fixed_box_hull().unwrap();
     matrix(&ctx, "fixed_box", &value.to_string(), None, |p| {
         p.try_print_fixed_box(&value)
     });

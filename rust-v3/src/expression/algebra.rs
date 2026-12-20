@@ -1,37 +1,33 @@
 //! Arithmetic and domain operations for piecewise affine expressions.
 
 use super::{
-    Aff, IslError, IslResult, LocalSpace, Map, MapSpace, MultiAff, MultiPwAff, PwAff, PwMultiAff,
-    Set, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val, check_named_alignment, domains_match,
+    Aff, LimitResult, LocalSpace, Map, MapSpace, MultiAff, MultiPwAff, PwAff, PwMultiAff, Set,
+    SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val, check_named_alignment, domains_match,
     expression_domain_space, multi_result_tuple, scalar_expression_space,
     set_universe_for_expression_domain,
 };
-use crate::math::subtract::operation;
+
 use crate::template::union::UnionGroupEntry;
 use crate::{ConstraintKind, IntoVal, Point};
-
-fn invalid(message: &str) -> IslError {
-    IslError::Invalid(message.into())
-}
 
 fn set_space(space: &Space) -> SetSpace {
     SetSpace::try_from_space(space.clone()).expect("set-shaped space")
 }
 
 macro_rules! binary {
-    ($name:ident, $fallible:ident, $arg:ty, $result:ty, |$this:ident, $other:ident| $body:block) => {
-        operation!($name, $fallible, $result, other: impl std::borrow::Borrow<$arg>);
-
+    ($name:ident, $arg:ty, $result:ty, |$this:ident, $other:ident| $body:block) => {
         #[doc = concat!("Compute `", stringify!($name), "`.")]
         ///
         /// # Errors
         ///
-        /// Returns an error for incompatible spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $fallible(self, other: impl std::borrow::Borrow<$arg>) -> IslResult<$result> {
+        #[track_caller]
+        #[allow(clippy::should_implement_trait)]
+        pub fn $name(self, other: impl std::borrow::Borrow<$arg>) -> LimitResult<$result> {
             let other = other.borrow().clone();
             self.ctx().assert_same(other.ctx());
             self.ctx().check_tick()?;
@@ -43,19 +39,19 @@ macro_rules! binary {
 }
 
 macro_rules! unary {
-    ($name:ident, $fallible:ident, $result:ty, |$this:ident| $body:block) => {
-        operation!($name, $fallible, $result);
-
+    ($name:ident, $result:ty, |$this:ident| $body:block) => {
         #[doc = concat!("Compute `", stringify!($name), "`.")]
         ///
         /// # Errors
         ///
-        /// Returns an error for invalid spaces or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the expression contains an invalid internal domain.
-        pub fn $fallible(self) -> IslResult<$result> {
+        #[track_caller]
+        #[allow(clippy::should_implement_trait)]
+        pub fn $name(self) -> LimitResult<$result> {
             self.ctx().check_tick()?;
             let $this = self;
             $body
@@ -64,28 +60,19 @@ macro_rules! unary {
 }
 
 macro_rules! scalar_operation {
-    ($name:ident, $fallible:ident, |$this:ident, $val:ident| $body:block) => {
-        #[doc = concat!("Panicking form of [`Self::", stringify!($fallible), "`].")]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the scalar is invalid or the context interrupts the computation.
-        #[must_use]
-        pub fn $name(self, value: impl IntoVal) -> Self {
-            self.$fallible(value)
-                .expect(concat!(stringify!($name), " failed"))
-        }
-
+    ($name:ident, |$this:ident, $val:ident| $body:block) => {
         #[doc = concat!("Apply `", stringify!($name), "` to the expression.")]
         ///
         /// # Errors
         ///
-        /// Returns an error for an invalid scalar or interruption.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the scalar belongs to a different context.
-        pub fn $fallible(self, value: impl IntoVal) -> IslResult<Self> {
+        #[track_caller]
+        #[allow(clippy::should_implement_trait)]
+        pub fn $name(self, value: impl IntoVal) -> LimitResult<Self> {
             let $val = value.into_val(self.ctx());
             self.ctx().check_tick()?;
             let $this = self;
@@ -96,11 +83,11 @@ macro_rules! scalar_operation {
 
 mod union;
 
-fn restrict(domain: Set, context: Set, params: bool) -> IslResult<Set> {
+fn restrict(domain: Set, context: Set, params: bool) -> LimitResult<Set> {
     if params {
-        domain.try_intersect_params(context)
+        domain.intersect_params(context)
     } else {
-        domain.try_intersect(context)
+        domain.intersect(context)
     }
 }
 
@@ -136,14 +123,14 @@ fn sort_unique<T>(
     pieces: impl Iterator<Item = (Set, T)>,
     compare: impl Fn(&T, &T) -> std::cmp::Ordering,
     equal: impl Fn(&T, &T) -> bool,
-) -> IslResult<Vec<(Set, T)>> {
+) -> LimitResult<Vec<(Set, T)>> {
     let mut pieces: Vec<_> = pieces.collect();
     pieces.sort_by(|(_, a), (_, b)| compare(a, b));
     for i in (1..pieces.len()).rev() {
         pieces[i].0.ctx().check_tick()?;
         if equal(&pieces[i - 1].1, &pieces[i].1) {
             let (domain, _) = pieces.remove(i);
-            pieces[i - 1].0 = pieces[i - 1].0.clone().try_union(domain)?;
+            pieces[i - 1].0 = pieces[i - 1].0.clone().union(domain)?;
         }
     }
     Ok(pieces)
@@ -155,25 +142,25 @@ fn update_lex_cells(
     right: &mut Set,
     right_original: &Set,
     better: Set,
-) -> IslResult<()> {
-    let left_winning = left.clone().try_subtract(better.clone())?;
+) -> LimitResult<()> {
+    let left_winning = left.clone().subtract(better.clone())?;
     let left_outside = left
         .clone()
-        .try_intersect(better.clone())?
-        .try_subtract(right_original.clone())?;
-    let right_winning = right.clone().try_intersect(better.clone())?;
+        .intersect(better.clone())?
+        .subtract(right_original.clone())?;
+    let right_winning = right.clone().intersect(better.clone())?;
     let right_outside = right
         .clone()
-        .try_subtract(better)?
-        .try_subtract(left_original.clone())?;
-    *left = left_winning.try_union(left_outside)?;
-    *right = right_winning.try_union(right_outside)?;
+        .subtract(better)?
+        .subtract(left_original.clone())?;
+    *left = left_winning.union(left_outside)?;
+    *right = right_winning.union(right_outside)?;
     Ok(())
 }
 
 macro_rules! piecewise_algebra {
     ($base:ty, $empty:expr, $compare:expr) => {
-        fn map_pieces(self, mut f: impl FnMut($base) -> IslResult<$base>) -> IslResult<Self> {
+        fn map_pieces(self, mut f: impl FnMut($base) -> LimitResult<$base>) -> LimitResult<Self> {
             let mut result = $empty(self.space().clone());
             for (domain, value) in self.into_pieces() {
                 result.ctx().check_tick()?;
@@ -182,58 +169,58 @@ macro_rules! piecewise_algebra {
             Ok(result)
         }
 
-        unary!(coalesce, try_coalesce, Self, |value| {
+        unary!(coalesce, Self, |value| {
             let mut result = $empty(value.space().clone());
             let pieces = sort_unique(value.into_pieces(), $compare, |a, b| a.plain_is_equal(b))?;
             for (domain, value) in pieces {
-                let domain = domain.try_coalesce()?;
+                let domain = domain.coalesce()?;
                 result = result.add_piece(domain, value);
             }
             Ok(result)
         });
 
-        fn align_pieces(left: Self, right: Self) -> IslResult<(Self, Self)> {
-            check_named_alignment(left.space(), right.space())?;
+        fn align_pieces(left: Self, right: Self) -> LimitResult<(Self, Self)> {
+            check_named_alignment(left.space(), right.space());
             let left = left.align_params(right.space());
             let right = right.align_params(left.space());
             if left.space() != right.space() {
-                return Err(invalid("piecewise expression spaces differ"));
+                panic!("piecewise expression spaces differ");
             }
             Ok((left, right))
         }
 
-        fn with_domain(self, domain: Set, params: bool, remove: bool) -> IslResult<Self> {
-            check_named_alignment(self.space(), domain.space())?;
+        fn with_domain(self, domain: Set, params: bool, remove: bool) -> LimitResult<Self> {
+            check_named_alignment(self.space(), domain.space());
             let value = self.align_params(domain.space());
             let domain = domain.align_params_to(value.space());
             if !params && !domains_match(value.space(), domain.space()) {
-                return Err(invalid("piecewise expression domain space differs"));
+                panic!("piecewise expression domain space differs");
             }
             let mut result = $empty(value.space().clone());
             for (piece, item) in value.into_pieces() {
                 result.ctx().check_tick()?;
                 let piece = if remove {
-                    piece.try_subtract(domain.clone())?
+                    piece.subtract(domain.clone())?
                 } else {
                     restrict(piece, domain.clone(), params)?
                 };
-                if !piece.try_is_empty()? {
+                if !piece.is_empty()? {
                     result = result.add_piece(piece, item);
                 }
             }
             Ok(result)
         }
 
-        fn gist_pieces(self, context: Set, params: bool) -> IslResult<Self> {
-            check_named_alignment(self.space(), context.space())?;
+        fn gist_pieces(self, context: Set, params: bool) -> LimitResult<Self> {
+            check_named_alignment(self.space(), context.space());
             let aligned = self.align_params(context.space());
             let context = context.align_params_to(aligned.space());
             if params {
                 if !context.space().is_params() {
-                    return Err(invalid("expecting parameter domain"));
+                    panic!("expecting parameter domain");
                 }
             } else if !domains_match(aligned.space(), context.space()) {
-                return Err(invalid("piecewise expression domain space differs"));
+                panic!("piecewise expression domain space differs");
             }
             let mut sorted = Vec::with_capacity(aligned.len());
             for pair in aligned.pieces() {
@@ -247,7 +234,7 @@ macro_rules! piecewise_algebra {
                 if let Some((prior, previous)) = pieces.last_mut()
                     && previous.plain_is_equal(&value)
                 {
-                    *prior = prior.clone().try_union(domain)?;
+                    *prior = prior.clone().union(domain)?;
                 } else {
                     pieces.push((domain, value));
                 }
@@ -260,19 +247,19 @@ macro_rules! piecewise_algebra {
                     }));
             }
             let mut result = $empty(aligned.space().clone());
-            let context = context.try_compute_divs()?;
+            let context = context.compute_divs()?;
             for (domain, value) in pieces {
                 result.ctx().check_tick()?;
                 let intersection = restrict(domain.clone(), context.clone(), params)?;
-                if intersection.try_is_empty()? {
+                if intersection.is_empty()? {
                     continue;
                 }
                 let domain = if params {
-                    domain.try_gist_params(context.clone())?
+                    domain.gist_params(context.clone())?
                 } else {
-                    domain.try_gist(context.clone())?
+                    domain.gist(context.clone())?
                 };
-                let value = value.try_gist(intersection)?;
+                let value = value.gist(intersection)?;
                 result = result.add_piece(domain, value);
             }
             Ok(result)
@@ -282,26 +269,26 @@ macro_rules! piecewise_algebra {
             self,
             other: Self,
             union: bool,
-            mut combine: impl FnMut(Self, Set, $base, $base) -> IslResult<Self>,
-        ) -> IslResult<Self> {
+            mut combine: impl FnMut(Self, Set, $base, $base) -> LimitResult<Self>,
+        ) -> LimitResult<Self> {
             let (left, right) = Self::align_pieces(self, other)?;
             let mut result = $empty(left.space().clone());
             for (domain, value) in left.pieces() {
                 for (other_domain, other_value) in right.pieces() {
                     result.ctx().check_tick()?;
-                    let shared = domain.clone().try_intersect(other_domain)?;
-                    if !shared.try_is_empty()? {
+                    let shared = domain.clone().intersect(other_domain)?;
+                    if !shared.is_empty()? {
                         result = combine(result, shared, value.clone(), other_value)?;
                     }
                 }
             }
             if union {
-                let left_domain = left.domain();
-                let right_domain = right.domain();
+                let left_domain = left.domain()?;
+                let right_domain = right.domain()?;
                 for (pieces, exclude) in [(left, right_domain), (right, left_domain)] {
                     for (domain, value) in pieces.into_pieces() {
                         result.ctx().check_tick()?;
-                        let domain = domain.try_subtract(exclude.clone())?;
+                        let domain = domain.subtract(exclude.clone())?;
                         result = result.add_piece(domain, value);
                     }
                 }
@@ -309,85 +296,67 @@ macro_rules! piecewise_algebra {
             Ok(result)
         }
 
-        unary!(params, try_params, Set, |value| {
-            value.domain().try_params()
+        unary!(params, Set, |value| { value.domain()?.params() });
+
+        binary!(intersect_params, Set, Self, |value, context| {
+            value.with_domain(context, true, false)
         });
 
-        binary!(
-            intersect_params,
-            try_intersect_params,
-            Set,
-            Self,
-            |value, context| { value.with_domain(context, true, false) }
-        );
+        binary!(subtract_domain, Set, Self, |value, context| {
+            value.with_domain(context, false, true)
+        });
 
-        binary!(
-            subtract_domain,
-            try_subtract_domain,
-            Set,
-            Self,
-            |value, context| { value.with_domain(context, false, true) }
-        );
-
-        binary!(gist, try_gist, Set, Self, |value, context| {
+        binary!(gist, Set, Self, |value, context| {
             value.gist_pieces(context, false)
         });
 
-        binary!(gist_params, try_gist_params, Set, Self, |value, context| {
+        binary!(gist_params, Set, Self, |value, context| {
             value.gist_pieces(context, true)
         });
 
-        /// Negate every piece.
-        #[must_use]
-        #[allow(clippy::should_implement_trait)]
-        pub fn neg(self) -> Self {
-            let result = $empty(self.space().clone());
-            self.into_pieces().fold(result, |pw, (domain, value)| {
-                pw.add_piece(domain, value.neg())
-            })
-        }
+        unary!(neg, Self, |pw| { pw.map_pieces(|value| Ok(value.neg())) });
 
-        scalar_operation!(scale_val, try_scale_val, |pw, value| {
+        scalar_operation!(scale_val, |pw, value| {
             if !value.is_finite() {
-                return Err(invalid("scale factor must be rational"));
+                panic!("scale factor must be rational");
             }
-            pw.map_pieces(|piece| piece.try_scale_val(&value))
+            pw.map_pieces(|piece| Ok(piece.scale_val(&value)))
         });
 
-        scalar_operation!(scale_down_val, try_scale_down_val, |pw, value| {
+        scalar_operation!(scale_down_val, |pw, value| {
             if !value.is_finite() || !value.is_positive() {
-                return Err(invalid("scale divisor must be positive and rational"));
+                panic!("scale divisor must be positive and rational");
             }
-            pw.map_pieces(|piece| piece.try_scale_down_val(&value))
+            pw.map_pieces(|piece| Ok(piece.scale_down_val(&value)))
         });
 
-        binary!(add, try_add, Self, Self, |left, right| {
+        binary!(add, Self, Self, |left, right| {
             left.zip_pieces(right, false, |pw, domain, a, b| {
-                Ok(pw.add_piece(domain, a.try_add(b)?))
+                Ok(pw.add_piece(domain, a.add(b)))
             })
         });
 
-        binary!(sub, try_sub, Self, Self, |left, right| {
+        binary!(sub, Self, Self, |left, right| {
             left.zip_pieces(right, false, |pw, domain, a, b| {
-                Ok(pw.add_piece(domain, a.try_sub(b)?))
+                Ok(pw.add_piece(domain, a.sub(b)))
             })
         });
 
-        binary!(union_add, try_union_add, Self, Self, |left, right| {
+        binary!(union_add, Self, Self, |left, right| {
             left.zip_pieces(right, true, |pw, domain, a, b| {
-                Ok(pw.add_piece(domain, a.try_add(b)?))
+                Ok(pw.add_piece(domain, a.add(b)))
             })
         });
     };
 }
 
 macro_rules! extrema {
-    ($name:ident, $fallible:ident, $order:ident, $union:literal) => {
-        binary!($name, $fallible, Self, Self, |left, right| {
+    ($name:ident, $order:ident, $union:literal) => {
+        binary!($name, Self, Self, |left, right| {
             left.zip_pieces(right, $union, |pw, domain, a, b| {
                 let select = a.clone().$order(b.clone())?;
-                let first = domain.clone().try_intersect(select.clone())?;
-                let second = domain.try_subtract(select)?;
+                let first = domain.clone().intersect(select.clone())?;
+                let second = domain.subtract(select)?;
                 Ok(pw.add_piece(first, a).add_piece(second, b))
             })
         });
@@ -403,7 +372,7 @@ enum ScalarTest {
 }
 
 impl ScalarTest {
-    fn select(self, domain: Set, value: Aff) -> IslResult<Set> {
+    fn select(self, domain: Set, value: Aff) -> LimitResult<Set> {
         if value.is_nan() {
             return Ok(Set::empty(domain.set_space()));
         }
@@ -413,16 +382,12 @@ impl ScalarTest {
             Self::Nonnegative | Self::Positive => ConstraintKind::Inequality,
         };
         let strict = matches!(self, Self::Positive);
-        if strict && rational {
-            return Err(IslError::Unsupported(
-                "positive locus on a rational domain".into(),
-            ));
-        }
+        assert!(!(strict && rational), "positive locus on a rational domain");
         let locus = Set::from_basic_set(value.try_relation(kind, strict, rational)?);
         if matches!(self, Self::Nonzero) {
-            domain.try_subtract(locus)
+            domain.subtract(locus)
         } else {
-            domain.try_intersect(locus)
+            domain.intersect(locus)
         }
     }
 }
@@ -438,32 +403,32 @@ enum ScalarOrder {
 }
 
 impl ScalarOrder {
-    fn select(self, domain: Set, left: Aff, right: Aff) -> IslResult<Set> {
+    fn select(self, domain: Set, left: Aff, right: Aff) -> LimitResult<Set> {
         let value = if matches!(self, Self::Less | Self::LessEqual) {
-            right.try_sub(left)?
+            right.sub(left)
         } else {
-            left.try_sub(right)?
+            left.sub(right)
         };
         match self {
             Self::Equal => ScalarTest::Zero.select(domain, value),
             Self::LessEqual | Self::GreaterEqual => ScalarTest::Nonnegative.select(domain, value),
             Self::Less | Self::Greater => {
-                ScalarTest::Nonnegative.select(domain, value.try_add_constant_val(-1)?)
+                ScalarTest::Nonnegative.select(domain, value.add_constant_val(-1))
             }
             Self::NotEqual => {
                 let positive = ScalarTest::Nonnegative
-                    .select(domain.clone(), value.clone().try_add_constant_val(-1)?)?;
-                let negative = ScalarTest::Nonnegative
-                    .select(domain, value.neg().try_add_constant_val(-1)?)?;
-                positive.try_union(negative)
+                    .select(domain.clone(), value.clone().add_constant_val(-1))?;
+                let negative =
+                    ScalarTest::Nonnegative.select(domain, value.neg().add_constant_val(-1))?;
+                positive.union(negative)
             }
         }
     }
 }
 
 macro_rules! comparison {
-    ($name:ident, $fallible:ident, $order:ident, $result:ty, $method:ident) => {
-        binary!($name, $fallible, Self, $result, |left, right| {
+    ($name:ident, $order:ident, $result:ty, $method:ident) => {
+        binary!($name, Self, $result, |left, right| {
             left.$method(right, ScalarOrder::$order)
         });
     };
@@ -474,29 +439,21 @@ impl PwAff {
 
     /// Construct an expression with a single piece.
     ///
-    /// # Panics
-    ///
-    /// Panics if the spaces are incompatible or the context interrupts the operation.
-    #[must_use]
-    pub fn from_piece(domain: Set, value: Aff) -> Self {
-        Self::try_from_piece(domain, value).expect("invalid affine piece")
-    }
-
-    /// Construct an expression with a single piece.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_from_piece(domain: Set, value: Aff) -> IslResult<Self> {
+    #[track_caller]
+    pub fn from_piece(domain: Set, value: Aff) -> LimitResult<Self> {
         domain.ctx().assert_same(value.ctx());
         domain.ctx().check_tick()?;
-        if domain.space() != value.local_space().space() {
-            return Err(invalid("affine piece has a different domain space"));
-        }
+        assert!(
+            domain.space() == value.local_space().space(),
+            "affine piece has a different domain space"
+        );
         Ok(Self::empty(domain.set_space()).add_piece(domain, value))
     }
 
@@ -504,9 +461,12 @@ impl PwAff {
     ///
     /// # Panics
     ///
-    /// Panics if the scalar is invalid or the context interrupts the operation.
-    #[must_use]
-    pub fn val_on_domain(domain: Set, value: impl IntoVal) -> Self {
+    /// Panics if the scalar is invalid.
+    ///
+    /// # Errors
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn val_on_domain(domain: Set, value: impl IntoVal) -> LimitResult<Self> {
         let affine = Aff::val_on_domain(LocalSpace::from(domain.space().clone()), value);
         Self::from_piece(domain, affine)
     }
@@ -539,125 +499,98 @@ impl PwAff {
 
     /// Evaluate the expression at a point.
     ///
-    /// # Panics
-    ///
-    /// Panics if the spaces differ or the context interrupts evaluation.
-    #[must_use]
-    pub fn eval(&self, point: &Point) -> Val {
-        self.try_eval(point)
-            .expect("piecewise affine evaluation failed")
-    }
-
-    /// Evaluate the expression at a point.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_eval(&self, point: &Point) -> IslResult<Val> {
+    #[track_caller]
+    pub fn eval(&self, point: &Point) -> LimitResult<Val> {
         self.ctx().assert_same(point.ctx());
         self.ctx().check_tick()?;
-        check_named_alignment(self.domain_space(), point.space())?;
+        check_named_alignment(self.domain_space(), point.space());
         let value = self.clone().align_params(point.space());
-        if value.domain_space() != point.space() {
-            return Err(invalid("point and piecewise affine domain spaces differ"));
-        }
+        assert!(
+            value.domain_space() == point.space(),
+            "point and piecewise affine domain spaces differ"
+        );
         if point.is_void() {
             return Ok(self.ctx().val_nan());
         }
         for (domain, value) in value.pieces() {
-            if domain.try_contains_point(point)? {
-                return value.try_eval(point);
+            if domain.contains_point(point)? {
+                return Ok(value.eval(point));
             }
         }
         Ok(self.ctx().val_nan())
     }
 
-    binary!(
-        intersect_domain,
-        try_intersect_domain,
-        Set,
-        Self,
-        |value, context| {
-            let params = context.space().is_params();
-            value.with_domain(context, params, false)
-        }
-    );
-
-    unary!(floor, try_floor, Self, |value| {
-        value.map_pieces(Aff::try_floor)
-    });
-    unary!(ceil, try_ceil, Self, |value| {
-        value.map_pieces(Aff::try_ceil)
+    binary!(intersect_domain, Set, Self, |value, context| {
+        let params = context.space().is_params();
+        value.with_domain(context, params, false)
     });
 
-    scalar_operation!(mod_val, try_mod_val, |pw, value| {
-        if !value.is_integer() || !value.is_positive() {
-            return Err(invalid("modulus must be a positive integer"));
-        }
-        pw.map_pieces(|piece| piece.try_mod_val(&value))
+    unary!(floor, Self, |value| { value.map_pieces(|a| Ok(a.floor())) });
+    unary!(ceil, Self, |value| { value.map_pieces(|a| Ok(a.ceil())) });
+
+    scalar_operation!(mod_val, |pw, value| {
+        assert!(
+            value.is_integer() && value.is_positive(),
+            "modulus must be a positive integer"
+        );
+        pw.map_pieces(|piece| Ok(piece.mod_val(&value)))
     });
 
-    scalar_operation!(add_constant_val, try_add_constant_val, |pw, value| {
-        if !value.is_finite() && !value.is_nan() {
-            return Err(invalid("constant must be rational"));
-        }
-        pw.map_pieces(|piece| piece.try_add_constant_val(&value))
+    scalar_operation!(add_constant_val, |pw, value| {
+        assert!(
+            value.is_finite() || value.is_nan(),
+            "constant must be rational"
+        );
+        pw.map_pieces(|piece| Ok(piece.add_constant_val(&value)))
     });
 
-    binary!(min, try_min, Self, Self, |left, right| {
-        left.min_or_max(right, Aff::try_le_set)
+    binary!(min, Self, Self, |left, right| {
+        left.min_or_max(right, Aff::le_set)
     });
 
-    binary!(max, try_max, Self, Self, |left, right| {
-        left.min_or_max(right, Aff::try_ge_set)
+    binary!(max, Self, Self, |left, right| {
+        left.min_or_max(right, Aff::ge_set)
     });
 
     fn min_or_max(
         self,
         other: Self,
-        compare: impl Fn(Aff, Aff) -> IslResult<Set>,
-    ) -> IslResult<Self> {
+        compare: impl Fn(Aff, Aff) -> LimitResult<Set>,
+    ) -> LimitResult<Self> {
         let (left, right) = Self::align_pieces(self, other)?;
         if left.involves_nan() || right.involves_nan() {
-            let domain = left.domain().try_intersect(right.domain())?;
+            let domain = left.domain()?.intersect(right.domain()?)?;
             let nan = Aff::nan_on_domain(LocalSpace::from(domain.space().clone()));
             return Ok(Self::empty_in_space(left.space().clone()).add_piece(domain, nan));
         }
         left.zip_pieces(right, false, |pw, domain, a, b| {
             let select = compare(a.clone(), b.clone())?;
-            let first = domain.clone().try_intersect(select.clone())?;
-            let second = domain.try_subtract(select)?;
+            let first = domain.clone().intersect(select.clone())?;
+            let second = domain.subtract(select)?;
             Ok(pw.add_piece(first, a).add_piece(second, b))
         })
     }
-    extrema!(union_min, try_union_min, try_le_set, true);
-    extrema!(union_max, try_union_max, try_ge_set, true);
-
-    /// Select the first expression where this condition is nonzero.
-    ///
-    /// # Panics
-    ///
-    /// Panics if spaces differ or the context interrupts the operation.
-    #[must_use]
-    pub fn cond(self, on_true: Self, on_false: Self) -> Self {
-        self.try_cond(on_true, on_false)
-            .expect("invalid conditional expression")
-    }
+    extrema!(union_min, le_set, true);
+    extrema!(union_max, ge_set, true);
 
     /// Select the first expression where this condition is nonzero.
     ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_cond(self, on_true: Self, on_false: Self) -> IslResult<Self> {
+    #[track_caller]
+    pub fn cond(self, on_true: Self, on_false: Self) -> LimitResult<Self> {
         self.ctx().assert_same(on_true.ctx());
         self.ctx().assert_same(on_false.ctx());
         self.ctx().check_tick()?;
@@ -667,116 +600,95 @@ impl PwAff {
             )));
         }
         let (on_true, on_false) = Self::align_pieces(on_true, on_false)?;
-        let nonzero = self.clone().try_non_zero_set()?;
-        let zero = self.try_zero_set()?;
+        let nonzero = self.clone().non_zero_set()?;
+        let zero = self.zero_set()?;
         on_true
-            .try_intersect_domain(nonzero)?
-            .try_add_disjoint(on_false.try_intersect_domain(zero)?)
+            .intersect_domain(nonzero)?
+            .add_disjoint(on_false.intersect_domain(zero)?)
     }
 
-    fn sign_set(self, condition: ScalarTest) -> IslResult<Set> {
+    fn sign_set(self, condition: ScalarTest) -> LimitResult<Set> {
         let mut result = Set::empty(set_space(self.domain_space()));
         for (domain, value) in self.into_pieces() {
             result.ctx().check_tick()?;
-            result = result.try_union(condition.select(domain, value)?)?;
+            result = result.union(condition.select(domain, value)?)?;
         }
         Ok(result)
     }
 
-    unary!(pos_set, try_pos_set, Set, |pw| {
-        pw.sign_set(ScalarTest::Positive)
-    });
-    unary!(nonneg_set, try_nonneg_set, Set, |pw| {
+    unary!(pos_set, Set, |pw| { pw.sign_set(ScalarTest::Positive) });
+    unary!(nonneg_set, Set, |pw| {
         pw.sign_set(ScalarTest::Nonnegative)
     });
-    unary!(zero_set, try_zero_set, Set, |pw| {
-        pw.sign_set(ScalarTest::Zero)
-    });
-    unary!(non_zero_set, try_non_zero_set, Set, |pw| {
-        pw.sign_set(ScalarTest::Nonzero)
-    });
+    unary!(zero_set, Set, |pw| { pw.sign_set(ScalarTest::Zero) });
+    unary!(non_zero_set, Set, |pw| { pw.sign_set(ScalarTest::Nonzero) });
 
-    fn compare_set(self, other: Self, compare: ScalarOrder) -> IslResult<Set> {
-        check_named_alignment(self.space(), other.space())?;
+    fn compare_set(self, other: Self, compare: ScalarOrder) -> LimitResult<Set> {
+        check_named_alignment(self.space(), other.space());
         let left = self.align_params(other.space());
         let right = other.align_params(left.space());
-        if left.domain_space() != right.domain_space() {
-            return Err(invalid("comparison domains differ"));
-        }
+        assert!(
+            left.domain_space() == right.domain_space(),
+            "comparison domains differ"
+        );
         let mut result = Set::empty(set_space(left.domain_space()));
         for (domain, value) in left.pieces() {
             for (other_domain, other_value) in right.pieces() {
                 result.ctx().check_tick()?;
-                let common = domain.clone().try_intersect(other_domain)?;
-                result = result.try_union(compare.select(common, value.clone(), other_value)?)?;
+                let common = domain.clone().intersect(other_domain)?;
+                result = result.union(compare.select(common, value.clone(), other_value)?)?;
             }
         }
         Ok(result)
     }
 
-    fn compare_map(self, other: Self, compare: ScalarOrder) -> IslResult<Map> {
-        check_named_alignment(self.space(), other.space())?;
+    fn compare_map(self, other: Self, compare: ScalarOrder) -> LimitResult<Map> {
+        check_named_alignment(self.space(), other.space());
         let left = self.align_params(other.space());
         let right = other.align_params(left.space());
         let left_space = set_space(left.domain_space());
         let right_space = set_space(right.domain_space());
-        if !left_space.is_proper_set() || !right_space.is_proper_set() {
-            return Err(invalid("comparison requires proper set domains"));
-        }
+        assert!(
+            left_space.is_proper_set() && right_space.is_proper_set(),
+            "comparison requires proper set domains"
+        );
         let space = MapSpace::from_domain_and_range(left_space.clone(), right_space.clone());
         let wrapped = space.clone().wrap();
-        let a = projection(wrapped.clone(), left_space, 0)?;
+        let a = projection(wrapped.clone(), left_space, 0);
         let offset = left.domain_space().dim(SpaceDim::Set).unwrap_or(0);
-        let b = projection(wrapped, right_space, offset)?;
-        left.try_pullback_multi_aff(a)?
-            .compare_set(right.try_pullback_multi_aff(b)?, compare)?
-            .try_unwrap()
+        let b = projection(wrapped, right_space, offset);
+        Ok(left
+            .pullback_multi_aff(a)?
+            .compare_set(right.pullback_multi_aff(b)?, compare)?
+            .unwrap())
     }
 
-    comparison!(eq_set, try_eq_set, Equal, Set, compare_set);
-    comparison!(ne_set, try_ne_set, NotEqual, Set, compare_set);
-    comparison!(le_set, try_le_set, LessEqual, Set, compare_set);
-    comparison!(lt_set, try_lt_set, Less, Set, compare_set);
-    comparison!(ge_set, try_ge_set, GreaterEqual, Set, compare_set);
-    comparison!(gt_set, try_gt_set, Greater, Set, compare_set);
+    comparison!(eq_set, Equal, Set, compare_set);
+    comparison!(ne_set, NotEqual, Set, compare_set);
+    comparison!(le_set, LessEqual, Set, compare_set);
+    comparison!(lt_set, Less, Set, compare_set);
+    comparison!(ge_set, GreaterEqual, Set, compare_set);
+    comparison!(gt_set, Greater, Set, compare_set);
 
-    comparison!(eq_map, try_eq_map, Equal, Map, compare_map);
-    comparison!(le_map, try_le_map, LessEqual, Map, compare_map);
-    comparison!(lt_map, try_lt_map, Less, Map, compare_map);
-    comparison!(ge_map, try_ge_map, GreaterEqual, Map, compare_map);
-    comparison!(gt_map, try_gt_map, Greater, Map, compare_map);
+    comparison!(eq_map, Equal, Map, compare_map);
+    comparison!(le_map, LessEqual, Map, compare_map);
+    comparison!(lt_map, Less, Map, compare_map);
+    comparison!(ge_map, GreaterEqual, Map, compare_map);
+    comparison!(gt_map, Greater, Map, compare_map);
 
-    binary!(
-        pullback_multi_aff,
-        try_pullback_multi_aff,
-        MultiAff,
-        Self,
-        |outer, inner| {
-            let value = PwMultiAff::from_pw_aff(outer).try_pullback_multi_aff(inner)?;
-            Ok(Self::scalar_component(value, 0, true))
-        }
-    );
+    binary!(pullback_multi_aff, MultiAff, Self, |outer, inner| {
+        let value = PwMultiAff::from_pw_aff(outer).pullback_multi_aff(inner)?;
+        Ok(Self::scalar_component(value, 0, true))
+    });
 
-    binary!(
-        pullback_pw_multi_aff,
-        try_pullback_pw_multi_aff,
-        PwMultiAff,
-        Self,
-        |outer, inner| {
-            let value = PwMultiAff::from_pw_aff(outer).try_pullback_pw_multi_aff(inner)?;
-            Ok(Self::scalar_component(value, 0, true))
-        }
-    );
+    binary!(pullback_pw_multi_aff, PwMultiAff, Self, |outer, inner| {
+        let value = PwMultiAff::from_pw_aff(outer).pullback_pw_multi_aff(inner)?;
+        Ok(Self::scalar_component(value, 0, true))
+    });
 
-    binary!(
-        pullback_multi_pw_aff,
-        try_pullback_multi_pw_aff,
-        MultiPwAff,
-        Self,
-        |outer, inner| {
-            outer.try_pullback_pw_multi_aff(PwMultiAff::try_from_multi_pw_aff(inner)?)
-        }
-    );
+    binary!(pullback_multi_pw_aff, MultiPwAff, Self, |outer, inner| {
+        outer.pullback_pw_multi_aff(PwMultiAff::from_multi_pw_aff(inner)?)
+    });
 
     fn scalar_component(value: PwMultiAff, position: usize, preserve_space: bool) -> Self {
         let space = if preserve_space {
@@ -792,19 +704,19 @@ impl PwAff {
     }
 }
 
-fn projection(domain: SetSpace, range: SetSpace, start: usize) -> IslResult<MultiAff> {
+fn projection(domain: SetSpace, range: SetSpace, start: usize) -> MultiAff {
     let n = range.as_space().dim(SpaceDim::Set).unwrap_or(0);
     let space = MapSpace::from_domain_and_range(domain.clone(), range);
     let local = LocalSpace::from(domain.into_space());
     let elements = (start..start + n)
-        .map(|position| Aff::try_var_on_domain(local.clone(), SetDim::Set, position))
-        .collect::<IslResult<_>>()?;
-    Ok(MultiAff::new(space, elements))
+        .map(|position| Aff::var_on_domain(local.clone(), SetDim::Set, position))
+        .collect();
+    MultiAff::new(space, elements)
 }
 
 impl Set {
-    unary!(indicator_function, try_indicator_function, PwAff, |set| {
-        let complement = set.clone().try_complement()?;
+    unary!(indicator_function, PwAff, |set| {
+        let complement = set.clone().complement()?;
         let local = LocalSpace::from(set.space().clone());
         Ok(PwAff::empty(set.set_space())
             .add_piece(set, Aff::val_on_domain(local.clone(), 1))
@@ -821,29 +733,21 @@ impl PwMultiAff {
 
     /// Construct a piecewise mapping from a single domain and mapping.
     ///
-    /// # Panics
-    ///
-    /// Panics if the spaces are incompatible or the context interrupts the operation.
-    #[must_use]
-    pub fn from_piece(domain: Set, value: MultiAff) -> Self {
-        Self::try_from_piece(domain, value).expect("invalid multi-affine piece")
-    }
-
-    /// Construct a piecewise mapping from a single domain and mapping.
-    ///
     /// # Errors
     ///
-    /// Returns an error for incompatible spaces or interruption.
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
     ///
     /// # Panics
     ///
     /// Panics if the operands belong to different contexts.
-    pub fn try_from_piece(domain: Set, value: MultiAff) -> IslResult<Self> {
+    #[track_caller]
+    pub fn from_piece(domain: Set, value: MultiAff) -> LimitResult<Self> {
         domain.ctx().assert_same(value.ctx());
         domain.ctx().check_tick()?;
-        if !domains_match(value.space(), domain.space()) {
-            return Err(invalid("multi-affine piece has a different domain space"));
-        }
+        assert!(
+            domains_match(value.space(), domain.space()),
+            "multi-affine piece has a different domain space"
+        );
         Ok(empty_multi(value.space().clone()).add_piece(domain, value))
     }
 
@@ -880,20 +784,11 @@ impl PwMultiAff {
 
     /// Convert separate coordinate partitions into one common partition.
     ///
-    /// # Panics
-    ///
-    /// Panics if the conversion is interrupted.
-    #[must_use]
-    pub fn from_multi_pw_aff(value: MultiPwAff) -> Self {
-        Self::try_from_multi_pw_aff(value).expect("piecewise partition conversion failed")
-    }
-
-    /// Convert separate coordinate partitions into one common partition.
-    ///
     /// # Errors
     ///
-    /// Returns an error if the conversion is interrupted.
-    pub fn try_from_multi_pw_aff(value: MultiPwAff) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn from_multi_pw_aff(value: MultiPwAff) -> LimitResult<Self> {
         let (space, elements, domain) = value.core.into_parts();
         space.ctx().check_tick()?;
         let domain = domain.unwrap_or_else(|| set_universe_for_expression_domain(&space));
@@ -903,8 +798,8 @@ impl PwMultiAff {
             for (domain, tuple) in pieces {
                 for (other, component) in item.pieces() {
                     space.ctx().check_tick()?;
-                    let common = domain.clone().try_intersect(other)?;
-                    if !common.try_is_empty()? {
+                    let common = domain.clone().intersect(other)?;
+                    if !common.is_empty()? {
                         let mut tuple = tuple.clone();
                         tuple.push(component);
                         next.push((common, tuple));
@@ -922,52 +817,42 @@ impl PwMultiAff {
 
     /// Extract one scalar coordinate.
     ///
-    /// # Panics
-    ///
-    /// Panics if the coordinate is out of bounds or the context interrupts the operation.
-    #[must_use]
-    pub fn pw_aff_at(&self, position: usize) -> PwAff {
-        self.try_pw_aff_at(position)
-            .expect("piecewise coordinate out of bounds")
-    }
-
-    /// Extract one scalar coordinate.
-    ///
     /// # Errors
     ///
-    /// Returns an error for an invalid coordinate or interruption.
-    pub fn try_pw_aff_at(&self, position: usize) -> IslResult<PwAff> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the coordinate index is out of bounds.
+    pub fn pw_aff_at(&self, position: usize) -> LimitResult<PwAff> {
         self.ctx().check_tick()?;
         let n = self
             .space()
             .tuple_dim(multi_result_tuple(self.space()))
             .unwrap_or(0);
-        if position >= n {
-            return Err(invalid("piecewise coordinate out of bounds"));
-        }
+        assert!(position < n, "piecewise coordinate out of bounds");
         for _ in self.pieces() {
             self.ctx().check_tick()?;
         }
         Ok(PwAff::scalar_component(self.clone(), position, false))
     }
 
-    binary!(union_lexmin, try_union_lexmin, Self, Self, |left, right| {
-        left.lex_union(right, MultiAff::try_lex_le_set)
+    binary!(union_lexmin, Self, Self, |left, right| {
+        left.lex_union(right, MultiAff::lex_le_set)
     });
-    binary!(union_lexmax, try_union_lexmax, Self, Self, |left, right| {
-        left.lex_union(right, MultiAff::try_lex_ge_set)
+    binary!(union_lexmax, Self, Self, |left, right| {
+        left.lex_union(right, MultiAff::lex_ge_set)
     });
 
     fn lex_union(
         self,
         other: Self,
-        compare: fn(MultiAff, MultiAff) -> IslResult<Set>,
-    ) -> IslResult<Self> {
+        compare: fn(MultiAff, MultiAff) -> LimitResult<Set>,
+    ) -> LimitResult<Self> {
         let (left, right) = Self::align_pieces(self, other)?;
-        if left.is_empty() {
+        if left.plain_is_empty() {
             return Ok(right);
         }
-        if right.is_empty() {
+        if right.plain_is_empty() {
             return Ok(left);
         }
         let space = left.space().clone();
@@ -986,13 +871,13 @@ impl PwMultiAff {
         for (left_cell, (left_domain, left_value)) in left_cells.iter_mut().zip(&left) {
             for (right_cell, (right_domain, right_value)) in right_cells.iter_mut().zip(&right) {
                 space.ctx().check_tick()?;
-                if left_domain.try_is_disjoint_from(right_domain)? {
+                if left_domain.is_disjoint_from(right_domain)? {
                     continue;
                 }
                 // Prefer a tie assignment that preserves an entire input piece.
-                if right_domain.try_is_subset(left_domain)? {
+                if right_domain.is_subset(left_domain)? {
                     let better = compare(left_value.clone(), right_value.clone())?;
-                    if better.try_is_empty()? || left_domain.try_is_subset(&better)? {
+                    if better.is_empty()? || left_domain.is_subset(&better)? {
                         update_lex_cells(right_cell, right_domain, left_cell, left_domain, better)?;
                         continue;
                     }
@@ -1020,7 +905,7 @@ impl PwMultiAff {
                 std::cmp::Ordering::Equal => {
                     let (value, domain) = left.next().expect("left piece");
                     let (_, other_domain) = right.next().expect("right piece");
-                    (value, domain.try_union(other_domain)?)
+                    (value, domain.union(other_domain)?)
                 }
             };
             result = result.add_piece(domain, value);
@@ -1031,13 +916,14 @@ impl PwMultiAff {
         Ok(result)
     }
 
-    fn product(self, other: Self, flat: bool) -> IslResult<Self> {
-        check_named_alignment(self.space(), other.space())?;
+    fn product(self, other: Self, flat: bool) -> LimitResult<Self> {
+        check_named_alignment(self.space(), other.space());
         let left = self.align_params(other.space());
         let right = other.align_params(left.space());
-        if left.domain_space() != right.domain_space() {
-            return Err(invalid("range product domains differ"));
-        }
+        assert!(
+            left.domain_space() == right.domain_space(),
+            "range product domains differ"
+        );
         let space = if left.space().is_map() && right.space().is_map() {
             let left_space = MapSpace::from_known_shape(left.space().clone());
             let right_space = MapSpace::from_known_shape(right.space().clone());
@@ -1059,8 +945,8 @@ impl PwMultiAff {
         for (domain, value) in left.pieces() {
             for (other_domain, other_value) in right.pieces() {
                 result.ctx().check_tick()?;
-                let common = domain.clone().try_intersect(other_domain)?;
-                if !common.try_is_empty()? {
+                let common = domain.clone().intersect(other_domain)?;
+                if !common.is_empty()? {
                     let tuple = value.iter().chain(other_value.iter()).cloned().collect();
                     result = result.add_piece(common, MultiAff::new_in_space(space.clone(), tuple));
                 }
@@ -1069,27 +955,17 @@ impl PwMultiAff {
         Ok(result)
     }
 
-    binary!(
-        range_product,
-        try_range_product,
-        Self,
-        Self,
-        |value, other| { value.product(other, false) }
-    );
-    binary!(
-        flat_range_product,
-        try_flat_range_product,
-        Self,
-        Self,
-        |value, other| { value.product(other, true) }
-    );
+    binary!(range_product, Self, Self, |value, other| {
+        value.product(other, false)
+    });
+    binary!(flat_range_product, Self, Self, |value, other| {
+        value.product(other, true)
+    });
 
-    fn factor(self, range: bool) -> IslResult<Self> {
+    fn factor(self, range: bool) -> LimitResult<Self> {
         let full = self.space().clone();
         let result = if let Ok(map) = MapSpace::try_from_space(full.clone()) {
-            if !map.range_is_wrapping() {
-                return Err(invalid("expected a wrapped range tuple"));
-            }
+            assert!(map.range_is_wrapping(), "expected a wrapped range tuple");
             if range {
                 map.range_factor_range().into_space()
             } else {
@@ -1097,9 +973,7 @@ impl PwMultiAff {
             }
         } else {
             let set = set_space(&full);
-            if !set.is_wrapping() {
-                return Err(invalid("expected a wrapped range tuple"));
-            }
+            assert!(set.is_wrapping(), "expected a wrapped range tuple");
             let map = set.unwrap();
             if range {
                 map.range().into_space()
@@ -1123,65 +997,46 @@ impl PwMultiAff {
         Ok(output)
     }
 
-    unary!(
-        range_factor_domain,
-        try_range_factor_domain,
-        Self,
-        |value| { value.factor(false) }
-    );
-    unary!(range_factor_range, try_range_factor_range, Self, |value| {
-        value.factor(true)
+    unary!(range_factor_domain, Self, |value| { value.factor(false) });
+    unary!(range_factor_range, Self, |value| { value.factor(true) });
+
+    binary!(pullback_pw_multi_aff, Self, Self, |outer, inner| {
+        check_named_alignment(outer.space(), inner.space());
+        let outer = outer.align_params(inner.space());
+        let inner = inner.align_params(outer.space());
+        if !outer.domain_space().tuple_is_equal(
+            SpaceTuple::Set,
+            inner.space(),
+            multi_result_tuple(inner.space()),
+        ) {
+            panic!("pullback tuples differ");
+        }
+        let space = if inner.space().is_map() {
+            inner.space().join_raw(outer.space())
+        } else {
+            outer.space().clone().range_raw()
+        };
+        let mut result = empty_multi(space);
+        for (domain, affine) in inner.into_pieces() {
+            let pulled = outer
+                .clone()
+                .pullback_multi_aff(affine)?
+                .intersect_domain(domain)?;
+            for (domain, value) in pulled.into_pieces() {
+                result.ctx().check_tick()?;
+                result = result.add_piece(domain, value);
+            }
+        }
+        Ok(result)
     });
 
-    binary!(
-        pullback_pw_multi_aff,
-        try_pullback_pw_multi_aff,
-        Self,
-        Self,
-        |outer, inner| {
-            check_named_alignment(outer.space(), inner.space())?;
-            let outer = outer.align_params(inner.space());
-            let inner = inner.align_params(outer.space());
-            if !outer.domain_space().tuple_is_equal(
-                SpaceTuple::Set,
-                inner.space(),
-                multi_result_tuple(inner.space()),
-            ) {
-                return Err(invalid("pullback tuples differ"));
-            }
-            let space = if inner.space().is_map() {
-                inner.space().join_raw(outer.space())
-            } else {
-                outer.space().clone().range_raw()
-            };
-            let mut result = empty_multi(space);
-            for (domain, affine) in inner.into_pieces() {
-                let pulled = outer
-                    .clone()
-                    .try_pullback_multi_aff(affine)?
-                    .try_intersect_domain(domain)?;
-                for (domain, value) in pulled.into_pieces() {
-                    result.ctx().check_tick()?;
-                    result = result.add_piece(domain, value);
-                }
-            }
-            Ok(result)
-        }
-    );
-
-    binary!(
-        pullback_multi_pw_aff,
-        try_pullback_multi_pw_aff,
-        MultiPwAff,
-        Self,
-        |outer, inner| { outer.try_pullback_pw_multi_aff(Self::try_from_multi_pw_aff(inner)?) }
-    );
+    binary!(pullback_multi_pw_aff, MultiPwAff, Self, |outer, inner| {
+        outer.pullback_pw_multi_aff(Self::from_multi_pw_aff(inner)?)
+    });
 }
 
 impl MultiPwAff {
-    unary!(coalesce, try_coalesce, Self, |value| {
-        value.transform(PwAff::try_coalesce)
-    });
+    unary!(coalesce, Self, |value| { value.transform(PwAff::coalesce) });
 
     /// Construct the zero mapping.
     ///
@@ -1241,25 +1096,18 @@ impl MultiPwAff {
 
     /// Split a common partition into separate coordinate partitions.
     ///
-    /// # Panics
-    ///
-    /// Panics if this operation is interrupted.
-    #[must_use]
-    pub fn from_pw_multi_aff(value: PwMultiAff) -> Self {
-        Self::try_from_pw_multi_aff(value).expect("piecewise partition conversion failed")
-    }
-
-    /// Split a common partition into separate coordinate partitions.
-    ///
     /// # Errors
     ///
-    /// Returns an error if this operation is interrupted.
-    pub fn try_from_pw_multi_aff(value: PwMultiAff) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the expression has no result tuple.
+    pub fn from_pw_multi_aff(value: PwMultiAff) -> LimitResult<Self> {
         let space = value.space().clone();
         space.ctx().check_tick()?;
         let n = space
             .tuple_dim(multi_result_tuple(&space))
-            .ok_or_else(|| invalid("expression requires a result tuple"))?;
+            .expect("expression requires a result tuple");
         let domain = value.explicit_domain();
         let scalar = scalar_expression_space(value.domain_space());
         let mut elements = vec![PwAff::empty_in_space(scalar); n];
@@ -1274,36 +1122,26 @@ impl MultiPwAff {
 
     /// Return the shared domain of every coordinate.
     ///
-    /// # Panics
-    ///
-    /// Panics if the operation fails or is interrupted.
-    #[must_use]
-    pub fn domain(&self) -> Set {
-        self.try_domain()
-            .expect("cannot compute multi-piecewise affine domain")
-    }
-
-    /// Return the shared domain of every coordinate.
-    ///
     /// # Errors
     ///
-    /// Returns an error if the operation fails or is interrupted.
-    pub fn try_domain(&self) -> IslResult<Set> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the expression lacks a required domain.
+    pub fn domain(&self) -> LimitResult<Set> {
         self.ctx().check_tick()?;
         if let Some(domain) = self.explicit_domain() {
             return Ok(domain.clone());
         }
         self.iter().try_fold(
             set_universe_for_expression_domain(self.space()),
-            |domain, item| domain.try_intersect(item.domain()),
+            |domain, item| domain.intersect(item.domain()?),
         )
     }
 
-    unary!(params, try_params, Set, |value| {
-        value.try_domain()?.try_params()
-    });
+    unary!(params, Set, |value| { value.domain()?.params() });
 
-    fn transform(self, mut f: impl FnMut(PwAff) -> IslResult<PwAff>) -> IslResult<Self> {
+    fn transform(self, mut f: impl FnMut(PwAff) -> LimitResult<PwAff>) -> LimitResult<Self> {
         let (space, elements, domain) = self.core.into_parts();
         let elements = elements
             .into_iter()
@@ -1311,178 +1149,141 @@ impl MultiPwAff {
                 space.ctx().check_tick()?;
                 f(item)
             })
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Self::new_in_space(space, elements, domain))
     }
 
-    fn transform_context(self, context: Set, params: bool, gist: bool) -> IslResult<Self> {
-        check_named_alignment(self.space(), context.space())?;
+    fn transform_context(self, context: Set, params: bool, gist: bool) -> LimitResult<Self> {
+        check_named_alignment(self.space(), context.space());
         let value = self.align_params(context.space());
         let context = context.align_params_to(value.space());
         let (space, items, domain) = value.core.into_parts();
         let domain = domain
             .map(|domain| match (gist, params) {
-                (true, true) => domain.try_gist_params(context.clone()),
-                (true, false) => domain.try_gist(context.clone()),
+                (true, true) => domain.gist_params(context.clone()),
+                (true, false) => domain.gist(context.clone()),
                 (false, _) => restrict(domain, context.clone(), params),
             })
             .transpose()?;
         let elements = items
             .into_iter()
             .map(|item| match (gist, params) {
-                (true, true) => item.try_gist_params(context.clone()),
-                (true, false) => item.try_gist(context.clone()),
-                (false, true) => item.try_intersect_params(context.clone()),
-                (false, false) => item.try_intersect_domain(context.clone()),
+                (true, true) => item.gist_params(context.clone()),
+                (true, false) => item.gist(context.clone()),
+                (false, true) => item.intersect_params(context.clone()),
+                (false, false) => item.intersect_domain(context.clone()),
             })
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Self::new_in_space(space, elements, domain))
     }
 
-    binary!(
-        intersect_domain,
-        try_intersect_domain,
-        Set,
-        Self,
-        |value, domain| {
-            let params = domain.space().is_params();
-            value.transform_context(domain, params, false)
-        }
-    );
+    binary!(intersect_domain, Set, Self, |value, domain| {
+        let params = domain.space().is_params();
+        value.transform_context(domain, params, false)
+    });
 
-    binary!(
-        intersect_params,
-        try_intersect_params,
-        Set,
-        Self,
-        |value, domain| { value.transform_context(domain, true, false) }
-    );
+    binary!(intersect_params, Set, Self, |value, domain| {
+        value.transform_context(domain, true, false)
+    });
 
-    binary!(gist, try_gist, Set, Self, |value, domain| {
+    binary!(gist, Set, Self, |value, domain| {
         value.transform_context(domain, false, true)
     });
 
-    binary!(gist_params, try_gist_params, Set, Self, |value, domain| {
+    binary!(gist_params, Set, Self, |value, domain| {
         value.transform_context(domain, true, true)
     });
 
-    /// Negate every component.
-    #[must_use]
-    #[allow(clippy::should_implement_trait)]
-    pub fn neg(self) -> Self {
-        let (space, elements, domain) = self.core.into_parts();
-        Self::new_in_space(
-            space,
-            elements.into_iter().map(PwAff::neg).collect(),
-            domain,
-        )
-    }
+    unary!(neg, Self, |value| { value.transform(PwAff::neg) });
 
     fn combine(
         self,
         other: Self,
-        combine: impl Fn(PwAff, PwAff) -> IslResult<PwAff>,
-    ) -> IslResult<Self> {
-        check_named_alignment(self.space(), other.space())?;
+        combine: impl Fn(PwAff, PwAff) -> LimitResult<PwAff>,
+    ) -> LimitResult<Self> {
+        check_named_alignment(self.space(), other.space());
         let left = self.align_params(other.space());
         let right = other.align_params(left.space());
-        if left.space() != right.space() {
-            return Err(invalid("multi-piecewise affine spaces differ"));
-        }
+        assert!(
+            left.space() == right.space(),
+            "multi-piecewise affine spaces differ"
+        );
         let (space, elements, domain) = left.core.into_parts();
         let (_, other, other_domain) = right.core.into_parts();
         let domain = domain
             .zip(other_domain)
-            .map(|(a, b)| a.try_intersect(b))
+            .map(|(a, b)| a.intersect(b))
             .transpose()?;
         let elements = elements
             .into_iter()
             .zip(other)
             .map(|(a, b)| combine(a, b))
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Self::new_in_space(space, elements, domain))
     }
 
-    binary!(add, try_add, Self, Self, |left, right| {
-        left.combine(right, PwAff::try_add)
+    binary!(add, Self, Self, |left, right| {
+        left.combine(right, PwAff::add)
     });
-    binary!(sub, try_sub, Self, Self, |left, right| {
-        left.combine(right, PwAff::try_sub)
-    });
-
-    scalar_operation!(scale_val, try_scale_val, |pw, value| {
-        if !value.is_finite() {
-            return Err(invalid("scale factor must be rational"));
-        }
-        pw.transform(|item| item.try_scale_val(&value))
+    binary!(sub, Self, Self, |left, right| {
+        left.combine(right, PwAff::sub)
     });
 
-    scalar_operation!(scale_down_val, try_scale_down_val, |pw, value| {
-        if !value.is_finite() || !value.is_positive() {
-            return Err(invalid("scale divisor must be positive and rational"));
-        }
-        pw.transform(|item| item.try_scale_down_val(&value))
+    scalar_operation!(scale_val, |pw, value| {
+        assert!(value.is_finite(), "scale factor must be rational");
+        pw.transform(|item| item.scale_val(&value))
     });
 
-    binary!(
-        pullback_multi_aff,
-        try_pullback_multi_aff,
-        MultiAff,
-        Self,
-        |outer, inner| {
-            check_named_alignment(outer.space(), inner.space())?;
-            let outer = outer.align_params(inner.space());
-            let inner = inner.align_params(outer.space());
-            let space = composition_space(outer.space(), inner.space())?;
-            let (old_space, elements, domain) = outer.core.into_parts();
-            let elements = elements
-                .into_iter()
-                .map(|item| item.try_pullback_multi_aff(inner.clone()))
-                .collect::<IslResult<_>>()?;
-            let domain = domain
-                .map(|dom| dom.try_preimage_multi_aff(inner))
-                .transpose()?;
-            debug_assert!(old_space.has_equal_params(&space));
-            Ok(Self::new_in_space(space, elements, domain))
-        }
-    );
+    scalar_operation!(scale_down_val, |pw, value| {
+        assert!(
+            value.is_finite() && value.is_positive(),
+            "scale divisor must be positive and rational"
+        );
+        pw.transform(|item| item.scale_down_val(&value))
+    });
 
-    binary!(
-        pullback_pw_multi_aff,
-        try_pullback_pw_multi_aff,
-        PwMultiAff,
-        Self,
-        |outer, inner| {
-            check_named_alignment(outer.space(), inner.space())?;
-            let outer = outer.align_params(inner.space());
-            let inner = inner.align_params(outer.space());
-            let space = composition_space(outer.space(), inner.space())?;
-            let (_, elements, domain) = outer.core.into_parts();
-            let elements = elements
-                .into_iter()
-                .map(|item| item.try_pullback_pw_multi_aff(inner.clone()))
-                .collect::<IslResult<_>>()?;
-            let domain = domain
-                .map(|dom| dom.try_preimage_pw_multi_aff(inner))
-                .transpose()?;
-            Ok(Self::new_in_space(space, elements, domain))
-        }
-    );
+    binary!(pullback_multi_aff, MultiAff, Self, |outer, inner| {
+        check_named_alignment(outer.space(), inner.space());
+        let outer = outer.align_params(inner.space());
+        let inner = inner.align_params(outer.space());
+        let space = composition_space(outer.space(), inner.space());
+        let (old_space, elements, domain) = outer.core.into_parts();
+        let elements = elements
+            .into_iter()
+            .map(|item| item.pullback_multi_aff(inner.clone()))
+            .collect::<LimitResult<_>>()?;
+        let domain = domain
+            .map(|dom| dom.preimage_multi_aff(inner))
+            .transpose()?;
+        debug_assert!(old_space.has_equal_params(&space));
+        Ok(Self::new_in_space(space, elements, domain))
+    });
 
-    binary!(
-        pullback_multi_pw_aff,
-        try_pullback_multi_pw_aff,
-        Self,
-        Self,
-        |outer, inner| {
-            outer.try_pullback_pw_multi_aff(PwMultiAff::try_from_multi_pw_aff(inner)?)
-        }
-    );
+    binary!(pullback_pw_multi_aff, PwMultiAff, Self, |outer, inner| {
+        check_named_alignment(outer.space(), inner.space());
+        let outer = outer.align_params(inner.space());
+        let inner = inner.align_params(outer.space());
+        let space = composition_space(outer.space(), inner.space());
+        let (_, elements, domain) = outer.core.into_parts();
+        let elements = elements
+            .into_iter()
+            .map(|item| item.pullback_pw_multi_aff(inner.clone()))
+            .collect::<LimitResult<_>>()?;
+        let domain = domain
+            .map(|dom| dom.preimage_pw_multi_aff(inner))
+            .transpose()?;
+        Ok(Self::new_in_space(space, elements, domain))
+    });
 
-    fn into_range_mapping(self) -> IslResult<Self> {
-        if self.space().is_map() {
-            return Err(invalid("set bounds must be defined on parameters"));
-        }
+    binary!(pullback_multi_pw_aff, Self, Self, |outer, inner| {
+        outer.pullback_pw_multi_aff(PwMultiAff::from_multi_pw_aff(inner)?)
+    });
+
+    fn into_range_mapping(self) -> LimitResult<Self> {
+        assert!(
+            !self.space().is_map(),
+            "set bounds must be defined on parameters"
+        );
         let (space, elements, domain) = self.core.into_parts();
         let space = MapSpace::from_range(set_space(&space));
         let domain_space = space.clone().domain().into_space();
@@ -1501,24 +1302,24 @@ impl MultiPwAff {
                 }
                 Ok(result)
             })
-            .collect::<IslResult<_>>()?;
+            .collect::<LimitResult<_>>()?;
         Ok(Self::new(space, elements, domain.map(morph)))
     }
 }
 
-fn composition_space(outer: &Space, inner: &Space) -> IslResult<Space> {
+fn composition_space(outer: &Space, inner: &Space) -> Space {
     if !expression_domain_space(outer).tuple_is_equal(
         SpaceTuple::Set,
         inner,
         multi_result_tuple(inner),
     ) {
-        return Err(invalid("pullback tuples differ"));
+        panic!("pullback tuples differ");
     }
-    Ok(if inner.is_map() {
+    if inner.is_map() {
         inner.join_raw(outer)
     } else {
         outer.clone().range_raw()
-    })
+    }
 }
 
 macro_rules! graph_conversion {
@@ -1526,21 +1327,12 @@ macro_rules! graph_conversion {
         impl $ty {
             /// Construct the graph of a piecewise tuple.
             ///
-            /// # Panics
-            ///
-            /// Panics if graph construction fails or is interrupted.
-            #[must_use]
-            pub fn from_multi_pw_aff(value: MultiPwAff) -> Self {
-                Self::try_from_multi_pw_aff(value).expect("cannot construct piecewise graph")
-            }
-
-            /// Construct the graph of a piecewise tuple.
-            ///
             /// # Errors
             ///
-            /// Returns an error if the conversion fails or is interrupted.
-            pub fn try_from_multi_pw_aff(value: MultiPwAff) -> IslResult<Self> {
-                Self::try_from_pw_multi_aff(PwMultiAff::try_from_multi_pw_aff(value)?)
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn from_multi_pw_aff(value: MultiPwAff) -> LimitResult<Self> {
+                Self::from_pw_multi_aff(PwMultiAff::from_multi_pw_aff(value)?)
             }
         }
     };
@@ -1549,82 +1341,60 @@ graph_conversion!(Set);
 graph_conversion!(Map);
 
 impl Map {
-    fn bound_multi_pw_aff(self, bound: MultiPwAff, upper: bool) -> IslResult<Self> {
-        check_named_alignment(self.space(), bound.space())?;
+    fn bound_multi_pw_aff(self, bound: MultiPwAff, upper: bool) -> LimitResult<Self> {
+        check_named_alignment(self.space(), bound.space());
         let map = self.align_params_to(bound.space());
         let bound = bound.align_params(map.space());
         let space = map.map_space();
-        if map.space() != bound.space() {
-            return Err(invalid("bound mapping space differs from map space"));
-        }
+        assert!(
+            map.space() == bound.space(),
+            "bound mapping space differs from map space"
+        );
         if let Some(domain) = bound.explicit_domain() {
-            return map.try_intersect_domain(domain.clone());
+            return map.intersect_domain(domain.clone());
         }
         let domain = space.clone().domain();
         let wrapped = space.wrap();
-        let project = projection(wrapped.clone(), domain.clone(), 0)?;
+        let project = projection(wrapped.clone(), domain.clone(), 0);
         let mut constraints = Set::universe(wrapped.clone());
         let local = LocalSpace::from(wrapped.into_space());
         let offset = domain.as_space().dim(SpaceDim::Set).unwrap_or(0);
         for (i, piece) in bound.iter().enumerate() {
             constraints.ctx().check_tick()?;
-            let bound = piece.try_pullback_multi_aff(project.clone())?;
-            let coordinate = PwAff::from_aff(Aff::try_var_on_domain(
-                local.clone(),
-                SetDim::Set,
-                offset + i,
-            )?);
+            let bound = piece.pullback_multi_aff(project.clone())?;
+            let coordinate =
+                PwAff::from_aff(Aff::var_on_domain(local.clone(), SetDim::Set, offset + i));
             let allowed = if upper {
-                coordinate.try_le_set(bound)?
+                coordinate.le_set(bound)?
             } else {
-                coordinate.try_ge_set(bound)?
+                coordinate.ge_set(bound)?
             };
-            constraints = constraints.try_intersect(allowed)?;
+            constraints = constraints.intersect(allowed)?;
         }
-        map.try_intersect(constraints.try_unwrap()?)
+        map.intersect(constraints.unwrap())
     }
 
-    binary!(
-        lower_bound_multi_pw_aff,
-        try_lower_bound_multi_pw_aff,
-        MultiPwAff,
-        Self,
-        |map, bound| { map.bound_multi_pw_aff(bound, false) }
-    );
+    binary!(lower_bound_multi_pw_aff, MultiPwAff, Self, |map, bound| {
+        map.bound_multi_pw_aff(bound, false)
+    });
 
-    binary!(
-        upper_bound_multi_pw_aff,
-        try_upper_bound_multi_pw_aff,
-        MultiPwAff,
-        Self,
-        |map, bound| { map.bound_multi_pw_aff(bound, true) }
-    );
+    binary!(upper_bound_multi_pw_aff, MultiPwAff, Self, |map, bound| {
+        map.bound_multi_pw_aff(bound, true)
+    });
 }
 
 impl Set {
-    binary!(
-        lower_bound_multi_pw_aff,
-        try_lower_bound_multi_pw_aff,
-        MultiPwAff,
-        Self,
-        |set, bound| {
-            Map::from_range(set)
-                .try_lower_bound_multi_pw_aff(bound.into_range_mapping()?)?
-                .try_range()
-        }
-    );
+    binary!(lower_bound_multi_pw_aff, MultiPwAff, Self, |set, bound| {
+        Map::from_range(set)
+            .lower_bound_multi_pw_aff(bound.into_range_mapping()?)?
+            .range()
+    });
 
-    binary!(
-        upper_bound_multi_pw_aff,
-        try_upper_bound_multi_pw_aff,
-        MultiPwAff,
-        Self,
-        |set, bound| {
-            Map::from_range(set)
-                .try_upper_bound_multi_pw_aff(bound.into_range_mapping()?)?
-                .try_range()
-        }
-    );
+    binary!(upper_bound_multi_pw_aff, MultiPwAff, Self, |set, bound| {
+        Map::from_range(set)
+            .upper_bound_multi_pw_aff(bound.into_range_mapping()?)?
+            .range()
+    });
 }
 
 #[cfg(test)]
@@ -1646,14 +1416,20 @@ mod tests {
             PwMultiAff::identity(MapSpace::anonymous(&ctx, 0, 1, 1)).intersect_domain(parity(0));
         let second =
             PwMultiAff::identity(MapSpace::anonymous(&ctx, 0, 1, 1)).intersect_domain(parity(-1));
-        let multi = crate::UnionPwMultiAff::from_pw_multi_aff(first.clone());
-        let merged = multi.clone().try_add_pw_multi_aff(second).unwrap();
+        let multi = crate::UnionPwMultiAff::from_pw_multi_aff(first.clone().unwrap());
+        let merged = multi
+            .clone()
+            .unwrap()
+            .add_pw_multi_aff(second.unwrap())
+            .unwrap();
         assert_eq!(merged.len(), 1);
-        assert!(merged.entries().next().unwrap().try_is_disjoint().unwrap());
-        assert!(matches!(
-            multi.try_add_pw_multi_aff(first),
-            Err(IslError::Invalid(_))
-        ));
+        assert!(merged.entries().next().unwrap().is_disjoint().unwrap());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| multi
+                .unwrap()
+                .add_pw_multi_aff(first.unwrap())))
+            .is_err()
+        );
 
         let local = LocalSpace::from(ctx.set_space(0, 2));
         let half = |row| {
@@ -1672,8 +1448,9 @@ mod tests {
         )
         .intersect_domain(negative);
         assert_eq!(
-            crate::UnionPwMultiAff::from_pw_multi_aff(left)
-                .try_add_pw_multi_aff(right)
+            crate::UnionPwMultiAff::from_pw_multi_aff(left.unwrap())
+                .unwrap()
+                .add_pw_multi_aff(right.unwrap())
                 .unwrap()
                 .len(),
             2
@@ -1689,8 +1466,8 @@ mod tests {
         let pos = PwAff::from_aff(half_shifted).pos_set();
         let origin = Point::new(SetSpace::anonymous(&ctx, 0, 1), 1, ctx.int_vec([0]));
         let minus_one = Point::new(SetSpace::anonymous(&ctx, 0, 1), 1, ctx.int_vec([-1]));
-        assert!(pos.contains_point(&origin));
-        assert!(!pos.contains_point(&minus_one));
+        assert!(pos.clone().unwrap().contains_point(&origin).unwrap());
+        assert!(!pos.unwrap().contains_point(&minus_one).unwrap());
 
         let ceil_half = x.clone().scale_down_val(2).ceil();
         let expected_ceil = x.add_constant_val(1).scale_down_val(2).floor();
@@ -1698,9 +1475,9 @@ mod tests {
 
         let empty_pw = PwAff::empty(SetSpace::anonymous(&ctx, 0, 1));
         let wrong_context = Set::universe(SetSpace::anonymous(&ctx, 0, 2));
-        assert!(matches!(
-            empty_pw.try_gist(wrong_context),
-            Err(IslError::Invalid(_))
-        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| empty_pw.gist(wrong_context)))
+                .is_err()
+        );
     }
 }

@@ -13,9 +13,9 @@ use super::{
     seq, simplify,
     tab::{Tab, TabLpResult},
 };
+use crate::LimitResult;
 use crate::int::Int;
 use crate::relation::BasicRelationData;
-use crate::{IslError, IslResult};
 use core::cmp::Ordering;
 
 #[derive(Clone, Copy)]
@@ -40,13 +40,12 @@ pub(crate) fn basic_solve(
     objective: &[Int],
     denominator: &Int,
     options: SolveOptions,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<RawLpResult> {
-    if objective.len() != data.layout().constraint_width() || *denominator <= 0 {
-        return Err(IslError::Invalid(
-            "invalid LP objective width or denominator".into(),
-        ));
-    }
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<RawLpResult> {
+    assert!(
+        !(objective.len() != data.layout().constraint_width() || *denominator <= 0),
+        "invalid LP objective width or denominator"
+    );
     let mut data = data.clone();
     simplify::gauss(&mut data, &mut *tick)?;
     let mut tab = Tab::from_basic_map(&data, false, tick)?;
@@ -114,13 +113,12 @@ pub(crate) fn union_solve<'a>(
     objective: &[Int],
     denominator: &Int,
     options: SolveOptions,
-    tick: &mut dyn FnMut() -> IslResult<()>,
-) -> IslResult<RawLpResult> {
-    if objective.len() != width || *denominator <= 0 {
-        return Err(IslError::Invalid(
-            "invalid union LP objective width or denominator".into(),
-        ));
-    }
+    tick: &mut dyn FnMut() -> LimitResult<()>,
+) -> LimitResult<RawLpResult> {
+    assert!(
+        !(objective.len() != width || *denominator <= 0),
+        "invalid union LP objective width or denominator"
+    );
     let mut best = RawLpResult::Empty;
     let mut coefficients = objective.to_vec();
     for data in parts {

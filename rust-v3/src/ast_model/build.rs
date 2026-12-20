@@ -217,8 +217,7 @@ fn validate_ast_build_schedule(context: &Set, node: &ScheduleNode) {
         "AST build schedule node must be a band"
     );
     assert!(
-        crate::relation::check_named_alignment(context.space(), node.schedule().parameter_space())
-            .is_ok(),
+        crate::relation::can_align(context.space(), node.schedule().parameter_space()),
         "AST build schedule node has incompatible parameters"
     );
 }
@@ -258,7 +257,7 @@ fn known_context(context: Set) -> IslResult<Set> {
             }
         }
     }
-    let context = context.try_compute_divs()?;
+    let context = context.compute_divs()?;
     for basic in context.basic_sets() {
         context.ctx().check_tick()?;
         if !basic.local_space().divs_known() {
@@ -269,7 +268,7 @@ fn known_context(context: Set) -> IslResult<Set> {
 }
 
 fn unknown_division() -> IslError {
-    IslError::Invalid("AST build context contains an unknown local division".into())
+    IslError::__Bridge("AST build context contains an unknown local division".into())
 }
 
 fn default_iterators(context: &Set) -> IslResult<Vec<Id>> {
@@ -382,7 +381,7 @@ impl AstBuild {
         if !set.space().is_params()
             && let Some(mapping) = self.schedule_projection()?
         {
-            set = set.try_preimage_multi_aff(mapping)?;
+            set = set.preimage_multi_aff(mapping)?;
         }
         self.restrict_generated(set)
     }
@@ -409,10 +408,10 @@ impl AstBuild {
     pub(super) fn restrict_generated(mut self, set: Set) -> IslResult<Self> {
         self.ctx().assert_same(set.ctx());
         self.ctx().check_tick()?;
-        let set = set.try_compute_divs()?;
+        let set = set.compute_divs()?;
         let state = Rc::make_mut(&mut self.0);
-        state.context = intersect_domain(state.context.clone(), set.clone())?.try_coalesce()?;
-        state.generated = intersect_domain(state.generated.clone(), set)?.try_coalesce()?;
+        state.context = intersect_domain(state.context.clone(), set.clone())?.coalesce()?;
+        state.generated = intersect_domain(state.generated.clone(), set)?.coalesce()?;
         Ok(self)
     }
 
@@ -439,7 +438,7 @@ impl AstBuild {
         for i in 0..self.0.depth {
             self.ctx().check_tick()?;
             if !self.0.eliminated[i] {
-                elements.push(Aff::try_var_on_domain(local.clone(), SetDim::Set, i)?);
+                elements.push(Aff::var_on_domain(local.clone(), SetDim::Set, i));
             }
         }
         let space = MapSpace::from_domain_and_range(set_space(internal)?, set_space(&external)?);
@@ -492,12 +491,12 @@ impl AstBuild {
             .0
             .executed
             .clone()
-            .ok_or_else(|| IslError::Invalid("AST build has no active schedule".into()))?;
+            .ok_or_else(|| IslError::__Bridge("AST build has no active schedule".into()))?;
         if let Some(projection) = self.schedule_projection()? {
-            let map = Map::try_from_multi_aff(projection)?;
-            executed = executed.try_apply_domain(UnionMap::from_map(map))?;
+            let map = Map::from_multi_aff(projection)?;
+            executed = executed.apply_domain(UnionMap::from_map(map))?;
         }
-        executed.try_reverse()
+        executed.reverse().map_err(Into::into)
     }
 
     /// Returns the schedule active at a generation callback.
@@ -514,15 +513,15 @@ impl AstBuild {
 
 pub(super) fn set_space(space: &Space) -> IslResult<SetSpace> {
     SetSpace::try_from_space(space.clone())
-        .map_err(|_| IslError::Invalid("expecting a set space".into()))
+        .map_err(|_| IslError::__Bridge("expecting a set space".into()))
 }
 
 pub(super) fn intersect_domain(left: Set, right: Set) -> IslResult<Set> {
     if right.space().is_params() {
-        left.try_intersect_params(right)
+        left.intersect_params(right).map_err(Into::into)
     } else if left.space().is_params() {
-        right.try_intersect_params(left)
+        right.intersect_params(left).map_err(Into::into)
     } else {
-        left.try_intersect(right)
+        left.intersect(right).map_err(Into::into)
     }
 }

@@ -1,7 +1,8 @@
+use super::operation;
 use super::{dim_offset, dim_size, invalid, normalize_range, set_space, space_dim};
 use crate::aff::{parameters_match, scalar_expression_space};
 use crate::int::Int;
-use crate::math::{Tick, seq, subtract::operation};
+use crate::math::{Tick, seq};
 use crate::relation::check_named_alignment;
 use crate::storage::{DenseRows, IntVec};
 use crate::template::pw::PwDimValue;
@@ -1225,7 +1226,7 @@ impl QPolynomial {
         self.ctx().assert_same(model.ctx());
         let ctx = self.ctx().clone();
         ctx.check_tick()?;
-        check_named_alignment(self.domain_space(), model)?;
+        check_named_alignment(self.domain_space(), model);
         self.align_params_with_tick(model, &mut || ctx.check_tick())?;
         Ok(self)
     }
@@ -2448,7 +2449,7 @@ impl QPolynomial {
             return Ok(self);
         }
         let context = self.local_space().lift_set(context)?;
-        self.substitute_equalities_lifted(&context.try_affine_hull()?)
+        self.substitute_equalities_lifted(&context.affine_hull()?)
     }
 
     /// Simplify the expression using the given parameter constraints.
@@ -2461,7 +2462,7 @@ impl QPolynomial {
         self.ctx().assert_same(context.ctx());
         self.ctx().check_tick()?;
         let context =
-            Set::universe(set_space(self.domain_space().clone())).try_intersect_params(context)?;
+            Set::universe(set_space(self.domain_space().clone())).intersect_params(context)?;
         self.try_align_params(context.space())?.try_gist(context)
     }
 }
@@ -2570,7 +2571,7 @@ impl BasicMap {
     ///
     /// Returns an error if the polynomial is not quasi-affine or the context interrupts the computation.
     pub fn try_from_qpolynomial(qp: QPolynomial) -> IslResult<Self> {
-        Self::try_from_aff(qp.try_as_aff()?)
+        Self::from_aff(qp.try_as_aff()?).map_err(Into::into)
     }
 }
 
@@ -2740,11 +2741,12 @@ impl QPolynomial {
                 } else {
                     (SetDim::Set, i - n_param)
                 };
-                domain = domain.try_eliminate(dim, pos, 1)?.try_fix_si(dim, pos, 0)?;
+                domain = domain.eliminate(dim, pos, 1)?.fix_si(dim, pos, 0)?;
             }
         }
         let mut optimum = None;
-        domain.try_foreach_point(|point| {
+        for point in domain.points()? {
+            let point = point?;
             ctx.check_tick()?;
             let value = self.try_eval(&point)?;
             optimum = Some(match optimum.take() {
@@ -2757,8 +2759,7 @@ impl QPolynomial {
                     }
                 }
             });
-            Ok(())
-        })?;
+        }
         Ok(optimum.unwrap_or_else(|| ctx.val(0)))
     }
 }

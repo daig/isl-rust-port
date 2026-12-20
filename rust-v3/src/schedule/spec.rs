@@ -146,11 +146,11 @@ impl ScheduleSpec {
                 crate::relation::check_named_alignment(
                     node.schedule().parameter_space(),
                     contraction.parameter_space(),
-                )?;
+                );
                 crate::relation::check_named_alignment(
                     node.schedule().parameter_space(),
                     expansion.parameter_space(),
-                )?;
+                );
                 (node.insert_expansion(contraction, expansion), c)
             }
             Kind::Extension(v, c) => {
@@ -158,7 +158,7 @@ impl ScheduleSpec {
                 crate::relation::check_named_alignment(
                     node.schedule().parameter_space(),
                     v.parameter_space(),
-                )?;
+                );
                 (node.insert_extension(v), c)
             }
             Kind::Branches { sequence, branches } => {

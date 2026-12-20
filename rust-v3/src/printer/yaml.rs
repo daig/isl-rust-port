@@ -142,5 +142,5 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
 }
 
 fn no_yaml() -> IslError {
-    IslError::Invalid("not in YAML construct".into())
+    IslError::__Bridge("not in YAML construct".into())
 }

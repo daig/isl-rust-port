@@ -368,10 +368,10 @@ impl<S: crate::printer::sealed::Sink> Printer<S> {
         if map.n_basic_map() < 2 {
             return self.disjuncts(space, &map, latex);
         }
-        let hull = map.clone().try_plain_unshifted_simple_hull()?;
+        let hull = map.clone().plain_unshifted_simple_hull()?;
         if !hull.plain_is_universe() {
             self.disjunct(space, hull.relation_data(), latex)?;
-            map = map.try_plain_gist_basic_map(hull)?;
+            map = map.plain_gist_basic_map(hull)?;
             if map.plain_is_universe() {
                 return Ok(());
             }

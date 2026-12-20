@@ -11,10 +11,10 @@ use crate::math::{
     tab::{self, Tab},
 };
 use crate::storage::{DenseRows, RowLayout};
-use crate::{GbrMode, IslError, IslResult, LocalSpace, SetDim, Space};
+use crate::{GbrMode, LimitResult, LocalSpace, SetDim, Space};
 use std::collections::HashMap;
 
-fn involved(rows: &DenseRows, relevant: &mut [bool], tick: &mut Tick<'_>) -> IslResult<()> {
+fn involved(rows: &DenseRows, relevant: &mut [bool], tick: &mut Tick<'_>) -> LimitResult<()> {
     for i in 0..rows.rows() {
         mark_involved(rows.row(i), relevant, tick)?;
     }
@@ -25,7 +25,7 @@ fn mark_involved(
     row: &[crate::int::Int],
     relevant: &mut [bool],
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     tick()?;
     for (coefficient, mark) in row[1..].iter().zip(relevant) {
         *mark |= !coefficient.is_zero();
@@ -37,7 +37,7 @@ fn mark_shifted(
     inequalities: &RawMat,
     context: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<Vec<Option<usize>>> {
+) -> LimitResult<Vec<Option<usize>>> {
     let mut bounds = HashMap::new();
     for i in 0..context.ineq.rows() {
         tick()?;
@@ -65,7 +65,7 @@ fn update_inequalities(
     indices: &[Option<usize>],
     tab: Option<&Tab>,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if tab.is_some_and(|tab| tab.empty) {
         simplify::set_to_empty(data);
         return Ok(());
@@ -97,7 +97,7 @@ fn gist_full(
     mut context: BasicRelationData,
     space: &Space,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     if inequalities.rows() == 0 || simplify::plain_is_universe(&context) {
         return Ok(());
     }
@@ -171,7 +171,7 @@ fn restrict_equalities(
     relevant: &[bool],
     gbr: GbrMode,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     affine_hull::basic_affine_hull(&mut context, gbr, tick)?;
     for (position, involved) in relevant.iter().enumerate() {
         tick()?;
@@ -209,7 +209,7 @@ fn underlying_gist(
     mut set: BasicSet,
     context: &BasicSet,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicSet> {
+) -> LimitResult<BasicSet> {
     let space = set.space().clone();
     let gbr = set.ctx().gbr();
     let data = RelationCore::make_mut(&mut set.core).data_mut();
@@ -294,7 +294,7 @@ fn gist_strides(
     data: &mut BasicRelationData,
     context: &BasicRelationData,
     tick: &mut Tick<'_>,
-) -> IslResult<()> {
+) -> LimitResult<()> {
     simplify::gauss(data, &mut *tick)?;
     let mut context = context.clone();
     simplify::gauss(&mut context, &mut *tick)?;
@@ -372,13 +372,12 @@ fn basic_gist(
     mut map: BasicMap,
     mut context: BasicMap,
     tick: &mut Tick<'_>,
-) -> IslResult<BasicMap> {
+) -> LimitResult<BasicMap> {
     tick()?;
-    if map.space() != context.space() {
-        return Err(IslError::Invalid(
-            "gist context has a different space".into(),
-        ));
-    }
+    assert!(
+        map.space() == context.space(),
+        "gist context has a different space"
+    );
     if map.plain_is_universe() {
         return Ok(map);
     }
@@ -402,7 +401,7 @@ fn basic_gist(
     let has_divs = ctx_data.div.rows() != 0;
     let underlying = map.clone().underlying_set().add_set_dims(extra);
     let underlying = underlying_gist(underlying, &context.clone().underlying_set(), tick)?
-        .try_project_out(SetDim::Set, total, extra)?;
+        .project_out(SetDim::Set, total, extra)?;
     if underlying.core.data.eq.rows() == 0 || !has_divs || underlying.plain_is_empty() {
         return algebra::overlying(underlying.core, map.core, tick).map(BasicMap::from_core);
     }
@@ -445,29 +444,18 @@ fn universe(space: &Space) -> Map {
 }
 
 macro_rules! gist_operation {
-    ($name:ident, $fallible:ident, $arg:ty, $doc:literal, |$this:ident, $context:ident| $body:block) => {
-        #[doc = $doc]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the operands have different contexts, the computation fails, or it is interrupted.
-        #[must_use]
-        #[track_caller]
-        pub fn $name(self, context: impl std::borrow::Borrow<$arg>) -> Self {
-            self.$fallible(context)
-                .expect(concat!(stringify!($name), " failed"))
-        }
-
+    ($name:ident, $arg:ty, $doc:literal, |$this:ident, $context:ident| $body:block) => {
         #[doc = $doc]
         ///
         /// # Errors
         ///
-        /// Returns an error if the context space is incompatible or the computation fails or is interrupted.
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
         ///
         /// # Panics
         ///
         /// Panics if the operands belong to different contexts.
-        pub fn $fallible(self, context: impl std::borrow::Borrow<$arg>) -> IslResult<Self> {
+        #[track_caller]
+        pub fn $name(self, context: impl std::borrow::Borrow<$arg>) -> LimitResult<Self> {
             let context = context.borrow().clone();
             self.ctx().assert_same(context.ctx());
             let $this = self;
@@ -480,7 +468,6 @@ macro_rules! gist_operation {
 impl BasicMap {
     gist_operation!(
         gist,
-        try_gist,
         Self,
         "Simplify the basic map under the given context.",
         |map, context| {
@@ -491,48 +478,45 @@ impl BasicMap {
 
     gist_operation!(
         gist_domain,
-        try_gist_domain,
         BasicSet,
         "Simplify under constraints on the domain.",
         |map, context| {
-            map.clone().try_gist(
+            map.clone().gist(
                 universe(map.space())
                     .basic_maps()
                     .next()
                     .expect("universe disjunct")
-                    .try_intersect_domain(context)?,
+                    .intersect_domain(context)?,
             )
         }
     );
 
     gist_operation!(
         gist_range,
-        try_gist_range,
         BasicSet,
         "Simplify under constraints on the range.",
         |map, context| {
-            map.clone().try_gist(
+            map.clone().gist(
                 universe(map.space())
                     .basic_maps()
                     .next()
                     .expect("universe disjunct")
-                    .try_intersect_range(context)?,
+                    .intersect_range(context)?,
             )
         }
     );
 
     gist_operation!(
         gist_params,
-        try_gist_params,
         BasicSet,
         "Simplify under constraints on the parameters.",
         |map, context| {
-            map.clone().try_gist(
+            map.clone().gist(
                 universe(map.space())
                     .basic_maps()
                     .next()
                     .expect("universe disjunct")
-                    .try_intersect_params(context)?,
+                    .intersect_params(context)?,
             )
         }
     );
@@ -541,24 +525,22 @@ impl BasicMap {
 impl BasicSet {
     gist_operation!(
         gist,
-        try_gist,
         Self,
         "Simplify the basic set under the given context.",
         |set, context| {
             set.into_basic_map()
-                .try_gist(context.into_basic_map())
+                .gist(context.into_basic_map())
                 .map(BasicMap::into_basic_set)
         }
     );
 
     gist_operation!(
         gist_params,
-        try_gist_params,
         Self,
         "Simplify under constraints on the parameters.",
         |set, context| {
             set.into_basic_map()
-                .try_gist_params(context)
+                .gist_params(context)
                 .map(BasicMap::into_basic_set)
         }
     );
@@ -567,7 +549,6 @@ impl BasicSet {
 impl Map {
     gist_operation!(
         gist_basic_map,
-        try_gist_basic_map,
         BasicMap,
         "Simplify each disjunct under a basic context.",
         |map, context| {
@@ -577,13 +558,12 @@ impl Map {
             if context.plain_is_empty() {
                 return Ok(universe(map.space()));
             }
-            if map.space() != context.space() {
-                return Err(IslError::Invalid(
-                    "gist context has a different space".into(),
-                ));
-            }
-            let context = context.try_remove_redundancies()?;
-            let mut map = map.try_compute_divs()?;
+            assert!(
+                map.space() == context.space(),
+                "gist context has a different space"
+            );
+            let context = context.remove_redundancies()?;
+            let mut map = map.compute_divs()?;
             let core = UnionCore::make_mut(&mut map.core);
             for i in (0..core.disjuncts.len()).rev() {
                 let part = BasicMap::from_core(core.disjuncts[i].clone());
@@ -601,7 +581,6 @@ impl Map {
 
     gist_operation!(
         gist,
-        try_gist,
         Self,
         "Simplify the map under the given context.",
         |map, context| {
@@ -613,67 +592,62 @@ impl Map {
             }
             algebra::align_union(&mut map.core, context.space())?;
             algebra::align_union(&mut context.core, map.space())?;
-            if map.space() != context.space() {
-                return Err(IslError::Invalid(
-                    "gist context has a different space".into(),
-                ));
-            }
+            assert!(
+                map.space() == context.space(),
+                "gist context has a different space"
+            );
             let count = context.n_basic_map();
-            if map.try_plain_is_equal(&context)?
-                || ((map.n_basic_map() != 1 || count != 1) && context.try_is_subset(&map)?)
+            if map.plain_is_equal(&context)
+                || ((map.n_basic_map() != 1 || count != 1) && context.is_subset(&map)?)
             {
                 return Ok(universe(map.space()));
             }
-            let context = context.try_compute_divs()?;
+            let context = context.compute_divs()?;
             let hull = if count == 1 {
-                context.try_simple_hull()?
+                context.simple_hull()?
             } else {
                 context
                     .clone()
-                    .try_unshifted_simple_hull_from_map_list(&[context, map.clone()])?
+                    .unshifted_simple_hull_from_map_list(&[context, map.clone()])?
             };
-            map.try_gist_basic_map(hull)
+            map.gist_basic_map(hull)
         }
     );
 
     gist_operation!(
         plain_gist,
-        try_plain_gist,
         Self,
         "Remove constraints appearing in the unshifted simple hull of the context.",
-        |map, context| { map.try_plain_gist_basic_map(context.try_unshifted_simple_hull()?) }
+        |map, context| { map.plain_gist_basic_map(context.unshifted_simple_hull()?) }
     );
 
     gist_operation!(
         gist_domain,
-        try_gist_domain,
         Set,
         "Simplify under constraints on the domain.",
         |map, context| {
-            let context = universe(map.space()).try_intersect_domain(context)?;
-            map.try_gist(context)
+            let context = universe(map.space()).intersect_domain(context)?;
+            map.gist(context)
         }
     );
 
     gist_operation!(
         gist_range,
-        try_gist_range,
         Set,
         "Simplify under constraints on the range.",
         |map, context| {
-            let context = universe(map.space()).try_intersect_range(context)?;
-            map.try_gist(context)
+            let context = universe(map.space()).intersect_range(context)?;
+            map.gist(context)
         }
     );
 
     gist_operation!(
         gist_params,
-        try_gist_params,
         Set,
         "Simplify under constraints on the parameters.",
         |map, context| {
-            let context = universe(map.space()).try_intersect_params(context)?;
-            map.try_gist(context)
+            let context = universe(map.space()).intersect_params(context)?;
+            map.gist(context)
         }
     );
 }
@@ -681,51 +655,42 @@ impl Map {
 impl Set {
     gist_operation!(
         gist,
-        try_gist,
         Self,
         "Simplify the set under the given context.",
-        |set, context| {
-            set.into_map()
-                .try_gist(context.into_map())
-                .map(Map::into_set)
-        }
+        |set, context| { set.into_map().gist(context.into_map()).map(Map::into_set) }
     );
 
     gist_operation!(
         plain_gist,
-        try_plain_gist,
         Self,
         "Remove constraints appearing in the unshifted simple hull of the context.",
         |set, context| {
             set.into_map()
-                .try_plain_gist(context.into_map())
+                .plain_gist(context.into_map())
                 .map(Map::into_set)
         }
     );
 
     gist_operation!(
         gist_basic_set,
-        try_gist_basic_set,
         BasicSet,
         "Simplify each disjunct under a basic context.",
         |set, context| {
             set.into_map()
-                .try_gist_basic_map(context.into_basic_map())
+                .gist_basic_map(context.into_basic_map())
                 .map(Map::into_set)
         }
     );
 
     gist_operation!(
         gist_params,
-        try_gist_params,
         Self,
         "Simplify under constraints on the parameters.",
-        |set, context| { set.into_map().try_gist_params(context).map(Map::into_set) }
+        |set, context| { set.into_map().gist_params(context).map(Map::into_set) }
     );
 
     gist_operation!(
         gist_params_basic_set,
-        try_gist_params_basic_set,
         BasicSet,
         "Simplify under basic constraints on the parameters.",
         |set, context| {
@@ -733,10 +698,8 @@ impl Set {
                 .basic_maps()
                 .next()
                 .expect("universe disjunct")
-                .try_intersect_params(context)?;
-            set.into_map()
-                .try_gist_basic_map(context)
-                .map(Map::into_set)
+                .intersect_params(context)?;
+            set.into_map().gist_basic_map(context).map(Map::into_set)
         }
     );
 }

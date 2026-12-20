@@ -1,6 +1,6 @@
 use crate::aff::parameters_match;
 use crate::space::{TupleKey, normalize_range};
-use crate::{Context, IslError, IslResult, Space, SpaceDim};
+use crate::{Context, LimitResult, Space, SpaceDim};
 use core::ops::RangeBounds;
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
@@ -149,8 +149,8 @@ pub(crate) trait UnionMergeEntry: UnionEntry {
 pub(crate) trait UnionGroupEntry: UnionEntry {
     fn domain_key(&self) -> TupleKey;
     fn domain_space(&self) -> Space;
-    fn try_domains_are_disjoint(&self, other: &Self) -> IslResult<bool>;
-    fn try_merge_same_space_mut(&mut self, other: Self) -> IslResult<()>;
+    fn try_domains_are_disjoint(&self, other: &Self) -> LimitResult<bool>;
+    fn try_merge_same_space_mut(&mut self, other: Self) -> LimitResult<()>;
 }
 
 // Use the original model so duplicate source IDs absent from it retain
@@ -259,25 +259,23 @@ impl<E: UnionEntry, M: Clone + Eq> UnionSingleCore<E, M> {
             .expect("cannot add union entry")
     }
 
-    pub(crate) fn try_insert_separate_space(self, entry: E) -> IslResult<Self> {
+    pub(crate) fn try_insert_separate_space(self, entry: E) -> LimitResult<Self> {
         self.ctx().assert_same(entry.ctx());
         self.ctx().check_tick()?;
         if entry.is_empty() {
             return Ok(self);
         }
-        crate::relation::check_named_alignment(self.parameter_space(), entry.space())?;
+        crate::relation::check_named_alignment(self.parameter_space(), entry.space());
         self.insert_with(entry, |_, _| {
-            Err(IslError::Invalid(
-                "additional part must live on a separate domain space".into(),
-            ))
+            panic!("additional part must live on a separate domain space")
         })
     }
 
-    pub(crate) fn insert_with(
+    pub(crate) fn insert_with<ErrType>(
         mut self,
         entry: E,
-        merge: impl FnOnce(&mut E, E) -> IslResult<()>,
-    ) -> IslResult<Self> {
+        merge: impl FnOnce(&mut E, E) -> Result<(), ErrType>,
+    ) -> Result<Self, ErrType> {
         self.ctx().assert_same(entry.ctx());
         if entry.is_empty() {
             return Ok(self);
@@ -388,7 +386,7 @@ impl<E: UnionMergeEntry, M: Clone + Eq> UnionSingleCore<E, M> {
     pub(crate) fn insert_merging(self, entry: E) -> Self {
         self.insert_with(entry, |current, value| {
             current.merge_same_space_mut(value);
-            Ok(())
+            LimitResult::Ok(())
         })
         .expect("cannot merge union entries")
     }
@@ -461,13 +459,13 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
             .expect("cannot add union entry")
     }
 
-    pub(crate) fn try_insert_merging(mut self, value: E) -> IslResult<Self> {
+    pub(crate) fn try_insert_merging(mut self, value: E) -> LimitResult<Self> {
         self.ctx().assert_same(value.ctx());
         self.ctx().check_tick()?;
         if value.is_empty() {
             return Ok(self);
         }
-        crate::relation::check_named_alignment(self.parameter_space(), value.space())?;
+        crate::relation::check_named_alignment(self.parameter_space(), value.space());
         self = self.align_params_to(value.space());
         let value = value.align_params_to(self.parameter_space());
         let domain_key = value.domain_key();
@@ -488,11 +486,10 @@ impl<E: UnionGroupEntry> UnionMultiCore<E> {
         };
         let group = &mut inner.groups[group_position];
         for entry in &group.entries {
-            if entry.space() != value.space() && !entry.try_domains_are_disjoint(&value)? {
-                return Err(IslError::Invalid(
-                    "overlapping domain with another target".into(),
-                ));
-            }
+            assert!(
+                entry.space() == value.space() || entry.try_domains_are_disjoint(&value)?,
+                "overlapping domain with another target"
+            );
         }
         if let Some(&position) = group.index.get(&full_key) {
             group.entries[position].try_merge_same_space_mut(value)?;
@@ -568,6 +565,7 @@ macro_rules! union_methods {
 
             fn parameter_space(&self) -> &crate::Space => self.core.parameter_space();
 
+            #[allow(clippy::len_without_is_empty, reason="semantic emptiness can be interrupted")]
             fn len(&self) -> usize => self.core.len();
 
             fn $empty(&self) -> bool => self.core.is_empty();

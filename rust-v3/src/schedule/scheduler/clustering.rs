@@ -117,21 +117,21 @@ impl Clustering<'_> {
             }
             let source = &self.graph.nodes[edge.source];
             let sink = &self.graph.nodes[edge.sink];
-            let hull = edge.compressed(&self.graph.nodes)?.try_affine_hull()?;
+            let hull = edge.compressed(&self.graph.nodes)?.affine_hull()?;
             let mut hull = Map::from_basic_map(hull);
             let (src_rank, src_basis) = source.basis()?;
             let (dst_rank, dst_basis) = sink.basis()?;
             if src_rank > 0 {
-                hull = hull.try_preimage_domain_multi_aff(source.basis_map(&src_basis)?)?;
+                hull = hull.preimage_domain_multi_aff(source.basis_map(&src_basis)?)?;
             }
             if dst_rank > 0 {
-                hull = hull.try_preimage_range_multi_aff(sink.basis_map(&dst_basis)?)?;
+                hull = hull.preimage_range_multi_aff(sink.basis_map(&dst_basis)?)?;
             }
             let hull = hull
-                .try_project_out(MapDim::In, 0, src_rank)?
-                .try_project_out(MapDim::Out, 0, dst_rank)?
-                .try_remove_divs()?
-                .try_affine_hull()?;
+                .project_out(MapDim::In, 0, src_rank)?
+                .project_out(MapDim::Out, 0, dst_rank)?
+                .remove_divs()?
+                .affine_hull()?;
             let core = hull.into_core();
             let data = core.data();
             let layout = data.layout();
@@ -320,7 +320,7 @@ impl Clustering<'_> {
                 let partial = node
                     .partial(self.start, self.start + width)?
                     .set_tuple_id(SpaceTuple::Out, id.clone());
-                mapping = mapping.add_map(Map::try_from_multi_aff(partial)?);
+                mapping = mapping.add_map(Map::from_multi_aff(partial)?);
             }
         }
         let mut data = ScheduleConstraintsData::on_domain(order_cluster_domain(&domain)?);
@@ -331,8 +331,8 @@ impl Clustering<'_> {
                 continue;
             }
             let transformed = UnionMap::from_map(edge.map.clone())
-                .try_apply_domain(mapping.clone())?
-                .try_apply_range(mapping.clone())?;
+                .apply_domain(mapping.clone())?
+                .apply_range(mapping.clone())?;
             for (flag, relation) in [
                 (VALIDITY, &mut data.validity),
                 (super::COINCIDENCE, &mut data.coincidence),
@@ -340,7 +340,7 @@ impl Clustering<'_> {
             ] {
                 ctx.check_tick()?;
                 if edge.has(flag) {
-                    *relation = relation.clone().try_union(transformed.clone())?;
+                    *relation = relation.clone().union(transformed.clone())?;
                 }
             }
             for (tags, relation) in [
@@ -351,16 +351,16 @@ impl Clustering<'_> {
                 if let Some(tags) = tags {
                     let left = mapping
                         .clone()
-                        .try_intersect_domain(self.graph.domain(ctx, &[edge.source])?)?;
+                        .intersect_domain(self.graph.domain(ctx, &[edge.source])?)?;
                     let right = mapping
                         .clone()
-                        .try_intersect_domain(self.graph.domain(ctx, &[edge.sink])?)?;
+                        .intersect_domain(self.graph.domain(ctx, &[edge.sink])?)?;
                     let transformed = tags
                         .clone()
-                        .try_zip()?
-                        .try_apply_domain(left.try_product(right)?)?
-                        .try_zip()?;
-                    *relation = relation.clone().try_union(transformed)?;
+                        .zip()?
+                        .apply_domain(left.product(right)?)?
+                        .zip()?;
+                    *relation = relation.clone().union(transformed)?;
                 }
             }
         }
@@ -388,8 +388,8 @@ impl Clustering<'_> {
                 let partial = source
                     .partial(self.start, self.start + band.progress.flags.len())?
                     .set_tuple_id(SpaceTuple::Out, ctx.id(cluster_name(cluster)));
-                maps[index] = Some(Map::try_from_multi_aff(
-                    transform.clone().try_pullback_multi_aff(partial)?,
+                maps[index] = Some(Map::from_multi_aff(
+                    transform.clone().pullback_multi_aff(partial),
                 )?);
             }
         }
@@ -416,12 +416,8 @@ impl Clustering<'_> {
                 .clone()
                 .expect("selected source");
             let dst = transformations[edge.sink].clone().expect("selected sink");
-            let map = edge
-                .map
-                .clone()
-                .try_apply_domain(src)?
-                .try_apply_range(dst)?;
-            let delta = map.clone().try_deltas()?;
+            let map = edge.map.clone().apply_domain(src)?.apply_range(dst)?;
+            let delta = map.clone().deltas()?;
             let weight = &mut self.weights[i].value;
             let postponed = *weight < 0;
             let expected = if postponed {
@@ -436,12 +432,12 @@ impl Clustering<'_> {
                 self.ctx.check_tick()?;
                 if delta
                     .clone()
-                    .try_lower_bound_val(SetDim::Set, pos, 3)?
-                    .try_is_empty()?
+                    .lower_bound_val(SetDim::Set, pos, 3)?
+                    .is_empty()?
                     && delta
                         .clone()
-                        .try_upper_bound_val(SetDim::Set, pos, -3)?
-                        .try_is_empty()?
+                        .upper_bound_val(SetDim::Set, pos, -3)?
+                        .is_empty()?
                 {
                     continue;
                 }
@@ -545,16 +541,16 @@ fn cluster_node(graph: &Graph, i: usize) -> IslResult<&Statement> {
             return Ok(node);
         }
     }
-    Err(IslError::Internal("missing cluster in merge graph".into()))
+    Err(IslError::__Bridge("missing cluster in merge graph".into()))
 }
 
 fn singular(map: &Map, width: usize, pos: usize) -> IslResult<bool> {
-    for set in [map.clone().try_domain()?, map.clone().try_range()?] {
+    for set in [map.clone().domain()?, map.clone().range()?] {
         map.ctx().check_tick()?;
         let coordinate = set
-            .try_project_out(SetDim::Set, pos + 1, width - pos - 1)?
-            .try_project_out(SetDim::Set, 0, pos)?;
-        if Map::from_range(coordinate).try_is_single_valued()? {
+            .project_out(SetDim::Set, pos + 1, width - pos - 1)?
+            .project_out(SetDim::Set, 0, pos)?;
+        if Map::from_range(coordinate).is_single_valued()? {
             return Ok(true);
         }
     }
@@ -621,5 +617,5 @@ fn place_cluster(
 }
 
 fn signed_index(index: usize) -> IslResult<isize> {
-    isize::try_from(index).map_err(|_| IslError::Invalid("schedule graph is too large".into()))
+    isize::try_from(index).map_err(|_| IslError::__Bridge("schedule graph is too large".into()))
 }

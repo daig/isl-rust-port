@@ -126,7 +126,7 @@ impl Dag<'_> {
         let mut domain = UnionSet::empty(self.domains[nodes[0]].parameter_space().clone());
         for &node in nodes {
             self.ctx.check_tick()?;
-            domain = domain.try_union(self.domains[node].clone())?;
+            domain = domain.union(self.domains[node].clone())?;
         }
         Ok(domain)
     }
@@ -190,7 +190,7 @@ pub(super) fn append_sequence_branch(
                 unreachable!("sequence child must be a filter");
             };
             children.push(ScheduleTree::new(ScheduleTreeKind::Filter {
-                filter: inner_filter.clone().try_intersect(filter.clone())?,
+                filter: inner_filter.clone().intersect(filter.clone())?,
                 child: child.clone(),
             }));
         }

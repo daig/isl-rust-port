@@ -6,11 +6,16 @@ use crate::{
 fn fixture(ctx: &Context) -> (UnionSet, ScheduleNode, MultiVal) {
     let set = Set::universe(SetSpace::anonymous(ctx, 0, 1));
     let domain = UnionSet::from_set(set);
-    let identity = UnionMap::from_union_pw_multi_aff(domain.clone().identity_union_pw_multi_aff());
+    let identity =
+        UnionMap::from_union_pw_multi_aff(domain.clone().identity_union_pw_multi_aff().unwrap());
     let band = Schedule::from_domain(domain.clone())
         .root()
         .first_child()
-        .insert_partial_schedule(MultiUnionPwAff::from_union_map(identity));
+        .insert_partial_schedule(
+            MultiUnionPwAff::from_union_map(identity.unwrap())
+                .unwrap()
+                .unwrap(),
+        );
     let sizes = MultiVal::new(SetSpace::anonymous(ctx, 0, 1), vec![ctx.val(4)]);
     (domain, band, sizes)
 }
@@ -32,14 +37,19 @@ fn scheduling_operations_propagate_quota_and_cancellation() {
     for computation in &computations {
         assert_eq!(
             ctx.with_max_operations(1, |_| computation()),
-            Err(IslError::QuotaExceeded { max_operations: 1 })
+            Err(IslError::Limit(crate::LimitError::QuotaExceeded {
+                max_operations: 1
+            }))
         );
         assert!(computation().is_ok());
     }
     let token = ctx.cancel_token();
     token.cancel();
     for computation in computations {
-        assert_eq!(computation(), Err(IslError::Aborted));
+        assert_eq!(
+            computation(),
+            Err(IslError::Limit(crate::LimitError::Aborted))
+        );
     }
 }
 
@@ -64,10 +74,10 @@ fn scheduling_checks_context_before_interruption() {
             let _ = band.clone().try_band_tile(foreign_size);
         }),
         Box::new(|| {
-            let _ = band.schedule().clone().try_intersect_domain(foreign_domain);
+            let _ = band.schedule().clone().intersect_domain(foreign_domain);
         }),
         Box::new(|| {
-            let _ = band.schedule().try_plain_is_equal(foreign_band.schedule());
+            let _ = band.schedule().plain_is_equal(foreign_band.schedule());
         }),
     ];
     for computation in computations {

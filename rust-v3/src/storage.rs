@@ -1,6 +1,6 @@
 use crate::int::Int;
 use crate::math::{raw_mat::RawMat, seq};
-use crate::{Context, IntoVal, IslResult, MatrixError, Val};
+use crate::{Context, IntoVal, LimitResult, MatrixError, Val};
 use core::cmp::Ordering;
 use core::fmt;
 use std::ops::{Add, Neg, Range, Sub};
@@ -1287,57 +1287,33 @@ impl IntMat {
         )
     }
 
-    /// Computes an integral matrix whose product on the right is a scaled identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MatrixError::RankDeficient`] if the matrix lacks full row rank.
-    #[track_caller]
-    pub fn right_inverse(self) -> Result<Self, MatrixError> {
-        let ctx = self.ctx().clone();
-        ctx.record_op();
-        let inverse = self.into_raw().hermite_right_inverse(|| {
-            ctx.record_op();
-            Ok(())
-        })?;
-        Ok(Self::from_raw(&ctx, inverse))
-    }
-
-    /// Computes the same integer right inverse as [`Self::right_inverse`], checking the
+    /// Computes the integer right inverse, checking the
     /// context's abort flag and operation quota during Hermite reduction.
     ///
     /// # Errors
     ///
     /// Returns an error if the context is aborted, the quota is exhausted, or the
     /// matrix lacks full row rank.
-    pub fn try_right_inverse(&self) -> IslResult<Self> {
+    #[track_caller]
+    pub fn right_inverse(&self) -> Result<Self, MatrixError> {
         let ctx = self.ctx();
         ctx.check_tick()?;
         let inverse = self
             .clone()
             .into_raw()
-            .hermite_right_inverse(|| ctx.check_tick())?;
+            .hermite_right_inverse(|| ctx.check_tick().map_err(MatrixError::from))?;
         Ok(Self::from_raw(ctx, inverse))
-    }
-
-    /// Compress an affine equality system and return both coordinate transforms.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the compression fails or the context interrupts the computation.
-    #[must_use]
-    pub fn variable_compression(self) -> (Self, Self) {
-        self.try_variable_compression()
-            .expect("invalid compression")
     }
 
     /// Compute the compression with cancellation and operation quota checks.
     ///
     /// # Errors
     ///
-    /// Returns an error if the system is invalid, lacks the required rank,
-    /// or the context interrupts the computation.
-    pub fn try_variable_compression(&self) -> IslResult<(Self, Self)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the compression does not have an inverse transform.
+    pub fn variable_compression(&self) -> LimitResult<(Self, Self)> {
         let ctx = self.ctx();
         ctx.check_tick()?;
         let (t, inverse) =
@@ -1346,33 +1322,19 @@ impl IntMat {
             })?;
         Ok((
             Self::from_raw(ctx, t),
-            Self::from_raw(
-                ctx,
-                inverse.ok_or_else(|| {
-                    crate::IslError::Internal("missing compression inverse".into())
-                })?,
-            ),
+            Self::from_raw(ctx, inverse.expect("missing compression inverse")),
         ))
-    }
-
-    /// Compress the variables starting at `first` and return both coordinate transforms.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the compression fails or the context interrupts the computation.
-    #[must_use]
-    pub fn final_variable_compression(self, first: usize) -> (Self, Self) {
-        self.try_final_variable_compression(first)
-            .expect("invalid compression")
     }
 
     /// Compute the compression with cancellation and operation quota checks.
     ///
     /// # Errors
     ///
-    /// Returns an error if the system is invalid, lacks the required rank,
-    /// or the context interrupts the computation.
-    pub fn try_final_variable_compression(&self, first: usize) -> IslResult<(Self, Self)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    /// # Panics
+    /// Panics if the compression does not have an inverse transform.
+    pub fn final_variable_compression(&self, first: usize) -> LimitResult<(Self, Self)> {
         let ctx = self.ctx();
         ctx.check_tick()?;
         let (t, inverse) = crate::math::equalities::final_variable_compression(
@@ -1383,41 +1345,17 @@ impl IntMat {
         )?;
         Ok((
             Self::from_raw(ctx, t),
-            Self::from_raw(
-                ctx,
-                inverse.ok_or_else(|| {
-                    crate::IslError::Internal("missing compression inverse".into())
-                })?,
-            ),
+            Self::from_raw(ctx, inverse.expect("missing compression inverse")),
         ))
-    }
-
-    /// Return the affine lattice of solutions to the row-wise congruences modulo `d`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the compression fails or the context interrupts the computation.
-    #[must_use]
-    pub fn parameter_compression(self, d: IntVec) -> Self {
-        self.ctx().assert_same(d.ctx());
-        let ctx = self.ctx().clone();
-        ctx.check_tick().expect("context unavailable");
-        let transform = crate::math::equalities::parameter_compression(
-            &self.into_raw(),
-            d.into_values(),
-            || ctx.check_tick(),
-        )
-        .expect("invalid compression");
-        Self::from_raw(&ctx, transform)
     }
 
     /// Compute the compression with cancellation and operation quota checks.
     ///
     /// # Errors
     ///
-    /// Returns an error if the system is invalid, lacks the required rank,
-    /// or the context interrupts the computation.
-    pub fn try_parameter_compression(&self, d: &IntVec) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn parameter_compression(&self, d: &IntVec) -> LimitResult<Self> {
         self.ctx().assert_same(d.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;
@@ -1429,32 +1367,13 @@ impl IntMat {
         Ok(Self::from_raw(ctx, t))
     }
 
-    /// Return the affine lattice of parameters for which the equality system admits integer variables.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the compression fails or the context interrupts the computation.
-    #[must_use]
-    pub fn parameter_compression_ext(self, a: Self) -> Self {
-        self.ctx().assert_same(a.ctx());
-        let ctx = self.ctx().clone();
-        ctx.check_tick().expect("context unavailable");
-        let transform = crate::math::equalities::parameter_compression_ext(
-            &self.into_raw(),
-            a.into_raw(),
-            || ctx.check_tick(),
-        )
-        .expect("invalid compression");
-        Self::from_raw(&ctx, transform)
-    }
-
     /// Compute the compression with cancellation and operation quota checks.
     ///
     /// # Errors
     ///
-    /// Returns an error if the system is invalid, lacks the required rank,
-    /// or the context interrupts the computation.
-    pub fn try_parameter_compression_ext(&self, a: &Self) -> IslResult<Self> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn parameter_compression_ext(&self, a: &Self) -> LimitResult<Self> {
         self.ctx().assert_same(a.ctx());
         let ctx = self.ctx();
         ctx.check_tick()?;
@@ -1482,9 +1401,13 @@ impl IntMat {
     pub fn solve_vector(self, vector: IntVec) -> Result<IntVec, MatrixError> {
         self.ctx().assert_same(vector.ctx());
         assert_eq!(self.rows(), vector.len(), "row mismatch");
+        assert_eq!(self.rows(), self.columns(), "expected a square matrix");
         let ctx = self.ctx().clone();
+        ctx.check_tick()?;
         let right = RawMat::from_packed(vector.len(), 1, vector.into_values());
-        let solved = self.into_raw().inverse_product(right, || ctx.record_op())?;
+        let solved = self
+            .into_raw()
+            .try_inverse_product(right, || ctx.check_tick().map_err(MatrixError::from))?;
         let (_, _, values) = solved.into_packed();
         Ok(IntVec::from_ints(&ctx, values))
     }
@@ -1506,10 +1429,12 @@ impl IntMat {
     pub fn solve_matrix(self, right: Self) -> Result<Self, MatrixError> {
         self.ctx().assert_same(right.ctx());
         assert_eq!(self.rows(), right.rows(), "row mismatch");
+        assert_eq!(self.rows(), self.columns(), "expected a square matrix");
         let ctx = self.ctx().clone();
-        let solved = self
-            .into_raw()
-            .inverse_product(right.into_raw(), || ctx.record_op())?;
+        ctx.check_tick()?;
+        let solved = self.into_raw().try_inverse_product(right.into_raw(), || {
+            ctx.check_tick().map_err(MatrixError::from)
+        })?;
         Ok(Self::from_raw(&ctx, solved))
     }
 
@@ -1523,10 +1448,13 @@ impl IntMat {
     /// Panics if the matrix is not square or `rows` exceeds its row count.
     #[track_caller]
     pub fn unimodular_complete(self, rows: usize) -> Result<Self, MatrixError> {
+        assert_eq!(self.rows(), self.columns(), "expected a square matrix");
+        assert!(rows <= self.rows(), "prefix out of bounds");
         let ctx = self.ctx().clone();
+        ctx.check_tick()?;
         let completed = self
             .into_raw()
-            .unimodular_complete(rows, || ctx.record_op())?;
+            .try_unimodular_complete(rows, || ctx.check_tick().map_err(MatrixError::from))?;
         Ok(Self::from_raw(&ctx, completed))
     }
 
@@ -2133,8 +2061,8 @@ mod tests {
             ctx.abort();
             reset_int_clones();
             assert_eq!(
-                matrix.try_right_inverse().unwrap_err(),
-                crate::IslError::Aborted
+                matrix.right_inverse().unwrap_err(),
+                crate::MatrixError::Limit(crate::LimitError::Aborted)
             );
             assert_eq!(int_clones(), 0);
             ctx.resume();

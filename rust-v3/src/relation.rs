@@ -34,8 +34,8 @@ use crate::math::{equalities, lp, seq, simplify, tab};
 use crate::space::normalize_range;
 use crate::storage::{CoeffCategory, DenseRows, IntVec, RowLayout, realign_values};
 use crate::{
-    Constraint, ConstraintKind, Context, IntoVal, IslError, IslResult, LocalSpace, MapDim,
-    MapSpace, MultiVal, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
+    Constraint, ConstraintKind, Context, IntoVal, LimitResult, LocalSpace, MapDim, MapSpace,
+    MultiVal, SetDim, SetSpace, Space, SpaceDim, SpaceTuple, Val,
 };
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt;
@@ -433,15 +433,14 @@ impl RelationCore {
         result
     }
 
-    fn try_constraints_without_div_definitions(&self) -> IslResult<Vec<Constraint>> {
+    fn try_constraints_without_div_definitions(&self) -> LimitResult<Vec<Constraint>> {
         let ctx = self.space.ctx();
         ctx.check_tick()?;
         let data = &self.data;
-        if !self.local_space().divs_known() {
-            return Err(IslError::Invalid(
-                "constraints involve unknown divisions".into(),
-            ));
-        }
+        assert!(
+            self.local_space().divs_known(),
+            "constraints involve unknown divisions"
+        );
         let mut constraints = Vec::new();
         for (i, constraint) in self.constraints().into_iter().enumerate() {
             ctx.check_tick()?;
@@ -695,7 +694,7 @@ impl BasicSet {
         result
     }
 
-    pub(crate) fn try_from_constraint(constraint: Constraint) -> IslResult<Self> {
+    pub(crate) fn try_from_constraint(constraint: Constraint) -> LimitResult<Self> {
         constraint.ctx().check_tick()?;
         let (local, kind, coefficients) = constraint.into_parts();
         let mut relation = RelationCore::universe(local);
@@ -763,7 +762,7 @@ impl BasicSet {
         self.core.constraints()
     }
 
-    pub(crate) fn try_constraints_without_div_definitions(&self) -> IslResult<Vec<Constraint>> {
+    pub(crate) fn try_constraints_without_div_definitions(&self) -> LimitResult<Vec<Constraint>> {
         self.core.try_constraints_without_div_definitions()
     }
 
@@ -947,7 +946,7 @@ impl BasicMap {
         Self::from_local_space(constraint.local_space().clone()).add_constraint(constraint)
     }
 
-    pub(crate) fn try_simplify_parsed(mut self) -> IslResult<Self> {
+    pub(crate) fn try_simplify_parsed(mut self) -> LimitResult<Self> {
         let ctx = self.ctx().clone();
         let data = RelationCore::make_mut(&mut self.core).data_mut();
         let tick = &mut || ctx.check_tick();
@@ -1396,17 +1395,6 @@ impl Set {
         &self.core.space
     }
 
-    /// Test whether all disjuncts are semantically empty.
-    ///
-    /// # Panics
-    ///
-    /// Panics if feasibility testing fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn is_empty(&self) -> bool {
-        self.try_is_empty().expect("emptiness test failed")
-    }
-
     #[must_use]
     pub fn n_basic_set(&self) -> usize {
         self.core.disjuncts.len()
@@ -1630,18 +1618,6 @@ impl Set {
         self
     }
 
-    /// # Panics
-    ///
-    /// Panics if the operands belong to different contexts.
-    #[must_use]
-    #[track_caller]
-    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
-        let other = other.borrow();
-        self.ctx().assert_same(other.ctx());
-        self.try_plain_is_equal(other)
-            .expect("relation normalization failed")
-    }
-
     pub(crate) fn is_plainly_disjoint(&self, other: &Self) -> bool {
         self.ctx().assert_same(other.ctx());
         assert_eq!(self.space(), other.space(), "set spaces do not match");
@@ -1781,17 +1757,6 @@ impl Map {
     #[must_use]
     pub fn space(&self) -> &Space {
         &self.core.space
-    }
-
-    /// Test whether all disjuncts are semantically empty.
-    ///
-    /// # Panics
-    ///
-    /// Panics if feasibility testing fails or is interrupted.
-    #[must_use]
-    #[track_caller]
-    pub fn is_empty(&self) -> bool {
-        self.try_is_empty().expect("emptiness test failed")
     }
 
     #[must_use]
@@ -1997,18 +1962,6 @@ impl Map {
     pub(crate) fn mark_disjoint(mut self) -> Self {
         UnionCore::make_mut(&mut self.core).mark_disjoint();
         self
-    }
-
-    /// # Panics
-    ///
-    /// Panics if the operands belong to different contexts.
-    #[must_use]
-    #[track_caller]
-    pub fn plain_is_equal(&self, other: impl std::borrow::Borrow<Self>) -> bool {
-        let other = other.borrow();
-        self.ctx().assert_same(other.ctx());
-        self.try_plain_is_equal(other)
-            .expect("relation normalization failed")
     }
 
     pub(crate) fn append_same_space_mut(&mut self, other: Self) {
@@ -2327,6 +2280,7 @@ impl Point {
     }
 
     #[must_use]
+    #[track_caller]
     pub fn align_params(mut self, model: &Space) -> Self {
         self.ctx().assert_same(model.ctx());
         let core = crate::cow::make_mut(&mut self.core);
@@ -2389,11 +2343,29 @@ fn normalize_point(mut denominator: Int, mut numerators: Vec<Int>) -> (Int, Vec<
 }
 
 impl RelationCore {
+    fn structural_pass(
+        core: &mut Rc<Self>,
+        context: &Context,
+        pass: impl FnOnce(
+            &mut BasicRelationData,
+            &mut dyn FnMut() -> LimitResult<()>,
+        ) -> LimitResult<()>,
+    ) -> LimitResult<()> {
+        context.record_op();
+        pass(Self::make_mut(core).data_mut(), &mut || {
+            context.record_op();
+            Ok(())
+        })
+    }
+
     fn run_pass(
         core: &mut Rc<Self>,
         context: &Context,
-        pass: impl FnOnce(&mut BasicRelationData, &mut dyn FnMut() -> IslResult<()>) -> IslResult<()>,
-    ) -> IslResult<()> {
+        pass: impl FnOnce(
+            &mut BasicRelationData,
+            &mut dyn FnMut() -> LimitResult<()>,
+        ) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         context.check_tick()?;
         pass(Self::make_mut(core).data_mut(), &mut || {
             context.check_tick()
@@ -2415,14 +2387,14 @@ impl RelationCore {
         }
         let ctx = core.space.ctx().clone();
         Self::replace_space(core, space);
-        Self::run_pass(core, &ctx, |data, tick| simplify::finalize(data, tick))
+        Self::structural_pass(core, &ctx, |data, tick| simplify::finalize(data, tick))
             .expect("cannot finalize relation in new space");
     }
 
     fn reverse_columns(core: &mut Rc<Self>, start: usize, left: usize, right: usize) {
         let ctx = core.space.ctx().clone();
         if left != 0 && right != 0 {
-            Self::run_pass(core, &ctx, |data, tick| {
+            Self::structural_pass(core, &ctx, |data, tick| {
                 data.move_columns(start, start + left, right);
                 data.clear_flags(BasicMapFlags::SORTED);
                 *data.sample.get_mut() = None;
@@ -2457,14 +2429,30 @@ impl RelationCore {
     }
 
     fn align_params(core: &mut Rc<Self>, model: &Space) {
-        Self::try_align_params(core, model).expect("cannot align parameters");
+        if core.space.has_equal_params(model) {
+            return;
+        }
+        let ctx = core.space.ctx().clone();
+        Self::align_with(core, model, &mut || {
+            ctx.record_op();
+            Ok(())
+        })
+        .expect("uninterrupted parameter alignment");
     }
 
-    fn try_align_params(core: &mut Rc<Self>, model: &Space) -> IslResult<()> {
+    fn try_align_params(core: &mut Rc<Self>, model: &Space) -> LimitResult<()> {
+        let context = core.space.ctx().clone();
+        Self::align_with(core, model, &mut || context.check_tick())
+    }
+    fn align_with(
+        core: &mut Rc<Self>,
+        model: &Space,
+        tick: &mut crate::math::Tick<'_>,
+    ) -> LimitResult<()> {
         if core.space.has_equal_params(model) {
             return Ok(());
         }
-        let ctx = core.space.ctx().clone();
+
         let flags = core.data.flags.get();
         Self::make_mut(core).align_params_to_mut(model);
         let data = Self::make_mut(core).data_mut();
@@ -2472,8 +2460,8 @@ impl RelationCore {
         data.clear_flags(
             BasicMapFlags::FINAL | BasicMapFlags::SORTED | BasicMapFlags::NORMALIZED_DIVS,
         );
-        simplify::gauss(data, || ctx.check_tick())?;
-        simplify::finalize(data, || ctx.check_tick())
+        simplify::gauss(data, &mut *tick)?;
+        simplify::finalize(data, tick)
     }
 }
 
@@ -2498,23 +2486,14 @@ fn val_if_fixed(ctx: &Context, value: Option<Int>) -> Val {
 }
 
 macro_rules! basic_structural_pass {
-    ($name:ident, $try_name:ident, $docs:literal, $pass:expr) => {
-        #[doc = $docs]
-        ///
-        /// # Panics
-        ///
-        /// Panics if the pass fails or the context interrupts the computation.
-        #[must_use]
-        pub fn $name(self) -> Self {
-            self.$try_name().expect("relation pass failed")
-        }
-
+    ($name:ident, $docs:literal, $pass:expr) => {
         #[doc = $docs]
         ///
         /// # Errors
         ///
-        /// Returns an error if the operation fails, is cancelled or exceeds the context quota.
-        pub fn $try_name(mut self) -> IslResult<Self> {
+        /// Returns an error if the context is aborted or its operation quota is exceeded.
+        #[track_caller]
+        pub fn $name(mut self) -> LimitResult<Self> {
             let ctx = self.ctx().clone();
             RelationCore::run_pass(&mut self.core, &ctx, $pass)?;
             Ok(self)
@@ -2525,33 +2504,33 @@ macro_rules! basic_structural_pass {
 macro_rules! basic_structural_methods {
     ($ty:ident, $union:ident, $dim:ty, $dimension:ident) => {
         impl $ty {
-            basic_structural_pass!(remove_redundancies, try_remove_redundancies, "Remove redundant constraints and expose implicit equalities.", tab::remove_redundancies);
-            basic_structural_pass!(implicit_equalities, try_implicit_equalities, "Expose equalities implied by the tableau.", tab::implicit_equalities);
-            basic_structural_pass!(normalize, try_normalize, "Remove redundant constraints and sort the remaining inequalities.", |data, tick| {
+            basic_structural_pass!(remove_redundancies, "Remove redundant constraints and expose implicit equalities.", tab::remove_redundancies);
+            basic_structural_pass!(implicit_equalities, "Expose equalities implied by the tableau.", tab::implicit_equalities);
+            basic_structural_pass!(normalize, "Remove redundant constraints and sort the remaining inequalities.", |data, tick| {
                 tab::remove_redundancies(data, tick)?;
                 simplify::sort_constraints(data);
                 Ok(())
             });
-            basic_structural_pass!(simplify, try_simplify, "Simplify constraints and local division definitions.", simplify::simplify);
-            basic_structural_pass!(drop_redundant_divs, try_drop_redundant_divs, "Eliminate redundant existential variables.", simplify::drop_redundant_divs);
-            basic_structural_pass!(remove_unknown_divs, try_remove_unknown_divs, "Eliminate local divisions without explicit definitions.", simplify::remove_unknown_divs);
-            basic_structural_pass!(drop_constraints_involving_unknown_divs, try_drop_constraints_involving_unknown_divs, "Drop constraints involving unknown local divisions.", simplify::drop_constraints_involving_unknown_divs);
-            basic_structural_pass!(gauss, try_gauss, "Put equalities in reverse-column echelon form.", |data, tick| simplify::gauss(data, tick));
-            basic_structural_pass!(normalize_constraints, try_normalize_constraints, "Remove common factors and constant tautologies from constraints.", |data, tick| simplify::normalize_constraints(data, tick));
-            basic_structural_pass!(order_divs, try_order_divs, "Order local divisions after their dependencies.", |data, tick| simplify::order_divs(data, tick));
-            basic_structural_pass!(sort_divs, try_sort_divs, "Order local divisions by dependency and then by their coefficients.", |data, tick| simplify::sort_divs(data, tick));
-            basic_structural_pass!(eliminate_pure_unit_divs, try_eliminate_pure_unit_divs, "Substitute nonintegral local divisions that occur with unit coefficients in inequalities outside their defining constraints.", |data, tick| simplify::eliminate_pure_unit_divs(data, tick));
-            basic_structural_pass!(reduce_coefficients, try_reduce_coefficients, "Factor out common inequality coefficients exposed by equality compression.", |data, tick| simplify::reduce_coefficients(data, tick));
-            basic_structural_pass!(finalize, try_finalize, "Remove obviously redundant local divisions and mark the relation final.", |data, tick| simplify::finalize(data, tick));
-            basic_structural_pass!(plain_affine_hull, try_plain_affine_hull, "Keep only the explicit equalities and local divisions they require.", |data, tick| simplify::plain_affine_hull(data, tick));
-            basic_structural_pass!(detect_inequality_pairs, try_detect_inequality_pairs, "Detect explicit equalities and contradictions among opposite inequalities.", |data, tick| simplify::detect_inequality_pairs(data, None, tick));
-            basic_structural_pass!(normalize_div_expressions, try_normalize_div_expressions, "Remove common factors from the coefficients of local division definitions.", |data, tick| simplify::normalize_div_expressions(data, tick));
-            basic_structural_pass!(reduce_div_coefficients, try_reduce_div_coefficients, "Extract the integral parts of the coefficients of local division definitions.", |data, tick| simplify::reduce_div_coefficients(data, tick));
-            basic_structural_pass!(normalize_divs, try_normalize_divs, "Canonicalize congruences expressed by echelon-form equalities with one local division each.", |data, tick| simplify::normalize_divs(data, None, tick));
-            basic_structural_pass!(remove_duplicate_divs, try_remove_duplicate_divs, "Substitute duplicate local division definitions.", |data, tick| simplify::remove_duplicate_divs(data, None, tick));
-            basic_structural_pass!(eliminate_integral_divs, try_eliminate_integral_divs, "Substitute local divisions with denominator one.", |data, tick| simplify::eliminate_integral_divs(data, None, tick));
-            basic_structural_pass!(eliminate_unit_divs, try_eliminate_unit_divs, "Substitute local divisions in inequalities where they have a unit coefficient.", |data, tick| simplify::eliminate_unit_divs(data, None, tick));
-            basic_structural_pass!(eliminate_divs_eq, try_eliminate_divs_eq, "Eliminate local divisions with unit coefficients in equalities when dependencies permit it.", |data, tick| simplify::eliminate_divs_eq(data, None, tick));
+            basic_structural_pass!(simplify, "Simplify constraints and local division definitions.", simplify::simplify);
+            basic_structural_pass!(drop_redundant_divs, "Eliminate redundant existential variables.", simplify::drop_redundant_divs);
+            basic_structural_pass!(remove_unknown_divs, "Eliminate local divisions without explicit definitions.", simplify::remove_unknown_divs);
+            basic_structural_pass!(drop_constraints_involving_unknown_divs, "Drop constraints involving unknown local divisions.", simplify::drop_constraints_involving_unknown_divs);
+            basic_structural_pass!(gauss, "Put equalities in reverse-column echelon form.", |data, tick| simplify::gauss(data, tick));
+            basic_structural_pass!(normalize_constraints, "Remove common factors and constant tautologies from constraints.", |data, tick| simplify::normalize_constraints(data, tick));
+            basic_structural_pass!(order_divs, "Order local divisions after their dependencies.", |data, tick| simplify::order_divs(data, tick));
+            basic_structural_pass!(sort_divs, "Order local divisions by dependency and then by their coefficients.", |data, tick| simplify::sort_divs(data, tick));
+            basic_structural_pass!(eliminate_pure_unit_divs, "Substitute nonintegral local divisions that occur with unit coefficients in inequalities outside their defining constraints.", |data, tick| simplify::eliminate_pure_unit_divs(data, tick));
+            basic_structural_pass!(reduce_coefficients, "Factor out common inequality coefficients exposed by equality compression.", |data, tick| simplify::reduce_coefficients(data, tick));
+            basic_structural_pass!(finalize, "Remove obviously redundant local divisions and mark the relation final.", |data, tick| simplify::finalize(data, tick));
+            basic_structural_pass!(plain_affine_hull, "Keep only the explicit equalities and local divisions they require.", |data, tick| simplify::plain_affine_hull(data, tick));
+            basic_structural_pass!(detect_inequality_pairs, "Detect explicit equalities and contradictions among opposite inequalities.", |data, tick| simplify::detect_inequality_pairs(data, None, tick));
+            basic_structural_pass!(normalize_div_expressions, "Remove common factors from the coefficients of local division definitions.", |data, tick| simplify::normalize_div_expressions(data, tick));
+            basic_structural_pass!(reduce_div_coefficients, "Extract the integral parts of the coefficients of local division definitions.", |data, tick| simplify::reduce_div_coefficients(data, tick));
+            basic_structural_pass!(normalize_divs, "Canonicalize congruences expressed by echelon-form equalities with one local division each.", |data, tick| simplify::normalize_divs(data, None, tick));
+            basic_structural_pass!(remove_duplicate_divs, "Substitute duplicate local division definitions.", |data, tick| simplify::remove_duplicate_divs(data, None, tick));
+            basic_structural_pass!(eliminate_integral_divs, "Substitute local divisions with denominator one.", |data, tick| simplify::eliminate_integral_divs(data, None, tick));
+            basic_structural_pass!(eliminate_unit_divs, "Substitute local divisions in inequalities where they have a unit coefficient.", |data, tick| simplify::eliminate_unit_divs(data, None, tick));
+            basic_structural_pass!(eliminate_divs_eq, "Eliminate local divisions with unit coefficients in equalities when dependencies permit it.", |data, tick| simplify::eliminate_divs_eq(data, None, tick));
 
             /// Sort inequalities by their last variable, its coefficient, and the remaining coefficients.
             #[must_use]
@@ -2565,41 +2544,29 @@ macro_rules! basic_structural_methods {
                 self
             }
 
-            /// Merge equal inequalities and exploit opposite pairs.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the context interrupts the computation.
-            #[must_use]
-            pub fn remove_duplicate_constraints(mut self, detect_divs: bool) -> Self {
+/// # Errors
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+                        pub fn remove_duplicate_constraints(mut self, detect_divs: bool) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 RelationCore::run_pass(&mut self.core, &ctx, |data, tick| {
                     simplify::remove_duplicate_constraints(data, None, detect_divs, tick)
-                }).expect("cannot remove duplicate constraints");
-                self
+                })?;Ok(self)
             }
 
-            /// Align local divisions to an ordered model, adding definitions as needed.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the operands have different contexts or spaces, or alignment fails.
-            #[must_use]
-            pub fn align_divs(self, model: &Self) -> Self {
-                self.ctx().assert_same(model.ctx());
-                self.try_align_divs(model).expect("cannot align local divisions")
-            }
+
 
             /// Align local divisions with cancellation and operation quota checks.
             ///
             /// # Errors
             ///
-            /// Returns an error if the model has a different space, the divisions cannot be ordered, or the context interrupts the computation.
-            pub fn try_align_divs(mut self, model: &Self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+#[track_caller]
+            pub fn align_divs(mut self, model: &Self) -> LimitResult<Self> {
                 self.ctx().assert_same(model.ctx());
                 let ctx = self.ctx().clone();
                 if self.space() != model.space() {
-                    return Err(IslError::Invalid("division model has a different space".into()));
+                    panic!("division model has a different space");
                 }
                 RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::align_divs(data, model.core.data(), tick))?;
                 Ok(self)
@@ -2609,43 +2576,35 @@ macro_rules! basic_structural_methods {
             ///
             /// # Errors
             ///
-            /// Returns an error if the expansion is invalid or the context interrupts the computation.
-            pub fn try_expand_divs(mut self, local_space: impl std::borrow::Borrow<LocalSpace>, expansion: &[usize]) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+#[track_caller]
+            pub fn expand_divs(mut self, local_space: impl std::borrow::Borrow<LocalSpace>, expansion: &[usize]) -> LimitResult<Self> {
             let local_space = local_space.borrow().clone();
                 self.ctx().assert_same(local_space.ctx());
                 let ctx = self.ctx().clone();
                 let (space, div) = local_space.into_parts();
                 if self.space() != &space {
-                    return Err(IslError::Invalid("division expansion has a different space".into()));
+                    panic!("division expansion has a different space");
                 }
                 RelationCore::run_pass(&mut self.core, &ctx, |data, tick| simplify::expand_divs(data, &div, expansion, tick))?;
                 Ok(self)
             }
 
-            /// Remove constraints also present in the basic context.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the operands have different contexts or spaces, or gist fails.
-            #[must_use]
-            pub fn plain_gist(self, context: impl std::borrow::Borrow<Self>) -> Self {
-            let context = context.borrow();
-                self.ctx().assert_same(context.ctx());
-                self.try_plain_gist(context).expect("cannot compute plain gist")
-            }
+
 
             /// Compute the syntactic gist with cancellation and operation quota checks.
             ///
             /// # Errors
             ///
-            /// Returns an error if the model has a different space or unknown divisions, or the context interrupts the computation.
-            pub fn try_plain_gist(mut self, context: impl std::borrow::Borrow<Self>) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+#[track_caller]
+            pub fn plain_gist(mut self, context: impl std::borrow::Borrow<Self>) -> LimitResult<Self> {
             let context = context.borrow().clone();
                 self.ctx().assert_same(context.ctx());
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
                 if self.space() != context.space() {
-                    return Err(IslError::Invalid("gist context has a different space".into()));
+                    panic!("gist context has a different space");
                 }
                 if self.plain_is_empty() || self.plain_is_universe() || context.plain_is_empty() || context.plain_is_universe() {
                     return Ok(self);
@@ -2654,18 +2613,13 @@ macro_rules! basic_structural_methods {
                 Ok(self)
             }
 
-            /// Keep constraints that involve any of the specified dimensions.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the dimension range is invalid or the context interrupts the computation.
-            #[must_use]
-            pub fn drop_constraints_not_involving_dims(self, dim: $dim, first: usize, count: usize) -> Self {
-                self.try_drop_constraints_not_involving_dims(dim, first, count)
-                    .expect("cannot drop constraints")
-            }
 
-            pub(crate) fn try_drop_constraints_not_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> IslResult<Self> {
+
+/// Keep constraints involving the specified dimensions.
+            /// # Errors
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+                        pub fn drop_constraints_not_involving_dims(mut self, dim: $dim, first: usize, count: usize) -> LimitResult<Self> {
                 if count == 0 {
                     return Ok(Self::from_core(crate::cow::new(RelationCore::universe(LocalSpace::from(self.space().clone())))));
                 }
@@ -2731,10 +2685,11 @@ macro_rules! basic_structural_methods {
             ///
             /// Panics if the operands belong to different contexts, a parameter is unnamed, or alignment fails.
             #[must_use]
+#[track_caller]
             pub fn align_params(mut self, space: impl std::borrow::Borrow<Space>) -> Self {
-            let space = space.borrow().clone();
+            let space = space.borrow().clone();self.ctx().record_op();
                 self.ctx().assert_same(space.ctx());
-                assert!(space.has_named_params() && self.space().has_named_params(), "parameter alignment requires named parameters");
+                assert!(can_align(self.space(),&space), "parameter alignment requires named parameters");
                 RelationCore::align_params(&mut self.core, &space);
                 self
             }
@@ -2771,7 +2726,7 @@ macro_rules! basic_structural_methods {
             #[allow(clippy::should_implement_trait)] // Matches the C isl method name.
             pub fn neg(mut self) -> Self {
                 let ctx = self.ctx().clone();
-                RelationCore::run_pass(&mut self.core, &ctx, |data, tick| {
+                RelationCore::structural_pass(&mut self.core, &ctx, |data, tick| {
                     let layout = data.layout();
                     let output = layout.range(CoeffCategory::Out, 1);
                     for rows in [&mut data.eq, &mut data.ineq] {
@@ -2828,41 +2783,23 @@ impl LpResult {
 macro_rules! solve_lp_methods {
     ($ty:ident, $solve:expr) => {
         impl $ty {
-            /// Optimize a row of coefficients over the rational relaxation.
+            /// Optimize a row containing a constant followed by the dimension coefficients.
+            /// A basic relation also accepts coefficients for its local divisions.
+            ///
+            /// # Errors
+            ///
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
-            /// Panics if the operands have different contexts or the optimization fails.
-            #[must_use]
+            /// Panics if the operands have different contexts.
             #[track_caller]
             pub fn solve_lp(
                 &self,
                 maximize: bool,
                 objective: &IntVec,
                 denominator: impl IntoVal,
-            ) -> LpResult {
-                self.ctx().assert_same(objective.ctx());
-                self.try_solve_lp(maximize, objective, denominator)
-                    .expect("LP optimization failed")
-            }
-
-            /// Optimize a row containing a constant followed by the dimension coefficients.
-            /// A basic relation also accepts coefficients for its local divisions.
-            ///
-            /// # Errors
-            ///
-            /// Returns an error for an invalid denominator or row width, or when interrupted.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the operands have different contexts.
-            #[track_caller]
-            pub fn try_solve_lp(
-                &self,
-                maximize: bool,
-                objective: &IntVec,
-                denominator: impl IntoVal,
-            ) -> IslResult<LpResult> {
+            ) -> LimitResult<LpResult> {
                 self.ctx().assert_same(objective.ctx());
                 self.solve_lp_impl(maximize, objective, denominator, true)
             }
@@ -2871,18 +2808,18 @@ macro_rules! solve_lp_methods {
             ///
             /// # Errors
             ///
-            /// Returns an error for an invalid denominator or row width, or when interrupted.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
             #[track_caller]
-            pub fn try_solve_lp_rounded(
+            pub fn solve_lp_rounded(
                 &self,
                 maximize: bool,
                 objective: &IntVec,
                 denominator: impl IntoVal,
-            ) -> IslResult<LpResult> {
+            ) -> LimitResult<LpResult> {
                 self.ctx().assert_same(objective.ctx());
                 self.solve_lp_impl(maximize, objective, denominator, false)
             }
@@ -2893,18 +2830,14 @@ macro_rules! solve_lp_methods {
                 objective: &IntVec,
                 denominator: impl IntoVal,
                 exact: bool,
-            ) -> IslResult<LpResult> {
+            ) -> LimitResult<LpResult> {
                 let ctx = self.ctx();
                 let denominator = denominator.into_val(ctx);
                 let Some((denominator, unit)) = denominator.finite_parts() else {
-                    return Err(IslError::Invalid(
-                        "LP denominator must be a positive integer".into(),
-                    ));
+                    panic!("LP denominator must be a positive integer");
                 };
                 if *unit != 1 || *denominator <= 0 {
-                    return Err(IslError::Invalid(
-                        "LP denominator must be a positive integer".into(),
-                    ));
+                    panic!("LP denominator must be a positive integer");
                 }
                 ctx.check_tick()?;
                 $solve(self, maximize, objective.values(), denominator, exact)
@@ -2963,61 +2896,35 @@ macro_rules! lp_val_methods {
         impl $ty {
             /// Minimize an affine expression over the rational relaxation.
             ///
-            /// # Panics
-            ///
-            /// Panics if the operands have different contexts or the optimization fails.
-            #[must_use]
-            #[track_caller]
-            pub fn min_lp_val(&self, objective: &Aff) -> Val {
-                self.ctx().assert_same(objective.ctx());
-                self.try_min_lp_val(objective)
-                    .expect("LP minimization failed")
-            }
-
-            /// Minimize an affine expression over the rational relaxation.
-            ///
             /// # Errors
             ///
-            /// Returns an error for incompatible spaces or when interrupted.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
             #[track_caller]
-            pub fn try_min_lp_val(&self, objective: &Aff) -> IslResult<Val> {
+            pub fn min_lp_val(&self, objective: &Aff) -> LimitResult<Val> {
                 self.ctx().assert_same(objective.ctx());
                 self.opt_lp_val(objective, false)
             }
 
             /// Maximize an affine expression over the rational relaxation.
             ///
-            /// # Panics
-            ///
-            /// Panics if the operands have different contexts or the optimization fails.
-            #[must_use]
-            #[track_caller]
-            pub fn max_lp_val(&self, objective: &Aff) -> Val {
-                self.ctx().assert_same(objective.ctx());
-                self.try_max_lp_val(objective)
-                    .expect("LP maximization failed")
-            }
-
-            /// Maximize an affine expression over the rational relaxation.
-            ///
             /// # Errors
             ///
-            /// Returns an error for incompatible spaces or when interrupted.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Panics
             ///
             /// Panics if the operands have different contexts.
             #[track_caller]
-            pub fn try_max_lp_val(&self, objective: &Aff) -> IslResult<Val> {
+            pub fn max_lp_val(&self, objective: &Aff) -> LimitResult<Val> {
                 self.ctx().assert_same(objective.ctx());
                 self.opt_lp_val(objective, true)
             }
 
-            fn opt_lp_val(&self, objective: &Aff, maximize: bool) -> IslResult<Val> {
+            fn opt_lp_val(&self, objective: &Aff, maximize: bool) -> LimitResult<Val> {
                 let ctx = self.ctx();
                 ctx.check_tick()?;
                 Ok(match self.opt_lp_aff(objective, maximize)? {
@@ -3038,35 +2945,35 @@ macro_rules! lp_val_methods {
 lp_val_methods!(BasicSet);
 lp_val_methods!(Set);
 
-pub(crate) fn check_named_alignment(space: &Space, model: &Space) -> IslResult<()> {
-    if !(space.has_equal_params(model) || space.has_named_params() && model.has_named_params()) {
-        return Err(IslError::Invalid(
-            "parameter alignment requires named parameters".into(),
-        ));
-    }
-    Ok(())
+pub(crate) fn can_align(space: &Space, model: &Space) -> bool {
+    space.has_equal_params(model) || space.has_named_params() && model.has_named_params()
+}
+#[track_caller]
+pub(crate) fn check_named_alignment(space: &Space, model: &Space) {
+    assert!(
+        can_align(space, model),
+        "parameter alignment requires named parameters"
+    );
 }
 
 impl BasicSet {
     basic_structural_pass!(
         recession_cone,
-        try_recession_cone,
         "Compute the recession cone of a basic set without local divisions.",
         tab::recession_cone
     );
 
-    fn opt_lp_aff(&self, objective: &Aff, maximize: bool) -> IslResult<lp::RawLpResult> {
+    fn opt_lp_aff(&self, objective: &Aff, maximize: bool) -> LimitResult<lp::RawLpResult> {
         let mut set = self.clone();
         let mut objective = objective.clone();
         let domain = objective.local_space().space();
-        check_named_alignment(set.space(), domain)?;
+        check_named_alignment(set.space(), domain);
         RelationCore::try_align_params(&mut set.core, domain)?;
         objective.align_params_to_mut(set.space());
-        if set.space() != objective.local_space().space() {
-            return Err(IslError::Invalid(
-                "LP objective and basic set spaces differ".into(),
-            ));
-        }
+        assert!(
+            set.space() == objective.local_space().space(),
+            "LP objective and basic set spaces differ"
+        );
         let mut data = set.core.data().clone();
         let tick = &mut || self.ctx().check_tick();
         let objective_divs = objective.local_space().divisions();
@@ -3077,9 +2984,7 @@ impl BasicSet {
             objective.expand_divs(divisions, &right);
         }
         let Some((denominator, coefficients)) = objective.finite_parts() else {
-            return Err(IslError::Invalid(
-                "LP objective must be a finite affine expression".into(),
-            ));
+            panic!("LP objective must be a finite affine expression");
         };
         lp::basic_solve(
             &data,
@@ -3096,20 +3001,19 @@ impl BasicSet {
 }
 
 impl Set {
-    fn opt_lp_aff(&self, objective: &Aff, maximize: bool) -> IslResult<lp::RawLpResult> {
+    fn opt_lp_aff(&self, objective: &Aff, maximize: bool) -> LimitResult<lp::RawLpResult> {
         let mut space = self.space().clone();
         let mut aligned = objective.clone();
         let domain = aligned.local_space().space();
-        check_named_alignment(&space, domain)?;
+        check_named_alignment(&space, domain);
         if !space.has_equal_params(domain) {
             space.align_params_to_mut(domain);
         }
         aligned.align_params_to_mut(&space);
-        if &space != aligned.local_space().space() {
-            return Err(IslError::Invalid(
-                "LP objective and set spaces differ".into(),
-            ));
-        }
+        assert!(
+            &space == aligned.local_space().space(),
+            "LP objective and set spaces differ"
+        );
         let mut best = lp::RawLpResult::Empty;
         for part in self.basic_sets() {
             let candidate = part.opt_lp_aff(objective, maximize)?;
@@ -3125,23 +3029,13 @@ impl Set {
 }
 
 impl BasicSet {
-    /// Compute a residue class of a set dimension from the explicit equalities.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the coordinate is invalid or the context interrupts the computation.
-    #[must_use]
-    pub fn dim_residue_class(&self, position: usize) -> (Val, Val) {
-        self.try_dim_residue_class(position)
-            .expect("cannot compute residue class")
-    }
-
     /// Return `(modulus, residue)` with cancellation and operation quota checks.
     ///
     /// # Errors
     ///
-    /// Returns an error if the position is invalid or the context interrupts the computation.
-    pub fn try_dim_residue_class(&self, position: usize) -> IslResult<(Val, Val)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn dim_residue_class(&self, position: usize) -> LimitResult<(Val, Val)> {
         let ctx = self.ctx();
         let (m, r) = equalities::basic_set_dim_residue_class(self.core.data(), position, || {
             ctx.check_tick()
@@ -3301,8 +3195,8 @@ impl BasicMap {
 impl UnionCore {
     fn for_each_basic(
         core: &mut Rc<Self>,
-        mut apply: impl FnMut(&mut Rc<RelationCore>) -> IslResult<()>,
-    ) -> IslResult<()> {
+        mut apply: impl FnMut(&mut Rc<RelationCore>) -> LimitResult<()>,
+    ) -> LimitResult<()> {
         let core = Self::make_mut(core);
         for part in &mut core.disjuncts {
             apply(part)?;
@@ -3376,7 +3270,7 @@ impl UnionCore {
 }
 
 macro_rules! union_structural_methods {
-    ($ty:ident, $basic:ident, $dim:ty, $dimension:ident, $gist:ident, $try_gist:ident) => {
+    ($ty:ident, $basic:ident, $dim:ty, $dimension:ident, $gist:ident) => {
         impl $ty {
             /// Whether the relation has no disjuncts.
             #[must_use]
@@ -3436,11 +3330,13 @@ macro_rules! union_structural_methods {
             ///
             /// Panics if the operands belong to different contexts, a parameter is unnamed, or alignment fails.
             #[must_use]
+            #[track_caller]
             pub fn align_params(mut self, space: impl std::borrow::Borrow<Space>) -> Self {
                 let space = space.borrow().clone();
+                self.ctx().record_op();
                 self.ctx().assert_same(space.ctx());
                 assert!(
-                    space.has_named_params() && self.space().has_named_params(),
+                    can_align(self.space(), &space),
                     "parameter alignment requires named parameters"
                 );
                 UnionCore::align_params(&mut self.core, &space);
@@ -3459,31 +3355,28 @@ macro_rules! union_structural_methods {
                 Self::from_core(UnionCore::union_disjoint(self.core, other.core))
             }
 
-            /// Order local division definitions in each disjunct after their dependencies.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the local definitions cannot be ordered or the context interrupts the computation.
-            #[must_use]
-            pub fn order_divs(mut self) -> Self {
+            /// # Errors
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn order_divs(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 UnionCore::for_each_basic(&mut self.core, |part| {
                     RelationCore::run_pass(part, &ctx, |data, tick| {
                         simplify::order_divs(data, tick)
                     })
-                })
-                .expect("cannot order divisions");
-                self
+                })?;
+                Ok(self)
             }
 
             /// Align explicit local division definitions across disjuncts.
             ///
-            /// Returns an error if any disjunct contains an unknown division.
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
             ///
             /// # Errors
             ///
-            /// Returns an error if a disjunct has unknown divisions or the context interrupts the computation.
-            pub fn try_align_known_divs(mut self) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn align_known_divs(mut self) -> LimitResult<Self> {
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
                 if self.plain_is_empty() {
@@ -3495,9 +3388,7 @@ macro_rules! union_structural_methods {
                     .iter()
                     .any(|part| !part.local_space().divs_known())
                 {
-                    return Err(IslError::Invalid(
-                        "union has unknown local divisions".into(),
-                    ));
+                    panic!("union has unknown local divisions");
                 }
                 UnionCore::for_each_basic(&mut self.core, |part| {
                     RelationCore::run_pass(part, &ctx, |data, tick| {
@@ -3520,36 +3411,25 @@ macro_rules! union_structural_methods {
                 Ok(self)
             }
 
-            /// Remove the constraints present in the basic context from every disjunct.
-            #[must_use]
-            pub fn $gist(self, context: impl std::borrow::Borrow<$basic>) -> Self {
-                self.ctx().assert_same(context.borrow().ctx());
-                self.$try_gist(context).expect("cannot compute plain gist")
-            }
-
             /// Compute the syntactic gist with cancellation and operation quota checks.
             ///
             /// # Errors
             ///
-            /// Returns an error if the model has a different space or unknown divisions, or the context interrupts the computation.
-            pub fn $try_gist(
-                mut self,
-                context: impl std::borrow::Borrow<$basic>,
-            ) -> IslResult<Self> {
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
+            pub fn $gist(mut self, context: impl std::borrow::Borrow<$basic>) -> LimitResult<Self> {
                 let context = context.borrow().clone();
                 self.ctx().assert_same(context.ctx());
                 let ctx = self.ctx().clone();
                 ctx.check_tick()?;
                 if self.space() != context.space() {
-                    return Err(IslError::Invalid(
-                        "gist context has a different space".into(),
-                    ));
+                    panic!("gist context has a different space");
                 }
                 if context.plain_is_universe() {
                     return Ok(self);
                 }
                 if !context.local_space().divs_known() {
-                    return Err(IslError::Invalid("context has unknown divs".into()));
+                    panic!("context has unknown divs");
                 }
                 let core = UnionCore::make_mut(&mut self.core);
                 let multiple = core.disjuncts.len() > 1;
@@ -3572,28 +3452,16 @@ macro_rules! union_structural_methods {
                 Ok(self)
             }
 
-            /// Keep constraints that involve any of the specified dimensions in each disjunct.
-            ///
-            /// # Panics
-            ///
-            /// Panics if the dimension range is invalid or the context interrupts the computation.
-            #[must_use]
+            /// Keep constraints involving the specified dimensions.
+            /// # Errors
+            /// Returns an error if the context is aborted or its operation quota is exceeded.
+            #[track_caller]
             pub fn drop_constraints_not_involving_dims(
-                self,
-                dim: $dim,
-                first: usize,
-                count: usize,
-            ) -> Self {
-                self.try_drop_constraints_not_involving_dims(dim, first, count)
-                    .expect("cannot drop constraints")
-            }
-
-            pub(crate) fn try_drop_constraints_not_involving_dims(
                 mut self,
                 dim: $dim,
                 first: usize,
                 count: usize,
-            ) -> IslResult<Self> {
+            ) -> LimitResult<Self> {
                 if count == 0 {
                     let part = crate::cow::new(RelationCore::universe(LocalSpace::from(
                         self.space().clone(),
@@ -3613,7 +3481,7 @@ macro_rules! union_structural_methods {
                 let core = UnionCore::make_mut(&mut self.core);
                 for part in &mut core.disjuncts {
                     *part = $basic::from_core(part.clone())
-                        .try_drop_constraints_not_involving_dims(dim, first, count)?
+                        .drop_constraints_not_involving_dims(dim, first, count)?
                         .into_core();
                 }
                 if core.disjuncts.len() > 1 {
@@ -3667,41 +3535,17 @@ macro_rules! union_structural_methods {
         }
     };
 }
-union_structural_methods!(
-    Set,
-    BasicSet,
-    SetDim,
-    set_dimension,
-    plain_gist_basic_set,
-    try_plain_gist_basic_set
-);
-union_structural_methods!(
-    Map,
-    BasicMap,
-    MapDim,
-    map_dimension,
-    plain_gist_basic_map,
-    try_plain_gist_basic_map
-);
+union_structural_methods!(Set, BasicSet, SetDim, set_dimension, plain_gist_basic_set);
+union_structural_methods!(Map, BasicMap, MapDim, map_dimension, plain_gist_basic_map);
 
 impl Set {
-    /// Compute a common residue class of a set dimension across the disjuncts.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the coordinate is invalid or the context interrupts the computation.
-    #[must_use]
-    pub fn dim_residue_class(&self, position: usize) -> (Val, Val) {
-        self.try_dim_residue_class(position)
-            .expect("cannot compute residue class")
-    }
-
     /// Return `(modulus, residue)` with cancellation and operation quota checks.
     ///
     /// # Errors
     ///
-    /// Returns an error if the position is invalid or the context interrupts the computation.
-    pub fn try_dim_residue_class(&self, position: usize) -> IslResult<(Val, Val)> {
+    /// Returns an error if the context is aborted or its operation quota is exceeded.
+    #[track_caller]
+    pub fn dim_residue_class(&self, position: usize) -> LimitResult<(Val, Val)> {
         let ctx = self.ctx();
         let (m, r) = equalities::set_dim_residue_class(
             self.core.disjuncts.iter().map(|part| part.data()),
@@ -3887,21 +3731,21 @@ mod tests {
         let cancelled = first.cancel_token();
         cancelled.cancel();
         crate::test_support::assert_panics(|| {
-            let _ = first_set.try_min_lp_val(&objective);
+            let _ = first_set.min_lp_val(&objective);
         });
         crate::test_support::assert_panics(|| {
-            let _ = first_set.clone().try_intersect(second_set.clone());
+            let _ = first_set.clone().intersect(second_set.clone());
         });
         crate::test_support::assert_panics(|| {
-            let _ = first_map.clone().try_apply_range(second_map.clone());
+            let _ = first_map.clone().apply_range(second_map.clone());
         });
         crate::test_support::assert_panics(|| {
-            let _ = first_set.clone().try_preimage_multi_aff(transform.clone());
+            let _ = first_set.clone().preimage_multi_aff(transform.clone());
         });
         let set = Set::from_basic_set(first_set);
         let other = Set::from_basic_set(second_set);
         crate::test_support::assert_panics(|| {
-            let _ = set.clone().try_union(other.clone());
+            let _ = set.clone().union(other.clone());
         });
     }
 
@@ -3915,19 +3759,19 @@ mod tests {
             vec![Constraint::inequality(local, ctx.int_vec(vec![0, 1]))],
         );
         assert_eq!(
-            ctx.with_max_operations(1, |_| basic.clone().try_plain_gist(basic.clone()))
+            ctx.with_max_operations(1, |_| basic.clone().plain_gist(basic.clone()))
                 .unwrap_err(),
-            IslError::QuotaExceeded { max_operations: 1 },
+            crate::LimitError::QuotaExceeded { max_operations: 1 },
         );
         ctx.cancel_token().cancel();
         assert_eq!(
-            basic.clone().try_plain_gist(basic.clone()).unwrap_err(),
-            IslError::Aborted
+            basic.clone().plain_gist(basic.clone()).unwrap_err(),
+            crate::LimitError::Aborted
         );
         ctx.resume();
         let foreign = BasicSet::universe(one_dimensional_set_space(&other));
-        for operation in [BasicSet::try_plain_gist, |left: BasicSet, right| {
-            left.try_align_divs(&right)
+        for operation in [BasicSet::plain_gist, |left: BasicSet, right| {
+            left.align_divs(&right)
         }] {
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3936,7 +3780,13 @@ mod tests {
                 .is_err()
             );
         }
-        assert!(basic.clone().plain_gist(basic.clone()).plain_is_universe());
+        assert!(
+            basic
+                .clone()
+                .plain_gist(basic.clone())
+                .unwrap()
+                .plain_is_universe()
+        );
     }
 
     fn one_dimensional_set_space(ctx: &Context) -> SetSpace {
@@ -4484,11 +4334,11 @@ mod tests {
             assert_eq!(basic_sets.len(), 3);
             let first = basic_sets.next().expect("first basic set");
             assert_eq!(iterator_items(), 1);
-            assert!(first.is_universe());
+            assert!(first.is_universe().unwrap());
             assert_eq!(basic_sets.count(), 2);
             assert_eq!(iterator_items(), 3);
             drop(set);
-            assert!(first.is_universe());
+            assert!(first.is_universe().unwrap());
 
             let map_space = ctx.map_space(0, 1, 1);
             let basic_map = BasicMap::universe(map_space);
@@ -4501,12 +4351,12 @@ mod tests {
             assert_eq!(iterator_items(), 0);
             assert_eq!(basic_maps.len(), 3);
             let first_map = basic_maps.next().expect("first basic map");
-            assert!(first_map.is_universe());
+            assert!(first_map.is_universe().unwrap());
             assert_eq!(iterator_items(), 1);
             assert_eq!(basic_maps.count(), 2);
             assert_eq!(iterator_items(), 3);
             drop(map);
-            assert!(first_map.is_universe());
+            assert!(first_map.is_universe().unwrap());
         });
     }
 

@@ -3,8 +3,8 @@ use super::{
     ScheduleTreeKind, add_loop_types_with, loop_type_space,
 };
 use crate::{
-    Context, IslError, IslResult, MapDim, MapSpace, MultiUnionPwAff, MultiVal, Set, SetSpace,
-    Space, SpaceDim, SpaceTuple, UnionMap, UnionPwAff, UnionSet, Val,
+    IslError, IslResult, MapDim, MapSpace, MultiUnionPwAff, MultiVal, Set, SetSpace, Space,
+    SpaceDim, SpaceTuple, UnionMap, UnionPwAff, UnionSet, Val,
 };
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ macro_rules! transform {
 
 impl BandState {
     pub(super) fn from_partial_schedule(partial: MultiUnionPwAff) -> IslResult<Self> {
-        let partial = partial.try_floor()?;
+        let partial = partial.floor()?;
         let n = partial.len();
         let options = UnionSet::empty(partial.space().clone().params());
         Ok(Self::new(
@@ -70,8 +70,12 @@ impl BandState {
         }
         let loop_types = self.loop_types[first..end].to_vec();
         let isolate_loop_types = self.isolate_loop_types[first..end].to_vec();
-        let options = add_loop_types_with(options, &loop_types, false, Context::check_tick)?;
-        let options = add_loop_types_with(options, &isolate_loop_types, true, Context::check_tick)?;
+        let options = add_loop_types_with(options, &loop_types, false, |ctx| {
+            ctx.check_tick().map_err(Into::into)
+        })?;
+        let options = add_loop_types_with(options, &isolate_loop_types, true, |ctx| {
+            ctx.check_tick().map_err(Into::into)
+        })?;
         Ok(Self::new(
             MultiUnionPwAff::new(set_space(space), elements, explicit),
             self.coincident[first..end].to_vec(),
@@ -127,7 +131,7 @@ impl ScheduleNode {
                 kind: ScheduleTreeKind::Band { state, child },
                 ..
             }) => Ok((state, child)),
-            _ => Err(IslError::Invalid("not a band node".into())),
+            _ => Err(IslError::__Bridge("not a band node".into())),
         }
     }
 
@@ -165,7 +169,7 @@ impl ScheduleNode {
     /// Returns an error if the band query or transformation fails or is interrupted.
     pub fn try_band_partial_schedule_union_map(&self) -> IslResult<UnionMap> {
         let (state, _) = self.try_band_parts()?;
-        UnionMap::try_from_multi_union_pw_aff(state.partial_schedule.clone())
+        UnionMap::from_multi_union_pw_aff(state.partial_schedule.clone()).map_err(Into::into)
     }
 
     /// Extract the isolate option in the space of the outer schedule and this band.
@@ -189,7 +193,7 @@ impl ScheduleNode {
         let options = &state.ast_build_options;
         let depth = self.try_schedule_depth()?;
         let partial = state.partial_schedule.space();
-        crate::relation::check_named_alignment(partial, options.parameter_space())?;
+        crate::relation::check_named_alignment(partial, options.parameter_space());
         let range = set_space(partial.align_params_to(options.parameter_space()).0);
         let domain = set_space(
             SetSpace::set_from_params(range.as_space().clone().params())
@@ -229,7 +233,7 @@ impl ScheduleNode {
     /// Panics if any operand belongs to another context.
     pub fn try_band_scale(self, factors: impl std::borrow::Borrow<MultiVal>) -> IslResult<Self> {
         self.try_band_factors(factors.borrow().clone(), |coordinate, value| {
-            coordinate.try_scale_val(value)?.try_floor()
+            coordinate.scale_val(value)?.floor().map_err(Into::into)
         })
     }
 
@@ -247,7 +251,10 @@ impl ScheduleNode {
         factors: impl std::borrow::Borrow<MultiVal>,
     ) -> IslResult<Self> {
         self.try_band_factors(factors.borrow().clone(), |coordinate, value| {
-            coordinate.try_scale_down_val(value)?.try_floor()
+            coordinate
+                .scale_down_val(value)?
+                .floor()
+                .map_err(Into::into)
         })
     }
 
@@ -261,7 +268,9 @@ impl ScheduleNode {
     ///
     /// Panics if any operand belongs to another context.
     pub fn try_band_mod(self, factors: impl std::borrow::Borrow<MultiVal>) -> IslResult<Self> {
-        self.try_band_factors(factors.borrow().clone(), UnionPwAff::try_mod_val)
+        self.try_band_factors(factors.borrow().clone(), |a, b| {
+            UnionPwAff::mod_val(a, b).map_err(Into::into)
+        })
     }
 
     fn try_band_factors(
@@ -299,15 +308,15 @@ impl ScheduleNode {
         self.check_unanchored_band()?;
         if !state
             .partial_schedule
-            .try_domain()?
-            .try_is_subset(&shift.try_domain()?)?
+            .domain()?
+            .is_subset(&shift.domain()?)?
         {
-            return Err(IslError::Invalid(
+            return Err(IslError::__Bridge(
                 "domain of shift needs to include domain of partial schedule".into(),
             ));
         }
         let mut state = state.clone();
-        state.partial_schedule = state.partial_schedule.try_add(shift)?;
+        state.partial_schedule = state.partial_schedule.add(shift)?;
         let child = child.clone();
         self.try_replace_band(state, child)
     }
@@ -333,9 +342,9 @@ impl ScheduleNode {
         let scale = self.ctx().tile_scale_tile_loops();
         tile.partial_schedule =
             apply_factors(&original.partial_schedule, &sizes, |coordinate, size| {
-                let tile = coordinate.try_scale_down_val(&size)?.try_floor()?;
+                let tile = coordinate.scale_down_val(&size)?.floor()?;
                 if scale {
-                    tile.try_scale_val(size)
+                    tile.scale_val(size).map_err(Into::into)
                 } else {
                     Ok(tile)
                 }
@@ -344,9 +353,11 @@ impl ScheduleNode {
             let offset = if scale {
                 tile.partial_schedule.clone()
             } else {
-                apply_factors(&tile.partial_schedule, &sizes, UnionPwAff::try_scale_val)?
+                apply_factors(&tile.partial_schedule, &sizes, |a, b| {
+                    UnionPwAff::scale_val(a, b).map_err(Into::into)
+                })?
             };
-            point.partial_schedule = point.partial_schedule.try_sub(offset)?;
+            point.partial_schedule = point.partial_schedule.sub(offset)?;
         }
         let child = ScheduleTree::new(ScheduleTreeKind::Band {
             state: point,
@@ -364,23 +375,23 @@ impl ScheduleNode {
         let (state, child) = self.try_band_parts()?;
         let n = state.partial_schedule.len();
         if position > n {
-            return Err(IslError::Invalid(
+            return Err(IslError::__Bridge(
                 "band split position out of bounds".into(),
             ));
         }
         let mut outer = state.slice(0, position)?;
         let mut inner = state.slice(position, n)?;
         let isolate = self.try_band_ast_isolate_option()?;
-        if !isolate.try_is_empty()? {
+        if !isolate.is_empty()? {
             let depth = self.try_schedule_depth()?;
-            let map = isolate.clone().try_unwrap()?;
+            let map = isolate.clone().unwrap();
             let initial = map
                 .clone()
-                .try_project_out(MapDim::Out, position, n - position)?;
+                .project_out(MapDim::Out, position, n - position)?;
             let final_part = map.move_dims((MapDim::In, depth), (MapDim::Out, 0), position);
             for (part, state) in [(initial, &mut outer), (final_part, &mut inner)] {
                 self.ctx().check_tick()?;
-                let wrapped = part.try_wrap()?;
+                let wrapped = part.wrap();
                 let space = wrapped
                     .space()
                     .clone()
@@ -389,8 +400,8 @@ impl ScheduleNode {
                 state.ast_build_options = state
                     .ast_build_options
                     .clone()
-                    .try_subtract(UnionSet::from_set(isolate.clone()))?
-                    .try_union(UnionSet::from_set(wrapped))?;
+                    .subtract(UnionSet::from_set(isolate.clone()))?
+                    .union(UnionSet::from_set(wrapped))?;
             }
         }
         let child = ScheduleTree::new(ScheduleTreeKind::Band {
@@ -417,7 +428,7 @@ impl ScheduleNode {
             return Ok(self);
         }
         let mut state = state.clone();
-        state.partial_schedule = state.partial_schedule.try_gist(context)?;
+        state.partial_schedule = state.partial_schedule.gist(context)?;
         let child = child.clone();
         self.try_replace_band(state, child)
     }
@@ -436,7 +447,7 @@ impl ScheduleNode {
         let mut state = state.clone();
         state.partial_schedule = state
             .partial_schedule
-            .try_pullback_union_pw_multi_aff(self.try_subtree_contraction()?)?;
+            .pullback_union_pw_multi_aff(self.try_subtree_contraction()?)?;
         let subtree = self
             .clone()
             .first_child()
@@ -452,7 +463,7 @@ impl ScheduleNode {
 
     fn check_unanchored_band(&self) -> IslResult<()> {
         if self.is_subtree_anchored() {
-            return Err(IslError::Invalid(
+            return Err(IslError::__Bridge(
                 "cannot transform band node with anchored subtree".into(),
             ));
         }
@@ -475,7 +486,7 @@ fn check_factor_space(partial: &MultiUnionPwAff, factors: &Space) -> IslResult<(
         .space()
         .tuple_is_equal(SpaceTuple::Set, factors, SpaceTuple::Set)
     {
-        return Err(IslError::Invalid("spaces don't match".into()));
+        return Err(IslError::__Bridge("spaces don't match".into()));
     }
     Ok(())
 }

@@ -14,8 +14,11 @@
 //! Contexts and object handles are `!Send + !Sync` and stay on their creating
 //! thread. A [`CancelToken`] is `Send + Sync` and can signal cancellation from
 //! another thread. [`Context::with_max_operations`] gives checked operations a
-//! deterministic operation budget. Fallible operations report cancellation or
-//! quota exhaustion through [`IslError`].
+//! deterministic operation budget. Solver operations return [`LimitResult`]
+//! or a specific error such as [`LexOptError`] that can carry a [`LimitError`].
+//! Use [`IslResult`] to propagate different error types together. Structural
+//! operations and single-piece affine arithmetic record work without checking
+//! the budget. Invalid arguments to core math operations panic.
 //!
 //! Operations that combine objects from different contexts panic before checking
 //! cancellation or consuming quota. Use [`Context::same_context`] to check
@@ -127,7 +130,7 @@ pub use context::{
     PipContext, ScheduleAlgorithm, SeparationBounds,
 };
 pub use derived::{Cell, FixedBox, StrideInfo, Vertex, Vertices};
-pub use error::{IslError, IslResult, MatrixError};
+pub use error::*;
 pub use expression::{
     MultiPwAff, MultiUnionPwAff, PwAff, PwMultiAff, UnionMap, UnionPwAff, UnionPwMultiAff, UnionSet,
 };
